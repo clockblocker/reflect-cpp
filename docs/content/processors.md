@@ -381,6 +381,11 @@ const auto result =
 
 When `rfl::MaxDepth` is not passed, there is zero runtime overhead.
 
+Note: `rfl::MaxDepth` guards `reflect-cpp`'s recursive `Parser::read` walk (e.g.,
+protecting iterative DOM parsers such as `yyjson`). Formats whose underlying
+third-party parser is itself recursive-descent (such as `pugixml` or `toml++`)
+may still hit their own stack limit before `reflect-cpp` runs.
+
 ### `rfl::NoExtraFields`
 
 When reading an object and the object contains a field that cannot be
