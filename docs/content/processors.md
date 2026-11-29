@@ -549,6 +549,29 @@ The resulting JSON string looks like this:
 {"type":"Person","firstName":"Homer","lastName":"Simpson","age":45}
 ```
 
+## `rfl::TransformEnumNames` (`EnumSnakeCaseToKebabCase`, etc.)
+
+Applies a whole-enum wire-name casing transform to enum fields during reading,
+writing, and JSON Schema generation. Resolved wire-name tables are cached once
+per `(EnumType, EnumNameTransform)` pair.
+
+Built-in aliases:
+- `rfl::EnumSnakeCaseToKebabCase`
+- `rfl::EnumSnakeCaseToCamelCase`
+- `rfl::EnumSnakeCaseToPascalCase`
+- `rfl::EnumCamelCaseToSnakeCase`
+- `rfl::EnumToLowerCase`
+- `rfl::EnumToUpperCase`
+
+```cpp
+enum class CostModel { t_count, two_qubit_gate_count, gate_count };
+struct Config { CostModel cost_model; };
+
+const auto json_str = rfl::json::write<rfl::EnumSnakeCaseToKebabCase>(
+    Config{.cost_model = CostModel::two_qubit_gate_count});
+// {"cost_model":"two-qubit-gate-count"}
+```
+
 ## Writing your own processors
 
 In principle, writing your own processors is not very difficult. You need to define a struct, which takes has a static method called `process` taking a named tuple as an input and then returning a modified named tuple. The `process` method should accept the type of the original struct as a template parameter.
