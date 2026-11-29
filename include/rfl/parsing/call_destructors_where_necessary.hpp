@@ -30,8 +30,6 @@ void call_destructor_on_array(const size_t _size, T* _ptr) {
   }
 }
 
-namespace detail {
-
 /**
  * @brief Calls the destructor on a single field pointer if it was set.
  * Free function parameterized only by the field's pointer type (never
@@ -61,8 +59,6 @@ inline void destroy_field_if_set(const bool _is_set,
   }
 }
 
-}  // namespace detail
-
 /**
  * @brief Calls the destructors on the elements of a view, if necessary.
  *
@@ -75,8 +71,7 @@ template <class ViewType, auto _size>
 void call_destructors_where_necessary(const std::array<bool, _size>& _set,
                                       ViewType* _view) {
   [&]<int... is>(std::integer_sequence<int, is...>) {
-    (detail::destroy_field_if_set(std::get<is>(_set), rfl::get<is>(*_view)),
-     ...);
+    (destroy_field_if_set(std::get<is>(_set), rfl::get<is>(*_view)), ...);
   }(std::make_integer_sequence<int, _size>());
 }
 

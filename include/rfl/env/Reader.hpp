@@ -135,6 +135,7 @@ rfl::Result<T> parse_value(const std::string& _str,
 /// arrays and objects, check for empty variables, and convert string values to
 /// basic C++ types.
 struct Reader {
+  using UnsizedObjectReader = void;
   using InputArrayType = InputEnvArrayType;
   using InputObjectType = InputEnvObjectType;
   using InputVarType = InputEnvVarType;
@@ -237,6 +238,18 @@ struct Reader {
         const auto var = InputVarType{.path = child_path};
         if (!is_empty(var)) {
           _object_reader.read(std::string_view(name), var);
+        }
+      }
+
+    } else if constexpr (requires { _object_reader.field_names(); }) {
+      for (const auto name_sv : _object_reader.field_names()) {
+        std::string child_path;
+        child_path.reserve(_obj.prefix.size() + name_sv.size());
+        child_path.append(_obj.prefix);
+        child_path.append(name_sv);
+        const auto var = InputVarType{.path = std::move(child_path)};
+        if (!is_empty(var)) {
+          _object_reader.read(name_sv, var);
         }
       }
 
