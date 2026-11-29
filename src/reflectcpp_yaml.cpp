@@ -29,4 +29,5 @@ SOFTWARE.
 // Also, this speeds up compile time, compared to multiple separate .cpp files
 // compilation.
 
+#include "rfl/yaml/TableViewReader.cpp"
 #include "rfl/yaml/Writer.cpp"

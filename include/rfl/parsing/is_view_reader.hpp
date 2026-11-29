@@ -8,11 +8,11 @@
 
 namespace rfl::parsing {
 
-template <class R, class W, class ProcessorsType, bool _with_default,
+template <class R, bool _no_extra_fields, bool _fail_fast, bool _with_default,
           bool _use_bitmask>
 class TableViewReader;
 
-template <class R, class W, class ProcessorsType, std::size_t _size,
+template <class R, bool _no_extra_fields, bool _fail_fast, std::size_t _size,
           bool _with_default, bool _use_bitmask>
 class SizedTableViewReader;
 
@@ -31,15 +31,15 @@ template <class R, class W, class NamedTupleType, class ProcessorsType>
 class is_view_reader<ViewReader<R, W, NamedTupleType, ProcessorsType>>
     : public std::true_type {};
 
-template <class R, class W, class ProcessorsType, bool _use_bitmask>
+template <class R, bool _no_extra_fields, bool _fail_fast, bool _use_bitmask>
 class is_view_reader<
-    TableViewReader<R, W, ProcessorsType, false, _use_bitmask>>
+    TableViewReader<R, _no_extra_fields, _fail_fast, false, _use_bitmask>>
     : public std::true_type {};
 
-template <class R, class W, class ProcessorsType, std::size_t _size,
+template <class R, bool _no_extra_fields, bool _fail_fast, std::size_t _size,
           bool _use_bitmask>
-class is_view_reader<
-    SizedTableViewReader<R, W, ProcessorsType, _size, false, _use_bitmask>>
+class is_view_reader<SizedTableViewReader<R, _no_extra_fields, _fail_fast,
+                                          _size, false, _use_bitmask>>
     : public std::true_type {};
 
 template <class T>

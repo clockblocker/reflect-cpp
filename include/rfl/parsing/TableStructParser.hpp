@@ -501,6 +501,20 @@ inline void collect_flattened_ptrs(
   collect_flattened_ptrs_impl<_peel, _is_const>(_t, _out, pos);
 }
 
+template <bool _fail_fast>
+using TableFieldErrors =
+    std::conditional_t<_fail_fast, FirstFieldError, std::vector<Error>>;
+
+template <bool _fail_fast>
+RFL_ALWAYS_INLINE bool should_stop_table_errors(
+    const TableFieldErrors<_fail_fast>& _errors) noexcept {
+  if constexpr (_fail_fast) {
+    return _errors.should_stop();
+  } else {
+    return false;
+  }
+}
+
 template <class ProcessorsType>
 RFL_COLD void record_uninit_field_error(const std::string_view _name,
                                         Error&& _error,
@@ -510,18 +524,18 @@ RFL_COLD void record_uninit_field_error(const std::string_view _name,
   _errors->emplace_back(wrap_field_error(_name, std::move(_error)));
 }
 
-template <class ProcessorsType>
+template <bool _fail_fast>
 RFL_COLD void record_missing_required_field_error(
     const std::string_view _name,
-    FieldErrors<ProcessorsType>* _errors) noexcept {
+    TableFieldErrors<_fail_fast>* _errors) noexcept {
   _errors->emplace_back(make_nested_error(
       std::string(_name), "Field named '" + std::string(_name) + "' not found."));
 }
 
-template <class ProcessorsType>
+template <bool _fail_fast>
 RFL_COLD void record_missing_default_ctor_error(
     const std::string_view _name, const char* _what,
-    FieldErrors<ProcessorsType>* _errors) noexcept {
+    TableFieldErrors<_fail_fast>* _errors) noexcept {
   _errors->emplace_back(make_nested_error(
       std::string(_name),
       "Field named '" + std::string(_name) +
@@ -565,20 +579,20 @@ void read_default_field_erased(const R& _r,
                                                            _err);
 }
 
-template <class ProcessorsType>
+template <bool _fail_fast>
 void handle_missing_required_field_erased(
     const std::string_view _name, const bool _found, void*, bool*,
-    FieldErrors<ProcessorsType>* _err, const bool) noexcept {
-  if (!_found && !should_stop_on_field_error<ProcessorsType>(*_err)) {
-    record_missing_required_field_error<ProcessorsType>(_name, _err);
+    TableFieldErrors<_fail_fast>* _err, const bool) noexcept {
+  if (!_found && !should_stop_table_errors<_fail_fast>(*_err)) {
+    record_missing_required_field_error<_fail_fast>(_name, _err);
   }
 }
 
-template <class ProcessorsType, class FieldT>
+template <bool _fail_fast, class FieldT>
 void handle_missing_optional_field_erased(
     const std::string_view _name, const bool _found, void* _ptr, bool* _set,
-    FieldErrors<ProcessorsType>* _err, const bool) noexcept {
-  if (_found || should_stop_on_field_error<ProcessorsType>(*_err)) {
+    TableFieldErrors<_fail_fast>* _err, const bool) noexcept {
+  if (_found || should_stop_table_errors<_fail_fast>(*_err)) {
     return;
   }
   using NonConstT = std::remove_const_t<FieldT>;
@@ -589,7 +603,7 @@ void handle_missing_optional_field_erased(
     try {
       ::new (ptr) NonConstT();
     } catch (std::exception& e) {
-      record_missing_default_ctor_error<ProcessorsType>(_name, e.what(), _err);
+      record_missing_default_ctor_error<_fail_fast>(_name, e.what(), _err);
       return;
     }
   }
@@ -741,22 +755,84 @@ template <class R, class W, class T, class ProcessorsType>
 inline constexpr bool can_use_table_struct_parser_v =
     can_use_table_struct_parser<R, W, T, ProcessorsType>();
 
-// Consolidated non-`T`-parameterized descriptor-table view reader.
+template <class R, bool _fail_fast, bool _with_default>
+using TableReadFn = std::conditional_t<
+    _with_default,
+    void (*)(const R&, const typename R::InputVarType&, std::string_view, void*,
+             TableFieldErrors<_fail_fast>*),
+    void (*)(const R&, const typename R::InputVarType&, std::string_view, void*,
+             bool&, TableFieldErrors<_fail_fast>*, std::size_t)>;
+
+template <bool _fail_fast>
+using TableMissingFn = void (*)(std::string_view, bool, void*, bool*,
+                                TableFieldErrors<_fail_fast>*, bool) noexcept;
+
+template <class R, bool _fail_fast, bool _with_default>
+struct TableViewDesc {
+  using ReadFn = TableReadFn<R, _fail_fast, _with_default>;
+  using MissingFn = TableMissingFn<_fail_fast>;
+
+  const std::string_view* names;
+  const FieldNameEntry* lookup;
+  const ReadFn* read_fns;
+  const MissingFn* missing_fns;
+  std::size_t size;
+};
+
+template <class R, bool _fail_fast, bool _with_default, bool _use_bitmask>
+struct TableReadContext;
+
+template <class R, bool _fail_fast>
+struct TableReadContext<R, _fail_fast, false, true> {
+  using Desc = TableViewDesc<R, _fail_fast, false>;
+
+  const Desc* desc;
+  void* const* field_ptrs;
+  std::uint64_t* set;
+};
+
+template <class R, bool _fail_fast>
+struct TableReadContext<R, _fail_fast, true, true> {
+  using Desc = TableViewDesc<R, _fail_fast, true>;
+
+  const Desc* desc;
+  void* const* field_ptrs;
+};
+
+template <class R, bool _fail_fast>
+struct TableReadContext<R, _fail_fast, false, false> {
+  using Desc = TableViewDesc<R, _fail_fast, false>;
+
+  const Desc* desc;
+  void* const* field_ptrs;
+  bool* found;
+  bool* set;
+};
+
+template <class R, bool _fail_fast>
+struct TableReadContext<R, _fail_fast, true, false> {
+  using Desc = TableViewDesc<R, _fail_fast, true>;
+
+  const Desc* desc;
+  void* const* field_ptrs;
+  bool* found;
+};
+
+// Consolidated non-`T`-parameterized descriptor-table view reader,
+// canonicalized on `(_no_extra_fields, _fail_fast)` so all processor packs and
+// permutations share the same driver instantiation.
 // `ViewType` is intentionally omitted here and on `SizedTableViewReader` to
 // keep the reader independent of `rfl::NamedTuple` and `T`. External readers
 // needing field metadata should query `field_names()` / `size()`, or
 // specialize `Parser<R, W, NamedTuple<...>>` to opt out of `TableStructParser`.
-template <class R, class W, class ProcessorsType, bool _with_default = false,
-          bool _use_bitmask = true>
+template <class R, bool _no_extra_fields, bool _fail_fast,
+          bool _with_default = false, bool _use_bitmask = true>
 class TableViewReader {
  public:
   using InputVarType = typename R::InputVarType;
-  using ReadFn = std::conditional_t<
-      _with_default,
-      void (*)(const R&, const InputVarType&, std::string_view, void*,
-               FieldErrors<ProcessorsType>*),
-      void (*)(const R&, const InputVarType&, std::string_view, void*, bool&,
-               FieldErrors<ProcessorsType>*, std::size_t)>;
+  using ErrorsType = TableFieldErrors<_fail_fast>;
+  using ReadFn = TableReadFn<R, _fail_fast, _with_default>;
+  using Desc = TableViewDesc<R, _fail_fast, _with_default>;
   using FoundPtr = std::conditional_t<_use_bitmask, std::uint64_t*, bool*>;
   using SetPtr = std::conditional_t<
       _with_default, TableEmptyStorage,
@@ -764,33 +840,34 @@ class TableViewReader {
   using FoundCountPtr =
       std::conditional_t<_use_bitmask, TableEmptyStorage, std::size_t*>;
 
-  struct Desc {
-    const std::string_view* names;
-    const FieldNameEntry* lookup;
-    const ReadFn* read_fns;
-    std::size_t size;
-  };
-
   TableViewReader(const R* _r, const Desc* _desc, void* const* _field_ptrs,
                   FoundPtr _found, SetPtr _set, FoundCountPtr _found_count,
-                  FieldErrors<ProcessorsType>* _errors) noexcept
-      : r_(_r), desc_(_desc), field_ptrs_(_field_ptrs), found_(_found),
-        set_(_set), found_count_(_found_count), errors_(_errors),
+                  ErrorsType* _errors) noexcept
+      : r_(_r),
+        names_(_desc->names),
+        lookup_(_desc->lookup),
+        read_fns_(_desc->read_fns),
+        size_(_desc->size),
+        field_ptrs_(_field_ptrs),
+        found_(_found),
+        set_(_set),
+        found_count_(_found_count),
+        errors_(_errors),
         next_idx_(0) {}
 
   ~TableViewReader() = default;
 
   std::span<const std::string_view> field_names() const noexcept {
-    return {desc_->names, desc_->size};
+    return {names_, size_};
   }
 
   RFL_ALWAYS_INLINE void read(const std::string_view& _name,
                               const InputVarType& _var) const {
-    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
+    if (should_stop_table_errors<_fail_fast>(*errors_)) return;
     const int idx = lookup_index(_name);
     const bool assigned =
         idx >= 0 && assign_if_unseen(static_cast<std::size_t>(idx), _var);
-    if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
+    if constexpr (_no_extra_fields) {
       if (!assigned) {
         std::stringstream stream;
         if constexpr (_with_default) {
@@ -807,11 +884,11 @@ class TableViewReader {
   }
 
   void read(int _index, const InputVarType& _var) const {
-    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
+    if (should_stop_table_errors<_fail_fast>(*errors_)) return;
     const bool assigned =
-        _index >= 0 && static_cast<std::size_t>(_index) < desc_->size &&
+        _index >= 0 && static_cast<std::size_t>(_index) < size_ &&
         assign_if_unseen(static_cast<std::size_t>(_index), _var);
-    if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
+    if constexpr (_no_extra_fields) {
       if (!assigned) {
         std::stringstream stream;
         stream << "Value named '" << _index << "' not used.";
@@ -828,11 +905,10 @@ class TableViewReader {
 
  private:
   RFL_ALWAYS_INLINE int lookup_index(std::string_view _name) const noexcept {
-    if (next_idx_ < desc_->size && desc_->names[next_idx_] == _name)
-        [[likely]] {
+    if (next_idx_ < size_ && names_[next_idx_] == _name) [[likely]] {
       return static_cast<int>(next_idx_++);
     }
-    const int found_idx = find_in_table(desc_->lookup, desc_->size, _name);
+    const int found_idx = find_in_table(lookup_, size_, _name);
     if (found_idx >= 0) next_idx_ = static_cast<std::size_t>(found_idx) + 1;
     return found_idx;
   }
@@ -850,111 +926,138 @@ class TableViewReader {
     }
     void* const field_ptr = field_ptrs_[_u];
     if constexpr (_with_default) {
-      desc_->read_fns[_u](*r_, _var, desc_->names[_u], field_ptr, errors_);
+      read_fns_[_u](*r_, _var, names_[_u], field_ptr, errors_);
     } else if constexpr (_use_bitmask) {
       bool is_set = false;
-      desc_->read_fns[_u](*r_, _var, desc_->names[_u], field_ptr, is_set,
-                          errors_, desc_->size);
-      if (is_set) [[likely]] *set_ |= (std::uint64_t{1} << _u);
+      read_fns_[_u](*r_, _var, names_[_u], field_ptr, is_set, errors_, size_);
+      if (set_ != nullptr && is_set) [[likely]] {
+        *set_ |= (std::uint64_t{1} << _u);
+      }
     } else {
-      desc_->read_fns[_u](*r_, _var, desc_->names[_u], field_ptr, set_[_u],
-                          errors_, desc_->size);
+      bool dummy_set = false;
+      bool& set_slot = set_ != nullptr ? set_[_u] : dummy_set;
+      read_fns_[_u](*r_, _var, names_[_u], field_ptr, set_slot, errors_, size_);
     }
     return true;
   }
 
  protected:
   const R* r_;
-  const Desc* desc_;
+  const std::string_view* names_;
+  const FieldNameEntry* lookup_;
+  const ReadFn* read_fns_;
+  std::size_t size_;
   void* const* field_ptrs_;
   FoundPtr found_;
   [[no_unique_address]] SetPtr set_;
   [[no_unique_address]] FoundCountPtr found_count_;
-  FieldErrors<ProcessorsType>* errors_;
+  ErrorsType* errors_;
   mutable std::size_t next_idx_;
 };
 
 /// Thin static-size adapter for readers requiring compile-time `size()`.
 /// `ViewType` is intentionally omitted; use `field_names()` / `size()` instead.
-template <class R, class W, class ProcessorsType, std::size_t _size,
+template <class R, bool _no_extra_fields, bool _fail_fast, std::size_t _size,
           bool _with_default = false, bool _use_bitmask = true>
 class SizedTableViewReader
-    : public TableViewReader<R, W, ProcessorsType, _with_default,
+    : public TableViewReader<R, _no_extra_fields, _fail_fast, _with_default,
                              _use_bitmask> {
  public:
-  using TableViewReader<R, W, ProcessorsType, _with_default,
+  using TableViewReader<R, _no_extra_fields, _fail_fast, _with_default,
                         _use_bitmask>::TableViewReader;
   static constexpr std::size_t size() noexcept { return _size; }
 };
 
-template <class R, class W, class ProcessorsType, bool _with_default,
+template <class R, bool _no_extra_fields, bool _fail_fast, bool _with_default,
           bool _use_bitmask, class ReaderObj>
 std::optional<Error> read_table_common(
     const R& _r, const typename R::InputVarType& _var,
-    const typename TableViewReader<R, W, ProcessorsType, _with_default,
-                                   _use_bitmask>::Desc& _desc,
-    void (*const* _missing_fns)(std::string_view, bool, void*, bool*,
-                                FieldErrors<ProcessorsType>*, bool) noexcept,
-    void* const* _field_ptrs,
-    typename TableViewReader<R, W, ProcessorsType, _with_default,
-                             _use_bitmask>::FoundPtr _found,
-    typename TableViewReader<R, W, ProcessorsType, _with_default,
-                             _use_bitmask>::SetPtr _set) {
-  FieldErrors<ProcessorsType> errors;
+    const TableReadContext<R, _fail_fast, _with_default, _use_bitmask>& _ctx) {
+  TableFieldErrors<_fail_fast> errors;
   auto obj = _r.to_object(_var);
   if (!obj) [[unlikely]] return obj.error();
 
+  const auto& desc = *_ctx.desc;
+  void* const* const field_ptrs = _ctx.field_ptrs;
+  const auto set_ptr = [&] {
+    if constexpr (_with_default) {
+      return TableEmptyStorage{};
+    } else {
+      return _ctx.set;
+    }
+  }();
+
+  std::conditional_t<_use_bitmask, std::uint64_t, TableEmptyStorage>
+      found_mask{};
   std::conditional_t<_use_bitmask, TableEmptyStorage, std::size_t>
       found_count{};
   const auto reader = [&] {
     if constexpr (_use_bitmask) {
-      return ReaderObj(&_r, &_desc, _field_ptrs, _found, _set,
+      return ReaderObj(&_r, &desc, field_ptrs, &found_mask, set_ptr,
                        TableEmptyStorage{}, &errors);
     } else {
-      return ReaderObj(&_r, &_desc, _field_ptrs, _found, _set, &found_count,
-                       &errors);
+      return ReaderObj(&_r, &desc, field_ptrs, _ctx.found, set_ptr,
+                       &found_count, &errors);
     }
   }();
   if (auto err = _r.read_object(reader, *obj)) [[unlikely]] return err;
 
-  if (_missing_fns != nullptr &&
-      !should_stop_on_field_error<ProcessorsType>(errors)) {
-    const auto handle_one = [&](std::size_t i) {
-      if (_missing_fns[i] == nullptr) return;
-      void* const fptr = _field_ptrs[i];
-      if constexpr (_with_default) {
-        _missing_fns[i](_desc.names[i], false, fptr, nullptr, &errors, false);
-      } else if constexpr (_use_bitmask) {
-        bool is_set = false;
-        _missing_fns[i](_desc.names[i], false, fptr, &is_set, &errors, false);
-        if (is_set) *_set |= (std::uint64_t{1} << i);
-      } else {
-        _missing_fns[i](_desc.names[i], false, fptr, &_set[i], &errors, false);
+  const auto handle_one = [&](std::size_t i) {
+    if (desc.missing_fns[i] == nullptr) return;
+    void* const fptr = field_ptrs[i];
+    if constexpr (_with_default) {
+      desc.missing_fns[i](desc.names[i], false, fptr, nullptr, &errors, false);
+    } else if constexpr (_use_bitmask) {
+      bool is_set = false;
+      desc.missing_fns[i](desc.names[i], false, fptr, &is_set, &errors, false);
+      if (set_ptr != nullptr && is_set) *set_ptr |= (std::uint64_t{1} << i);
+    } else {
+      bool dummy_set = false;
+      desc.missing_fns[i](desc.names[i], false, fptr,
+                          set_ptr != nullptr ? &set_ptr[i] : &dummy_set,
+                          &errors, false);
+    }
+  };
+
+  if constexpr (_use_bitmask) {
+    const std::uint64_t missing = make_all_bits_mask(desc.size) & ~found_mask;
+    if (missing != 0 && desc.missing_fns != nullptr &&
+        !should_stop_table_errors<_fail_fast>(errors)) [[unlikely]] {
+      for (std::uint64_t m = missing;
+           m != 0 && !should_stop_table_errors<_fail_fast>(errors);
+           m &= (m - 1)) {
+        handle_one(static_cast<std::size_t>(std::countr_zero(m)));
       }
-    };
-    if constexpr (_use_bitmask) {
-      for (std::uint64_t missing = make_all_bits_mask(_desc.size) & ~(*_found);
-           missing != 0 && !should_stop_on_field_error<ProcessorsType>(errors);
-           missing &= (missing - 1)) {
-        handle_one(static_cast<std::size_t>(std::countr_zero(missing)));
-      }
-    } else if (found_count < _desc.size) {
-      for (std::size_t i = 0;
-           i < _desc.size &&
-           !should_stop_on_field_error<ProcessorsType>(errors);
-           ++i) {
-        if (!_found[i]) handle_one(i);
-      }
+    }
+  } else if (found_count < desc.size && desc.missing_fns != nullptr &&
+             !should_stop_table_errors<_fail_fast>(errors)) [[unlikely]] {
+    for (std::size_t i = 0;
+         i < desc.size && !should_stop_table_errors<_fail_fast>(errors); ++i) {
+      if (!_ctx.found[i]) handle_one(i);
     }
   }
 
-  if constexpr (internal::fail_fast_v<ProcessorsType>) {
+  if constexpr (_fail_fast) {
     return std::move(errors).error();
   } else {
     return errors.size() != 0
                ? std::optional<Error>(to_single_error(std::move(errors)))
                : std::nullopt;
   }
+}
+
+/// Primary unsized-object table driver entry point. Format headers (such as
+/// `rfl/json/Parser.hpp` and `rfl/yaml/Parser.hpp`) may declare `RFL_API`
+/// explicit specializations for `_use_bitmask = true` defined in `src/`.
+template <class R, bool _no_extra_fields, bool _fail_fast, bool _with_default,
+          bool _use_bitmask>
+std::optional<Error> read_table_unsized(
+    const R& _r, const typename R::InputVarType& _var,
+    const TableReadContext<R, _fail_fast, _with_default, _use_bitmask>& _ctx) {
+  using ReaderObj = TableViewReader<R, _no_extra_fields, _fail_fast,
+                                    _with_default, _use_bitmask>;
+  return read_table_common<R, _no_extra_fields, _fail_fast, _with_default,
+                           _use_bitmask, ReaderObj>(_r, _var, _ctx);
 }
 
 /// Type-erased descriptor-table aggregate parser bypassing `rfl::NamedTuple`,
@@ -968,21 +1071,24 @@ struct TableStructParser {
 
   static constexpr std::size_t size_ = Names::size_;
   static constexpr bool use_bitmask_ = (size_ <= 64);
+  static constexpr bool no_extra_fields_ =
+      internal::no_extra_fields_v<ProcessorsType>;
+  static constexpr bool fail_fast_ = internal::fail_fast_v<ProcessorsType>;
   using FormatNTParser = Parser<R, W, NamedTuple<>, ProcessorsType>;
   static constexpr bool ignore_empty_ = FormatNTParser::ignore_empty_containers_;
   static constexpr bool all_required_ = FormatNTParser::all_required_;
 
   template <bool _with_default>
   using ViewReaderFor =
-      TableViewReader<R, W, ProcessorsType, _with_default, use_bitmask_>;
+      TableViewReader<R, no_extra_fields_, fail_fast_, _with_default,
+                      use_bitmask_>;
   template <bool _with_default>
   using ReaderFor = std::conditional_t<
       ReaderSupportsUnsizedObjectReader<R>, ViewReaderFor<_with_default>,
-      SizedTableViewReader<R, W, ProcessorsType, size_, _with_default,
-                           use_bitmask_>>;
+      SizedTableViewReader<R, no_extra_fields_, fail_fast_, size_,
+                           _with_default, use_bitmask_>>;
 
-  using MissingFn = void (*)(std::string_view, bool, void*, bool*,
-                             FieldErrors<ProcessorsType>*, bool) noexcept;
+  using MissingFn = TableMissingFn<fail_fast_>;
   using WriteFn = void (*)(const W&, std::string_view, const void*,
                            typename W::OutputObjectType*);
   using SchemaFn = void (*)(std::map<std::string, schema::Type>*,
@@ -993,22 +1099,21 @@ struct TableStructParser {
 
  private:
   static constexpr void check_schemaful_processors() noexcept {
-    static_assert(!internal::no_extra_fields_v<ProcessorsType> ||
-                      !schemaful::IsSchemafulReader<R>,
+    static_assert(!no_extra_fields_ || !schemaful::IsSchemafulReader<R>,
                   "Passing rfl::NoExtraFields to a schemaful format does not "
                   "make sense, because schemaful formats cannot have extra "
                   "fields.");
   }
 
   template <class... Fields>
-  static consteval std::array<typename ViewReaderFor<false>::ReadFn,
+  static consteval std::array<TableReadFn<R, fail_fast_, false>,
                               sizeof...(Fields)>
   make_read_uninit_table(TableFieldTypeList<Fields...>) noexcept {
     return {&read_uninit_field_erased<R, W, Fields, ProcessorsType>...};
   }
 
   template <class... Fields>
-  static consteval std::array<typename ViewReaderFor<true>::ReadFn,
+  static consteval std::array<TableReadFn<R, fail_fast_, true>,
                               sizeof...(Fields)>
   make_read_default_table(TableFieldTypeList<Fields...>) noexcept {
     return {&read_default_field_erased<R, W, read_default_field_t<Fields>,
@@ -1026,9 +1131,9 @@ struct TableStructParser {
       return nullptr;
     } else if constexpr (is_required_field ||
                          (is_default_val_field && !_defaults)) {
-      return &handle_missing_required_field_erased<ProcessorsType>;
+      return &handle_missing_required_field_erased<fail_fast_>;
     } else {
-      return &handle_missing_optional_field_erased<ProcessorsType, FieldT>;
+      return &handle_missing_optional_field_erased<fail_fast_, FieldT>;
     }
   }
 
@@ -1114,37 +1219,86 @@ struct TableStructParser {
     else return _f.data();
   }
 
+  template <bool _with_default>
+  static RFL_ALWAYS_INLINE std::optional<Error> dispatch_read_table(
+      const R& _r, const InputVarType& _var,
+      const TableReadContext<R, fail_fast_, _with_default, use_bitmask_>&
+          _ctx) {
+    if constexpr (ReaderSupportsUnsizedObjectReader<R>) {
+      return read_table_unsized<R, no_extra_fields_, fail_fast_, _with_default,
+                                use_bitmask_>(_r, _var, _ctx);
+    } else {
+      return read_table_common<R, no_extra_fields_, fail_fast_, _with_default,
+                               use_bitmask_, ReaderFor<_with_default>>(
+          _r, _var, _ctx);
+    }
+  }
+
+  static std::optional<Error> read_with_default_impl(
+      const R& _r, const InputVarType& _var, T* _target,
+      const TableViewDesc<R, fail_fast_, true>& _desc) noexcept {
+    try {
+      std::array<void*, size_> field_ptrs{};
+      collect_flattened_ptrs<true, false>(*_target, field_ptrs.data());
+      if constexpr (use_bitmask_) {
+        const TableReadContext<R, fail_fast_, true, true> ctx{
+            &_desc, field_ptrs.data()};
+        return dispatch_read_table<true>(_r, _var, ctx);
+      } else {
+        std::array<bool, size_> found{};
+        const TableReadContext<R, fail_fast_, true, false> ctx{
+            &_desc, field_ptrs.data(), found.data()};
+        return dispatch_read_table<true>(_r, _var, ctx);
+      }
+    } catch (const std::exception& _e) {
+      return Error(_e.what());
+    } catch (...) {
+      return Error("Unknown exception while reading struct with defaults.");
+    }
+  }
+
  public:
   static Result<T> read(const R& _r, const InputVarType& _var) {
     check_schemaful_processors();
     static constexpr auto read_fns = make_read_uninit_table(FieldList{});
     static constexpr auto missing_fns = make_missing_table<false>(FieldList{});
-    static constexpr typename ViewReaderFor<false>::Desc desc{
-        Names::names_.data(), Names::lookup_.data(), read_fns.data(), size_};
+    static constexpr TableViewDesc<R, fail_fast_, false> desc{
+        Names::names_.data(), Names::lookup_.data(), read_fns.data(),
+        missing_fns.data(), size_};
 
     alignas(T) unsigned char buf[sizeof(T)];
     auto* ptr = internal::ptr_cast<T*>(&buf);
     std::array<void*, size_> field_ptrs{};
     collect_flattened_ptrs<false, false>(*ptr, field_ptrs.data());
-    FlagsT found{}, set{};
 
-    const auto guard = [&] {
-      if constexpr (has_non_trivial_dtor(FieldList{})) {
-        static constexpr auto destroy_fns = make_destroy_table(FieldList{});
-        return UninitFieldsGuard<use_bitmask_>{
-            destroy_fns.data(), flags_ptr(set), field_ptrs.data(), size_};
+    const auto run_read = [&](auto* _set_ptr) -> std::optional<Error> {
+      if constexpr (use_bitmask_) {
+        const TableReadContext<R, fail_fast_, false, true> ctx{
+            &desc, field_ptrs.data(), _set_ptr};
+        return dispatch_read_table<false>(_r, _var, ctx);
       } else {
-        return TableEmptyStorage{};
+        std::array<bool, size_> found{};
+        const TableReadContext<R, fail_fast_, false, false> ctx{
+            &desc, field_ptrs.data(), found.data(), _set_ptr};
+        return dispatch_read_table<false>(_r, _var, ctx);
       }
-    }();
-    (void)guard;
+    };
 
-    auto err = read_table_common<R, W, ProcessorsType, false, use_bitmask_,
-                                 ReaderFor<false>>(
-        _r, _var, desc, missing_fns.data(), field_ptrs.data(), flags_ptr(found),
-        flags_ptr(set));
-    if (err) [[unlikely]] return error(std::move(*err));
-    return Result<T>(std::move(*ptr));
+    if constexpr (has_non_trivial_dtor(FieldList{})) {
+      FlagsT set{};
+      static constexpr auto destroy_fns = make_destroy_table(FieldList{});
+      const UninitFieldsGuard<use_bitmask_> guard{
+          destroy_fns.data(), flags_ptr(set), field_ptrs.data(), size_};
+      (void)guard;
+      auto err = run_read(flags_ptr(set));
+      if (err) [[unlikely]] return error(std::move(*err));
+      return Result<T>(std::move(*ptr));
+    } else {
+      using SetElem = std::conditional_t<use_bitmask_, std::uint64_t, bool>;
+      auto err = run_read(static_cast<SetElem*>(nullptr));
+      if (err) [[unlikely]] return error(std::move(*err));
+      return Result<T>(std::move(*ptr));
+    }
   }
 
   static std::optional<Error> read_with_default(const R& _r,
@@ -1152,31 +1306,18 @@ struct TableStructParser {
                                                 T* _target) noexcept {
     check_schemaful_processors();
     static constexpr auto read_fns = make_read_default_table(FieldList{});
-    static constexpr typename ViewReaderFor<true>::Desc desc{
-        Names::names_.data(), Names::lookup_.data(), read_fns.data(), size_};
-
-    try {
-      std::array<void*, size_> field_ptrs{};
-      collect_flattened_ptrs<true, false>(*_target, field_ptrs.data());
-      FlagsT found{};
-      const MissingFn* const missing_ptr = []() -> const MissingFn* {
-        if constexpr (internal::has_default_val_v<T> &&
-                      !internal::default_if_missing_v<ProcessorsType>) {
-          static constexpr auto missing_fns =
-              make_missing_table<true>(FieldList{});
-          return missing_fns.data();
-        } else {
-          return nullptr;
-        }
-      }();
-      return read_table_common<R, W, ProcessorsType, true, use_bitmask_,
-                               ReaderFor<true>>(
-          _r, _var, desc, missing_ptr, field_ptrs.data(), flags_ptr(found),
-          TableEmptyStorage{});
-    } catch (const std::exception& _e) {
-      return Error(_e.what());
-    } catch (...) {
-      return Error("Unknown exception while reading struct with defaults.");
+    if constexpr (internal::has_default_val_v<T> &&
+                  !internal::default_if_missing_v<ProcessorsType>) {
+      static constexpr auto missing_fns = make_missing_table<true>(FieldList{});
+      static constexpr TableViewDesc<R, fail_fast_, true> desc{
+          Names::names_.data(), Names::lookup_.data(), read_fns.data(),
+          missing_fns.data(), size_};
+      return read_with_default_impl(_r, _var, _target, desc);
+    } else {
+      static constexpr TableViewDesc<R, fail_fast_, true> desc{
+          Names::names_.data(), Names::lookup_.data(), read_fns.data(), nullptr,
+          size_};
+      return read_with_default_impl(_r, _var, _target, desc);
     }
   }
 
