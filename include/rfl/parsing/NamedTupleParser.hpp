@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -17,6 +18,7 @@
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
 #include "../internal/always_inline.hpp"
+#include "../internal/can_write_generic.hpp"
 #include "../internal/default_if_missing_v.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
@@ -47,42 +49,41 @@
 
 namespace rfl {
 
-/// forward declaration
+/// forward declarations
+template <class... Ps>
+struct Processors;
+
 template <class... Ps>
 Generic to_generic(const auto& _t);
 
 namespace internal {
 
-/// Satisfied by a type that carries a nested `ReflectionType` and can be
-/// unwrapped by decomposing it, like `rfl::Validator`.
-template <class T>
-concept IsReflectionTypeWrapper =
-    // We use `std::is_aggregate_v` and `num_fields` rather than `requires`
-    // because `requires`, well, requires an expression, but checking this via
-    // syntax would require a statement `const auto& [_] = _t`, which is not
-    // allowed in a `requires` clause.
-    has_reflection_type_v<T> && !has_reflection_method_v<T> &&
-    std::is_aggregate_v<T> && num_fields<T> == 1;
-
-/// Satisfied when the generic writer can serialize `T`, i.e. when a schema
-/// `default` can be produced for it. Every type is writable, except those that
-/// can be constructed from `ReflectionType`, but not converted back to it.
-template <class T>
-concept CanWriteGeneric =
-    !has_reflection_type_v<std::remove_cvref_t<T>> ||
-    has_reflection_method_v<std::remove_cvref_t<T>> ||
-    IsReflectionTypeWrapper<std::remove_cvref_t<T>>;
-
 /// Satisfied when a schema `default` can be emitted for the field type `T`:
-/// it must be a `DefaultVal` that satisfies `CanWriteGeneric`.
+/// it must be a `DefaultVal` whose value satisfies `CanWriteGeneric`.
 template <class T>
 concept CanEmitDefault =
-    is_default_val_v<T> && CanWriteGeneric<typename T::Type>;
+    is_default_val_v<T> && CanWriteGeneric<typename default_val_t<T>::Type>;
 
 }  // namespace internal
 }  // namespace rfl
 
 namespace rfl::parsing {
+
+template <class ProcessorsType>
+struct call_to_generic {
+  template <class T>
+  static Generic apply(const T& _val) {
+    return rfl::to_generic<ProcessorsType>(_val);
+  }
+};
+
+template <class... Ps>
+struct call_to_generic<Processors<Ps...>> {
+  template <class T>
+  static Generic apply(const T& _val) {
+    return rfl::to_generic<Ps...>(_val);
+  }
+};
 
 template <class T>
 struct is_std_optional_for_default : std::false_type {};
@@ -98,33 +99,42 @@ constexpr bool is_plain_integer_for_default_v =
     !std::is_same_v<T, char32_t>;
 
 /// Fast-path conversion of a default field value to `rfl::Generic` for schema
-/// emission. Basic scalars construct `rfl::Generic` directly without
-/// instantiating `rfl::to_generic<ProcessorsType>` / `rfl::generic::Writer`.
+/// emission. Peels metadata wrappers, constructs `rfl::Generic` directly for
+/// common scalars/containers, and unpacks `Processors<Ps...>` so
+/// `rfl::to_generic` never double-wraps `ProcessorsType`.
 template <class ProcessorsType, class U>
 inline Generic to_default_generic(const U& _val) {
-  using T = std::remove_cvref_t<U>;
+  const auto& raw = internal::unwrap_default_value(_val);
+  using T = std::remove_cvref_t<decltype(raw)>;
   if constexpr (std::is_same_v<T, bool>) {
-    return Generic(_val);
+    return Generic(raw);
   } else if constexpr (is_plain_integer_for_default_v<T>) {
-    return Generic(static_cast<int64_t>(_val));
+    if constexpr (std::is_unsigned_v<T> && sizeof(T) >= sizeof(int64_t)) {
+      if (raw <= static_cast<T>(std::numeric_limits<int64_t>::max())) {
+        return Generic(static_cast<int64_t>(raw));
+      }
+      return call_to_generic<ProcessorsType>::apply(raw);
+    } else {
+      return Generic(static_cast<int64_t>(raw));
+    }
   } else if constexpr (std::is_floating_point_v<T>) {
-    return Generic(static_cast<double>(_val));
+    return Generic(static_cast<double>(raw));
   } else if constexpr (std::is_same_v<T, std::string>) {
-    return Generic(_val);
+    return Generic(raw);
   } else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
     Generic::Array arr;
-    arr.reserve(_val.size());
-    for (const auto& s : _val) {
+    arr.reserve(raw.size());
+    for (const auto& s : raw) {
       arr.emplace_back(s);
     }
     return Generic(std::move(arr));
   } else if constexpr (is_std_optional_for_default<T>::value) {
-    if (_val.has_value()) {
-      return to_default_generic<ProcessorsType>(*_val);
+    if (raw.has_value()) {
+      return to_default_generic<ProcessorsType>(*raw);
     }
     return Generic();
   } else {
-    return rfl::to_generic<ProcessorsType>(_val);
+    return call_to_generic<ProcessorsType>::apply(raw);
   }
 }
 
@@ -185,14 +195,14 @@ void write_named_tuple_field(const W& _w, const std::string_view _name,
 
 /// Extracts a pointer to a view slot for schema default inspection.
 /// Pointer slots (including `T*` and C-array pointers `T (*)[N]`) are returned
-/// directly without dereferencing; non-pointer processor-added slots (such as
-/// `rfl::AddStructName`'s `rfl::Literal<...>`) return `nullptr`.
+/// as const pointers; non-pointer processor-added slots (such as
+/// `TaggedUnion` / `AddStructName` `rfl::Literal<...>`) return `&_slot`.
 template <class SlotT>
 RFL_ALWAYS_INLINE auto extract_schema_field_ptr(const SlotT& _slot) noexcept {
   if constexpr (std::is_pointer_v<SlotT>) {
-    return _slot;
+    return static_cast<const std::remove_pointer_t<SlotT>*>(_slot);
   } else {
-    return static_cast<const void*>(nullptr);
+    return &_slot;
   }
 }
 
@@ -200,7 +210,7 @@ RFL_ALWAYS_INLINE auto extract_schema_field_ptr(const SlotT& _slot) noexcept {
 /// view-slot pointer type (never the enclosing NamedTuple's FieldTypes...
 /// pack). Deduces `FieldValPtrT` independently of `U` so both raw C-array
 /// pointers (`T (*)[N]` vs `rfl::internal::Array<T[N]>`) and non-pointer
-/// processor-added slots (`const void*` / `nullptr`) work cleanly.
+/// processor-added slots work cleanly.
 template <class R, class W, bool _no_field_names, class ProcessorsType, class U,
           class SchemaType, class FieldValPtrT>
 void build_named_tuple_field_schema(
@@ -211,13 +221,37 @@ void build_named_tuple_field_schema(
     auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
     if constexpr (!std::is_same_v<PtrT, const void*> &&
                   !std::is_same_v<PtrT, void*> &&
-                  !std::is_same_v<PtrT, std::nullptr_t> &&
-                  internal::CanEmitDefault<U>) {
+                  !std::is_same_v<PtrT, std::nullptr_t>) {
       if (_field_val != nullptr) {
-        set_schema_default_value(
-            to_default_generic<ProcessorsType>(
-                internal::get_default_val(*_field_val).get()),
-            &s);
+        if constexpr (internal::is_default_val_v<U>) {
+          if constexpr (internal::CanEmitDefault<U>) {
+            try {
+              set_schema_default_value(
+                  to_default_generic<ProcessorsType>(
+                      internal::get_default_val(*_field_val).get()),
+                  &s);
+            } catch (...) {
+            }
+          }
+        } else if constexpr (internal::default_if_missing_v<ProcessorsType> &&
+                             internal::CanWriteGeneric<U>) {
+          try {
+            bool skip_default = false;
+            if constexpr (std::is_pointer_v<U>) {
+              skip_default = (*_field_val == nullptr);
+            } else if constexpr (!is_required<U, false>()) {
+              skip_default = is_empty(*_field_val);
+            }
+            if (!skip_default) {
+              auto default_val =
+                  to_default_generic<ProcessorsType>(*_field_val);
+              s = schema::Type{schema::Type::DefaultVal{
+                  .type_ = Ref<schema::Type>::make(std::move(s)),
+                  .default_value_ = std::move(default_val)}};
+            }
+          } catch (...) {
+          }
+        }
       }
     }
     if constexpr (_no_field_names) {
