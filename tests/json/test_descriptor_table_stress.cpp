@@ -1110,4 +1110,316 @@ TEST(descriptor_table_stress,
   EXPECT_EQ(rfl::json::write(*nt), R"({"k":9,"v":"nine"})");
 }
 
+// ----------------------------------------------------------------------------
+// 7. UB-free Description / Deprecated / Rename wrapper peeling parity &
+//    lifetime safety (ASan + UBSan + LSan)
+// ----------------------------------------------------------------------------
+
+template <class T, class... Ps>
+std::string named_tuple_json_schema() {
+  using P = rfl::Processors<Ps...>;
+  using NT = rfl::internal::processed_t<T, P>;
+  using Type = rfl::parsing::schema::Type;
+  std::map<std::string, Type> defs;
+  const auto name = rfl::parsing::make_type_name<T>();
+  defs[name] = Type{Type::Integer{}};
+  if constexpr (rfl::internal::has_default_val_v<T>) {
+    auto defaults = T{};
+    auto view = P::template process<T>(rfl::to_view(defaults));
+    defs[name] = rfl::parsing::Parser<rfl::json::Reader, rfl::json::Writer, NT,
+                                      P>::to_schema(&defs, &view);
+  } else {
+    defs[name] = rfl::parsing::Parser<rfl::json::Reader, rfl::json::Writer, NT,
+                                      P>::to_schema(&defs);
+  }
+  const rfl::parsing::schema::Definition def{
+      .root_ = Type{Type::Reference{name}}, .definitions_ = std::move(defs)};
+  return rfl::json::to_schema_internal_schema(
+      def, 0, rfl::internal::default_if_missing_v<P>);
+}
+
+template <class T, class... Ps>
+std::string named_tuple_json_write(const T& _val) {
+  using P = rfl::Processors<Ps...>;
+  const auto nt = P::template process<T>(rfl::internal::to_ptr_named_tuple(_val));
+  return rfl::json::write<Ps...>(nt);
+}
+
+struct WrapperPeelMatrix {
+  rfl::Description<"Plain int description", int> plain_desc = 1;
+  rfl::Deprecated<"Use plain_desc", "Old int field", int> plain_dep = 2;
+  rfl::Deprecated<"Empty desc deprecation", "", int> empty_desc_dep = 3;
+  rfl::Rename<"wire_renamed", int> plain_ren = 4;
+
+  // Both nesting orders of Description & Deprecated
+  rfl::Description<"outer desc wins",
+                   rfl::Deprecated<"dep msg 1", "inner dep desc", int>>
+      desc_of_dep = 5;
+  rfl::Deprecated<"dep msg 2", "outer dep desc wins",
+                  rfl::Description<"inner desc", int>>
+      dep_of_desc = 6;
+  rfl::Deprecated<"dep msg empty outer", "",
+                  rfl::Description<"inner desc overridden by empty", int>>
+      empty_dep_of_desc = 7;
+  rfl::Description<"outer desc over empty dep",
+                   rfl::Deprecated<"dep msg empty inner", "", int>>
+      desc_of_empty_dep = 8;
+
+  // Both nesting orders of Rename & Description / Deprecated
+  rfl::Rename<"wire_ren_desc",
+              rfl::Description<"renamed then described", std::optional<int>>>
+      ren_of_desc = 9;
+  rfl::Description<"described then renamed",
+                   rfl::Rename<"ignored_inner_wire", std::optional<int>>>
+      desc_of_ren = 10;
+  rfl::Rename<"wire_ren_dep",
+              rfl::Deprecated<"dep ren msg", "dep ren desc", std::string>>
+      ren_of_dep = "hello";
+  rfl::Deprecated<"dep ren msg2", "dep ren desc2",
+                  rfl::Rename<"ignored_inner_wire2", std::string>>
+      dep_of_ren = "world";
+
+  // 3-level nesting
+  rfl::Rename<
+      "wire_triple",
+      rfl::Description<"triple outer desc",
+                       rfl::Deprecated<"triple msg", "triple inner desc", int>>>
+      triple = 11;
+
+  // Non-peeled inner wrappers (Validator must remain intact!)
+  rfl::Description<"validated positive",
+                   rfl::Validator<int, rfl::Minimum<0>>>
+      desc_validator = 42;
+};
+
+struct WrapperPeelGuardedDefaults {
+  rfl::Rename<"wire_dv", rfl::DefaultVal<int>> renamed_dv = 77;
+  rfl::Description<"desc around default val", rfl::DefaultVal<int>> desc_dv =
+      88;
+  rfl::DefaultVal<rfl::Description<"default val around desc", std::string>>
+      dv_desc = std::string("abc");
+  rfl::Description<"desc around skip", rfl::Skip<int>> desc_skip = 5;
+  rfl::Skip<int> plain_skip = 6;
+};
+
+struct WrapperPeelLifetime {
+  rfl::Description<"move-only heap int", std::unique_ptr<int>> uptr;
+  rfl::Rename<"wire_uptr",
+              rfl::Description<"nested move-only", std::unique_ptr<int>>>
+      nested_uptr;
+  const rfl::Description<"const wrapped string", std::string> c_str =
+      std::string("initial_const_heap_string_exceeding_sso");
+  rfl::Description<"inner const string", const std::string> inner_c_str =
+      std::string("inner_const_heap_string_exceeding_sso");
+  rfl::Deprecated<"old tracked", "tracked lifetime", Tracked> tracked =
+      Tracked{"init"};
+  int tail = 0;
+};
+
+struct WrapperPeelMoveOnlyDefault {
+  rfl::Description<"move-only heap int", std::unique_ptr<int>> uptr;
+  rfl::Rename<"wire_uptr",
+              rfl::Description<"nested move-only", std::unique_ptr<int>>>
+      nested_uptr;
+  const rfl::Description<"const wrapped string", std::string> c_str =
+      std::string("default_const_heap_string_exceeding_sso");
+  rfl::Description<"inner const string", const std::string> inner_c_str =
+      std::string("default_inner_const_heap_string_exceeding_sso");
+  int tail = 7;
+};
+
+TEST(descriptor_table_stress, wrapper_peel_traits_and_parity_with_named_tuple) {
+  // Compile-time peeling trait invariants
+  static_assert(std::is_same_v<
+                rfl::parsing::peeled_type_t<rfl::Description<"d", int>>, int>);
+  static_assert(
+      std::is_same_v<rfl::parsing::peeled_type_t<
+                         const rfl::Description<"d", std::string>>,
+                     const std::string>);
+  static_assert(
+      std::is_same_v<rfl::parsing::peeled_type_t<
+                         rfl::Description<"d", const std::string>>,
+                     const std::string>);
+  static_assert(
+      std::is_same_v<
+          rfl::parsing::peeled_type_t<rfl::Rename<
+              "w", rfl::Description<"d", rfl::Deprecated<"m", "d2", int>>>>,
+          int>);
+  static_assert(
+      std::is_same_v<
+          rfl::parsing::peeled_type_t<rfl::Rename<"w", rfl::DefaultVal<int>>>,
+          rfl::DefaultVal<int>>);
+  // Non-peelable wrappers must stay unpeeled
+  static_assert(!rfl::parsing::is_peeled_field_v<rfl::DefaultVal<int>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Validator<int, rfl::Minimum<0>>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<rfl::Skip<int>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Description<"d", rfl::DefaultVal<int>>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Description<"d", rfl::Skip<int>>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Description<"d", int>*>);
+
+  static_assert(rfl::parsing::kTableStructParserMinFields > 14 ||
+                rfl::parsing::can_use_table_struct_parser_v<
+                    rfl::json::Reader, rfl::json::Writer, WrapperPeelMatrix,
+                    rfl::Processors<>>);
+  static_assert(rfl::parsing::kTableStructParserMinFields > 5 ||
+                rfl::parsing::can_use_table_struct_parser_v<
+                    rfl::json::Reader, rfl::json::Writer,
+                    WrapperPeelGuardedDefaults, rfl::Processors<>>);
+
+  // 1. Byte-for-byte identical to_schema() vs NamedTupleParser
+  const auto table_schema = rfl::json::to_schema<WrapperPeelMatrix>();
+  const auto nt_schema = named_tuple_json_schema<WrapperPeelMatrix>();
+  EXPECT_EQ(table_schema, nt_schema);
+
+  // Explicit spot-checks for empty description and nesting order
+  EXPECT_NE(table_schema.find(
+                R"("empty_desc_dep":{"type":"integer","description":"","deprecated":true,"deprecationMessage":"Empty desc deprecation"})"),
+            std::string::npos)
+      << table_schema;
+  EXPECT_NE(table_schema.find(
+                R"("desc_of_dep":{"type":"integer","description":"outer desc wins","deprecated":true,"deprecationMessage":"dep msg 1"})"),
+            std::string::npos)
+      << table_schema;
+  EXPECT_NE(table_schema.find(
+                R"("dep_of_desc":{"type":"integer","description":"outer dep desc wins","deprecated":true,"deprecationMessage":"dep msg 2"})"),
+            std::string::npos)
+      << table_schema;
+  EXPECT_NE(table_schema.find(
+                R"("empty_dep_of_desc":{"type":"integer","description":"","deprecated":true,"deprecationMessage":"dep msg empty outer"})"),
+            std::string::npos)
+      << table_schema;
+  EXPECT_NE(table_schema.find(
+                R"("desc_of_empty_dep":{"type":"integer","description":"outer desc over empty dep","deprecated":true,"deprecationMessage":"dep msg empty inner"})"),
+            std::string::npos)
+      << table_schema;
+  EXPECT_NE(table_schema.find(R"("wire_ren_desc":)"), std::string::npos)
+      << table_schema;
+  EXPECT_NE(table_schema.find(R"("desc_of_ren":)"), std::string::npos)
+      << table_schema;
+  EXPECT_NE(table_schema.find(
+                R"("wire_triple":{"type":"integer","description":"triple outer desc","deprecated":true,"deprecationMessage":"triple msg"})"),
+            std::string::npos)
+      << table_schema;
+
+  // Guarded wrappers (Rename<DefaultVal>, Description<DefaultVal>,
+  // DefaultVal<Description>, Description<Skip>, Skip) schema parity
+  EXPECT_EQ(rfl::json::to_schema<WrapperPeelGuardedDefaults>(),
+            named_tuple_json_schema<WrapperPeelGuardedDefaults>());
+
+  // 2. Byte-for-byte identical write() and read() vs NamedTupleParser
+  WrapperPeelMatrix sample{};
+  sample.ren_of_desc = std::nullopt;
+  const auto table_json = rfl::json::write(sample);
+  const auto nt_json = named_tuple_json_write(sample);
+  EXPECT_EQ(table_json, nt_json);
+
+  const auto rt = rfl::json::read<WrapperPeelMatrix>(table_json);
+  ASSERT_TRUE(rt.has_value()) << rt.error().what();
+  EXPECT_EQ(rfl::json::write(*rt), nt_json);
+  EXPECT_FALSE(rt->ren_of_desc.value().value().has_value());
+  EXPECT_EQ(rt->desc_of_ren.value().value(), 10);
+  EXPECT_EQ(rt->triple.value().value().value(), 11);
+  EXPECT_EQ(rt->desc_validator.value().value(), 42);
+
+  // Validator inside Description still rejects invalid input
+  const auto bad_val = rfl::json::read<WrapperPeelMatrix, rfl::DefaultIfMissing>(
+      R"({"desc_validator":-5})");
+  EXPECT_FALSE(bad_val.has_value());
+
+  // DefaultIfMissing read parity
+  const auto def_rt = rfl::json::read<WrapperPeelMatrix, rfl::DefaultIfMissing>(
+      R"({"wire_renamed":40,"wire_triple":111,"wire_ren_dep":"patched"})");
+  ASSERT_TRUE(def_rt.has_value()) << def_rt.error().what();
+  EXPECT_EQ(def_rt->plain_desc.value(), 1);
+  EXPECT_EQ(def_rt->plain_ren.value(), 40);
+  EXPECT_EQ(def_rt->triple.value().value().value(), 111);
+  EXPECT_EQ(def_rt->ren_of_dep.value().value(), "patched");
+
+  // Guarded DefaultVal read & write parity
+  const auto g_def = rfl::json::read<WrapperPeelGuardedDefaults>(
+      R"({"desc_dv":123,"desc_skip":9})");
+  ASSERT_TRUE(g_def.has_value()) << g_def.error().what();
+  EXPECT_EQ(g_def->renamed_dv.value().value(), 77);
+  EXPECT_EQ(g_def->desc_dv.value().value(), 123);
+  EXPECT_EQ(g_def->dv_desc.value().value(), "abc");
+  EXPECT_EQ(rfl::json::write(*g_def), named_tuple_json_write(*g_def));
+}
+
+TEST(descriptor_table_stress, wrapper_peel_move_only_const_and_partial_failure) {
+  static_assert(rfl::parsing::kTableStructParserMinFields > 6 ||
+                rfl::parsing::can_use_table_struct_parser_v<
+                    rfl::json::Reader, rfl::json::Writer, WrapperPeelLifetime,
+                    rfl::Processors<>>);
+
+  // 1. Uninitialized read() with present + missing move-only unique_ptr & const
+  //    Description<std::string>
+  LiveCounter::reset();
+  {
+    const auto r = rfl::json::read<WrapperPeelLifetime>(
+        R"({"uptr":42,"c_str":"parsed_const_heap_string_exceeding_sso","inner_c_str":"parsed_inner_const_heap_string_exceeding_sso","tracked":"alive_trk","tail":9})");
+    ASSERT_TRUE(r.has_value()) << r.error().what();
+    ASSERT_NE(r->uptr.value(), nullptr);
+    EXPECT_EQ(*r->uptr.value(), 42);
+    EXPECT_EQ(r->nested_uptr.value().value(), nullptr);
+    EXPECT_EQ(r->c_str.value(), "parsed_const_heap_string_exceeding_sso");
+    EXPECT_EQ(r->inner_c_str.value(),
+              "parsed_inner_const_heap_string_exceeding_sso");
+    EXPECT_EQ(r->tracked.value().value, "alive_trk");
+    EXPECT_EQ(r->tail, 9);
+
+    const auto written = rfl::json::write(*r);
+    EXPECT_EQ(
+        written,
+        R"({"uptr":42,"c_str":"parsed_const_heap_string_exceeding_sso","inner_c_str":"parsed_inner_const_heap_string_exceeding_sso","tracked":"alive_trk","tail":9})");
+  }
+  EXPECT_EQ(LiveCounter::live.load(), 0);
+  EXPECT_EQ(LiveCounter::constructed.load(), LiveCounter::destroyed.load());
+
+  // 2. Partial-failure destruction: uptr, nested_uptr, c_str, inner_c_str, and
+  //    tracked are ALL constructed in buf BEFORE `tail` fails type check!
+  //    UninitFieldsGuard must destroy every constructed wrapper cleanly (ASan+LSan).
+  LiveCounter::reset();
+  {
+    const auto fail = rfl::json::read<WrapperPeelLifetime>(
+        R"({"uptr":101,"wire_uptr":202,"c_str":"must_free_const_heap_string_exceeding_sso","inner_c_str":"must_free_inner_const_heap_string_exceeding_sso","tracked":"must_destroy","tail":"not_an_int"})");
+    EXPECT_FALSE(fail.has_value());
+  }
+  EXPECT_EQ(LiveCounter::live.load(), 0);
+  EXPECT_GT(LiveCounter::constructed.load(), 0);
+  EXPECT_EQ(LiveCounter::constructed.load(), LiveCounter::destroyed.load());
+
+  // 3. Partial-failure when a required field (`tail`) is missing after
+  //    constructing non-trivial wrappers + default-constructing missing optional
+  //    move-only wrapper (`nested_uptr`)
+  LiveCounter::reset();
+  {
+    const auto fail = rfl::json::read<WrapperPeelLifetime>(
+        R"({"uptr":303,"c_str":"heap_string_for_missing_tail_exceeding_sso","inner_c_str":"heap_string_inner_for_missing_tail_sso","tracked":"must_destroy_2"})");
+    EXPECT_FALSE(fail.has_value());
+  }
+  EXPECT_EQ(LiveCounter::live.load(), 0);
+  EXPECT_EQ(LiveCounter::constructed.load(), LiveCounter::destroyed.load());
+
+  // 4. read_with_default() on move-only & const Description<..., std::string>
+  //    & Description<..., const std::string>
+  {
+    const auto d =
+        rfl::json::read<WrapperPeelMoveOnlyDefault, rfl::DefaultIfMissing>(
+            R"({"uptr":55,"wire_uptr":88,"c_str":"updated_const_heap_string_exceeding_sso","inner_c_str":"updated_inner_const_heap_string_exceeding_sso"})");
+    ASSERT_TRUE(d.has_value()) << d.error().what();
+    ASSERT_NE(d->uptr.value(), nullptr);
+    EXPECT_EQ(*d->uptr.value(), 55);
+    ASSERT_NE(d->nested_uptr.value().value(), nullptr);
+    EXPECT_EQ(*d->nested_uptr.value().value(), 88);
+    EXPECT_EQ(d->c_str.value(), "updated_const_heap_string_exceeding_sso");
+    EXPECT_EQ(d->inner_c_str.value(),
+              "updated_inner_const_heap_string_exceeding_sso");
+    EXPECT_EQ(d->tail, 7);
+  }
+}
+
 }  // namespace test_descriptor_table_stress
