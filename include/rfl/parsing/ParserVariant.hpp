@@ -18,6 +18,7 @@
 #include "../internal/add_tags_to_variants_v.hpp"
 #include "../internal/all_fields.hpp"
 #include "../internal/always_inline.hpp"
+#include "../internal/default_if_null_v.hpp"
 #include "../internal/no_duplicate_field_names.hpp"
 #include "../internal/to_ptr_field.hpp"
 #include "../internal/variants_as_one_of_v.hpp"
@@ -26,6 +27,7 @@
 #include "FieldVariantParser.hpp"
 #include "Parser_base.hpp"
 #include "VariantAlternativeWrapper.hpp"
+#include "is_nullable.hpp"
 #include "schema/Type.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
@@ -240,12 +242,18 @@ class ParserVariant<R, W, std::variant<AlternativeTypes...>, ProcessorsType> {
       std::index_sequence<_is...>) noexcept {
     std::optional<std::variant<AlternativeTypes...>> result;
     std::vector<std::string> errors;
+    constexpr bool skip_non_nullable_on_null =
+        internal::default_if_null_v<ProcessorsType> &&
+        (is_nullable_v<AlternativeTypes> || ...);
+    const bool is_null = skip_non_nullable_on_null && _r.is_empty(_var);
     const bool matched =
-        (emplace_std_variant_if_present<std::variant<AlternativeTypes...>, _is>(
-             &result,
-             try_read_variant_alternative<R, W, AlternativeTypes,
-                                          ProcessorsType>(
-                 _r, _var, &errors, sizeof...(AlternativeTypes))) ||
+        ((!(is_null && !is_nullable_v<std::remove_cvref_t<AlternativeTypes>>) &&
+          emplace_std_variant_if_present<std::variant<AlternativeTypes...>,
+                                         _is>(
+              &result,
+              try_read_variant_alternative<R, W, AlternativeTypes,
+                                           ProcessorsType>(
+                  _r, _var, &errors, sizeof...(AlternativeTypes)))) ||
          ...);
     if (matched && result) [[likely]] {
       return std::move(*result);
