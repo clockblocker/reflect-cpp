@@ -29,5 +29,6 @@ SOFTWARE.
 // Also, this speeds up compile time, compared to multiple separate .cpp files
 // compilation.
 
+#include "rfl/json/Raw.cpp"
 #include "rfl/json/Writer.cpp"
 #include "rfl/json/to_schema.cpp"
