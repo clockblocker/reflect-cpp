@@ -20,7 +20,6 @@
 
 namespace rfl::parsing {
 
-namespace detail {
 
 /// Placement-moves a parsed field value into uninitialized struct storage.
 /// Free function parameterized only by (Target, Source)—never ViewType—so
@@ -29,7 +28,7 @@ namespace detail {
 template <class Target, class Source>
 void placement_move_field(Target* _t, Source* _s) {
   if constexpr (std::is_const_v<Target>) {
-    detail::placement_move_field(const_cast<std::remove_const_t<Target>*>(_t),
+    placement_move_field(const_cast<std::remove_const_t<Target>*>(_t),
                                  _s);
   } else if constexpr (!rfl::internal::is_array_v<Source> &&
                        !std::is_array_v<Target>) {
@@ -37,11 +36,11 @@ void placement_move_field(Target* _t, Source* _s) {
   } else if constexpr (rfl::internal::is_array_v<Source>) {
     static_assert(std::is_array_v<Target>, "Expected target to be a c-array.");
     for (size_t i = 0; i < _s->arr_.size(); ++i) {
-      detail::placement_move_field(&((*_t)[i]), &(_s->arr_[i]));
+      placement_move_field(&((*_t)[i]), &(_s->arr_[i]));
     }
   } else {
     for (size_t i = 0; i < _s->size(); ++i) {
-      detail::placement_move_field(&((*_t)[i]), &((*_s)[i]));
+      placement_move_field(&((*_t)[i]), &((*_s)[i]));
     }
   }
 }
@@ -65,7 +64,7 @@ RFL_ALWAYS_INLINE void assign_uninitialized_view_field(
     return;
   }
   if constexpr (std::is_pointer_v<OriginalType>) {
-    detail::placement_move_field(_slot, &(*res));
+    placement_move_field(_slot, &(*res));
   } else {
     _slot = std::move(*res);
   }
@@ -94,7 +93,6 @@ void assign_extra_uninitialized_field(
   _extra_fields->emplace(std::string(_current_name), std::move(*res));
 }
 
-}  // namespace detail
 
 template <class R, class W, class _ViewType, class ProcessorsType>
 class ViewReader {
@@ -153,7 +151,7 @@ class ViewReader {
     if (!std::get<i>(*found_)) {
       std::get<i>(*found_) = true;
       already_assigned = true;
-      detail::assign_uninitialized_view_field<R, W, typename FieldType::Type,
+      assign_uninitialized_view_field<R, W, typename FieldType::Type,
                                               ProcessorsType>(
           *r_, _var, FieldType::name(), rfl::get<i>(*view_), std::get<i>(*set_),
           errors_, size_);
@@ -197,7 +195,7 @@ class ViewReader {
     using Fields = typename ViewType::Fields;
     static_cast<void>(
         ((_idx == is
-              ? (detail::assign_uninitialized_view_field<
+              ? (assign_uninitialized_view_field<
                      R, W, typename tuple_element_t<is, Fields>::Type,
                      ProcessorsType>(_r, _var,
                                      tuple_element_t<is, Fields>::name(),
@@ -219,7 +217,7 @@ class ViewReader {
     bool already_assigned = false;
     if constexpr (size_ > 0) {
       if (const int idx =
-              detail::FieldNameLookup<typename ViewType::Names>::find(
+              FieldNameLookup<typename ViewType::Names>::find(
                   _current_name);
           idx >= 0) {
         if (!(*_found)[static_cast<size_t>(idx)]) {
@@ -239,7 +237,7 @@ class ViewReader {
         auto* extra_fields = _view->template get<pos>();
         using ExtraFieldsType =
             std::remove_cvref_t<std::remove_pointer_t<decltype(extra_fields)>>;
-        detail::assign_extra_uninitialized_field<R, W, ExtraFieldsType,
+        assign_extra_uninitialized_field<R, W, ExtraFieldsType,
                                                  ProcessorsType>(
             _r, _current_name, _var, extra_fields, std::get<pos>(*_found),
             std::get<pos>(*_set), _errors);

@@ -8,7 +8,7 @@
 #include "../Literal.hpp"
 #include "../internal/StringLiteral.hpp"
 
-namespace rfl::parsing::detail {
+namespace rfl::parsing {
 
 struct FieldNameEntry {
   std::string_view name;
@@ -69,7 +69,7 @@ struct FieldNameLookup<Literal<_names...>> {
       ++idx),
      ...);
     if constexpr (size_ > 8) {
-      detail::sort_field_name_table(table);
+      sort_field_name_table(table);
     }
     return table;
   }
@@ -106,6 +106,6 @@ struct FieldNameLookup<Literal<_names...>> {
   }
 };
 
-}  // namespace rfl::parsing::detail
+}  // namespace rfl::parsing
 
 #endif

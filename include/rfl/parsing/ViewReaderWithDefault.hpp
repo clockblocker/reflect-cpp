@@ -21,7 +21,6 @@
 
 namespace rfl::parsing {
 
-namespace detail {
 
 /// Move-assigns a parsed field value into an already-constructed struct field.
 /// Free function parameterized only by (Target, Source)—never ViewType—so
@@ -46,11 +45,11 @@ void move_assign_field(Target* _t, Source* _s) {
   } else if constexpr (rfl::internal::is_array_v<Source>) {
     static_assert(std::is_array_v<Target>, "Expected target to be a c-array.");
     for (size_t i = 0; i < _s->arr_.size(); ++i) {
-      detail::move_assign_field(&((*_t)[i]), &(_s->arr_[i]));
+      move_assign_field(&((*_t)[i]), &(_s->arr_[i]));
     }
   } else {
     for (size_t i = 0; i < _s->size(); ++i) {
-      detail::move_assign_field(&((*_t)[i]), &((*_s)[i]));
+      move_assign_field(&((*_t)[i]), &((*_s)[i]));
     }
   }
 }
@@ -71,7 +70,7 @@ RFL_ALWAYS_INLINE void assign_default_view_field(
     return;
   }
   if constexpr (std::is_pointer_v<OriginalType>) {
-    detail::move_assign_field(_slot, &(*res));
+    move_assign_field(_slot, &(*res));
   } else {
     _slot = std::move(*res);
   }
@@ -95,7 +94,6 @@ void assign_extra_default_field(const R& _r,
   _extra_fields->emplace(std::string(_current_name), std::move(*res));
 }
 
-}  // namespace detail
 
 template <class R, class W, class _ViewType, class ProcessorsType>
 class ViewReaderWithDefault {
@@ -159,7 +157,7 @@ class ViewReaderWithDefault {
     bool already_assigned = false;
     if constexpr (size_ > 0) {
       if (const int idx =
-              detail::FieldNameLookup<typename ViewType::Names>::find(
+              FieldNameLookup<typename ViewType::Names>::find(
                   _current_name);
           idx >= 0) {
         if (!(*_found)[static_cast<size_t>(idx)]) {
@@ -167,7 +165,7 @@ class ViewReaderWithDefault {
           already_assigned = true;
           static_cast<void>(
               ((idx == is
-                    ? (detail::assign_default_view_field<
+                    ? (assign_default_view_field<
                            R, W, typename tuple_element_t<is, Fields>::Type,
                            ProcessorsType>(_r, _var,
                                            tuple_element_t<is, Fields>::name(),
@@ -185,7 +183,7 @@ class ViewReaderWithDefault {
         auto* extra_fields = _view->template get<pos>();
         using ExtraFieldsType =
             std::remove_cvref_t<std::remove_pointer_t<decltype(extra_fields)>>;
-        detail::assign_extra_default_field<R, W, ExtraFieldsType,
+        assign_extra_default_field<R, W, ExtraFieldsType,
                                            ProcessorsType>(
             _r, _current_name, _var, extra_fields, _errors);
       }
