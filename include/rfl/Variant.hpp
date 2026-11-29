@@ -45,8 +45,10 @@ class Variant {
   /// alternative type.
   /// @details The first alternative type is default-constructed and stored in
   /// the variant.
+  template <class FirstAlt = FirstAlternative>
+    requires std::is_default_constructible_v<FirstAlt>
   Variant() : index_(0) {
-    ::new (static_cast<void*>(data_.data())) FirstAlternative();
+    ::new (static_cast<void*>(data_.data())) FirstAlt();
   }
 
   /// @brief Copy-constructs the Variant from another Variant.
