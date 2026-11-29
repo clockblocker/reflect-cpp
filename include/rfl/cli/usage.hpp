@@ -207,6 +207,9 @@ class UsageCollector {
         }
         add(*_t.type_, std::move(_arg), _outermost);
 
+      } else if constexpr (std::is_same_v<T, Type::Annotated>) {
+        add(*_t.type_, std::move(_arg), _outermost);
+
       } else if constexpr (std::is_same_v<T, Type::Optional>) {
         if (!_arg.required_is_known && !optionals_are_required_) {
           _arg.required = false;

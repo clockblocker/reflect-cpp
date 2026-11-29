@@ -50,6 +50,8 @@
 #include "rfl/Processors.hpp"
 #include "rfl/Ref.hpp"
 #include "rfl/Rename.hpp"
+#include "rfl/SchemaExtension.hpp"
+#include "rfl/SchemaName.hpp"
 #include "rfl/Settings.hpp"
 #include "rfl/Short.hpp"
 #include "rfl/Size.hpp"
