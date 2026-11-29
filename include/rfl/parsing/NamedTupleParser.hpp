@@ -28,6 +28,7 @@
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
+#include "../internal/is_alias.hpp"
 #include "../internal/is_attribute.hpp"
 #include "../internal/is_default_val_v.hpp"
 #include "../internal/is_extra_fields.hpp"
@@ -50,6 +51,7 @@
 #include "ViewReaderWithDefaultAndStrippedFieldNames.hpp"
 #include "ViewReaderWithStrippedFieldNames.hpp"
 #include "call_destructors_where_necessary.hpp"
+#include "find_field_index.hpp"
 #include "is_empty.hpp"
 #include "is_nullable.hpp"
 #include "is_required.hpp"
@@ -163,12 +165,13 @@ consteval bool contains_skip_serialization_wrapper() {
   using U = std::remove_cvref_t<T>;
   if constexpr (std::is_pointer_v<U>) {
     return false;
-  } else if constexpr (internal::is_skip_v<U>) {
-    return U::skip_serialization_;
-  } else if constexpr (internal::is_rename_v<U> || internal::is_short_v<U> ||
+  } else if constexpr (internal::is_alias_v<U> || internal::is_rename_v<U> ||
+                       internal::is_short_v<U> ||
                        internal::is_positional_v<U> ||
                        internal::is_default_val_v<U>) {
     return contains_skip_serialization_wrapper<typename U::Type>();
+  } else if constexpr (internal::is_skip_v<U>) {
+    return U::skip_serialization_;
   } else if constexpr (internal::has_reflection_type_v<U> &&
                        !std::is_same_v<U, rfl::Generic>) {
     return contains_skip_serialization_wrapper<typename U::ReflectionType>();
@@ -184,12 +187,13 @@ consteval bool contains_tri_state_wrapper() {
     return false;
   } else if constexpr (internal::is_tri_state_v<U>) {
     return true;
-  } else if constexpr (internal::is_skip_v<U>) {
-    return false;
-  } else if constexpr (internal::is_rename_v<U> || internal::is_short_v<U> ||
+  } else if constexpr (internal::is_alias_v<U> || internal::is_rename_v<U> ||
+                       internal::is_short_v<U> ||
                        internal::is_positional_v<U> ||
                        internal::is_default_val_v<U>) {
     return contains_tri_state_wrapper<typename U::Type>();
+  } else if constexpr (internal::is_skip_v<U>) {
+    return false;
   } else if constexpr (internal::has_reflection_type_v<U> &&
                        !std::is_same_v<U, rfl::Generic>) {
     return contains_tri_state_wrapper<typename U::ReflectionType>();
@@ -616,6 +620,11 @@ struct NamedTupleParser {
   static_assert(NamedTupleType::pos_extra_fields() == -1 || !_no_field_names,
                 "You cannot use the rfl::NoFieldNames processor if you are "
                 "including rfl::ExtraFields.");
+
+  static_assert(
+      FieldNameLookupWithAliases<typename NamedTupleType::Fields>::
+          no_collisions(),
+      "Field alias collides with another field's name or alias.");
 
  public:
   /**

@@ -17,6 +17,9 @@
 
 namespace rfl {
 
+template <internal::StringLiteral _name, class T>
+struct Alias;
+
 enum class Copyability;
 
 template <class T, Copyability C>
@@ -131,6 +134,14 @@ struct is_nullable_default_val<DefaultVal<T>> : std::true_type {
 };
 
 template <class T>
+struct is_nullable_alias : std::false_type {};
+
+template <internal::StringLiteral _name, class T>
+struct is_nullable_alias<Alias<_name, T>> : std::true_type {
+  using element_type = T;
+};
+
+template <class T>
 struct is_nullable_rename : std::false_type {};
 
 template <StringLiteral _name, class T>
@@ -225,6 +236,9 @@ consteval bool is_nullable() {
   } else if constexpr (internal::is_nullable_variant<U>::value ||
                        internal::is_nullable_rfl_variant<U>::value) {
     return internal::has_nullable_alternative<U, U, Seen...>::value;
+  } else if constexpr (internal::is_nullable_alias<U>::value) {
+    return is_nullable<typename internal::is_nullable_alias<U>::element_type, U,
+                       Seen...>();
   } else if constexpr (internal::is_nullable_rename<U>::value) {
     return is_nullable<typename internal::is_nullable_rename<U>::element_type,
                        U, Seen...>();
