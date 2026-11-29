@@ -82,8 +82,6 @@ struct Description;
 template <internal::StringLiteral _deprecation_message,
           internal::StringLiteral _description, class T>
 struct Deprecated;
-template <internal::StringLiteral _name, class T>
-struct Rename;
 }  // namespace rfl
 
 namespace rfl::parsing {
@@ -301,16 +299,22 @@ struct static_string_literal_view {
 
 // Only peel a wrapper step when it preserves all field-level traits inspected
 // by write, read_with_default, handle_missing, and to_schema (for example, do
-// not peel Description<DefaultVal<T>>, Description<Skip<T>>,
-// Description<Attribute<T>>, or Rename<Skip<T>>, where peeling would alter
-// trait behavior relative to NamedTupleParser).
+// not peel raw-pointer, reference, or const inner types, nor
+// Description<DefaultVal<T>>, Description<Skip<T>>, Description<Attribute<T>>,
+// or Rename<Skip<T>>, where peeling would alter trait or constness behavior
+// relative to NamedTupleParser).
 template <class Outer, class Inner>
 inline constexpr bool can_peel_step_v =
-    (internal::is_skip_v<Outer> == internal::is_skip_v<Inner>) &&
+    !std::is_reference_v<Inner> && !std::is_const_v<Inner> &&
+    !std::is_pointer_v<std::remove_cvref_t<Inner>> &&
+    (internal::is_skip_v<Outer> ==
+     internal::is_skip_v<std::remove_cvref_t<Inner>>) &&
     (internal::is_extra_fields_v<Outer> ==
-     internal::is_extra_fields_v<Inner>) &&
-    (internal::is_default_val_v<Outer> == internal::is_default_val_v<Inner>) &&
-    (internal::is_attribute_v<Outer> == internal::is_attribute_v<Inner>);
+     internal::is_extra_fields_v<std::remove_cvref_t<Inner>>) &&
+    (internal::is_default_val_v<Outer> ==
+     internal::is_default_val_v<std::remove_cvref_t<Inner>>) &&
+    (internal::is_attribute_v<Outer> ==
+     internal::is_attribute_v<std::remove_cvref_t<Inner>>);
 
 template <class T>
 struct transparent_wrapper_step {
@@ -322,8 +326,7 @@ struct transparent_wrapper_step {
 template <internal::StringLiteral _desc, class Inner>
 struct transparent_wrapper_step<Description<_desc, Inner>> {
   using Outer = Description<_desc, Inner>;
-  using CleanInner = std::remove_cvref_t<Inner>;
-  static constexpr bool is_peelable = can_peel_step_v<Outer, CleanInner>;
+  static constexpr bool is_peelable = can_peel_step_v<Outer, Inner>;
   using next_type = std::conditional_t<is_peelable, Inner, Outer>;
   static constexpr bool has_schema_meta = is_peelable;
   static constexpr SchemaWrapperMeta schema_meta{
@@ -335,8 +338,7 @@ template <internal::StringLiteral _msg, internal::StringLiteral _desc,
           class Inner>
 struct transparent_wrapper_step<Deprecated<_msg, _desc, Inner>> {
   using Outer = Deprecated<_msg, _desc, Inner>;
-  using CleanInner = std::remove_cvref_t<Inner>;
-  static constexpr bool is_peelable = can_peel_step_v<Outer, CleanInner>;
+  static constexpr bool is_peelable = can_peel_step_v<Outer, Inner>;
   using next_type = std::conditional_t<is_peelable, Inner, Outer>;
   static constexpr bool has_schema_meta = is_peelable;
   static constexpr SchemaWrapperMeta schema_meta{
@@ -348,8 +350,7 @@ struct transparent_wrapper_step<Deprecated<_msg, _desc, Inner>> {
 template <internal::StringLiteral _name, class Inner>
 struct transparent_wrapper_step<Rename<_name, Inner>> {
   using Outer = Rename<_name, Inner>;
-  using CleanInner = std::remove_cvref_t<Inner>;
-  static constexpr bool is_peelable = can_peel_step_v<Outer, CleanInner>;
+  static constexpr bool is_peelable = can_peel_step_v<Outer, Inner>;
   using next_type = std::conditional_t<is_peelable, Inner, Outer>;
   static constexpr bool has_schema_meta = false;
 };
@@ -386,7 +387,20 @@ using peeled_type_t = typename peel_field_traits<FieldT>::type;
 template <class FieldT>
 inline constexpr bool is_peeled_field_v = peel_field_traits<FieldT>::is_peeled;
 
+// On read_with_default(), never peel a const-qualified outer wrapper so
+// move_assign_field destroys/reconstructs the entire const wrapper member
+// identically to NamedTupleParser instead of mutating an inner subobject.
 template <class FieldT>
+using read_default_field_t =
+    std::conditional_t<std::is_const_v<FieldT>, FieldT, peeled_type_t<FieldT>>;
+
+template <class FieldT>
+  requires(peel_field_traits<FieldT>::schema_meta_count == 0)
+consteval void append_schema_wrapper_metas(SchemaWrapperMeta*,
+                                           std::size_t&) noexcept {}
+
+template <class FieldT>
+  requires(peel_field_traits<FieldT>::schema_meta_count > 0)
 consteval void append_schema_wrapper_metas(SchemaWrapperMeta* _out,
                                            std::size_t& _pos) noexcept {
   using Step = transparent_wrapper_step<std::remove_cv_t<FieldT>>;
@@ -394,15 +408,18 @@ consteval void append_schema_wrapper_metas(SchemaWrapperMeta* _out,
     if constexpr (Step::has_schema_meta) {
       _out[_pos++] = Step::schema_meta;
     }
-    append_schema_wrapper_metas<typename Step::next_type>(_out, _pos);
+    if constexpr (peel_field_traits<
+                      typename Step::next_type>::schema_meta_count > 0) {
+      append_schema_wrapper_metas<typename Step::next_type>(_out, _pos);
+    }
   }
 }
 
 template <class FieldT>
-RFL_ALWAYS_INLINE peeled_type_t<FieldT>* peel_mut_ptr(
+RFL_ALWAYS_INLINE read_default_field_t<FieldT>* peel_mut_ptr(
     FieldT& _ref) noexcept {
-  if constexpr (transparent_wrapper_step<
-                    std::remove_cv_t<FieldT>>::is_peelable) {
+  if constexpr (!std::is_const_v<FieldT> &&
+                transparent_wrapper_step<std::remove_cv_t<FieldT>>::is_peelable) {
     return peel_mut_ptr(_ref.value());
   } else {
     return std::addressof(_ref);
@@ -432,19 +449,31 @@ RFL_ALWAYS_INLINE std::remove_const_t<FieldT> wrap_peeled_value(U&& _val) {
   }
 }
 
-template <class T>
-inline void collect_flattened_ptrs_impl(T& _t, void** _out,
-                                        std::size_t& _pos) noexcept;
+template <bool _peel, bool _is_const, class T>
+inline void collect_flattened_ptrs_impl(
+    T& _t, std::conditional_t<_is_const, const void*, void*>* _out,
+    std::size_t& _pos) noexcept;
 
+template <bool _peel, bool _is_const>
 struct CollectFlattenedPtrsVisitor {
-  void** out;
+  using PtrType = std::conditional_t<_is_const, const void*, void*>;
+  PtrType* out;
   std::size_t& pos;
 
   template <class FieldT>
   void push(FieldT& _ref) const noexcept {
     using U = std::remove_cvref_t<FieldT>;
     if constexpr (internal::is_flatten_field<U>::value) {
-      collect_flattened_ptrs_impl(_ref.value_, out, pos);
+      collect_flattened_ptrs_impl<_peel, _is_const>(_ref.value_, out, pos);
+    } else if constexpr (_is_const) {
+      if constexpr (_peel) {
+        out[pos++] = static_cast<const void*>(peel_const_ptr(_ref));
+      } else {
+        out[pos++] = static_cast<const void*>(std::addressof(_ref));
+      }
+    } else if constexpr (_peel) {
+      out[pos++] =
+          const_cast<void*>(static_cast<const void*>(peel_mut_ptr(_ref)));
     } else {
       out[pos++] =
           const_cast<void*>(static_cast<const void*>(std::addressof(_ref)));
@@ -457,92 +486,19 @@ struct CollectFlattenedPtrsVisitor {
   }
 };
 
-template <class T>
-inline void collect_flattened_ptrs_impl(T& _t, void** _out,
-                                        std::size_t& _pos) noexcept {
-  internal::apply_to_fields(_t, CollectFlattenedPtrsVisitor{_out, _pos});
+template <bool _peel, bool _is_const, class T>
+inline void collect_flattened_ptrs_impl(
+    T& _t, std::conditional_t<_is_const, const void*, void*>* _out,
+    std::size_t& _pos) noexcept {
+  internal::apply_to_fields(
+      _t, CollectFlattenedPtrsVisitor<_peel, _is_const>{_out, _pos});
 }
 
-template <class T>
-inline void collect_flattened_ptrs(T& _t, void** _out) noexcept {
+template <bool _peel, bool _is_const, class T>
+inline void collect_flattened_ptrs(
+    T& _t, std::conditional_t<_is_const, const void*, void*>* _out) noexcept {
   std::size_t pos = 0;
-  collect_flattened_ptrs_impl(_t, _out, pos);
-}
-
-template <class T>
-inline void collect_flattened_peeled_mut_ptrs_impl(T& _t, void** _out,
-                                                   std::size_t& _pos) noexcept;
-
-struct CollectFlattenedPeeledMutPtrsVisitor {
-  void** out;
-  std::size_t& pos;
-
-  template <class FieldT>
-  void push(FieldT& _ref) const noexcept {
-    using U = std::remove_cvref_t<FieldT>;
-    if constexpr (internal::is_flatten_field<U>::value) {
-      collect_flattened_peeled_mut_ptrs_impl(_ref.value_, out, pos);
-    } else {
-      out[pos++] =
-          const_cast<void*>(static_cast<const void*>(peel_mut_ptr(_ref)));
-    }
-  }
-
-  template <class... Fields>
-  void operator()(Fields&... _refs) const noexcept {
-    (push(_refs), ...);
-  }
-};
-
-template <class T>
-inline void collect_flattened_peeled_mut_ptrs_impl(
-    T& _t, void** _out, std::size_t& _pos) noexcept {
-  internal::apply_to_fields(_t,
-                            CollectFlattenedPeeledMutPtrsVisitor{_out, _pos});
-}
-
-template <class T>
-inline void collect_flattened_peeled_mut_ptrs(T& _t, void** _out) noexcept {
-  std::size_t pos = 0;
-  collect_flattened_peeled_mut_ptrs_impl(_t, _out, pos);
-}
-
-template <class T>
-inline void collect_flattened_peeled_const_ptrs_impl(
-    const T& _t, const void** _out, std::size_t& _pos) noexcept;
-
-struct CollectFlattenedPeeledConstPtrsVisitor {
-  const void** out;
-  std::size_t& pos;
-
-  template <class FieldT>
-  void push(const FieldT& _ref) const noexcept {
-    using U = std::remove_cvref_t<FieldT>;
-    if constexpr (internal::is_flatten_field<U>::value) {
-      collect_flattened_peeled_const_ptrs_impl(_ref.value_, out, pos);
-    } else {
-      out[pos++] = static_cast<const void*>(peel_const_ptr(_ref));
-    }
-  }
-
-  template <class... Fields>
-  void operator()(const Fields&... _refs) const noexcept {
-    (push(_refs), ...);
-  }
-};
-
-template <class T>
-inline void collect_flattened_peeled_const_ptrs_impl(
-    const T& _t, const void** _out, std::size_t& _pos) noexcept {
-  internal::apply_to_fields(_t,
-                            CollectFlattenedPeeledConstPtrsVisitor{_out, _pos});
-}
-
-template <class T>
-inline void collect_flattened_peeled_const_ptrs(const T& _t,
-                                                const void** _out) noexcept {
-  std::size_t pos = 0;
-  collect_flattened_peeled_const_ptrs_impl(_t, _out, pos);
+  collect_flattened_ptrs_impl<_peel, _is_const>(_t, _out, pos);
 }
 
 template <class ProcessorsType>
@@ -588,7 +544,7 @@ void read_uninit_field_erased(const R& _r, const typename R::InputVarType& _var,
       return;
     }
     using NonConstField = std::remove_const_t<FieldT>;
-    ::new (const_cast<NonConstField*>(static_cast<FieldT*>(_ptr)))
+    ::new (static_cast<NonConstField*>(_ptr))
         NonConstField(wrap_peeled_value<typename NonConstField::Type>(
             std::move(*res)));
     _is_set = true;
@@ -626,7 +582,7 @@ void handle_missing_optional_field_erased(
     return;
   }
   using NonConstT = std::remove_const_t<FieldT>;
-  auto* const ptr = const_cast<NonConstT*>(static_cast<FieldT*>(_ptr));
+  auto* const ptr = static_cast<NonConstT*>(_ptr);
   if constexpr (std::is_nothrow_default_constructible_v<NonConstT>) {
     ::new (ptr) NonConstT();
   } else {
@@ -1055,7 +1011,7 @@ struct TableStructParser {
   static consteval std::array<typename ViewReaderFor<true>::ReadFn,
                               sizeof...(Fields)>
   make_read_default_table(TableFieldTypeList<Fields...>) noexcept {
-    return {&read_default_field_erased<R, W, peeled_type_t<Fields>,
+    return {&read_default_field_erased<R, W, read_default_field_t<Fields>,
                                        ProcessorsType>...};
   }
 
@@ -1169,7 +1125,7 @@ struct TableStructParser {
     alignas(T) unsigned char buf[sizeof(T)];
     auto* ptr = internal::ptr_cast<T*>(&buf);
     std::array<void*, size_> field_ptrs{};
-    collect_flattened_ptrs(*ptr, field_ptrs.data());
+    collect_flattened_ptrs<false, false>(*ptr, field_ptrs.data());
     FlagsT found{}, set{};
 
     const auto guard = [&] {
@@ -1201,7 +1157,7 @@ struct TableStructParser {
 
     try {
       std::array<void*, size_> field_ptrs{};
-      collect_flattened_peeled_mut_ptrs(*_target, field_ptrs.data());
+      collect_flattened_ptrs<true, false>(*_target, field_ptrs.data());
       FlagsT found{};
       const MissingFn* const missing_ptr = []() -> const MissingFn* {
         if constexpr (internal::has_default_val_v<T> &&
@@ -1228,7 +1184,7 @@ struct TableStructParser {
   static void write(const W& _w, const T& _var, const P& _parent) {
     static constexpr auto write_fns = make_write_table(FieldList{});
     std::array<const void*, size_> field_ptrs{};
-    collect_flattened_peeled_const_ptrs(_var, field_ptrs.data());
+    collect_flattened_ptrs<true, true>(_var, field_ptrs.data());
     write_table_common(_w, Names::names_.data(), write_fns.data(),
                        field_ptrs.data(), size_, _parent);
   }
@@ -1253,7 +1209,7 @@ struct TableStructParser {
           meta_ranges_ptr, metas_ptr, size_);
     }
     std::array<const void*, size_> def_ptrs{};
-    collect_flattened_peeled_const_ptrs(*_defaults, def_ptrs.data());
+    collect_flattened_ptrs<true, true>(*_defaults, def_ptrs.data());
     return to_schema_table_common<ProcessorsType>(
         _definitions, Names::names_.data(), schema_fns.data(), def_ptrs.data(),
         meta_ranges_ptr, metas_ptr, size_);

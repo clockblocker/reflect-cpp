@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <rfl.hpp>
@@ -513,9 +514,9 @@ TEST(descriptor_table_stress, extra_fields_key_matching_member_name) {
 struct CustomThrowingReader {
   using UnsizedObjectReader = void;
   struct InputVarType {
-    std::string str;
+    std::string str{};
     bool is_obj = false;
-    std::vector<std::pair<std::string, std::string>> entries;
+    std::vector<std::pair<std::string, std::string>> entries{};
   };
   using InputObjectType = InputVarType;
   using InputArrayType = InputVarType;
@@ -1223,9 +1224,20 @@ struct WrapperPeelMoveOnlyDefault {
       nested_uptr;
   const rfl::Description<"const wrapped string", std::string> c_str =
       std::string("default_const_heap_string_exceeding_sso");
-  rfl::Description<"inner const string", const std::string> inner_c_str =
-      std::string("default_inner_const_heap_string_exceeding_sso");
   int tail = 7;
+};
+
+struct WrapperPeelRawPtrs {
+  rfl::Description<"desc optional ptr", std::optional<int>*> desc_opt_ptr =
+      nullptr;
+  rfl::Rename<"wire_opt_ptr", std::optional<int>*> ren_opt_ptr = nullptr;
+  rfl::Description<"desc raw int ptr", int*> desc_int_ptr = nullptr;
+};
+
+struct WrapperPeelRefWrapper {
+  rfl::Description<"desc const int ref", std::reference_wrapper<const int>>
+      desc_ref;
+  rfl::Rename<"wire_const_ref", std::reference_wrapper<const int>> ren_ref;
 };
 
 TEST(descriptor_table_stress, wrapper_peel_traits_and_parity_with_named_tuple) {
@@ -1236,10 +1248,22 @@ TEST(descriptor_table_stress, wrapper_peel_traits_and_parity_with_named_tuple) {
       std::is_same_v<rfl::parsing::peeled_type_t<
                          const rfl::Description<"d", std::string>>,
                      const std::string>);
+  // P0-3: const inner type must NOT be peeled; const outer wrapper must NOT
+  // be peeled on read_with_default() (matching NamedTupleParser).
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Description<"d", const std::string>>);
   static_assert(
       std::is_same_v<rfl::parsing::peeled_type_t<
                          rfl::Description<"d", const std::string>>,
-                     const std::string>);
+                     rfl::Description<"d", const std::string>>);
+  static_assert(
+      std::is_same_v<rfl::parsing::read_default_field_t<
+                         const rfl::Description<"d", std::string>>,
+                     const rfl::Description<"d", std::string>>);
+  static_assert(
+      std::is_same_v<rfl::parsing::read_default_field_t<
+                         rfl::Description<"d", std::string>>,
+                     std::string>);
   static_assert(
       std::is_same_v<
           rfl::parsing::peeled_type_t<rfl::Rename<
@@ -1249,6 +1273,13 @@ TEST(descriptor_table_stress, wrapper_peel_traits_and_parity_with_named_tuple) {
       std::is_same_v<
           rfl::parsing::peeled_type_t<rfl::Rename<"w", rfl::DefaultVal<int>>>,
           rfl::DefaultVal<int>>);
+  // Attribute trait boundary
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Description<"d", rfl::Attribute<int>>>);
+  static_assert(
+      std::is_same_v<
+          rfl::parsing::peeled_type_t<rfl::Rename<"a", rfl::Attribute<int>>>,
+          rfl::Attribute<int>>);
   // Non-peelable wrappers must stay unpeeled
   static_assert(!rfl::parsing::is_peeled_field_v<rfl::DefaultVal<int>>);
   static_assert(!rfl::parsing::is_peeled_field_v<
@@ -1260,6 +1291,42 @@ TEST(descriptor_table_stress, wrapper_peel_traits_and_parity_with_named_tuple) {
                 rfl::Description<"d", rfl::Skip<int>>>);
   static_assert(!rfl::parsing::is_peeled_field_v<
                 rfl::Description<"d", int>*>);
+  // P0-1: raw-pointer inner types must NOT be peeled (write/is_required parity)
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Description<"d", std::optional<int>*>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Rename<"r", std::optional<int>*>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Deprecated<"m", "d", std::unique_ptr<int>*>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Description<"d", int*>>);
+  // P0-2: reference inner types must NOT be peeled or form pointer-to-ref
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Description<"d", int&>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Description<"d", const int&>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Rename<"w", const int&>>);
+  static_assert(!rfl::parsing::is_peeled_field_v<
+                rfl::Deprecated<"m", "d", int&>>);
+  static_assert(std::is_same_v<
+                rfl::parsing::peeled_type_t<rfl::Description<"d", const int&>>,
+                rfl::Description<"d", const int&>>);
+  static_assert(std::is_same_v<
+                rfl::parsing::peeled_type_t<rfl::Rename<"w", const int&>>,
+                rfl::Rename<"w", const int&>>);
+  static_assert(
+      std::is_same_v<
+          decltype(&rfl::parsing::peel_mut_ptr<
+                   rfl::Description<"d", const int&>>),
+          rfl::Description<"d", const int&>* (*)(
+              rfl::Description<"d", const int&>&) noexcept>);
+  static_assert(
+      std::is_same_v<
+          decltype(&rfl::parsing::peel_const_ptr<
+                   rfl::Description<"d", const int&>>),
+          const rfl::Description<"d", const int&>* (*)(
+              const rfl::Description<"d", const int&>&) noexcept>);
 
   static_assert(rfl::parsing::kTableStructParserMinFields > 14 ||
                 rfl::parsing::can_use_table_struct_parser_v<
@@ -1347,6 +1414,79 @@ TEST(descriptor_table_stress, wrapper_peel_traits_and_parity_with_named_tuple) {
   EXPECT_EQ(g_def->desc_dv.value().value(), 123);
   EXPECT_EQ(g_def->dv_desc.value().value(), "abc");
   EXPECT_EQ(rfl::json::write(*g_def), named_tuple_json_write(*g_def));
+
+  // Case-transform processor parity with Rename + Description/Deprecated
+  EXPECT_EQ((rfl::json::write<rfl::SnakeCaseToCamelCase>(sample)),
+            (named_tuple_json_write<WrapperPeelMatrix,
+                                    rfl::SnakeCaseToCamelCase>(sample)));
+  EXPECT_EQ((rfl::json::to_schema<WrapperPeelMatrix,
+                                  rfl::SnakeCaseToCamelCase>()),
+            (named_tuple_json_schema<WrapperPeelMatrix,
+                                     rfl::SnakeCaseToCamelCase>()));
+
+  // P0-1: Description<"d", std::optional<int>*> with AllowRawPtrs must omit
+  // null/empty optional pointers identically to NamedTupleParser.
+  {
+    static_assert(rfl::parsing::kTableStructParserMinFields > 3 ||
+                  rfl::parsing::can_use_table_struct_parser_v<
+                      rfl::json::Reader, rfl::json::Writer, WrapperPeelRawPtrs,
+                      rfl::Processors<rfl::AllowRawPtrs>>);
+    std::optional<int> empty_opt = std::nullopt;
+    std::optional<int> full_opt = 42;
+    int raw_int = 7;
+
+    WrapperPeelRawPtrs all_null{};
+    EXPECT_EQ(
+        (rfl::json::write<rfl::AllowRawPtrs>(all_null)),
+        (named_tuple_json_write<WrapperPeelRawPtrs, rfl::AllowRawPtrs>(
+            all_null)));
+    EXPECT_EQ((rfl::json::write<rfl::AllowRawPtrs>(all_null)),
+              R"({"desc_int_ptr":null})");
+
+    WrapperPeelRawPtrs pointing_empty{
+        .desc_opt_ptr = &empty_opt,
+        .ren_opt_ptr = &empty_opt,
+        .desc_int_ptr = &raw_int,
+    };
+    EXPECT_EQ(
+        (rfl::json::write<rfl::AllowRawPtrs>(pointing_empty)),
+        (named_tuple_json_write<WrapperPeelRawPtrs, rfl::AllowRawPtrs>(
+            pointing_empty)));
+    EXPECT_EQ((rfl::json::write<rfl::AllowRawPtrs>(pointing_empty)),
+              R"({"desc_int_ptr":7})");
+
+    WrapperPeelRawPtrs pointing_full{
+        .desc_opt_ptr = &full_opt,
+        .ren_opt_ptr = &full_opt,
+        .desc_int_ptr = &raw_int,
+    };
+    EXPECT_EQ(
+        (rfl::json::write<rfl::AllowRawPtrs>(pointing_full)),
+        (named_tuple_json_write<WrapperPeelRawPtrs, rfl::AllowRawPtrs>(
+            pointing_full)));
+    EXPECT_EQ((rfl::json::write<rfl::AllowRawPtrs>(pointing_full)),
+              R"({"desc_opt_ptr":42,"wire_opt_ptr":42,"desc_int_ptr":7})");
+
+    EXPECT_EQ((rfl::json::to_schema<WrapperPeelRawPtrs, rfl::AllowRawPtrs>()),
+              (named_tuple_json_schema<WrapperPeelRawPtrs,
+                                       rfl::AllowRawPtrs>()));
+  }
+
+  // P0-2: Reference-wrapping fields write() & to_schema() parity
+  {
+    static_assert(rfl::parsing::kTableStructParserMinFields > 2 ||
+                  rfl::parsing::can_use_table_struct_parser_v<
+                      rfl::json::Reader, rfl::json::Writer,
+                      WrapperPeelRefWrapper, rfl::Processors<>>);
+    const int a = 19;
+    const int b = 23;
+    const WrapperPeelRefWrapper rw{.desc_ref = std::cref(a),
+                                   .ren_ref = std::cref(b)};
+    EXPECT_EQ(rfl::json::write(rw), named_tuple_json_write(rw));
+    EXPECT_EQ(rfl::json::write(rw), R"({"desc_ref":19,"wire_const_ref":23})");
+    EXPECT_EQ(rfl::json::to_schema<WrapperPeelRefWrapper>(),
+              named_tuple_json_schema<WrapperPeelRefWrapper>());
+  }
 }
 
 TEST(descriptor_table_stress, wrapper_peel_move_only_const_and_partial_failure) {
@@ -1405,20 +1545,30 @@ TEST(descriptor_table_stress, wrapper_peel_move_only_const_and_partial_failure) 
   EXPECT_EQ(LiveCounter::constructed.load(), LiveCounter::destroyed.load());
 
   // 4. read_with_default() on move-only & const Description<..., std::string>
-  //    & Description<..., const std::string>
+  //    (unpeeled on read_with_default to match NamedTupleParser)
   {
+    const std::string input =
+        R"({"uptr":55,"wire_uptr":88,"c_str":"updated_const_heap_string_exceeding_sso"})";
     const auto d =
         rfl::json::read<WrapperPeelMoveOnlyDefault, rfl::DefaultIfMissing>(
-            R"({"uptr":55,"wire_uptr":88,"c_str":"updated_const_heap_string_exceeding_sso","inner_c_str":"updated_inner_const_heap_string_exceeding_sso"})");
+            input);
     ASSERT_TRUE(d.has_value()) << d.error().what();
     ASSERT_NE(d->uptr.value(), nullptr);
     EXPECT_EQ(*d->uptr.value(), 55);
     ASSERT_NE(d->nested_uptr.value().value(), nullptr);
     EXPECT_EQ(*d->nested_uptr.value().value(), 88);
     EXPECT_EQ(d->c_str.value(), "updated_const_heap_string_exceeding_sso");
-    EXPECT_EQ(d->inner_c_str.value(),
-              "updated_inner_const_heap_string_exceeding_sso");
     EXPECT_EQ(d->tail, 7);
+
+    // Verify exact NamedTupleParser parity via AddStructName (falls back to
+    // NamedTupleParser, proving const outer wrapper read_with_default parity).
+    const std::string nt_input =
+        R"({"type":"WrapperPeelMoveOnlyDefault","uptr":55,"wire_uptr":88,"c_str":"updated_const_heap_string_exceeding_sso"})";
+    const auto nt_d = rfl::json::read<WrapperPeelMoveOnlyDefault,
+                                      rfl::DefaultIfMissing,
+                                      rfl::AddStructName<"type">>(nt_input);
+    ASSERT_TRUE(nt_d.has_value()) << nt_d.error().what();
+    EXPECT_EQ(rfl::json::write(*d), rfl::json::write(*nt_d));
   }
 }
 
