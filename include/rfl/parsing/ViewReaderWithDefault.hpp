@@ -13,11 +13,13 @@
 #include "../Tuple.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
+#include "../internal/default_if_null_v.hpp"
 #include "../internal/is_array.hpp"
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
 #include "find_field_index.hpp"
+#include "is_nullable.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -69,6 +71,12 @@ RFL_ALWAYS_INLINE void assign_default_view_field_inline(
     const std::string_view _name, OriginalType& _slot,
     FieldErrors<ProcessorsType>* _errors) {
   using T = std::remove_cvref_t<std::remove_pointer_t<OriginalType>>;
+  if constexpr (internal::default_if_null_v<ProcessorsType> &&
+                !is_nullable_v<T>) {
+    if (_r.is_empty(_var)) {
+      return;
+    }
+  }
   auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
     record_default_field_error(_name, std::move(res).error(), _errors);
