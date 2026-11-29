@@ -18,12 +18,14 @@
 #include "../Result.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/default_if_missing_v.hpp"
+#include "../internal/default_if_null_v.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/is_attribute.hpp"
 #include "../internal/is_default_val_v.hpp"
 #include "../internal/is_extra_fields.hpp"
+#include "../internal/is_safe_default_constructible.hpp"
 #include "../internal/is_skip.hpp"
 #include "../internal/no_extra_fields_v.hpp"
 #include "../internal/nth_element_t.hpp"
@@ -40,6 +42,7 @@
 #include "ViewReaderWithStrippedFieldNames.hpp"
 #include "call_destructors_where_necessary.hpp"
 #include "is_empty.hpp"
+#include "is_nullable.hpp"
 #include "is_required.hpp"
 #include "schema/Type.hpp"
 #include "to_single_error_message.hpp"
@@ -238,12 +241,49 @@ constexpr bool can_value_initialize_default_val() {
          std::is_default_constructible_v<ValueType>;
 }
 
+/// Checks whether a nullable field value is already in its null/empty state
+/// without mutating it (so omitted const nullable fields with empty defaults
+/// never need to be modified).
+template <class T>
+bool is_null_value(const T& _val) {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (std::is_pointer_v<U> ||
+                internal::is_nullable_unique_ptr<U>::value ||
+                internal::is_nullable_shared_ptr<U>::value) {
+    return _val == nullptr;
+  } else if constexpr (internal::is_nullable_optional<U>::value) {
+    return !_val.has_value();
+  } else if constexpr (std::is_same_v<U, Generic>) {
+    return _val.is_null();
+  } else if constexpr (internal::is_nullable_rename<U>::value ||
+                       internal::is_nullable_short<U>::value ||
+                       internal::is_nullable_positional<U>::value ||
+                       internal::is_nullable_commented<U>::value ||
+                       internal::is_nullable_default_val<U>::value) {
+    return is_null_value(_val.value());
+  } else if constexpr (internal::is_nullable_skip<U>::value) {
+    return is_null_value(_val.get());
+  } else if constexpr (internal::has_reflection_type_v<U>) {
+    if constexpr (internal::has_reflection_method_v<U>) {
+      return is_null_value(_val.reflection());
+    } else if constexpr (std::is_aggregate_v<U> && num_fields<U> == 1) {
+      const auto& [r] = _val;
+      return is_null_value(r);
+    } else {
+      return false;
+    }
+  } else {
+    return false;
+  }
+}
+
 /// Free per-field missing-field handler parameterized only by FieldSlotType
 /// (never the enclosing NamedTuple's FieldTypes... pack).
 /// Precondition: `_is_set_ptr` is non-null whenever `_defaults_constructed` is
 /// false (the uninitialized-memory read path).
 template <bool _ignore_empty_containers, bool _all_required,
-          bool _defaults_constructed, class ProcessorsType, class FieldSlotType>
+          bool _defaults_constructed, bool _has_default_val,
+          class ProcessorsType, class FieldSlotType>
 RFL_ALWAYS_INLINE void handle_missing_named_tuple_field(
     const std::string_view _name, const bool _is_found,
     const FieldSlotType& _field_slot, bool* _is_set_ptr,
@@ -251,18 +291,84 @@ RFL_ALWAYS_INLINE void handle_missing_named_tuple_field(
     const bool _value_initialize_default_vals) noexcept {
   using SlotT = std::remove_cvref_t<FieldSlotType>;
   using ValueType = std::remove_reference_t<std::remove_pointer_t<SlotT>>;
-  constexpr bool is_default_val_field = internal::is_default_val_v<ValueType>;
+  constexpr bool is_default_val_field =
+      rfl::internal::is_default_val_v<ValueType>;
   constexpr bool is_required_field =
-      !is_default_val_field && !internal::is_extra_fields_v<ValueType> &&
+      !is_default_val_field && !rfl::internal::is_extra_fields_v<ValueType> &&
       (_all_required || is_required<ValueType, _ignore_empty_containers>());
+  constexpr bool needs_nullable_reset =
+      _defaults_constructed && !is_required_field && !is_default_val_field &&
+      rfl::internal::default_if_null_v<ProcessorsType> &&
+      !rfl::internal::default_if_missing_v<ProcessorsType> &&
+      !_has_default_val && is_nullable_v<ValueType>;
 
   // When the struct was default-constructed, missing optional or DefaultVal
-  // fields already hold their default values, so nothing is needed.
-  if constexpr (_defaults_constructed && !is_required_field) {
+  // fields already hold their default values, unless DefaultIfNull alone
+  // triggered default construction and an omitted nullable field must be
+  // reset to empty.
+  if constexpr (_defaults_constructed && !is_required_field &&
+                !needs_nullable_reset) {
     return;
   } else {
     if (should_stop_on_field_error<ProcessorsType>(*_errors)) return;
     if (!_is_found) {
+      if constexpr (std::is_pointer_v<SlotT> && needs_nullable_reset) {
+        using NonConstT = std::remove_const_t<ValueType>;
+        constexpr bool can_direct_reset =
+            !std::is_const_v<ValueType> &&
+            (internal::is_nullable_optional<NonConstT>::value ||
+             internal::is_nullable_unique_ptr<NonConstT>::value ||
+             internal::is_nullable_shared_ptr<NonConstT>::value);
+        constexpr bool can_assign_default =
+            !std::is_const_v<ValueType> &&
+            rfl::internal::is_safe_default_constructible_v<NonConstT> &&
+            std::is_move_assignable_v<NonConstT>;
+        const auto record_reset_error = [&](const std::string& _msg) {
+          _errors->emplace_back(make_nested_error(
+              std::string(_name),
+              "Field named '" + std::string(_name) +
+                  "' not found, and its default value could not be "
+                  "constructed: " +
+                  _msg));
+        };
+        bool already_null = false;
+        try {
+          already_null = is_null_value(*_field_slot);
+        } catch (const std::exception& e) {
+          record_reset_error(e.what());
+          return;
+        } catch (...) {
+          record_reset_error("unknown exception");
+          return;
+        }
+        if (already_null) {
+          return;
+        }
+        if constexpr (can_direct_reset) {
+          _field_slot->reset();
+        } else if constexpr (can_assign_default) {
+          if constexpr (std::is_nothrow_default_constructible_v<NonConstT> &&
+                        std::is_nothrow_move_assignable_v<NonConstT>) {
+            *_field_slot = NonConstT{};
+          } else {
+            try {
+              *_field_slot = NonConstT{};
+            } catch (const std::exception& e) {
+              record_reset_error(e.what());
+            } catch (...) {
+              record_reset_error("unknown exception");
+            }
+          }
+        } else {
+          record_reset_error(
+              "cannot safely reset a const, non-default-constructible, or "
+              "non-move-assignable nullable field with a non-empty in-class "
+              "default; pass the field explicitly or combine with "
+              "rfl::DefaultIfMissing.");
+        }
+        return;
+      }
+
       if constexpr (std::is_pointer_v<SlotT> && !_defaults_constructed &&
                     is_default_val_field) {
         if constexpr (can_value_initialize_default_val<ValueType>()) {
@@ -271,13 +377,20 @@ RFL_ALWAYS_INLINE void handle_missing_named_tuple_field(
             // whose zero value is invalid.
             try {
               ::new (_field_slot) ValueType();
-            } catch (std::exception& e) {
+            } catch (const std::exception& e) {
               _errors->emplace_back(make_nested_error(
                   std::string(_name),
                   "Field named '" + std::string(_name) +
                       "' not found, and its default value could not be "
                       "constructed: " +
                       e.what()));
+              return;
+            } catch (...) {
+              _errors->emplace_back(make_nested_error(
+                  std::string(_name),
+                  "Field named '" + std::string(_name) +
+                      "' not found, and its default value could not be "
+                      "constructed: unknown exception"));
               return;
             }
             *_is_set_ptr = true;
@@ -298,25 +411,41 @@ RFL_ALWAYS_INLINE void handle_missing_named_tuple_field(
       if constexpr (std::is_pointer_v<SlotT> && !_defaults_constructed &&
                     !is_required_field && !is_default_val_field) {
         using NonConstT = std::remove_const_t<ValueType>;
-        const auto ptr = const_cast<NonConstT*>(_field_slot);
-        if constexpr (std::is_nothrow_default_constructible_v<NonConstT>) {
-          ::new (ptr) NonConstT();
+        if constexpr (!rfl::internal::is_safe_default_constructible_v<
+                          NonConstT>) {
+          std::stringstream stream;
+          stream << "Field named '" << std::string(_name) << "' not found.";
+          _errors->emplace_back(
+              make_nested_error(std::string(_name), stream.str()));
+          return;
         } else {
-          // The default value can throw, for instance a Validator whose
-          // default value is invalid.
-          try {
+          const auto ptr = const_cast<NonConstT*>(_field_slot);
+          if constexpr (std::is_nothrow_default_constructible_v<NonConstT>) {
             ::new (ptr) NonConstT();
-          } catch (std::exception& e) {
-            _errors->emplace_back(make_nested_error(
-                std::string(_name),
-                "Field named '" + std::string(_name) +
-                    "' not found, and its default value could not be "
-                    "constructed: " +
-                    e.what()));
-            return;
+          } else {
+            // The default value can throw, for instance a Validator whose
+            // default value is invalid.
+            try {
+              ::new (ptr) NonConstT();
+            } catch (const std::exception& e) {
+              _errors->emplace_back(make_nested_error(
+                  std::string(_name),
+                  "Field named '" + std::string(_name) +
+                      "' not found, and its default value could not be "
+                      "constructed: " +
+                      e.what()));
+              return;
+            } catch (...) {
+              _errors->emplace_back(make_nested_error(
+                  std::string(_name),
+                  "Field named '" + std::string(_name) +
+                      "' not found, and its default value could not be "
+                      "constructed: unknown exception"));
+              return;
+            }
           }
+          *_is_set_ptr = true;
         }
-        *_is_set_ptr = true;
       }
     }
   }
@@ -369,6 +498,21 @@ struct NamedTupleParser {
    */
   static Result<NamedTuple<FieldTypes...>> read(
       const R& _r, const InputVarType& _var) noexcept {
+    if constexpr (rfl::internal::default_if_null_v<ProcessorsType> &&
+                  (rfl::internal::is_safe_default_constructible_v<
+                       typename std::remove_cvref_t<FieldTypes>::Type> &&
+                   ...)) {
+      if (_r.is_empty(_var)) {
+        try {
+          return NamedTuple<FieldTypes...>(
+              typename std::remove_cvref_t<FieldTypes>::Type{}...);
+        } catch (const std::exception& e) {
+          return error(e.what());
+        } catch (...) {
+          return error("Unknown exception thrown during default construction.");
+        }
+      }
+    }
     alignas(NamedTuple<FieldTypes...>) unsigned char
         buf[sizeof(NamedTuple<FieldTypes...>)];
     auto ptr = internal::ptr_cast<NamedTuple<FieldTypes...>*>(&buf);
@@ -544,9 +688,10 @@ struct NamedTupleParser {
       std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors,
       const bool _value_initialize_default_vals,
       std::integer_sequence<int, _is...>) noexcept {
-    (handle_missing_named_tuple_field<_ignore_empty_containers, _all_required,
-                                       _defaults_constructed, ProcessorsType>(
-         internal::nth_element_t<_is, FieldTypes...>::name(),
+    (handle_missing_named_tuple_field<
+         _ignore_empty_containers, _all_required, _defaults_constructed,
+         rfl::internal::has_default_val_v<NamedTupleType>, ProcessorsType>(
+         rfl::internal::nth_element_t<_is, FieldTypes...>::name(),
          std::get<_is>(_found), rfl::get<_is>(_view),
          _set ? &std::get<_is>(*_set) : nullptr, _errors,
          _value_initialize_default_vals),
@@ -607,8 +752,7 @@ struct NamedTupleParser {
         return err;
       }
     }
-    if constexpr (internal::has_default_val_v<NamedTupleType> &&
-                  !internal::default_if_missing_v<ProcessorsType>) {
+    if constexpr (!rfl::internal::default_if_missing_v<ProcessorsType>) {
       if (!should_stop_on_field_error<ProcessorsType>(errors)) {
         handle_missing_fields</*_defaults_constructed=*/true>(
             reader.found(), *_view, nullptr, &errors,

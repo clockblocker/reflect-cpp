@@ -11,6 +11,7 @@
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
 #include "../internal/default_if_missing_v.hpp"
+#include "../internal/default_if_null_v.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
@@ -19,6 +20,7 @@
 #include "../internal/is_deprecated.hpp"
 #include "../internal/is_description.hpp"
 #include "../internal/is_literal.hpp"
+#include "../internal/is_safe_default_constructible.hpp"
 #include "../internal/is_validator.hpp"
 #include "../internal/processed_t.hpp"
 #include "../internal/ptr_cast.hpp"
@@ -66,6 +68,8 @@
 #include "Parser_base.hpp"
 #include "VectorParser.hpp"
 #include "call_destructors_where_necessary.hpp"
+#include "default_construct.hpp"
+#include "is_nullable.hpp"
 #include "is_string_map.hpp"
 #include "make_type_name.hpp"
 #include "schema/Type.hpp"
@@ -74,6 +78,16 @@
 #include "tagged_union_wrapper_no_ptr.hpp"
 
 namespace rfl::parsing {
+
+template <class T>
+struct is_dynamic_span : std::false_type {};
+
+template <class T>
+struct is_dynamic_span<std::span<T, std::dynamic_extent>> : std::true_type {};
+
+template <class T>
+constexpr bool is_dynamic_span_v =
+    is_dynamic_span<std::remove_cvref_t<T>>::value;
 
 /// Default case - anything that cannot be explicitly matched.
 template <class R, class W, class T, class ProcessorsType>
@@ -92,6 +106,25 @@ struct Parser {
    * @return A Result containing the parsed value or an error.
    */
   static RFL_ALWAYS_INLINE auto read(const R& _r, const InputVarType& _var) {
+    if constexpr (internal::default_if_null_v<ProcessorsType> &&
+                  !is_nullable_v<T> &&
+                  (internal::is_basic_type_v<T> || is_bytestring_v<T> ||
+                   is_vectorstring_v<T> || is_string_map_v<T> ||
+                   is_vector_like_v<T> || is_variant_v<T> ||
+                   is_rfl_variant_v<T> || is_tagged_union_v<T> ||
+                   is_expected_v<T> || is_duration_v<T> || is_filepath_v<T> ||
+                   is_dynamic_span_v<T> || is_time_point_v<T> ||
+                   is_array_v<T> || is_rfl_array_v<T> || is_tuple_v<T> ||
+                   is_rfl_tuple_v<T> || is_pair_v<T> || std::is_enum_v<T> ||
+                   is_wstring_v<T> || is_string_view_v<T> ||
+                   (schemaful::IsSchemafulReader<R> &&
+                    internal::is_literal_v<T>) ||
+                   R::template has_custom_constructor<T>) &&
+                  internal::is_safe_default_constructible_v<T>) {
+      if (_r.is_empty(_var)) {
+        return default_construct<T>();
+      }
+    }
     if constexpr (internal::is_basic_type_v<T>) {
       return ParserBasicType<R, W, T, ProcessorsType>::read(_r, _var);
 
@@ -222,6 +255,18 @@ struct Parser {
                           ProcessorsType>::read(_r, _var);
 
     } else if constexpr (internal::has_read_reflector<T>) {
+      if constexpr (internal::default_if_null_v<ProcessorsType> &&
+                    !is_nullable_v<T>) {
+        if (_r.is_empty(_var)) {
+          if constexpr (internal::is_safe_default_constructible_v<T>) {
+            return default_construct<T>();
+          } else {
+            return Result<T>(
+                error("Cannot construct non-default-constructible type '" +
+                      type_name_t<T>().str() + "' from a null value."));
+          }
+        }
+      }
       const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {
         try {
           using NT = decltype(_named_tuple);
@@ -243,6 +288,18 @@ struct Parser {
 
     } else {
       if constexpr (internal::has_reflection_type_v<T>) {
+        if constexpr (internal::default_if_null_v<ProcessorsType> &&
+                      !is_nullable_v<T>) {
+          if (_r.is_empty(_var)) {
+            if constexpr (internal::is_safe_default_constructible_v<T>) {
+              return default_construct<T>();
+            } else {
+              return Result<T>(
+                  error("Cannot construct non-default-constructible type '" +
+                        type_name_t<T>().str() + "' from a null value."));
+            }
+          }
+        }
         using ReflectionType = std::remove_cvref_t<typename T::ReflectionType>;
         const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {
           try {
@@ -268,7 +325,9 @@ struct Parser {
             .and_then(wrap_in_t);
 
       } else if constexpr (internal::default_if_missing_v<ProcessorsType> ||
-                           internal::has_default_val_v<T>) {
+                           internal::has_default_val_v<T> ||
+                           (internal::default_if_null_v<ProcessorsType> &&
+                            internal::is_safe_default_constructible_v<T>)) {
         return read_struct_with_default(_r, _var);
 
       } else {
@@ -740,6 +799,11 @@ struct Parser {
       // This might fail, for instance if the default value of a field does not
       // satisfy its validator. The outer handler is for this line only.
       auto t = T{};
+      if constexpr (internal::default_if_null_v<ProcessorsType>) {
+        if (_r.is_empty(_var)) {
+          return t;
+        }
+      }
       try {
         auto view = ProcessorsType::template process<T>(to_view(t));
         using ViewType = decltype(view);
@@ -750,11 +814,15 @@ struct Parser {
           return error(std::move(*err));
         }
         return t;
-      } catch (std::exception& e) {
+      } catch (const std::exception& e) {
         return error(e.what());
+      } catch (...) {
+        return error("Unknown exception thrown while reading struct.");
       }
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(default_construction_error(e.what()));
+    } catch (...) {
+      return error(default_construction_error("unknown exception"));
     }
   }
 
@@ -762,9 +830,12 @@ struct Parser {
   /// own, the exception reads as if the input was wrong, so we name the struct
   /// and explain why it was default-constructed.
   RFL_COLD static Error default_construction_error(const char* _what) {
-    const std::string reason = internal::has_default_val_v<T>
-                                   ? "it contains rfl::DefaultVal"
-                                   : "it is read with rfl::DefaultIfMissing";
+    const std::string reason =
+        internal::has_default_val_v<T>
+            ? "it contains rfl::DefaultVal"
+            : (internal::default_if_missing_v<ProcessorsType>
+                   ? "it is read with rfl::DefaultIfMissing"
+                   : "it is read with rfl::DefaultIfNull");
     return Error(
         "Could not default-construct " + type_name_t<T>().str() +
         ", which is required because " + reason +
