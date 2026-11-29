@@ -61,6 +61,7 @@
 *.yas
 
 !vcpkg.json
+!vcpkg-configuration.json
 !.github/**/*.yml
 !.github/**/*.yaml
 !benchmarks/**/*.json
@@ -90,6 +91,7 @@ lib64/
 parts/
 sdist/
 var/
+/vcpkg/
 vcpkg_installed/
 wheels/
 share/python-wheels/

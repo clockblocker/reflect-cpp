@@ -226,7 +226,10 @@ if (REFLECTCPP_USE_VCPKG AND _REFLECTCPP_IS_TOP_LEVEL)
         if (_REFLECTCPP_VCPKG_TOOLCHAIN)
             set(CMAKE_TOOLCHAIN_FILE "${_REFLECTCPP_VCPKG_TOOLCHAIN}" CACHE STRING "Vcpkg toolchain file")
         else ()
-            set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake" CACHE STRING "Vcpkg toolchain file")
+            message(FATAL_ERROR
+                "REFLECTCPP_USE_VCPKG is ON, but vcpkg was not found. "
+                "Set VCPKG_ROOT or CMAKE_TOOLCHAIN_FILE to your vcpkg installation, "
+                "or pass -DREFLECTCPP_USE_VCPKG=OFF to use external/system dependencies.")
         endif ()
     endif ()
 endif ()
