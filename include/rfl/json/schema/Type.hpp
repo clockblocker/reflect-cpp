@@ -1,6 +1,7 @@
 #ifndef RFL_JSON_SCHEMA_TYPE_HPP_
 #define RFL_JSON_SCHEMA_TYPE_HPP_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -33,6 +34,8 @@ struct Type {
   struct Integer {
     Literal<"integer"> type{};
     rfl::Flatten<Annotations> annotations{};
+    std::optional<int64_t> minimum{};
+    std::optional<rfl::Variant<int64_t, uint64_t>> maximum{};
   };
 
   struct Number {
