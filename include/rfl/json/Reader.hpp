@@ -7,6 +7,8 @@
 #include "../thirdparty/yyjson.h"
 #endif
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -14,11 +16,15 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "../Bytestring.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/base64.hpp"
+#include "../parsing/to_single_error_message.hpp"
+#include "../parsing/wrap_error.hpp"
 
 namespace rfl {
 namespace json {
@@ -59,6 +65,9 @@ struct Reader {
   template <class T>
   static constexpr bool has_custom_constructor =
       (requires(InputVarType var) { T::from_json_obj(var); });
+
+  /// Advertises support for the opt-in rfl::NoDuplicateKeys processor.
+  static constexpr bool supports_no_duplicate_keys = true;
 
   /// Retrieves an element from a JSON array by index.
   /// @param _idx The zero-based index of the element to retrieve
@@ -132,12 +141,38 @@ struct Reader {
     yyjson_obj_iter iter;
     yyjson_obj_iter_init(_obj.val_, &iter);
     yyjson_val* key;
-    while ((key = yyjson_obj_iter_next(&iter))) {
-      const auto name =
-          std::string_view(yyjson_get_str(key), yyjson_get_len(key));
-      _object_reader.read(name, InputVarType(yyjson_obj_iter_get_val(key)));
+    if constexpr (is_no_duplicate_keys<ObjectReader>()) {
+      SeenStringViews seen_keys(yyjson_obj_size(_obj.val_));
+      std::vector<Error> duplicate_errors;
+      while ((key = yyjson_obj_iter_next(&iter))) {
+        const auto name =
+            std::string_view(yyjson_get_str(key), yyjson_get_len(key));
+        if (!seen_keys.insert(name)) {
+          auto dup_err = parsing::make_nested_error(
+              std::string(name), "Duplicate key '" + std::string(name) + "'.");
+          if constexpr (requires {
+                          _object_reader.add_error(std::move(dup_err));
+                        }) {
+            _object_reader.add_error(std::move(dup_err));
+          } else {
+            duplicate_errors.emplace_back(std::move(dup_err));
+          }
+          continue;
+        }
+        _object_reader.read(name, InputVarType(yyjson_obj_iter_get_val(key)));
+      }
+      if (!duplicate_errors.empty()) {
+        return parsing::to_single_error(std::move(duplicate_errors));
+      }
+      return std::nullopt;
+    } else {
+      while ((key = yyjson_obj_iter_next(&iter))) {
+        const auto name =
+            std::string_view(yyjson_get_str(key), yyjson_get_len(key));
+        _object_reader.read(name, InputVarType(yyjson_obj_iter_get_val(key)));
+      }
+      return std::nullopt;
     }
-    return std::nullopt;
   }
 
   /// Converts a JSON value to a basic C++ type.
@@ -241,6 +276,98 @@ struct Reader {
       return T::from_json_obj(_var);
     } catch (std::exception& e) {
       return error(e.what());
+    }
+  }
+
+ private:
+  /// Compact duplicate-key tracker avoiding <unordered_set> in this core
+  /// header. Uses an inline stack array for objects with <= 16 keys (zero heap
+  /// allocations) and falls back to an open-addressed FNV-1a table for larger
+  /// objects.
+  class SeenStringViews {
+   public:
+    explicit SeenStringViews(const size_t _expected) {
+      if (_expected > kInlineCap) {
+        size_t cap = 64;
+        while (cap / 2 < _expected &&
+               cap <= (std::numeric_limits<size_t>::max() >> 1)) {
+          cap <<= 1;
+        }
+        table_.resize(cap);
+        occupied_.resize(cap, 0);
+      }
+    }
+
+    bool insert(const std::string_view _key) {
+      if (table_.empty()) {
+        for (size_t i = 0; i < inline_size_; ++i) {
+          if (inline_[i] == _key) return false;
+        }
+        if (inline_size_ < kInlineCap) {
+          inline_[inline_size_++] = _key;
+          return true;
+        }
+        table_.resize(64);
+        occupied_.resize(64, 0);
+        for (size_t i = 0; i < inline_size_; ++i) {
+          insert_into_table(inline_[i]);
+        }
+      }
+      return insert_into_table(_key);
+    }
+
+   private:
+    static constexpr size_t kInlineCap = 16;
+
+    static size_t fnv1a(const std::string_view _s) noexcept {
+      uint64_t h = 14695981039346656037ULL;
+      for (const unsigned char c : _s) {
+        h ^= static_cast<uint64_t>(c);
+        h *= 1099511628211ULL;
+      }
+      return static_cast<size_t>(h);
+    }
+
+    bool insert_into_table(const std::string_view _key) {
+      if (table_size_ * 2 >= table_.size()) {
+        rehash(table_.size() * 2);
+      }
+      const size_t mask = table_.size() - 1;
+      size_t idx = fnv1a(_key) & mask;
+      while (occupied_[idx]) {
+        if (table_[idx] == _key) return false;
+        idx = (idx + 1) & mask;
+      }
+      occupied_[idx] = 1;
+      table_[idx] = _key;
+      ++table_size_;
+      return true;
+    }
+
+    void rehash(const size_t _new_cap) {
+      std::vector<std::string_view> old_table = std::move(table_);
+      std::vector<unsigned char> old_occ = std::move(occupied_);
+      table_.assign(_new_cap, std::string_view{});
+      occupied_.assign(_new_cap, 0);
+      table_size_ = 0;
+      for (size_t i = 0; i < old_table.size(); ++i) {
+        if (old_occ[i]) insert_into_table(old_table[i]);
+      }
+    }
+
+    std::array<std::string_view, kInlineCap> inline_{};
+    size_t inline_size_ = 0;
+    std::vector<std::string_view> table_;
+    std::vector<unsigned char> occupied_;
+    size_t table_size_ = 0;
+  };
+
+  template <class ObjectReader>
+  static constexpr bool is_no_duplicate_keys() noexcept {
+    if constexpr (requires { ObjectReader::no_duplicate_keys; }) {
+      return ObjectReader::no_duplicate_keys;
+    } else {
+      return false;
     }
   }
 };
