@@ -8,7 +8,12 @@
 #include "../Rename.hpp"
 #include "StringLiteral.hpp"
 
-namespace rfl::internal {
+namespace rfl {
+
+template <internal::StringLiteral _name, class T>
+struct Alias;
+
+namespace internal {
 
 template <class T>
 class is_default_val;
@@ -20,8 +25,12 @@ template <class T>
 class is_default_val<DefaultVal<T>> : public std::true_type {};
 
 template <class T, internal::StringLiteral _new_name>
-class is_default_val<Rename<_new_name, DefaultVal<T>>> : public std::true_type {
-};
+class is_default_val<Rename<_new_name, T>>
+    : public is_default_val<std::remove_cvref_t<T>> {};
+
+template <class T, internal::StringLiteral _alias_name>
+class is_default_val<Alias<_alias_name, T>>
+    : public is_default_val<std::remove_cvref_t<T>> {};
 
 template <class T>
 constexpr bool is_default_val_v =
@@ -44,6 +53,7 @@ template <class T>
 using default_val_t = std::remove_cvref_t<decltype(get_default_val(
     std::declval<const std::remove_cvref_t<T>&>()))>;
 
-}  // namespace rfl::internal
+}  // namespace internal
+}  // namespace rfl
 
 #endif

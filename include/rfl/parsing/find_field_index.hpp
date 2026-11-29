@@ -8,9 +8,11 @@
 #include <string_view>
 
 #include "../Literal.hpp"
+#include "../Tuple.hpp"
 #include "../internal/StringLiteral.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
+#include "../internal/field_aliases.hpp"
 
 namespace rfl::parsing {
 
@@ -158,6 +160,130 @@ struct FieldNameLookup<Literal<_names...>> {
     } else {
       if (_next_idx < size_ && field_name_equals(decl_names_[_next_idx], _name))
           [[likely]] {
+        const int idx = static_cast<int>(_next_idx);
+        ++_next_idx;
+        return idx;
+      }
+      const int idx = find(_name);
+      if (idx >= 0) {
+        _next_idx = static_cast<std::size_t>(idx) + 1;
+      }
+      return idx;
+    }
+  }
+};
+
+/// Alias-aware field name lookup used ONLY when `has_any_aliases<Fields>()` is
+/// true. Builds one compile-time sorted table of primary names + aliases via
+/// `sort_field_name_table()` for O(1) sequential hint, O(log(N+A)) binary
+/// search, and O((N+A) log(N+A)) compile-time collision detection.
+template <class Fields>
+struct FieldNameLookupWithAliases {
+  static constexpr std::size_t num_fields_ = rfl::tuple_size_v<Fields>;
+  static constexpr std::size_t num_aliases_ =
+      internal::total_field_aliases<Fields>();
+  static constexpr std::size_t total_entries_ = num_fields_ + num_aliases_;
+
+  static constexpr auto make_decl_names() {
+    return []<std::size_t... Is>(std::index_sequence<Is...>) {
+      return std::array<std::string_view, num_fields_>{
+          std::remove_cvref_t<rfl::tuple_element_t<Is, Fields>>::name()...};
+    }(std::make_index_sequence<num_fields_>());
+  }
+
+  static constexpr std::array<std::string_view, num_fields_> decl_names_ =
+      make_decl_names();
+
+  static constexpr auto make_field_has_alias() {
+    return []<std::size_t... Is>(std::index_sequence<Is...>) {
+      return std::array<bool, num_fields_>{
+          (internal::field_aliases_t<typename std::remove_cvref_t<
+               rfl::tuple_element_t<Is, Fields>>::Type>::size > 0)...};
+    }(std::make_index_sequence<num_fields_>());
+  }
+
+  static constexpr std::array<bool, num_fields_> field_has_alias_ =
+      make_field_has_alias();
+
+  static constexpr auto make_sorted_table() {
+    std::array<FieldNameEntry, total_entries_> table{};
+    if constexpr (total_entries_ > 0) {
+      std::size_t pos = 0;
+      [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+        (
+            [&]<std::size_t I>() {
+              using FieldT =
+                  std::remove_cvref_t<rfl::tuple_element_t<I, Fields>>;
+              table[pos++] =
+                  FieldNameEntry{FieldT::name(), static_cast<int>(I)};
+              constexpr auto aliases =
+                  internal::field_aliases_t<typename FieldT::Type>::to_array();
+              for (const auto sv : aliases) {
+                table[pos++] = FieldNameEntry{sv, static_cast<int>(I)};
+              }
+            }.template operator()<Is>(),
+            ...);
+      }(std::make_index_sequence<num_fields_>());
+      sort_field_name_table(table);
+    }
+    return table;
+  }
+
+  /// Checks at compile time in O((N+A) log(N+A)) that no alias on field A
+  /// collides with the primary wire name or any alias on a different field B.
+  static consteval bool no_collisions() {
+    if constexpr (num_fields_ <= 1 || num_aliases_ == 0) {
+      return true;
+    } else {
+      constexpr auto table = make_sorted_table();
+      for (std::size_t k = 0; k + 1 < total_entries_; ++k) {
+        if (table[k].name == table[k + 1].name &&
+            table[k].field_idx != table[k + 1].field_idx) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+
+  static RFL_COLD int find(const std::string_view _name) noexcept {
+    if constexpr (total_entries_ == 0) {
+      return -1;
+    } else {
+      static constexpr auto table = make_sorted_table();
+      if constexpr (total_entries_ <= 8) {
+        for (std::size_t i = 0; i < total_entries_; ++i) {
+          if (field_name_equals(table[i].name, _name)) {
+            return table[i].field_idx;
+          }
+        }
+        return -1;
+      } else {
+        std::size_t lo = 0;
+        std::size_t hi = table.size();
+        while (lo < hi) {
+          const std::size_t mid = lo + (hi - lo) / 2;
+          if (table[mid].name < _name) {
+            lo = mid + 1;
+          } else {
+            hi = mid;
+          }
+        }
+        if (lo < table.size() && field_name_equals(table[lo].name, _name)) {
+          return table[lo].field_idx;
+        }
+        return -1;
+      }
+    }
+  }
+
+  static RFL_ALWAYS_INLINE int find_with_hint(const std::string_view _name,
+                                              std::size_t& _next_idx) noexcept {
+    if constexpr (num_fields_ == 0) {
+      return -1;
+    } else {
+      if (_next_idx < num_fields_ &&
+          field_name_equals(decl_names_[_next_idx], _name)) [[likely]] {
         const int idx = static_cast<int>(_next_idx);
         ++_next_idx;
         return idx;

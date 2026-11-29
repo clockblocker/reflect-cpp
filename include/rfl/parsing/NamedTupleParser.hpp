@@ -39,6 +39,7 @@
 #include "ViewReaderWithDefaultAndStrippedFieldNames.hpp"
 #include "ViewReaderWithStrippedFieldNames.hpp"
 #include "call_destructors_where_necessary.hpp"
+#include "find_field_index.hpp"
 #include "is_empty.hpp"
 #include "is_required.hpp"
 #include "schema/Type.hpp"
@@ -77,7 +78,7 @@ concept CanWriteGeneric =
 /// it must be a `DefaultVal` that satisfies `CanWriteGeneric`.
 template <class T>
 concept CanEmitDefault =
-    is_default_val_v<T> && CanWriteGeneric<typename T::Type>;
+    is_default_val_v<T> && CanWriteGeneric<typename default_val_t<T>::Type>;
 
 }  // namespace internal
 }  // namespace rfl
@@ -358,6 +359,11 @@ struct NamedTupleParser {
   static_assert(NamedTupleType::pos_extra_fields() == -1 || !_no_field_names,
                 "You cannot use the rfl::NoFieldNames processor if you are "
                 "including rfl::ExtraFields.");
+
+  static_assert(
+      FieldNameLookupWithAliases<typename NamedTupleType::Fields>::
+          no_collisions(),
+      "Field alias collides with another field's name or alias.");
 
  public:
   /**

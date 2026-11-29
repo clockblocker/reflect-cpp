@@ -114,6 +114,8 @@ class ViewReaderWithDefault {
   using ViewType = _ViewType;
 
   static constexpr size_t size_ = ViewType::size();
+  static constexpr bool has_aliases_ =
+      internal::has_any_aliases<typename ViewType::Fields>();
 
   /**
    * @brief Constructor.
@@ -146,7 +148,7 @@ class ViewReaderWithDefault {
   RFL_ALWAYS_INLINE void read(const std::string_view& _name,
                               const InputVarType& _var) const {
     if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
-    if constexpr (size_ <= 4) {
+    if constexpr (!has_aliases_ && size_ <= 4) {
       assign_to_matching_field_small(*r_, _name, _var, view_, errors_,
                                      found_.get(),
                                      std::make_integer_sequence<int, size_>());
@@ -202,9 +204,16 @@ class ViewReaderWithDefault {
     using Fields = typename ViewType::Fields;
     [[maybe_unused]] bool already_assigned = false;
     if constexpr (size_ > 0) {
-      if (const int idx = FieldNameLookup<typename ViewType::Names>::
-              find_with_hint(_current_name, _next_idx);
-          idx >= 0 && idx != ViewType::pos_extra_fields()) {
+      const int idx = [&]() noexcept {
+        if constexpr (has_aliases_) {
+          return FieldNameLookupWithAliases<Fields>::find_with_hint(
+              _current_name, _next_idx);
+        } else {
+          return FieldNameLookup<typename ViewType::Names>::find_with_hint(
+              _current_name, _next_idx);
+        }
+      }();
+      if (idx >= 0 && idx != ViewType::pos_extra_fields()) {
         if (!(*_found)[static_cast<size_t>(idx)]) {
           (*_found)[static_cast<size_t>(idx)] = true;
           already_assigned = true;
@@ -218,6 +227,21 @@ class ViewReaderWithDefault {
                        true)
                     : false) ||
                ...));
+        } else if constexpr (has_aliases_) {
+          if (FieldNameLookupWithAliases<Fields>::field_has_alias_
+                  [static_cast<size_t>(idx)]) {
+            already_assigned = true;
+            const auto primary =
+                FieldNameLookupWithAliases<Fields>::decl_names_
+                    [static_cast<size_t>(idx)];
+            std::string msg = "Field named '";
+            msg += primary;
+            msg += "' was specified more than once (conflicting key '";
+            msg += _current_name;
+            msg += "').";
+            _errors->emplace_back(
+                make_nested_error(std::string(_current_name), std::move(msg)));
+          }
         }
       }
     }
