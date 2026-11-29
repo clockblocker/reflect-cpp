@@ -366,11 +366,14 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
 
     } else if constexpr (std::is_same<T, Type::Optional>()) {
       auto has_annotations = [](const schema::Type::Annotations& _a) {
-        const auto& [ann_description, ann_deprecated, ann_deprecation_message,
-                     ann_default_value] = _a;
-        return ann_description.has_value() || ann_deprecated.has_value() ||
+        const auto& [ann_title, ann_description, ann_deprecated,
+                     ann_deprecation_message, ann_default_value, ann_examples,
+                     ann_extensions] = _a;
+        return ann_title.has_value() || ann_description.has_value() ||
+               ann_deprecated.has_value() ||
                ann_deprecation_message.has_value() ||
-               ann_default_value.value().has_value();
+               ann_default_value.value().has_value() ||
+               ann_examples.has_value() || !ann_extensions.empty();
       };
       auto inner = type_to_json_schema_type(*_t.type_, _no_required);
       if (auto* any_of = rfl::get_if<schema::Type::AnyOf>(&inner.value);

@@ -31,6 +31,9 @@ struct DefaultVal;
 class RFL_API Generic;
 
 template <class T>
+class Nullable;
+
+template <class T>
 struct Positional;
 
 template <class T>
@@ -41,6 +44,9 @@ struct Rename;
 
 template <internal::StringLiteral _name, class T>
 struct Short;
+
+template <class T>
+class TriState;
 
 template <class... AlternativeTypes>
 class Variant;
@@ -73,6 +79,12 @@ struct is_nullable_optional : std::false_type {};
 
 template <class T>
 struct is_nullable_optional<std::optional<T>> : std::true_type {};
+
+template <class T>
+struct is_nullable_optional<Nullable<T>> : std::true_type {};
+
+template <class T>
+struct is_nullable_optional<TriState<T>> : std::true_type {};
 
 template <class T>
 struct is_nullable_unique_ptr : std::false_type {};
