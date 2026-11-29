@@ -19,6 +19,7 @@
 #include "../Metadata.hpp"
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
+#include "../internal/add_null_fields_v.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/can_write_generic.hpp"
 #include "../internal/default_if_missing_v.hpp"
@@ -29,7 +30,10 @@
 #include "../internal/is_attribute.hpp"
 #include "../internal/is_default_val_v.hpp"
 #include "../internal/is_extra_fields.hpp"
+#include "../internal/is_positional.hpp"
+#include "../internal/is_rename.hpp"
 #include "../internal/is_safe_default_constructible.hpp"
+#include "../internal/is_short.hpp"
 #include "../internal/is_skip.hpp"
 #include "../internal/no_extra_fields_v.hpp"
 #include "../internal/nth_element_t.hpp"
@@ -153,6 +157,25 @@ inline void set_schema_default_value(Generic _default, schema::Type* _schema) {
   });
 }
 
+template <class T>
+consteval bool contains_skip_serialization_wrapper() {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (std::is_pointer_v<U>) {
+    return false;
+  } else if constexpr (internal::is_skip_v<U>) {
+    return U::skip_serialization_;
+  } else if constexpr (internal::is_rename_v<U> || internal::is_short_v<U> ||
+                       internal::is_positional_v<U> ||
+                       internal::is_default_val_v<U>) {
+    return contains_skip_serialization_wrapper<typename U::Type>();
+  } else if constexpr (internal::has_reflection_type_v<U> &&
+                       !std::is_same_v<U, rfl::Generic>) {
+    return contains_skip_serialization_wrapper<typename U::ReflectionType>();
+  } else {
+    return false;
+  }
+}
+
 /// Free per-field serialization helper parameterized only by ValueType (never
 /// the enclosing NamedTuple's FieldTypes... pack).
 template <class R, class W, bool _ignore_empty_containers, bool _all_required,
@@ -179,7 +202,14 @@ void write_named_tuple_field(const W& _w, const std::string_view _name,
   } else if constexpr (!_all_required && !_no_field_names &&
                        !is_required<ValueType, _ignore_empty_containers>()) {
     const auto new_parent = make_parent(_name, _ptr);
-    if (!is_empty(_value)) {
+    using UnwrappedValueT =
+        std::remove_cvref_t<std::remove_pointer_t<ValueType>>;
+    constexpr bool is_nullable_field =
+        !is_required<ValueType, false>() || std::is_pointer_v<UnwrappedValueT>;
+    constexpr bool force_emit_null =
+        internal::add_null_fields_v<ProcessorsType> && is_nullable_field &&
+        !contains_skip_serialization_wrapper<UnwrappedValueT>();
+    if (force_emit_null || !is_empty(_value)) {
       if constexpr (internal::is_attribute_v<ValueType>) {
         Parser<R, W, ValueType, ProcessorsType>::write(
             _w, _value, new_parent.as_attribute());
