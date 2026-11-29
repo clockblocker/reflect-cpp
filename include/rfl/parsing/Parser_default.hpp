@@ -609,6 +609,21 @@ struct Parser {
     } else if constexpr (internal::is_validator_v<U>) {
       return make_validated<U>(_definitions);
 
+    } else if constexpr (std::is_same_v<U, Generic> &&
+                         internal::variants_as_one_of_v<ProcessorsType>) {
+      // rfl::Generic's alternatives overlap (1 is both an integer and a
+      // number), so its schema stays anyOf even under VariantsAsOneOf.
+      auto ref = make_reference<U>(_definitions);
+      if (const auto it = _definitions->find(make_type_name<U>());
+          it != _definitions->end()) {
+        if (auto* opt = rfl::get_if<Type::Optional>(&it->second.variant_)) {
+          if (auto* inner = rfl::get_if<Type::AnyOf>(&opt->type_->variant_)) {
+            inner->mutually_exclusive_ = false;
+          }
+        }
+      }
+      return ref;
+
     } else if constexpr (internal::has_reflection_type_v<U> ||
                          internal::has_read_reflector<U> ||
                          internal::has_write_reflector<U>) {
