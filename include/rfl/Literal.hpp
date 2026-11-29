@@ -6,6 +6,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -169,6 +170,14 @@ class Literal {
   /// The name defined by the Literal (returns the string representation).
   /// @return The string value of the current literal
   std::string name() const { return find_name(); }
+
+  /// Returns the compile-time string view for a single-value Literal.
+  /// @return The string_view of the single allowed literal value
+  static constexpr std::string_view name_view() noexcept
+    requires(sizeof...(fields_) == 1)
+  {
+    return tuple_element_t<0, FieldsType>::name_.string_view();
+  }
 
   /// Returns all possible values of the literal as a std::vector<std::string>.
   /// @return A vector containing all allowed string values
