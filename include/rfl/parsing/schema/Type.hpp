@@ -114,10 +114,17 @@ struct RFL_API Type {
     ValidationType validation_;
   };
 
+  struct Annotated {
+    std::optional<std::string> title_;
+    std::optional<std::vector<Generic>> examples_;
+    rfl::Object<Generic> extensions_;
+    Ref<Type> type_;
+  };
+
   using VariantType =
       rfl::Variant<Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
-                   UInt64, Integer, Float, Double, String, AnyOf, DefaultVal,
-                   Deprecated, Description, DescribedLiteral,
+                   UInt64, Integer, Float, Double, String, AnyOf, Annotated,
+                   DefaultVal, Deprecated, Description, DescribedLiteral,
                    FixedSizeTypedArray, Literal, Object, Optional, Reference,
                    StringMap, Tuple, TypedArray, Validated>;
 
