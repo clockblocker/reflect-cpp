@@ -342,3 +342,39 @@ A few details to keep in mind:
 - Empty nullable fields (`std::optional`, `std::shared_ptr`, `std::unique_ptr` initialized to `std::nullopt` / `nullptr`) do not emit `"default": null`; initialized ones (like `timeout = 30`) emit their default value.
 - If a struct is not default-constructible, or if default-constructing it throws an exception (for example, an uninitialized `rfl::Validator` field whose zero value is invalid), schema generation still succeeds and simply omits `"default"` annotations for that struct.
 - Without `rfl::DefaultIfMissing`, plain fields do not emit `"default"` annotations (use `rfl::DefaultVal<T>` for per-field defaults).
+
+## Out-of-band metadata (`rfl::Metadata`)
+
+When you have many documented fields or long descriptions, wrapping every field in `rfl::Description<"...", T>` or `rfl::Deprecated<"...">` embeds long string literals into your C++ field types, which can increase compile times and symbol sizes. As an opt-in alternative, you can specialize `rfl::Metadata<T>` to attach struct-level and per-field descriptions and deprecation messages out of band without changing the struct definition:
+
+```cpp
+struct Person {
+  std::string first_name;
+  std::string last_name;
+  rfl::Email email;
+  std::optional<int> wage;
+};
+
+template <>
+struct rfl::Metadata<Person> {
+  static constexpr std::string_view description =
+      "Attributes describing a person.";
+  static constexpr std::array<rfl::FieldMeta, 2> fields = {{
+      {.name = "email",
+       .description = "Must be a proper email in the form xxx@xxx.xxx."},
+      {.name = "wage",
+       .description = "Wage in dollars",
+       .deprecation_message = "Use salary instead."},
+  }};
+};
+```
+
+You can also provide `static std::span<const rfl::FieldMeta> fields()` (or return a `const` lvalue reference to a contiguous container) and `static std::string_view description()`, and define them out-of-line in a `.cpp` file so schema prose is kept out of headers entirely. Returning a container by value (such as `std::vector<rfl::FieldMeta>`) is rejected at compile time to prevent dangling views.
+
+### Lookup rules and limitations
+
+- **Name matching:** Each `rfl::FieldMeta::name` is matched against the processed wire field name first (for example, `firstName` under `rfl::SnakeCaseToCamelCase`), falling back to the pre-processor field name (the C++ member name or explicit `rfl::Rename` name).
+- **Silent misses on typos:** Because `rfl::Metadata<T>` keeps field names out of C++ template signatures, a misspelled `FieldMeta::name` is not checked at compile time and is silently ignored when generating the schema.
+- **`rfl::Flatten`:** `rfl::Metadata<Inner>` attaches to `Inner`'s own schema definition (`$defs/Inner`). When `Inner` is flattened into `Outer` via `rfl::Flatten<Inner>`, flattened fields are looked up on `rfl::Metadata<Outer>`, not on `rfl::Metadata<Inner>`.
+- **Enums:** `rfl::Metadata<MyEnum>` is ignored for enums. Use [`rfl::config::enum_descriptions`](../enum_descriptions/) to document enum values instead.
+- **`rfl::TaggedUnion`:** Specializing `rfl::Metadata<Alternative>` on a tagged-union alternative struct is picked up automatically.
