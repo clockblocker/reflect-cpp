@@ -1,0 +1,88 @@
+#ifndef RFL_STRINGLITERAL_HPP_
+#define RFL_STRINGLITERAL_HPP_
+
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <type_traits>
+
+namespace rfl {
+
+/// Normal strings cannot be used as template parameters, but this can.
+/// Used for compile-time field names, literals, descriptions, and patterns.
+template <std::size_t N>
+struct StringLiteral {
+  static_assert(
+      N >= 1,
+      "rfl::StringLiteral<N> requires N >= 1 (including the null terminator).");
+
+  /// Constrained via template type parameters rather than a requires-fold
+  /// over decltype of the function parameter pack: the latter crashes
+  /// clang 21/22 in C++26 mode (llvm/llvm-project#198052, #205000).
+  template <std::same_as<char>... Chars>
+  constexpr StringLiteral(const Chars... _chars) : arr_{_chars..., '\0'} {}
+
+  constexpr StringLiteral(const std::array<char, N> _arr) : arr_(_arr) {}
+
+  constexpr StringLiteral(const char (&_str)[N]) {
+    std::copy_n(_str, N, std::data(arr_));
+  }
+
+  constexpr StringLiteral(const std::string_view _str) {
+    std::copy_n(_str.data(), std::min(_str.size(), N - 1), std::data(arr_));
+  }
+
+  template <class T>
+    requires(std::is_same_v<T, const char*> || std::is_same_v<T, char*>)
+  explicit constexpr StringLiteral(T _data) {
+    std::copy_n(_data, N, std::data(arr_));
+  }
+
+  /// Returns the value as a string.
+  std::string str() const { return std::string(string_view()); }
+
+  /// Returns the value as a string_view.
+  constexpr std::string_view string_view() const noexcept {
+    return std::string_view(std::data(arr_), N - 1);
+  }
+
+  static constexpr std::size_t length = N - 1;
+
+  std::array<char, N> arr_{};
+};
+
+template <std::size_t N1, std::size_t N2>
+constexpr inline bool operator==(const StringLiteral<N1>& _first,
+                                 const StringLiteral<N2>& _second) noexcept {
+  if constexpr (N1 != N2) {
+    return false;
+  } else {
+    return _first.string_view() == _second.string_view();
+  }
+}
+
+template <std::size_t N1, std::size_t N2>
+constexpr inline bool operator!=(const StringLiteral<N1>& _first,
+                                 const StringLiteral<N2>& _second) noexcept {
+  return !(_first == _second);
+}
+
+/// Concatenates two StringLiterals at compile time (or runtime) into a
+/// null-terminated StringLiteral of combined length.
+template <std::size_t N1, std::size_t N2>
+  requires(N1 >= 1 && N2 >= 1)
+constexpr inline StringLiteral<N1 + N2 - 1> operator+(
+    const StringLiteral<N1>& _first,
+    const StringLiteral<N2>& _second) noexcept {
+  std::array<char, N1 + N2 - 1> arr{};
+  std::copy_n(_first.arr_.data(), N1 - 1, arr.data());
+  std::copy_n(_second.arr_.data(), N2 - 1, arr.data() + (N1 - 1));
+  return StringLiteral<N1 + N2 - 1>(arr);
+}
+
+}  // namespace rfl
+
+#endif
