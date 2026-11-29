@@ -446,14 +446,16 @@ RFL_ALWAYS_INLINE void handle_missing_named_tuple_field(
                   "Field named '" + std::string(_name) +
                       "' not found, and its default value could not be "
                       "constructed: " +
-                      e.what()));
+                      e.what(),
+                  ErrorKind::missing_field));
               return;
             } catch (...) {
               _errors->emplace_back(make_nested_error(
                   std::string(_name),
                   "Field named '" + std::string(_name) +
                       "' not found, and its default value could not be "
-                      "constructed: unknown exception"));
+                      "constructed: unknown exception.",
+                  ErrorKind::missing_field));
               return;
             }
             *_is_set_ptr = true;
@@ -466,8 +468,8 @@ RFL_ALWAYS_INLINE void handle_missing_named_tuple_field(
                     (is_default_val_field && !_defaults_constructed)) {
         std::stringstream stream;
         stream << "Field named '" << std::string(_name) << "' not found.";
-        _errors->emplace_back(
-            make_nested_error(std::string(_name), stream.str()));
+        _errors->emplace_back(make_nested_error(
+            std::string(_name), stream.str(), ErrorKind::missing_field));
         return;
       }
 
@@ -478,8 +480,8 @@ RFL_ALWAYS_INLINE void handle_missing_named_tuple_field(
                           NonConstT>) {
           std::stringstream stream;
           stream << "Field named '" << std::string(_name) << "' not found.";
-          _errors->emplace_back(
-              make_nested_error(std::string(_name), stream.str()));
+          _errors->emplace_back(make_nested_error(
+              std::string(_name), stream.str(), ErrorKind::missing_field));
           return;
         } else {
           const auto ptr = const_cast<NonConstT*>(_field_slot);
@@ -496,14 +498,16 @@ RFL_ALWAYS_INLINE void handle_missing_named_tuple_field(
                   "Field named '" + std::string(_name) +
                       "' not found, and its default value could not be "
                       "constructed: " +
-                      e.what()));
+                      e.what(),
+                  ErrorKind::missing_field));
               return;
             } catch (...) {
               _errors->emplace_back(make_nested_error(
                   std::string(_name),
                   "Field named '" + std::string(_name) +
                       "' not found, and its default value could not be "
-                      "constructed: unknown exception"));
+                      "constructed: unknown exception.",
+                  ErrorKind::missing_field));
               return;
             }
           }

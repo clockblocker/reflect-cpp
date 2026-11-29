@@ -82,9 +82,10 @@ class MapReader {
         static_assert(always_false_v<T>, "Unsupported type");
       }
     } catch (const std::exception& e) {
-      return error(e.what());
+      return error(e.what(), ErrorKind::invalid_value);
     } catch (...) {
-      return error("Unknown exception while parsing map key.");
+      return error("Unknown exception while parsing map key.",
+                   ErrorKind::invalid_value);
     }
   }
 
@@ -102,18 +103,20 @@ class MapReader {
                                       std::move(_pair.second));
               });
         } catch (const std::exception& e) {
-          return error(e.what());
+          return error(e.what(), ErrorKind::constraint_violation);
         } catch (...) {
-          return error("Unknown exception while constructing validated map key.");
+          return error("Unknown exception while validating map key.",
+                       ErrorKind::constraint_violation);
         }
       } else {
         try {
           return std::make_pair(KeyType(std::forward<K>(_key)),
                                 std::move(_pair.second));
         } catch (const std::exception& e) {
-          return error(e.what());
+          return error(e.what(), ErrorKind::invalid_value);
         } catch (...) {
-          return error("Unknown exception while constructing map key.");
+          return error("Unknown exception while constructing map key.",
+                       ErrorKind::invalid_value);
         }
       }
     };

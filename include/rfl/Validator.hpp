@@ -35,9 +35,10 @@ struct Validator {
     try {
       return wrap_validated(ValidationType::validate(_value));
     } catch (const std::exception& e) {
-      return error(e.what());
+      return error(e.what(), ErrorKind::constraint_violation);
     } catch (...) {
-      return error("Unknown exception during validation.");
+      return error("Unknown exception during validation.",
+                   ErrorKind::constraint_violation);
     }
   }
 
@@ -49,9 +50,10 @@ struct Validator {
     try {
       return wrap_validated(ValidationType::validate(std::move(_value)));
     } catch (const std::exception& e) {
-      return error(e.what());
+      return error(e.what(), ErrorKind::constraint_violation);
     } catch (...) {
-      return error("Unknown exception during validation.");
+      return error("Unknown exception during validation.",
+                   ErrorKind::constraint_violation);
     }
   }
 
@@ -205,8 +207,12 @@ struct Validator {
 
   /// Wraps the result of a validation without throwing if it failed.
   static Result<Validator> wrap_validated(Result<T>&& _res) {
-    return std::move(_res).transform(
-        [](T&& _v) { return Validator(AlreadyValidated{}, std::move(_v)); });
+    if (!_res) {
+      Error err = std::move(_res).error();
+      internal::set_error_kind_if_other(err, ErrorKind::constraint_violation);
+      return error(std::move(err));
+    }
+    return Validator(AlreadyValidated{}, std::move(*_res));
   }
 
  private:

@@ -84,11 +84,12 @@ RFL_COLD inline Error make_tagged_union_unknown_tag_error(
       _no_field_names
           ? ErrorDetail::PathSegment(size_t{0})
           : ErrorDetail::PathSegment(std::string(_discriminator_name));
-  return make_nested_error(seg, std::move(msg));
+  return make_nested_error(seg, std::move(msg), ErrorKind::invalid_value);
 }
 
 RFL_COLD inline Error make_tagged_union_missing_discriminator_error(
-    const std::string_view _discriminator_name, const bool _no_field_names) {
+    const std::string_view _discriminator_name, const bool _no_field_names,
+    const ErrorKind _kind = ErrorKind::other) {
   std::string msg;
   msg.reserve(96 + _discriminator_name.size());
   msg.append("Could not parse tagged union: Could not find field '");
@@ -98,7 +99,7 @@ RFL_COLD inline Error make_tagged_union_missing_discriminator_error(
       _no_field_names
           ? ErrorDetail::PathSegment(size_t{0})
           : ErrorDetail::PathSegment(std::string(_discriminator_name));
-  return make_nested_error(seg, std::move(msg));
+  return make_nested_error(seg, std::move(msg), _kind);
 }
 
 RFL_COLD inline Error make_tagged_union_alternative_error(
@@ -221,12 +222,12 @@ inline Result<TaggedUnionDiscriminator> get_tagged_union_discriminator(
     auto field = _r.get_field_from_array(0, *arr);
     if (!field) [[unlikely]] {
       return error(make_tagged_union_missing_discriminator_error(
-          _discriminator.string_view(), true));
+          _discriminator.string_view(), true, field.error().kind()));
     }
     auto disc = _r.template to_basic_type<std::string>(*field);
     if (!disc) [[unlikely]] {
       return error(make_tagged_union_missing_discriminator_error(
-          _discriminator.string_view(), true));
+          _discriminator.string_view(), true, disc.error().kind()));
     }
     return TaggedUnionDiscriminator{.value = std::move(*disc),
                                     .defaulted = false};
@@ -250,12 +251,12 @@ inline Result<TaggedUnionDiscriminator> get_tagged_union_discriminator(
             .defaulted = true};
       }
       return error(make_tagged_union_missing_discriminator_error(
-          _discriminator.string_view(), false));
+          _discriminator.string_view(), false, field.error().kind()));
     }
     auto disc = _r.template to_basic_type<std::string>(*field);
     if (!disc) [[unlikely]] {
       return error(make_tagged_union_missing_discriminator_error(
-          _discriminator.string_view(), false));
+          _discriminator.string_view(), false, disc.error().kind()));
     }
     return TaggedUnionDiscriminator{.value = std::move(*disc),
                                     .defaulted = false};
