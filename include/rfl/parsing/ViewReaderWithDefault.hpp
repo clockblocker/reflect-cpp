@@ -20,7 +20,7 @@
 #include "find_field_index.hpp"
 #include "wrap_error.hpp"
 
-namespace rfl::internal::parsing {
+namespace rfl::parsing {
 
 /// Move-assigns a parsed field value into an already-constructed struct field.
 /// Free function parameterized only by (Target, Source)—never ViewType—so
@@ -86,12 +86,11 @@ template <class R, class W, class OriginalType, class ProcessorsType>
 RFL_ALWAYS_INLINE void assign_default_view_field(
     const R& _r, const typename R::InputVarType& _var,
     const std::string_view _name, OriginalType& _slot,
-    rfl::parsing::FieldErrors<ProcessorsType>* _errors) {
+    FieldErrors<ProcessorsType>* _errors) {
   using T = std::remove_cvref_t<std::remove_pointer_t<OriginalType>>;
-  auto res = rfl::parsing::Parser<R, W, T, ProcessorsType>::read(_r, _var);
+  auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
-    _errors->emplace_back(
-        rfl::parsing::wrap_field_error(_name, std::move(res).error()));
+    _errors->emplace_back(wrap_field_error(_name, std::move(res).error()));
     return;
   }
   if constexpr (std::is_pointer_v<OriginalType>) {
@@ -103,24 +102,21 @@ RFL_ALWAYS_INLINE void assign_default_view_field(
 
 /// Reads one extra field into an already-constructed ExtraFields slot.
 template <class R, class W, class ExtraFieldsType, class ProcessorsType>
-void assign_extra_default_field(
-    const R& _r, const std::string_view _current_name,
-    const typename R::InputVarType& _var, ExtraFieldsType* _extra_fields,
-    rfl::parsing::FieldErrors<ProcessorsType>* _errors) {
+void assign_extra_default_field(const R& _r,
+                                const std::string_view _current_name,
+                                const typename R::InputVarType& _var,
+                                ExtraFieldsType* _extra_fields,
+                                FieldErrors<ProcessorsType>* _errors) {
   using T = std::remove_cvref_t<
       std::remove_pointer_t<typename ExtraFieldsType::Type>>;
-  auto res = rfl::parsing::Parser<R, W, T, ProcessorsType>::read(_r, _var);
+  auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
     _errors->emplace_back(
-        rfl::parsing::wrap_field_error(_current_name, std::move(res).error()));
+        wrap_field_error(_current_name, std::move(res).error()));
     return;
   }
   _extra_fields->emplace(std::string(_current_name), std::move(*res));
 }
-
-}  // namespace rfl::internal::parsing
-
-namespace rfl::parsing {
 
 template <class R, class W, class _ViewType, class ProcessorsType>
 class ViewReaderWithDefault {
@@ -184,15 +180,14 @@ class ViewReaderWithDefault {
     bool already_assigned = false;
     if constexpr (size_ > 0) {
       if (const int idx =
-              internal::parsing::FieldNameLookup<typename ViewType::Names>::find(
-                  _current_name);
+              FieldNameLookup<typename ViewType::Names>::find(_current_name);
           idx >= 0 && idx != ViewType::pos_extra_fields()) {
         if (!(*_found)[static_cast<size_t>(idx)]) {
           (*_found)[static_cast<size_t>(idx)] = true;
           already_assigned = true;
           static_cast<void>(
               ((idx == is
-                    ? (internal::parsing::assign_default_view_field<
+                    ? (assign_default_view_field<
                            R, W, typename tuple_element_t<is, Fields>::Type,
                            ProcessorsType>(_r, _var,
                                            tuple_element_t<is, Fields>::name(),
@@ -210,8 +205,7 @@ class ViewReaderWithDefault {
         auto* extra_fields = _view->template get<pos>();
         using ExtraFieldsType =
             std::remove_cvref_t<std::remove_pointer_t<decltype(extra_fields)>>;
-        internal::parsing::assign_extra_default_field<R, W, ExtraFieldsType,
-                                                      ProcessorsType>(
+        assign_extra_default_field<R, W, ExtraFieldsType, ProcessorsType>(
             _r, _current_name, _var, extra_fields, _errors);
       }
     } else if constexpr (internal::no_extra_fields_v<ProcessorsType>) {

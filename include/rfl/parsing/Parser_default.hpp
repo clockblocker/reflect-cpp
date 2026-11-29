@@ -2,6 +2,7 @@
 #define RFL_PARSING_PARSER_DEFAULT_HPP_
 
 #include <map>
+#include <new>
 #include <string>
 #include <type_traits>
 
@@ -778,7 +779,13 @@ struct Parser {
           if (err) [[unlikely]] {
             return error(std::move(*err));
           }
-          return t;
+          // `move_assign_field` may have replaced live `const` subobjects via
+          // destroy_at + placement-new, so launder `&t` per [basic.life]/8.3.
+          if constexpr (std::is_move_constructible_v<T>) {
+            return std::move(*std::launder(&t));
+          } else {
+            return *std::launder(&t);
+          }
         } else {
           auto view = ProcessorsType::template process<T>(to_view(t));
           using ViewType = decltype(view);
@@ -788,7 +795,11 @@ struct Parser {
           if (err) [[unlikely]] {
             return error(std::move(*err));
           }
-          return t;
+          if constexpr (std::is_move_constructible_v<T>) {
+            return std::move(*std::launder(&t));
+          } else {
+            return *std::launder(&t);
+          }
         }
       } catch (std::exception& e) {
         return error(e.what());

@@ -11,7 +11,6 @@
 #include "../parsing/find_field_index.hpp"
 #include "bind_to_tuple.hpp"
 #include "get_field_names.hpp"
-#include "is_field.hpp"
 #include "is_flatten_field.hpp"
 #include "nth_element_t.hpp"
 #include "transform_case.hpp"
@@ -115,16 +114,21 @@ consteval std::size_t direct_single_field_count() {
   }
 }
 
+struct DirectFlattenedFieldCountVisitor {
+  template <class... Fields>
+  constexpr auto operator()(Fields&...) const noexcept
+      -> std::integral_constant<
+          std::size_t,
+          (std::size_t{0} + ... + direct_single_field_count<Fields>())> {
+    return {};
+  }
+};
+
 template <class T>
 consteval std::size_t direct_flattened_field_count() {
   using Type = std::remove_cvref_t<T>;
-  using Count = decltype(apply_to_fields(
-      std::declval<Type&>(), []<class... Fields>(Fields&...) {
-        return std::integral_constant<
-            std::size_t, (std::size_t{0} + ... +
-                          direct_single_field_count<Fields>())>{};
-      }));
-  return Count::value;
+  return decltype(apply_to_fields(std::declval<Type&>(),
+                                  DirectFlattenedFieldCountVisitor{}))::value;
 }
 
 template <class T>
@@ -137,13 +141,20 @@ using DirectNameInfo = cpp20::DirectFieldNameInfo;
 using DirectNameInfo = cpp26::DirectFieldNameInfo;
 #endif
 
+template <std::size_t I>
+struct DirectMemberTypeVisitor {
+  template <class... Fields>
+  constexpr auto operator()(Fields&...) const noexcept
+      -> nth_element_t<I, Fields...>* {
+    return nullptr;
+  }
+};
+
 template <class T, std::size_t I>
 struct direct_member_type {
   using Type = std::remove_cvref_t<T>;
-  using ptr_type = decltype(apply_to_fields(
-      std::declval<Type&>(), []<class... Fields>(Fields&...) {
-        return static_cast<nth_element_t<I, Fields...>*>(nullptr);
-      }));
+  using ptr_type = decltype(apply_to_fields(std::declval<Type&>(),
+                                            DirectMemberTypeVisitor<I>{}));
   using raw_type = std::remove_pointer_t<ptr_type>;
 };
 
@@ -276,6 +287,10 @@ struct DirectFieldNames {
   static constexpr std::size_t size_ = direct_flattened_field_count_v<CleanT>;
 
  private:
+  // Intentionally re-evaluate `extract_flattened_raw_names<CleanT>()` inside
+  // each `consteval` helper instead of storing it as a `static constexpr`
+  // member, so `std::string_view` slices into `__PRETTY_FUNCTION__` are never
+  // emitted into `.rodata`.
   static consteval std::size_t compute_scratch_cap() {
     const auto raw = extract_flattened_raw_names<CleanT>();
     std::size_t max_len = 1;
@@ -336,12 +351,12 @@ struct DirectFieldNames {
   }
 
   static consteval auto make_lookup() {
-    std::array<parsing::FieldNameEntry, size_> table{};
+    std::array<rfl::parsing::FieldNameEntry, size_> table{};
     for (std::size_t i = 0; i < size_; ++i) {
       table[i] = {names_[i], static_cast<int>(i)};
     }
     if constexpr (size_ > 8) {
-      parsing::sort_field_name_table(table);
+      rfl::parsing::sort_field_name_table(table);
     }
     return table;
   }

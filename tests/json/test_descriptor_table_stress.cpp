@@ -3,9 +3,11 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <rfl.hpp>
+#include <rfl/env.hpp>
 #include <rfl/json.hpp>
 #include <stdexcept>
 #include <string>
@@ -504,12 +506,12 @@ TEST(descriptor_table_stress, extra_fields_key_matching_member_name) {
   EXPECT_EQ(r2->extras.get("k2").value(), "v2");
 }
 
-// Minimal non-noexcept custom named Reader (intentionally WITHOUT
-// `using UnsizedObjectReader = void;`) that both:
-// 1. Verifies custom/external named readers work with rfl::ExtraFields, and
-// 2. Throws mid-parse on a sentinel key to exercise UninitFieldsGuard and
-//    read_struct_with_default exception catching.
+// Minimal non-noexcept custom named Reader that opts in via
+// `UnsizedObjectReader` and throws mid-parse on a sentinel key to exercise
+// TableStructParser's UninitFieldsGuard and read_with_default exception
+// catching.
 struct CustomThrowingReader {
+  using UnsizedObjectReader = void;
   struct InputVarType {
     std::string str;
     bool is_obj = false;
@@ -582,11 +584,23 @@ struct CustomThrowingReader {
 struct ThrowingReaderTarget {
   Tracked before;
   Tracked after;
+  int pad0;
+  int pad1;
+  int pad2;
+  int pad3;
+  int pad4;
+  int pad5;
 };
 
 struct ThrowingDefaultTarget {
   std::string label = "init";
   int count = 0;
+  int pad0 = 0;
+  int pad1 = 0;
+  int pad2 = 0;
+  int pad3 = 0;
+  int pad4 = 0;
+  int pad5 = 0;
 };
 
 TEST(descriptor_table_stress,
@@ -602,25 +616,42 @@ TEST(descriptor_table_stress,
 
   const CustomThrowingReader reader{};
 
+  static_assert(rfl::parsing::kTableStructParserMinFields > 8 ||
+                rfl::parsing::can_use_table_struct_parser_v<
+                    CustomThrowingReader, rfl::json::Writer,
+                    ThrowingReaderTarget, rfl::Processors<>>);
+  static_assert(rfl::parsing::kTableStructParserMinFields > 8 ||
+                rfl::parsing::can_use_table_struct_parser_v<
+                    CustomThrowingReader, rfl::json::Writer,
+                    ThrowingDefaultTarget,
+                    rfl::Processors<rfl::DefaultIfMissing>>);
+
   // 1. UninitFieldsGuard must destroy `before` when read_object throws mid-parse
-  LiveCounter::reset();
-  bool caught = false;
-  try {
-    const CustomThrowingReader::InputVarType input{
-        .is_obj = true,
-        .entries = {{"before", "alive_val"}, {"__THROW_READER__", "boom"}}};
-    (void)PUninit::read(reader, input);
-  } catch (const std::runtime_error& e) {
-    caught = (std::string_view(e.what()) == "intentional reader throw");
+  if constexpr (rfl::parsing::can_use_table_struct_parser_v<
+                    CustomThrowingReader, rfl::json::Writer,
+                    ThrowingReaderTarget, rfl::Processors<>>) {
+    LiveCounter::reset();
+    bool caught = false;
+    try {
+      const CustomThrowingReader::InputVarType input{
+          .is_obj = true,
+          .entries = {{"before", "alive_val"}, {"__THROW_READER__", "boom"}}};
+      (void)PUninit::read(reader, input);
+    } catch (const std::runtime_error& e) {
+      caught = (std::string_view(e.what()) == "intentional reader throw");
+    }
+    EXPECT_TRUE(caught);
+    EXPECT_EQ(LiveCounter::live.load(), 0);
+    EXPECT_GT(LiveCounter::constructed.load(), 0);
+    EXPECT_EQ(LiveCounter::constructed.load(), LiveCounter::destroyed.load());
   }
-  EXPECT_TRUE(caught);
-  EXPECT_EQ(LiveCounter::live.load(), 0);
-  EXPECT_GT(LiveCounter::constructed.load(), 0);
-  EXPECT_EQ(LiveCounter::constructed.load(), LiveCounter::destroyed.load());
 
   // 2. read_with_default is noexcept and catches exceptions internally,
   //    returning an rfl::Error cleanly without terminating.
-  {
+  if constexpr (rfl::parsing::can_use_table_struct_parser_v<
+                    CustomThrowingReader, rfl::json::Writer,
+                    ThrowingDefaultTarget,
+                    rfl::Processors<rfl::DefaultIfMissing>>) {
     const CustomThrowingReader::InputVarType input{
         .is_obj = true,
         .entries = {{"label", "ok"}, {"__THROW_READER__", "boom"}}};
@@ -748,6 +779,335 @@ TEST(descriptor_table_stress, leading_underscore_and_wide66_fallback) {
   EXPECT_EQ(def->f00, 0);
   EXPECT_EQ(def->f64, 999);
   EXPECT_EQ(def->f65, "patched");
+}
+
+// ----------------------------------------------------------------------------
+// 6. Wave 2 Judge-Fix edge-case coverage (P0-1, P1-2, P1-6):
+//    - Exact N == 64 bitmask boundary (`Wide64Fields`) including bit 63
+//    - Flatten<EmptyStruct> and const Flatten<InnerPlain>
+//    - Case-transform edge cases ("___" and "a__b")
+//    - AllowRawPtrs raw-pointer-to-wrapper fields
+//    - Reference-member aggregate rejection in can_use_table_struct_parser_v
+//    - External ViewType-inspecting Reader staying on NamedTupleParser
+//    - rfl::env::Reader (TableStructParser) & rfl::NamedTuple / rfl::Field
+//      fallback sanity checks
+// ----------------------------------------------------------------------------
+
+struct Wide64Fields {
+  int f00 = 0, f01 = 1, f02 = 2, f03 = 3, f04 = 4, f05 = 5, f06 = 6, f07 = 7;
+  int f08 = 8, f09 = 9, f10 = 10, f11 = 11, f12 = 12, f13 = 13, f14 = 14,
+      f15 = 15;
+  int f16 = 16, f17 = 17, f18 = 18, f19 = 19, f20 = 20, f21 = 21, f22 = 22,
+      f23 = 23;
+  int f24 = 24, f25 = 25, f26 = 26, f27 = 27, f28 = 28, f29 = 29, f30 = 30,
+      f31 = 31;
+  int f32 = 32, f33 = 33, f34 = 34, f35 = 35, f36 = 36, f37 = 37, f38 = 38,
+      f39 = 39;
+  int f40 = 40, f41 = 41, f42 = 42, f43 = 43, f44 = 44, f45 = 45, f46 = 46,
+      f47 = 47;
+  int f48 = 48, f49 = 49, f50 = 50, f51 = 51, f52 = 52, f53 = 53, f54 = 54,
+      f55 = 55;
+  int f56 = 56, f57 = 57, f58 = 58, f59 = 59, f60 = 60, f61 = 61, f62 = 62;
+  std::string f63 = "bit63";
+};
+
+TEST(descriptor_table_stress, wide64_exact_bitmask_boundary) {
+  using TSP = rfl::parsing::TableStructParser<rfl::json::Reader,
+                                              rfl::json::Writer, Wide64Fields,
+                                              rfl::Processors<>>;
+  static_assert(TSP::size_ == 64);
+  static_assert(TSP::use_bitmask_);
+
+  Wide64Fields w{};
+  w.f00 = 100;
+  w.f62 = 162;
+  w.f63 = "sixty_three_heap_allocated_string";
+  const auto j = rfl::json::write(w);
+  const auto rt = rfl::json::read<Wide64Fields>(j);
+  ASSERT_TRUE(rt.has_value()) << rt.error().what();
+  EXPECT_EQ(rt->f00, 100);
+  EXPECT_EQ(rt->f62, 162);
+  EXPECT_EQ(rt->f63, "sixty_three_heap_allocated_string");
+
+  // DefaultIfMissing patching only bit 63
+  const auto def =
+      rfl::json::read<Wide64Fields, rfl::DefaultIfMissing>(R"({"f63":"patched63"})");
+  ASSERT_TRUE(def.has_value()) << def.error().what();
+  EXPECT_EQ(def->f00, 0);
+  EXPECT_EQ(def->f62, 62);
+  EXPECT_EQ(def->f63, "patched63");
+
+  // Missing required field at bit 63 must be detected by make_all_bits_mask(64)
+  const auto pos63 = j.rfind(",\"f63\"");
+  ASSERT_NE(pos63, std::string::npos);
+  const std::string missing63 = j.substr(0, pos63) + "}";
+  const auto miss_res = rfl::json::read<Wide64Fields>(missing63);
+  ASSERT_FALSE(miss_res.has_value());
+  EXPECT_NE(miss_res.error().what().find("f63"), std::string::npos);
+
+  // Partial failure AFTER bit 63 (non-trivial std::string) is constructed:
+  // UninitFieldsGuard must destroy bit 63 cleanly (verified under ASan/LSan).
+  const auto fail_after_63 = rfl::json::read<Wide64Fields>(
+      R"({"f63":"must_be_destroyed_heap_string_over_sso_threshold","f00":"not_int"})");
+  EXPECT_FALSE(fail_after_63.has_value());
+}
+
+struct WithFlattenEmpty {
+  int head = 1;
+  rfl::Flatten<EmptyStruct> empty;
+  std::string tail = "ok";
+};
+
+struct OnlyFlattenEmpty {
+  rfl::Flatten<EmptyStruct> empty;
+};
+
+struct WithConstFlatten {
+  const rfl::Flatten<InnerPlain> flat = InnerPlain{3, "c"};
+  int tail = 4;
+};
+
+TEST(descriptor_table_stress, flatten_empty_and_const_flatten) {
+  static_assert(rfl::parsing::kTableStructParserMinFields > 2 ||
+                rfl::parsing::can_use_table_struct_parser_v<
+                    rfl::json::Reader, rfl::json::Writer, WithFlattenEmpty,
+                    rfl::Processors<>>);
+  static_assert(!rfl::parsing::can_use_table_struct_parser_v<
+                rfl::json::Reader, rfl::json::Writer, OnlyFlattenEmpty,
+                rfl::Processors<>>);
+  static_assert(rfl::parsing::kTableStructParserMinFields > 3 ||
+                rfl::parsing::can_use_table_struct_parser_v<
+                    rfl::json::Reader, rfl::json::Writer, WithConstFlatten,
+                    rfl::Processors<>>);
+
+  const auto fe = rfl::json::read<WithFlattenEmpty>(R"({"head":11,"tail":"t"})");
+  ASSERT_TRUE(fe.has_value()) << fe.error().what();
+  EXPECT_EQ(fe->head, 11);
+  EXPECT_EQ(fe->tail, "t");
+  EXPECT_EQ(rfl::json::write(*fe), R"({"head":11,"tail":"t"})");
+  const auto fe_def = rfl::json::read<WithFlattenEmpty, rfl::DefaultIfMissing>(
+      R"({"head":22})");
+  ASSERT_TRUE(fe_def.has_value()) << fe_def.error().what();
+  EXPECT_EQ(fe_def->head, 22);
+  EXPECT_EQ(fe_def->tail, "ok");
+
+  const auto ofe = rfl::json::read<OnlyFlattenEmpty>("{}");
+  ASSERT_TRUE(ofe.has_value()) << ofe.error().what();
+  EXPECT_EQ(rfl::json::write(*ofe), "{}");
+
+  const auto cf =
+      rfl::json::read<WithConstFlatten>(R"({"a":9,"b":"nine","tail":10})");
+  ASSERT_TRUE(cf.has_value()) << cf.error().what();
+  EXPECT_EQ(cf->flat.value_.a, 9);
+  EXPECT_EQ(cf->flat.value_.b, "nine");
+  EXPECT_EQ(cf->tail, 10);
+  EXPECT_EQ(rfl::json::write(*cf), R"({"a":9,"b":"nine","tail":10})");
+
+  const auto cf_def =
+      rfl::json::read<WithConstFlatten, rfl::DefaultIfMissing>(R"({"b":"patched"})");
+  ASSERT_TRUE(cf_def.has_value()) << cf_def.error().what();
+  EXPECT_EQ(cf_def->flat.value_.a, 3);
+  EXPECT_EQ(cf_def->flat.value_.b, "patched");
+  EXPECT_EQ(cf_def->tail, 4);
+}
+
+struct CaseEdgeStruct {
+  int ___ = 1;
+  int a__b = 2;
+};
+
+TEST(descriptor_table_stress, case_transform_all_underscores_and_double_underscore) {
+  // Parity between DirectFieldNames (TableStructParser) and transform_case
+  // (NamedTupleParser via AddStructName fallback).
+  EXPECT_EQ(rfl::json::write<rfl::SnakeCaseToCamelCase>(CaseEdgeStruct{}),
+            R"({"":1,"aB":2})");
+  EXPECT_EQ((rfl::json::write<rfl::SnakeCaseToCamelCase,
+                              rfl::AddStructName<"k">>(CaseEdgeStruct{})),
+            R"({"k":"CaseEdgeStruct","":1,"aB":2})");
+
+  EXPECT_EQ(rfl::json::write<rfl::SnakeCaseToPascalCase>(CaseEdgeStruct{}),
+            R"({"":1,"AB":2})");
+  EXPECT_EQ((rfl::json::write<rfl::SnakeCaseToPascalCase,
+                              rfl::AddStructName<"k">>(CaseEdgeStruct{})),
+            R"({"k":"CaseEdgeStruct","":1,"AB":2})");
+
+  EXPECT_EQ(rfl::json::write<rfl::SnakeCaseToKebabCase>(CaseEdgeStruct{}),
+            R"({"---":1,"a--b":2})");
+  EXPECT_EQ(rfl::json::write<rfl::ToAllCaps>(CaseEdgeStruct{}),
+            R"({"___":1,"A__B":2})");
+
+  const auto rt = rfl::json::read<CaseEdgeStruct, rfl::SnakeCaseToCamelCase>(
+      R"({"":10,"aB":20})");
+  ASSERT_TRUE(rt.has_value()) << rt.error().what();
+  EXPECT_EQ(rt->___, 10);
+  EXPECT_EQ(rt->a__b, 20);
+}
+
+struct RawPtrWrappersStruct {
+  rfl::Rename<"rx", int>* p_ren = nullptr;
+  rfl::DefaultVal<int>* p_def = nullptr;
+  rfl::Flatten<InnerPlain>* p_flat = nullptr;
+  rfl::ExtraFields<int>* p_extra = nullptr;
+  int val = 7;
+};
+
+struct ConstRefMemberStruct {
+  int x;
+  const int& ref_x;
+};
+
+struct FlattenConstRefMemberStruct {
+  rfl::Flatten<ConstRefMemberStruct> flat;
+  int tail;
+};
+
+TEST(descriptor_table_stress, raw_ptr_wrappers_and_reference_member_rejection) {
+  static_assert(!rfl::internal::has_default_val_v<RawPtrWrappersStruct>);
+  static_assert(rfl::parsing::kTableStructParserMinFields > 5 ||
+                rfl::parsing::can_use_table_struct_parser_v<
+                    rfl::json::Reader, rfl::json::Writer, RawPtrWrappersStruct,
+                    rfl::Processors<rfl::AllowRawPtrs>>);
+  static_assert(!rfl::parsing::can_use_table_struct_parser_v<
+                rfl::json::Reader, rfl::json::Writer, ConstRefMemberStruct,
+                rfl::Processors<>>);
+  static_assert(!rfl::parsing::can_use_table_struct_parser_v<
+                rfl::json::Reader, rfl::json::Writer,
+                FlattenConstRefMemberStruct, rfl::Processors<>>);
+
+  RawPtrWrappersStruct s{};
+  EXPECT_EQ(rfl::json::write<rfl::AllowRawPtrs>(s),
+            R"({"p_ren":null,"p_def":null,"p_flat":null,"p_extra":null,"val":7})");
+
+  rfl::Rename<"rx", int> ren_val = 42;
+  rfl::DefaultVal<int> def_val = 99;
+  s.p_ren = &ren_val;
+  s.p_def = &def_val;
+  EXPECT_EQ(rfl::json::write<rfl::AllowRawPtrs>(s),
+            R"({"p_ren":42,"p_def":99,"p_flat":null,"p_extra":null,"val":7})");
+}
+
+// External custom reader WITHOUT `UnsizedObjectReader` that inspects
+// `ObjectReader::ViewType` (modeled after third-party readers / rfl::env::Reader).
+struct ExternalViewTypeReader {
+  using InputVarType = CustomThrowingReader::InputVarType;
+  using InputObjectType = InputVarType;
+  using InputArrayType = InputVarType;
+  mutable bool saw_view_type = false;
+
+  template <class T>
+  static constexpr bool has_custom_constructor = false;
+
+  rfl::Result<InputVarType> get_field_from_array(const std::size_t,
+                                                 const InputArrayType&) const {
+    return rfl::error("unused");
+  }
+  rfl::Result<InputVarType> get_field_from_object(const std::string&,
+                                                  const InputObjectType&) const {
+    return rfl::error("unused");
+  }
+  bool is_empty(const InputVarType& _var) const {
+    return !_var.is_obj && _var.str.empty();
+  }
+  template <class T>
+  rfl::Result<T> to_basic_type(const InputVarType& _var) const {
+    if constexpr (std::is_same_v<std::remove_cvref_t<T>, std::string>) {
+      return _var.str;
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, int>) {
+      return std::stoi(_var.str);
+    } else {
+      return rfl::error("unsupported");
+    }
+  }
+  rfl::Result<InputArrayType> to_array(const InputVarType&) const {
+    return rfl::error("not array");
+  }
+  rfl::Result<InputObjectType> to_object(const InputVarType& _var) const {
+    if (!_var.is_obj) return rfl::error("not object");
+    return _var;
+  }
+  template <class ArrayReader>
+  std::optional<rfl::Error> read_array(const ArrayReader&,
+                                       const InputArrayType&) const {
+    return rfl::Error("unused");
+  }
+  template <class ObjectReader>
+  std::optional<rfl::Error> read_object(const ObjectReader& _reader,
+                                        const InputObjectType& _obj) const {
+    saw_view_type =
+        requires { typename std::remove_cvref_t<ObjectReader>::ViewType; };
+    for (const auto& [k, v] : _obj.entries) {
+      _reader.read(std::string_view(k), InputVarType{.str = v});
+    }
+    return std::nullopt;
+  }
+  template <class T>
+  rfl::Result<T> use_custom_constructor(const InputVarType&) const {
+    return rfl::error("unused");
+  }
+};
+
+struct EnvConfig {
+  std::string RFL_DTS_HOST;
+  int RFL_DTS_PORT;
+};
+
+struct FieldSyntaxStruct {
+  rfl::Field<"alpha", int> a;
+  rfl::Field<"beta", std::string> b;
+};
+
+TEST(descriptor_table_stress,
+     external_view_type_reader_env_and_named_tuple_fallback) {
+  // P1-2: External reader without UnsizedObjectReader stays on NamedTupleParser
+  // and continues to observe ObjectReader::ViewType.
+  static_assert(!rfl::parsing::can_use_table_struct_parser_v<
+                ExternalViewTypeReader, rfl::json::Writer, InnerPlain,
+                rfl::Processors<>>);
+  {
+    ExternalViewTypeReader ext{};
+    const ExternalViewTypeReader::InputVarType input{
+        .is_obj = true, .entries = {{"a", "12"}, {"b", "ext_ok"}}};
+    const auto res =
+        rfl::parsing::Parser<ExternalViewTypeReader, rfl::json::Writer,
+                             InnerPlain, rfl::Processors<>>::read(ext, input);
+    ASSERT_TRUE(res.has_value()) << res.error().what();
+    EXPECT_TRUE(ext.saw_view_type);
+    EXPECT_EQ(res->a, 12);
+    EXPECT_EQ(res->b, "ext_ok");
+  }
+
+  // rfl::env uses TableStructParser via env::Reader::UnsizedObjectReader +
+  // field_names() without ViewType.
+  static_assert(rfl::parsing::kTableStructParserMinFields > 2 ||
+                rfl::parsing::can_use_table_struct_parser_v<
+                    rfl::env::Reader, rfl::env::Writer, EnvConfig,
+                    rfl::Processors<>>);
+#ifndef _WIN32
+  setenv("RFL_DTS_HOST", "localhost", 1);
+  setenv("RFL_DTS_PORT", "8080", 1);
+  const auto env_res = rfl::env::read<EnvConfig>();
+  unsetenv("RFL_DTS_HOST");
+  unsetenv("RFL_DTS_PORT");
+  ASSERT_TRUE(env_res.has_value()) << env_res.error().what();
+  EXPECT_EQ(env_res->RFL_DTS_HOST, "localhost");
+  EXPECT_EQ(env_res->RFL_DTS_PORT, 8080);
+#endif
+
+  // rfl::Field and rfl::NamedTuple fall back cleanly to NamedTupleParser.
+  static_assert(!rfl::parsing::can_use_table_struct_parser_v<
+                rfl::json::Reader, rfl::json::Writer, FieldSyntaxStruct,
+                rfl::Processors<>>);
+  const auto fs =
+      rfl::json::read<FieldSyntaxStruct>(R"({"alpha":5,"beta":"ok"})");
+  ASSERT_TRUE(fs.has_value()) << fs.error().what();
+  EXPECT_EQ(fs->a.value(), 5);
+  EXPECT_EQ(fs->b.value(), "ok");
+  EXPECT_EQ(rfl::json::write(*fs), R"({"alpha":5,"beta":"ok"})");
+
+  using NT = rfl::NamedTuple<rfl::Field<"k", int>, rfl::Field<"v", std::string>>;
+  const auto nt = rfl::json::read<NT>(R"({"k":9,"v":"nine"})");
+  ASSERT_TRUE(nt.has_value()) << nt.error().what();
+  EXPECT_EQ(rfl::json::write(*nt), R"({"k":9,"v":"nine"})");
 }
 
 }  // namespace test_descriptor_table_stress

@@ -18,7 +18,7 @@
 #include "schemaful/IsSchemafulReader.hpp"
 #include "wrap_error.hpp"
 
-namespace rfl::internal::parsing {
+namespace rfl::parsing {
 
 /// Placement-moves a parsed field value into uninitialized struct storage.
 /// Free function parameterized only by (Target, Source)—never ViewType—so
@@ -51,16 +51,14 @@ template <class R, class W, class OriginalType, class ProcessorsType>
 RFL_ALWAYS_INLINE void assign_uninitialized_view_field(
     const R& _r, const typename R::InputVarType& _var,
     const std::string_view _name, OriginalType& _slot, bool& _is_set,
-    rfl::parsing::FieldErrors<ProcessorsType>* _errors,
-    const size_t _reserve_errors) {
+    FieldErrors<ProcessorsType>* _errors, const size_t _reserve_errors) {
   using T = std::remove_cvref_t<std::remove_pointer_t<OriginalType>>;
-  auto res = rfl::parsing::Parser<R, W, T, ProcessorsType>::read(_r, _var);
+  auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
     // Reserve lazily to avoid error-vector reallocations while keeping
     // successful reads allocation-free.
     _errors->reserve(_reserve_errors);
-    _errors->emplace_back(
-        rfl::parsing::wrap_field_error(_name, std::move(res).error()));
+    _errors->emplace_back(wrap_field_error(_name, std::move(res).error()));
     return;
   }
   if constexpr (std::is_pointer_v<OriginalType>) {
@@ -76,8 +74,7 @@ template <class R, class W, class ExtraFieldsType, class ProcessorsType>
 void assign_extra_uninitialized_field(
     const R& _r, const std::string_view _current_name,
     const typename R::InputVarType& _var, ExtraFieldsType* _extra_fields,
-    bool& _is_found, bool& _is_set,
-    rfl::parsing::FieldErrors<ProcessorsType>* _errors) {
+    bool& _is_found, bool& _is_set, FieldErrors<ProcessorsType>* _errors) {
   using T = std::remove_cvref_t<
       std::remove_pointer_t<typename ExtraFieldsType::Type>>;
   if (!_is_set) {
@@ -85,18 +82,14 @@ void assign_extra_uninitialized_field(
     _is_set = true;
     _is_found = true;
   }
-  auto res = rfl::parsing::Parser<R, W, T, ProcessorsType>::read(_r, _var);
+  auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
     _errors->emplace_back(
-        rfl::parsing::wrap_field_error(_current_name, std::move(res).error()));
+        wrap_field_error(_current_name, std::move(res).error()));
     return;
   }
   _extra_fields->emplace(std::string(_current_name), std::move(*res));
 }
-
-}  // namespace rfl::internal::parsing
-
-namespace rfl::parsing {
 
 template <class R, class W, class _ViewType, class ProcessorsType>
 class ViewReader {
@@ -155,8 +148,8 @@ class ViewReader {
     if (!std::get<i>(*found_)) {
       std::get<i>(*found_) = true;
       already_assigned = true;
-      internal::parsing::assign_uninitialized_view_field<
-          R, W, typename FieldType::Type, ProcessorsType>(
+      assign_uninitialized_view_field<R, W, typename FieldType::Type,
+                                      ProcessorsType>(
           *r_, _var, FieldType::name(), rfl::get<i>(*view_), std::get<i>(*set_),
           errors_, size_);
     }
@@ -199,7 +192,7 @@ class ViewReader {
     using Fields = typename ViewType::Fields;
     static_cast<void>(
         ((_idx == is
-              ? (internal::parsing::assign_uninitialized_view_field<
+              ? (assign_uninitialized_view_field<
                      R, W, typename tuple_element_t<is, Fields>::Type,
                      ProcessorsType>(_r, _var,
                                      tuple_element_t<is, Fields>::name(),
@@ -221,8 +214,7 @@ class ViewReader {
     bool already_assigned = false;
     if constexpr (size_ > 0) {
       if (const int idx =
-              internal::parsing::FieldNameLookup<typename ViewType::Names>::find(
-                  _current_name);
+              FieldNameLookup<typename ViewType::Names>::find(_current_name);
           idx >= 0 && idx != ViewType::pos_extra_fields()) {
         if (!(*_found)[static_cast<size_t>(idx)]) {
           (*_found)[static_cast<size_t>(idx)] = true;
@@ -241,8 +233,7 @@ class ViewReader {
         auto* extra_fields = _view->template get<pos>();
         using ExtraFieldsType =
             std::remove_cvref_t<std::remove_pointer_t<decltype(extra_fields)>>;
-        internal::parsing::assign_extra_uninitialized_field<
-            R, W, ExtraFieldsType, ProcessorsType>(
+        assign_extra_uninitialized_field<R, W, ExtraFieldsType, ProcessorsType>(
             _r, _current_name, _var, extra_fields, std::get<pos>(*_found),
             std::get<pos>(*_set), _errors);
       }

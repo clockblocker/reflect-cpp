@@ -8,7 +8,7 @@
 #include "../Literal.hpp"
 #include "../internal/StringLiteral.hpp"
 
-namespace rfl::internal::parsing {
+namespace rfl::parsing {
 
 struct FieldNameEntry {
   std::string_view name;
@@ -82,7 +82,7 @@ inline int find_in_table(const FieldNameEntry* _lookup, const std::size_t _size,
 template <class NamesLiteral>
 struct FieldNameLookup;
 
-template <StringLiteral... _names>
+template <internal::StringLiteral... _names>
 struct FieldNameLookup<Literal<_names...>> {
   static constexpr std::size_t size_ = sizeof...(_names);
 
@@ -109,6 +109,6 @@ struct FieldNameLookup<Literal<_names...>> {
   }
 };
 
-}  // namespace rfl::internal::parsing
+}  // namespace rfl::parsing
 
 #endif

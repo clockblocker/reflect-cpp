@@ -20,7 +20,12 @@ struct Parser<R, W, NamedTuple<FieldTypes...>, ProcessorsType>
           /*_all_required=*/internal::no_optionals_v<ProcessorsType>,
           /*_no_field_names=*/internal::no_field_names_v<ProcessorsType>,
           ProcessorsType, FieldTypes...> {
-  static constexpr bool use_table_struct_parser_ = true;
+  // Only opt in readers that explicitly declare `UnsizedObjectReader` (such as
+  // all built-in named readers); positional built-in formats opt in via their
+  // own `Parser<R, W, NamedTuple<...>>` specializations. This keeps external
+  // custom readers that inspect `ObjectReader::ViewType` on NamedTupleParser.
+  static constexpr bool use_table_struct_parser_ =
+      requires { typename R::UnsizedObjectReader; };
 };
 
 }  // namespace rfl::parsing
