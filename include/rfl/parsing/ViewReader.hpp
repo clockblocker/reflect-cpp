@@ -219,8 +219,7 @@ class ViewReader {
     bool already_assigned = false;
     if constexpr (size_ > 0) {
       if (const int idx =
-              detail::FieldNameLookup<typename ViewType::Names>::find(
-                  _current_name);
+              FieldNameLookup<typename ViewType::Names>::find(_current_name);
           idx >= 0) {
         if (!(*_found)[static_cast<size_t>(idx)]) {
           (*_found)[static_cast<size_t>(idx)] = true;
