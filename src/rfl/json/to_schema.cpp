@@ -62,7 +62,8 @@ std::string numeric_type_to_string(const parsing::schema::Type& _type) {
                   std::is_same<T, Type::Int64>() ||
                   std::is_same<T, Type::UInt32>() ||
                   std::is_same<T, Type::UInt64>() ||
-                  std::is_same<T, Type::Integer>()) {
+                  std::is_same<T, Type::Integer>() ||
+                  std::is_same<T, Type::BoundedInteger>()) {
       return schema::Type::Integer{}.type.str();
     } else {
       return schema::Type::Number{}.type.str();
@@ -203,6 +204,10 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
     using Type = parsing::schema::Type;
     if constexpr (std::is_same<T, Type::Boolean>()) {
       return schema::Type{.value = schema::Type::Boolean{}};
+
+    } else if constexpr (std::is_same<T, Type::BoundedInteger>()) {
+      return schema::Type{.value = schema::Type::Integer{
+                              .minimum = _t.minimum_, .maximum = _t.maximum_}};
 
     } else if constexpr (std::is_same<T, Type::Int32>() ||
                          std::is_same<T, Type::Int64>() ||
@@ -373,7 +378,15 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
                   type_to_json_schema_type(*_t.type_, _no_required))}};
 
     } else if constexpr (std::is_same<T, Type::Validated>()) {
-      return handle_validation_type(*_t.type_, _t.validation_, _no_required);
+      auto validated =
+          handle_validation_type(*_t.type_, _t.validation_, _no_required);
+      if (rfl::holds_alternative<Type::BoundedInteger>(_t.type_->variant_)) {
+        auto bounded = type_to_json_schema_type(*_t.type_, _no_required);
+        return schema::Type{
+            .value = schema::Type::AllOf{
+                .allOf = {std::move(bounded), std::move(validated)}}};
+      }
+      return validated;
 
     } else {
       static_assert(rfl::always_false_v<T>, "Not all cases were covered.");
