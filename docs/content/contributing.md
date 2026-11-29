@@ -24,10 +24,11 @@ reflect-cpp uses vcpkg for dependency management, including
 gtest, which is required for the tests.
 
 ```bash
-# bootstrap vcpkg if you haven't done so already
-git submodule update --init
+# clone and bootstrap vcpkg if you haven't done so already (or set VCPKG_ROOT)
+git clone https://github.com/microsoft/vcpkg.git
 ./vcpkg/bootstrap-vcpkg.sh # Linux, macOS
 ./vcpkg/bootstrap-vcpkg.bat # Windows
+export VCPKG_ROOT="$PWD/vcpkg" # Linux, macOS (or set VCPKG_ROOT on Windows)
 # You may be prompted to install additional dependencies.
 ```
 
