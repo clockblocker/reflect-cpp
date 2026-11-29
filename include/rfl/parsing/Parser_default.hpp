@@ -226,8 +226,10 @@ struct Parser {
         try {
           using NT = decltype(_named_tuple);
           return Reflector<T>::to(std::forward<NT>(_named_tuple));
-        } catch (std::exception& e) {
+        } catch (const std::exception& e) {
           return error(e.what());
+        } catch (...) {
+          return error("Unknown exception in Reflector::to.");
         }
       };
       return Parser<R, W, typename Reflector<T>::ReflType,
@@ -260,8 +262,10 @@ struct Parser {
             } else {
               return T{std::forward<NT>(_named_tuple)};
             }
-          } catch (std::exception& e) {
+          } catch (const std::exception& e) {
             return error(e.what());
+          } catch (...) {
+            return error("Unknown exception while constructing reflected type.");
           }
         };
         return Parser<R, W, ReflectionType, ProcessorsType>::read(_r, _var)
@@ -750,11 +754,15 @@ struct Parser {
           return error(std::move(*err));
         }
         return t;
-      } catch (std::exception& e) {
+      } catch (const std::exception& e) {
         return error(e.what());
+      } catch (...) {
+        return error("Unknown exception while reading struct with defaults.");
       }
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(default_construction_error(e.what()));
+    } catch (...) {
+      return error(default_construction_error("unknown exception"));
     }
   }
 
