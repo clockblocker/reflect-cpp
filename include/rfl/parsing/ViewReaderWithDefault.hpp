@@ -17,6 +17,7 @@
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
+#include "find_field_index.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -158,6 +159,7 @@ class ViewReaderWithDefault {
                                      std::make_integer_sequence<int, size_>());
     } else {
       assign_to_matching_field(*r_, _name, _var, view_, errors_, found_.get(),
+                               next_idx_,
                                std::make_integer_sequence<int, size_>());
     }
   }
@@ -209,22 +211,29 @@ class ViewReaderWithDefault {
       const R& _r, const std::string_view _current_name,
       const InputVarType& _var, ViewType* _view,
       FieldErrors<ProcessorsType>* _errors, std::array<bool, size_>* _found,
-      std::integer_sequence<int, is...>) {
+      size_t& _next_idx, std::integer_sequence<int, is...>) {
     using Fields = typename ViewType::Fields;
-    const bool matched =
-        (((is != ViewType::pos_extra_fields() &&
-           _current_name == tuple_element_t<is, Fields>::name())
-              ? (!std::get<is>(*_found)
-                     ? (std::get<is>(*_found) = true,
-                        assign_default_view_field<
-                            R, W, typename tuple_element_t<is, Fields>::Type,
-                            ProcessorsType>(
-                            _r, _var, tuple_element_t<is, Fields>::name(),
-                            rfl::get<is>(*_view), _errors),
-                        true)
-                     : false)
-              : false) ||
-         ...);
+    bool matched = false;
+    if constexpr (size_ > 0) {
+      if (const int idx = FieldNameLookup<typename ViewType::Names>::
+              find_with_hint(_current_name, _next_idx);
+          idx >= 0 && idx != ViewType::pos_extra_fields()) {
+        if (!(*_found)[static_cast<size_t>(idx)]) {
+          (*_found)[static_cast<size_t>(idx)] = true;
+          static_cast<void>(
+              ((idx == is
+                    ? (assign_default_view_field<
+                           R, W, typename tuple_element_t<is, Fields>::Type,
+                           ProcessorsType>(_r, _var,
+                                           tuple_element_t<is, Fields>::name(),
+                                           rfl::get<is>(*_view), _errors),
+                       true)
+                    : false) ||
+               ...));
+          matched = true;
+        }
+      }
+    }
     if constexpr (ViewType::pos_extra_fields() != -1) {
       if (!matched) {
         handle_extra_field(_r, _current_name, _var, _view, _errors);
@@ -273,6 +282,10 @@ class ViewReaderWithDefault {
 
   /// Stores field errors according to the selected processor policy.
   FieldErrors<ProcessorsType>* errors_;
+
+  /// Sequential-key cursor hint for O(1) lookup when keys arrive in
+  /// declaration order.
+  mutable size_t next_idx_ = 0;
 };
 
 }  // namespace rfl::parsing
