@@ -5,6 +5,7 @@
 #include <string>
 #include <type_traits>
 
+#include "../Generic.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/HasFromReflectionMethod.hpp"
@@ -23,6 +24,7 @@
 #include "../internal/processed_t.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "../internal/to_ptr_named_tuple.hpp"
+#include "../internal/variants_as_one_of_v.hpp"
 #include "../to_view.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "MapParser.hpp"
@@ -608,6 +610,14 @@ struct Parser {
 
     } else if constexpr (internal::is_validator_v<U>) {
       return make_validated<U>(_definitions);
+
+    } else if constexpr (std::is_same_v<U, Generic> &&
+                         internal::variants_as_one_of_v<ProcessorsType>) {
+      // rfl::Generic's alternatives overlap (1 is both an integer and a
+      // number), so its schema stays anyOf even under VariantsAsOneOf.
+      return Parser<R, W, Generic,
+                    internal::remove_variants_as_one_of_t<ProcessorsType>>::
+          to_schema(_definitions);
 
     } else if constexpr (internal::has_reflection_type_v<U> ||
                          internal::has_read_reflector<U> ||
