@@ -16,6 +16,7 @@
 #include "../Generic.hpp"
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
+#include "../TriState.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/default_if_missing_v.hpp"
 #include "../internal/has_default_val_v.hpp"
@@ -24,6 +25,9 @@
 #include "../internal/is_attribute.hpp"
 #include "../internal/is_default_val_v.hpp"
 #include "../internal/is_extra_fields.hpp"
+#include "../internal/is_positional.hpp"
+#include "../internal/is_rename.hpp"
+#include "../internal/is_short.hpp"
 #include "../internal/is_skip.hpp"
 #include "../internal/no_extra_fields_v.hpp"
 #include "../internal/nth_element_t.hpp"
@@ -138,6 +142,27 @@ inline void set_schema_default_value(Generic _default, schema::Type* _schema) {
   });
 }
 
+template <class T>
+consteval bool contains_tri_state_wrapper() {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (std::is_pointer_v<U>) {
+    return false;
+  } else if constexpr (internal::is_tri_state_v<U>) {
+    return true;
+  } else if constexpr (internal::is_skip_v<U>) {
+    return false;
+  } else if constexpr (internal::is_rename_v<U> || internal::is_short_v<U> ||
+                       internal::is_positional_v<U> ||
+                       internal::is_default_val_v<U>) {
+    return contains_tri_state_wrapper<typename U::Type>();
+  } else if constexpr (internal::has_reflection_type_v<U> &&
+                       !std::is_same_v<U, rfl::Generic>) {
+    return contains_tri_state_wrapper<typename U::ReflectionType>();
+  } else {
+    return false;
+  }
+}
+
 /// Free per-field serialization helper parameterized only by ValueType (never
 /// the enclosing NamedTuple's FieldTypes... pack).
 template <class R, class W, bool _ignore_empty_containers, bool _all_required,
@@ -162,7 +187,9 @@ void write_named_tuple_field(const W& _w, const std::string_view _name,
           _w, v, new_parent);
     }
   } else if constexpr (!_all_required && !_no_field_names &&
-                       !is_required<ValueType, _ignore_empty_containers>()) {
+                       (!is_required<ValueType, _ignore_empty_containers>() ||
+                        contains_tri_state_wrapper<std::remove_cvref_t<
+                            std::remove_pointer_t<ValueType>>>())) {
     const auto new_parent = make_parent(_name, _ptr);
     if (!is_empty(_value)) {
       if constexpr (internal::is_attribute_v<ValueType>) {
@@ -214,10 +241,16 @@ void build_named_tuple_field_schema(
                   !std::is_same_v<PtrT, std::nullptr_t> &&
                   internal::CanEmitDefault<U>) {
       if (_field_val != nullptr) {
-        set_schema_default_value(
-            to_default_generic<ProcessorsType>(
-                internal::get_default_val(*_field_val).get()),
-            &s);
+        const auto& dv_inner = internal::get_default_val(*_field_val).get();
+        bool skip_omitted_tristate = false;
+        if constexpr (contains_tri_state_wrapper<
+                          std::remove_cvref_t<decltype(dv_inner)>>()) {
+          skip_omitted_tristate = is_empty(dv_inner);
+        }
+        if (!skip_omitted_tristate) {
+          set_schema_default_value(
+              to_default_generic<ProcessorsType>(dv_inner), &s);
+        }
       }
     }
     if constexpr (_no_field_names) {
