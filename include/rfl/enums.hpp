@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "EnumNames.hpp"
 #include "Processors.hpp"
 #include "Result.hpp"
 #include "TransformEnumNames.hpp"
@@ -63,15 +64,6 @@ constexpr auto get_enum_range() {
 namespace internal {
 
 template <class EnumType, EnumNameTransform _transform>
-inline constexpr bool has_custom_enum_names_for_transform_v =
-    (_transform != EnumNameTransform::none);
-
-template <class EnumType, class ProcessorsType>
-inline constexpr bool has_custom_enum_names_v =
-    has_custom_enum_names_for_transform_v<
-        std::remove_cvref_t<EnumType>, enum_name_transform_v<ProcessorsType>>;
-
-template <class EnumType, EnumNameTransform _transform>
 std::vector<std::pair<std::string, std::remove_cvref_t<EnumType>>>
 build_enum_wire_names_with_transform() {
   using E = std::remove_cvref_t<EnumType>;
@@ -79,7 +71,23 @@ build_enum_wire_names_with_transform() {
   constexpr auto enumerators = get_enumerator_array<E>();
   out.reserve(enumerators.size());
   for (const auto& [raw_name, val] : enumerators) {
-    out.emplace_back(apply_enum_name_transform(raw_name, _transform), val);
+    out.emplace_back(
+        resolve_enum_wire_name_for_transform<E, _transform>(val, raw_name),
+        val);
+  }
+  if constexpr (has_custom_enum_names_for_transform_v<E, _transform>) {
+    for (const auto& [val, wire] : get_enum_overrides<E>()) {
+      bool already_present = false;
+      for (const auto& entry : out) {
+        if (entry.second == val) {
+          already_present = true;
+          break;
+        }
+      }
+      if (!already_present) {
+        out.emplace_back(std::string(wire), val);
+      }
+    }
   }
   return out;
 }
@@ -272,13 +280,25 @@ Result<std::remove_cvref_t<EnumType>> string_to_enum_with_transform_noexcept(
 
 }  // namespace internal
 
-// Converts an enum value to its wire string representation, honoring any
-// `rfl::TransformEnumNames<...>` processor passed in `Ps...`.
+// Converts an enum value to its wire string representation, honoring
+// `rfl::EnumNames<EnumType>` and any `rfl::TransformEnumNames<...>` processor
+// passed in `Ps...`.
 template <class EnumType, class... Ps>
 std::string enum_to_string(const EnumType _enum) {
   return internal::enum_to_string_with_transform<
       std::remove_cvref_t<EnumType>,
       internal::enum_name_transform_v<Processors<Ps...>>>(_enum);
+}
+
+// Returns all declared enumerators (plus any explicit `rfl::EnumNames<E>`
+// overrides for values outside the reflected range) paired with their resolved
+// wire names.
+template <class EnumType, class... Ps>
+std::vector<std::pair<std::string, std::remove_cvref_t<EnumType>>>
+get_enum_wire_names() {
+  return internal::get_cached_enum_wire_names_with_transform<
+      std::remove_cvref_t<EnumType>,
+      internal::enum_name_transform_v<Processors<Ps...>>>();
 }
 
 // Converts a string to a value of the given enum type.
