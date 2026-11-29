@@ -103,10 +103,10 @@ class MapReader {
                                       std::move(_pair.second));
               });
         } catch (const std::exception& e) {
-          return error(e.what(), ErrorKind::constraint_violation);
+          return error(e.what(), ErrorKind::invalid_value);
         } catch (...) {
-          return error("Unknown exception while validating map key.",
-                       ErrorKind::constraint_violation);
+          return error("Unknown exception while constructing validated map key.",
+                       ErrorKind::invalid_value);
         }
       } else {
         try {
