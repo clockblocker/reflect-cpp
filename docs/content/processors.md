@@ -572,6 +572,19 @@ const auto json_str = rfl::json::write<rfl::EnumSnakeCaseToKebabCase>(
 // {"cost_model":"two-qubit-gate-count"}
 ```
 
+## `rfl::IntegerBounds`
+
+Opt-in schema processor that emits C++ integer width `minimum` and `maximum`
+keywords in JSON Schema for signed and unsigned integer types (`int8_t`–`int64_t`,
+`uint8_t`–`uint64_t`, etc.), excluding `bool`, character types (`char`, `wchar_t`,
+`char8_t`, `char16_t`, `char32_t`), and `rfl::UnderlyingEnums`.
+
+```cpp
+struct NetConfig { uint16_t port; };
+const auto schema = rfl::json::to_schema<NetConfig, rfl::IntegerBounds>();
+// "port": {"type":"integer","minimum":0,"maximum":65535}
+```
+
 ## Writing your own processors
 
 In principle, writing your own processors is not very difficult. You need to define a struct, which takes has a static method called `process` taking a named tuple as an input and then returning a modified named tuple. The `process` method should accept the type of the original struct as a template parameter.
