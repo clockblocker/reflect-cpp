@@ -44,6 +44,7 @@ reflect-cpp currently supports the following processors:
 - `rfl::DurationsAsCount`
 - `rfl::EnumNamesOnly`
 - `rfl::FailFast`
+- `rfl::MaxDepth`
 - `rfl::NoDuplicateKeys`
 - `rfl::NoExtraFields`
 - `rfl::NoFieldNames`
@@ -439,6 +440,24 @@ The default tag is validated at compile time against the union's allowed tags.
 discriminator field (and `to_schema` keeps it required). Multiple
 `rfl::DefaultTag` processors with distinct discriminators may be combined in one
 `rfl::Processors<...>` bundle.
+
+### `rfl::MaxDepth`
+
+By default, deserialization does not enforce a nesting depth limit. Pass
+`rfl::MaxDepth<N>` to bound container and struct nesting depth and return an
+`rfl::Error` instead of overflowing the C++ call stack on deeply nested
+untrusted inputs (such as `rfl::Generic` or recursive `rfl::Box<Node>` structs):
+
+```cpp
+const auto result =
+    rfl::json::read<rfl::Generic, rfl::MaxDepth<64>>(untrusted_json);
+```
+
+When `rfl::MaxDepth` is not passed, there is zero runtime overhead. Note that
+`MaxDepth` guards reflect-cpp's own parser walk (effective for iterative
+readers such as `yyjson`); formats backed by recursive third-party parsers
+(`yaml-cpp`, `pugixml`, `toml++`) may still hit stack limits inside the
+underlying parser before reflect-cpp walks the DOM.
 
 ### `rfl::NoDuplicateKeys`
 
