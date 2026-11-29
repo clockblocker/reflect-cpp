@@ -47,6 +47,7 @@
 #include "ViewReaderWithDefault.hpp"
 #include "call_destructors_where_necessary.hpp"
 #include "find_field_index.hpp"
+#include "peel_transparent_wrappers.hpp"
 #include "schema/Type.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "to_single_error_message.hpp"
@@ -257,12 +258,12 @@ struct flattened_field_type_list {
 template <class T>
 using flattened_field_type_list_t = typename flattened_field_type_list<T>::type;
 
-template <bool _is_const, class T>
+template <bool _peel, bool _is_const, class T>
 inline void collect_flattened_ptrs_impl(
     T& _t, std::conditional_t<_is_const, const void*, void*>* _out,
     std::size_t& _pos) noexcept;
 
-template <bool _is_const>
+template <bool _peel, bool _is_const>
 struct CollectFlattenedPtrsVisitor {
   using PtrType = std::conditional_t<_is_const, const void*, void*>;
   PtrType* out;
@@ -272,9 +273,16 @@ struct CollectFlattenedPtrsVisitor {
   void push(FieldT& _ref) const noexcept {
     using U = std::remove_cvref_t<FieldT>;
     if constexpr (internal::is_flatten_field<U>::value) {
-      collect_flattened_ptrs_impl<_is_const>(_ref.value_, out, pos);
+      collect_flattened_ptrs_impl<_peel, _is_const>(_ref.value_, out, pos);
     } else if constexpr (_is_const) {
-      out[pos++] = static_cast<const void*>(std::addressof(_ref));
+      if constexpr (_peel) {
+        out[pos++] = static_cast<const void*>(peel_const_ptr(_ref));
+      } else {
+        out[pos++] = static_cast<const void*>(std::addressof(_ref));
+      }
+    } else if constexpr (_peel) {
+      out[pos++] =
+          const_cast<void*>(static_cast<const void*>(peel_mut_ptr(_ref)));
     } else {
       out[pos++] =
           const_cast<void*>(static_cast<const void*>(std::addressof(_ref)));
@@ -287,19 +295,19 @@ struct CollectFlattenedPtrsVisitor {
   }
 };
 
-template <bool _is_const, class T>
+template <bool _peel, bool _is_const, class T>
 inline void collect_flattened_ptrs_impl(
     T& _t, std::conditional_t<_is_const, const void*, void*>* _out,
     std::size_t& _pos) noexcept {
-  internal::apply_to_fields(_t,
-                            CollectFlattenedPtrsVisitor<_is_const>{_out, _pos});
+  internal::apply_to_fields(
+      _t, CollectFlattenedPtrsVisitor<_peel, _is_const>{_out, _pos});
 }
 
-template <bool _is_const, class T>
+template <bool _peel, bool _is_const, class T>
 inline void collect_flattened_ptrs(
     T& _t, std::conditional_t<_is_const, const void*, void*>* _out) noexcept {
   std::size_t pos = 0;
-  collect_flattened_ptrs_impl<_is_const>(_t, _out, pos);
+  collect_flattened_ptrs_impl<_peel, _is_const>(_t, _out, pos);
 }
 
 /// Type-erased per-field thunks parameterized ONLY by individual field type.
@@ -308,9 +316,14 @@ void read_uninit_field_erased(const R& _r, const typename R::InputVarType& _var,
                               std::string_view _name, void* _ptr, bool& _is_set,
                               FieldErrors<ProcessorsType>* _err,
                               std::size_t _reserve) {
-  auto* p = static_cast<FieldT*>(_ptr);
-  assign_uninitialized_view_field<R, W, FieldT*, ProcessorsType>(
-      _r, _var, _name, p, _is_set, _err, _reserve);
+  if constexpr (is_peeled_field_v<FieldT>) {
+    read_peeled_uninit_field<R, W, FieldT, ProcessorsType>(
+        _r, _var, _name, _ptr, _is_set, _err, _reserve);
+  } else {
+    auto* p = static_cast<FieldT*>(_ptr);
+    assign_uninitialized_view_field<R, W, FieldT*, ProcessorsType>(
+        _r, _var, _name, p, _is_set, _err, _reserve);
+  }
 }
 
 template <class R, class W, class FieldT, class ProcessorsType>
@@ -321,17 +334,6 @@ void read_default_field_erased(const R& _r,
   auto* p = static_cast<FieldT*>(_ptr);
   assign_default_view_field<R, W, FieldT*, ProcessorsType>(_r, _var, _name, p,
                                                            _err);
-}
-
-template <bool _ignore_empty, bool _all_req, bool _defaults,
-          class ProcessorsType, class FieldT>
-void handle_missing_field_erased(std::string_view _name, bool _found,
-                                 void* _ptr, bool* _set,
-                                 FieldErrors<ProcessorsType>* _err,
-                                 bool _val_init) noexcept {
-  handle_missing_named_tuple_field<_ignore_empty, _all_req, _defaults,
-                                   ProcessorsType>(
-      _name, _found, static_cast<FieldT*>(_ptr), _set, _err, _val_init);
 }
 
 template <class FieldT>
@@ -345,15 +347,6 @@ void write_field_erased(const W& _w, std::string_view _name, const void* _ptr,
                         typename W::OutputObjectType* _out) {
   write_named_tuple_field<R, W, _ignore_empty, _all_req, false, ProcessorsType>(
       _w, _name, static_cast<const std::remove_cvref_t<FieldT>*>(_ptr), _out);
-}
-
-template <class R, class W, class ProcessorsType, class FieldT>
-void build_schema_field_erased(std::map<std::string, schema::Type>* _defs,
-                               schema::Type::Object* _schema,
-                               std::string_view _name, const void* _def_ptr) {
-  using U = std::remove_cvref_t<FieldT>;
-  build_named_tuple_field_schema<R, W, false, ProcessorsType, U>(
-      _defs, _schema, _name, static_cast<const U*>(_def_ptr));
 }
 
 using TableDestroyFn = void (*)(void*) noexcept;
@@ -406,12 +399,22 @@ template <class ProcessorsType>
 schema::Type to_schema_table_common(
     std::map<std::string, schema::Type>* _defs, const std::string_view* _names,
     void (*const* _schema_fns)(std::map<std::string, schema::Type>*,
-                               schema::Type::Object*, std::string_view,
-                               const void*),
-    const void* const* _def_ptrs, std::size_t _size) {
+                               schema::Type*, const void*),
+    const void* const* _def_ptrs, const FieldSchemaMetaRange* _meta_ranges,
+    const SchemaWrapperMeta* _metas, std::size_t _size) {
   schema::Type::Object schema;
   for (std::size_t i = 0; i < _size; ++i) {
-    _schema_fns[i](_defs, &schema, _names[i], _def_ptrs ? _def_ptrs[i] : nullptr);
+    if (_schema_fns[i] == nullptr) {
+      continue;
+    }
+    schema::Type field_schema;
+    _schema_fns[i](_defs, &field_schema, _def_ptrs ? _def_ptrs[i] : nullptr);
+    if (_meta_ranges != nullptr && _meta_ranges[i].count > 0) {
+      field_schema = wrap_schema_type(std::move(field_schema),
+                                      _metas + _meta_ranges[i].offset,
+                                      _meta_ranges[i].count);
+    }
+    schema.types_[std::string(_names[i])] = std::move(field_schema);
   }
   if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
     schema.additional_properties_ = false;
@@ -687,8 +690,7 @@ struct TableStructParser {
   using WriteFn = void (*)(const W&, std::string_view, const void*,
                            typename W::OutputObjectType*);
   using SchemaFn = void (*)(std::map<std::string, schema::Type>*,
-                            schema::Type::Object*, std::string_view,
-                            const void*);
+                            schema::Type*, const void*);
   using DestroyFn = TableDestroyFn;
   using FlagsT =
       std::conditional_t<use_bitmask_, std::uint64_t, std::array<bool, size_>>;
@@ -713,14 +715,15 @@ struct TableStructParser {
   static consteval std::array<typename ViewReaderFor<true>::ReadFn,
                               sizeof...(Fields)>
   make_read_default_table(TableFieldTypeList<Fields...>) noexcept {
-    return {&read_default_field_erased<R, W, Fields, ProcessorsType>...};
+    return {&read_default_field_erased<R, W, read_default_field_t<Fields>,
+                                       ProcessorsType>...};
   }
 
   template <bool _defaults, class... Fields>
   static consteval std::array<MissingFn, sizeof...(Fields)> make_missing_table(
       TableFieldTypeList<Fields...>) noexcept {
-    return {&handle_missing_field_erased<ignore_empty_, all_required_,
-                                         _defaults, ProcessorsType, Fields>...};
+    return {make_peeled_missing_fn<ignore_empty_, all_required_, _defaults,
+                                   ProcessorsType, Fields>()...};
   }
 
   template <class... Fields>
@@ -735,13 +738,14 @@ struct TableStructParser {
   static consteval std::array<WriteFn, sizeof...(Fields)> make_write_table(
       TableFieldTypeList<Fields...>) noexcept {
     return {&write_field_erased<R, W, ignore_empty_, all_required_,
-                                ProcessorsType, Fields>...};
+                                ProcessorsType,
+                                std::remove_cvref_t<peeled_type_t<Fields>>>...};
   }
 
   template <class... Fields>
   static consteval std::array<SchemaFn, sizeof...(Fields)> make_schema_table(
       TableFieldTypeList<Fields...>) noexcept {
-    return {&build_schema_field_erased<R, W, ProcessorsType, Fields>...};
+    return {make_peeled_schema_fn<R, W, ProcessorsType, Fields>()...};
   }
 
   template <class... Fields>
@@ -768,7 +772,7 @@ struct TableStructParser {
     alignas(T) unsigned char buf[sizeof(T)];
     auto* ptr = internal::ptr_cast<T*>(&buf);
     std::array<void*, size_> field_ptrs{};
-    collect_flattened_ptrs<false>(*ptr, field_ptrs.data());
+    collect_flattened_ptrs<false, false>(*ptr, field_ptrs.data());
     FlagsT found{}, set{};
 
     const auto guard = [&] {
@@ -800,7 +804,7 @@ struct TableStructParser {
 
     try {
       std::array<void*, size_> field_ptrs{};
-      collect_flattened_ptrs<false>(*_target, field_ptrs.data());
+      collect_flattened_ptrs<true, false>(*_target, field_ptrs.data());
       FlagsT found{};
       const MissingFn* const missing_ptr = []() -> const MissingFn* {
         if constexpr (internal::has_default_val_v<T> &&
@@ -827,7 +831,7 @@ struct TableStructParser {
   static void write(const W& _w, const T& _var, const P& _parent) {
     static constexpr auto write_fns = make_write_table(FieldList{});
     std::array<const void*, size_> field_ptrs{};
-    collect_flattened_ptrs<true>(_var, field_ptrs.data());
+    collect_flattened_ptrs<true, true>(_var, field_ptrs.data());
     write_table_common(_w, Names::names_.data(), write_fns.data(),
                        field_ptrs.data(), size_, _parent);
   }
@@ -836,16 +840,26 @@ struct TableStructParser {
       std::map<std::string, schema::Type>* _definitions,
       const T* _defaults = nullptr) {
     static constexpr auto schema_fns = make_schema_table(FieldList{});
+    constexpr std::size_t kMetaCount =
+        total_schema_wrapper_meta_count(FieldList{});
+    const FieldSchemaMetaRange* meta_ranges_ptr = nullptr;
+    const SchemaWrapperMeta* metas_ptr = nullptr;
+    if constexpr (kMetaCount > 0) {
+      static constexpr auto meta_ranges = make_schema_meta_ranges(FieldList{});
+      static constexpr auto metas = make_schema_metas<kMetaCount>(FieldList{});
+      meta_ranges_ptr = meta_ranges.data();
+      metas_ptr = metas.data();
+    }
     if (_defaults == nullptr) {
       return to_schema_table_common<ProcessorsType>(
           _definitions, Names::names_.data(), schema_fns.data(), nullptr,
-          size_);
+          meta_ranges_ptr, metas_ptr, size_);
     }
     std::array<const void*, size_> def_ptrs{};
-    collect_flattened_ptrs<true>(*_defaults, def_ptrs.data());
+    collect_flattened_ptrs<true, true>(*_defaults, def_ptrs.data());
     return to_schema_table_common<ProcessorsType>(
         _definitions, Names::names_.data(), schema_fns.data(), def_ptrs.data(),
-        size_);
+        meta_ranges_ptr, metas_ptr, size_);
   }
 };
 
