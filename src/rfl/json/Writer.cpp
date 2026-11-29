@@ -28,6 +28,16 @@ SOFTWARE.
 
 namespace rfl::json {
 
+namespace {
+
+yyjson_mut_val* make_raw_or_null(yyjson_mut_doc* _doc,
+                                 const std::string_view _str) noexcept {
+  return _str.empty() ? yyjson_mut_null(_doc)
+                      : yyjson_mut_rawncpy(_doc, _str.data(), _str.size());
+}
+
+}  // namespace
+
 Writer::Writer()
     : doc_(std::shared_ptr<yyjson_mut_doc>(yyjson_mut_doc_new(NULL),
                                            yyjson_mut_doc_free)) {}
@@ -48,6 +58,13 @@ Writer::OutputVarType Writer::null_as_root() const noexcept {
   const auto null = yyjson_mut_null(doc());
   yyjson_mut_doc_set_root(doc(), null);
   return OutputVarType(null);
+}
+
+Writer::OutputVarType Writer::raw_as_root(
+    const std::string_view& _str) const noexcept {
+  const auto val = make_raw_or_null(doc(), _str);
+  yyjson_mut_doc_set_root(doc(), val);
+  return OutputVarType(val);
 }
 
 Writer::OutputArrayType Writer::add_array_to_array(
@@ -116,6 +133,30 @@ Writer::OutputVarType Writer::add_null_to_object(
                              "' to object.");
   }
   return OutputVarType(null);
+}
+
+Writer::OutputVarType Writer::add_raw_to_array(
+    const std::string_view& _str, OutputArrayType* _parent) const {
+  const auto val = make_raw_or_null(doc(), _str);
+  const bool ok = yyjson_mut_arr_add_val(_parent->val_, val);
+  if (!ok) {
+    throw std::runtime_error("Adding raw JSON to an array failed.");
+  }
+  return OutputVarType(val);
+}
+
+Writer::OutputVarType Writer::add_raw_to_object(
+    const std::string_view& _name, const std::string_view& _str,
+    OutputObjectType* _parent) const {
+  const auto val = make_raw_or_null(doc(), _str);
+  const bool ok = yyjson_mut_obj_add(
+      _parent->val_, yyjson_mut_strncpy(doc(), _name.data(), _name.size()),
+      val);
+  if (!ok) {
+    throw std::runtime_error("Could not add field '" + std::string(_name) +
+                             "' to object.");
+  }
+  return OutputVarType(val);
 }
 
 void Writer::end_array(OutputArrayType*) const noexcept {}

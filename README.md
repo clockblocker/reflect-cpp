@@ -682,6 +682,7 @@ In addition, it supports the following custom containers:
 - `rfl::Tuple`: An alternative to `std::tuple` that compiles considerably faster.
 - `rfl::Validator`: Allows for automatic input validation.
 - `rfl::Variant`: An alternative to `std::variant` that compiles considerably faster.
+- `rfl::json::Raw`: Holds a raw JSON value for passthrough serialization and deserialization (JSON only; [details](https://munich-data-engineering.github.io/reflect-cpp/supported_formats/json/#raw-json-passthrough-rfljsonraw)).
 
 #### Custom classes
 

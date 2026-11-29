@@ -172,3 +172,34 @@ rfl::Result<Person> Person::from_json_obj(const JSONVar& _obj) {
 This will force the compiler to only compile the JSON parsing when the
 source file is compiled.
 
+## Raw JSON Passthrough (`rfl::json::Raw`)
+
+Use `rfl::json::Raw` when a struct contains a JSON subtree that you want to
+pass through without converting into intermediate C++ types:
+
+```cpp
+struct Envelope {
+    int id;
+    rfl::json::Raw payload;
+};
+
+const auto env = rfl::json::read<Envelope>(
+    R"({"id":1,"payload":{"nested":[1,2,3]}})").value();
+const auto out = rfl::json::write(env);
+```
+
+Construct `rfl::json::Raw` from text using the validating factory
+`rfl::json::Raw::from_string(...)` (which returns `rfl::Result<rfl::json::Raw>`
+after checking strict RFC 8259 JSON). When you already hold validated JSON
+(such as output from `rfl::json::write`), `rfl::json::Raw::from_trusted_string(...)`
+constructs a `Raw` without re-parsing; writing emits the stored JSON text
+verbatim via `yyjson_mut_rawncpy`.
+
+On read, `rfl::json::Raw` captures the parsed `yyjson` subtree via
+`yyjson_val_write_opts` with strict RFC 8259 formatting (flag `0`), which
+canonicalizes whitespace and rejects non-standard values such as `NaN` or
+`Infinity` even when parsed with `YYJSON_READ_ALLOW_INF_AND_NAN`. Pass
+`YYJSON_READ_BIGNUM_AS_RAW` to `rfl::json::read` if integers wider than 64 bits
+must be preserved verbatim. `rfl::json::Raw` is supported with `rfl::json`
+(and `rfl::Generic` conversions / JSON Schema) only.
+
