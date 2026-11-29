@@ -426,6 +426,8 @@ The resulting JSON schema looks like this:
 
 Note that this is currently supported for JSON only, since most other formats do not support schemata in the first place.
 
+If you prefer not to embed long description strings into your field types, you can also attach struct-level and per-field descriptions and deprecation messages out of band by specializing `rfl::Metadata<T>` ([details](https://munich-data-engineering.github.io/reflect-cpp/json_schema/#out-of-band-metadata-rflmetadata)).
+
 ### Enums
 
 reflect-cpp supports scoped enumerations:
