@@ -4,7 +4,9 @@
 #include <yaml-cpp/yaml.h>
 
 #include <array>
+#include <cstdint>
 #include <exception>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -123,11 +125,12 @@ struct Reader {
   template <class T>
   rfl::Result<T> to_basic_type(const InputVarType& _var) const noexcept {
     try {
-      if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>() ||
-                    std::is_same<std::remove_cvref_t<T>, bool>() ||
-                    std::is_floating_point<std::remove_cvref_t<T>>()) {
-        auto result = _var.node_.as<std::remove_cvref_t<T>>();
-        if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>()) {
+      using Target = std::remove_cvref_t<T>;
+      if constexpr (std::is_same<Target, std::string>() ||
+                    std::is_same<Target, bool>() ||
+                    std::is_floating_point<Target>()) {
+        auto result = _var.node_.as<Target>();
+        if constexpr (std::is_same<Target, std::string>()) {
           // In case of multi-line YAML literal strings, yaml-cpp may parse an
           // extra new line which is not there intentionally. This may break
           // multiple re-serialization checks, for this reason we trim trailing
@@ -147,14 +150,49 @@ struct Reader {
         }
         return result;
 
-      } else if constexpr (std::is_integral<std::remove_cvref_t<T>>()) {
-        return static_cast<T>(_var.node_.as<std::remove_cvref_t<int64_t>>());
+      } else if constexpr (std::is_unsigned<Target>()) {
+        if (!_var.node_.IsScalar()) {
+          return error("Could not cast to uint.");
+        }
+        const auto& scalar = _var.node_.Scalar();
+        const auto first = scalar.find_first_not_of(" \t\r\n\v\f");
+        if (first != std::string::npos && scalar[first] == '-') {
+          return error("Could not cast to uint.");
+        }
+        const auto value = _var.node_.as<uint64_t>();
+        if constexpr (static_cast<uint64_t>(
+                          std::numeric_limits<Target>::max()) <
+                      std::numeric_limits<uint64_t>::max()) {
+          if (value >
+              static_cast<uint64_t>(std::numeric_limits<Target>::max())) {
+            return error("Integer is out of range for the target type.");
+          }
+        }
+        return static_cast<Target>(value);
+
+      } else if constexpr (std::is_integral<Target>()) {
+        if (!_var.node_.IsScalar()) {
+          return error("Could not cast to int.");
+        }
+        const auto value = _var.node_.as<int64_t>();
+        if constexpr (std::numeric_limits<Target>::min() >
+                          std::numeric_limits<int64_t>::min() ||
+                      std::numeric_limits<Target>::max() <
+                          std::numeric_limits<int64_t>::max()) {
+          if (value <
+                  static_cast<int64_t>(std::numeric_limits<Target>::min()) ||
+              value >
+                  static_cast<int64_t>(std::numeric_limits<Target>::max())) {
+            return error("Integer is out of range for the target type.");
+          }
+        }
+        return static_cast<Target>(value);
 
       } else {
         static_assert(rfl::always_false_v<T>, "Unsupported type.");
       }
 
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(e.what());
     }
   }
