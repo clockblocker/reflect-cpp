@@ -2,6 +2,8 @@
 #define RFL_NAMEDTUPLE_HPP_
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -19,6 +21,32 @@
 #include "tuple_cat.hpp"
 
 namespace rfl {
+
+namespace internal {
+
+/// Finds the position of rfl::ExtraFields in a field pack, returning -1 if none
+/// is present or -2 if more than one is present.
+template <class... FieldTypes>
+consteval int find_extra_fields() noexcept {
+  if constexpr (sizeof...(FieldTypes) == 0) {
+    return -1;
+  } else {
+    constexpr std::array<bool, sizeof...(FieldTypes)> flags{
+        is_extra_fields_v<typename std::remove_cvref_t<FieldTypes>::Type>...};
+    int idx = -1;
+    for (std::size_t i = 0; i < flags.size(); ++i) {
+      if (flags[i]) {
+        if (idx != -1) {
+          return -2;
+        }
+        idx = static_cast<int>(i);
+      }
+    }
+    return idx;
+  }
+}
+
+}  // namespace internal
 
 /// A named tuple behaves like a tuple,
 /// but the fields have explicit names, which
@@ -547,29 +575,6 @@ class NamedTuple {
     }
   }
 
-  /// @brief Finds the position of the extra fields, or -1 if there aren't any.
-  /// @tparam _i Current index.
-  /// @tparam _idx Index of ExtraFields found so far.
-  /// @return Position of ExtraFields or -1.
-  template <int _i = 0, int _idx = -1>
-  constexpr static int find_extra_fields() {
-    if constexpr (_i == size()) {
-      return _idx;
-    } else {
-      using FieldType = internal::nth_element_t<_i, FieldTypes...>;
-      constexpr bool is_extra_fields =
-          internal::is_extra_fields_v<typename FieldType::Type>;
-      static_assert(_idx == -1 || !is_extra_fields,
-                    "There can only be one rfl::ExtraFields in any struct or "
-                    "named tuple.");
-      if constexpr (is_extra_fields) {
-        return find_extra_fields<_i + 1, _i>();
-      } else {
-        return find_extra_fields<_i + 1, _idx>();
-      }
-    }
-  }
-
   /// @brief Generates the fields for the NamedTuple (rvalue overload).
   /// @tparam _is Indices of the fields.
   /// @tparam AdditionalArgs Additional arguments to append.
@@ -578,12 +583,9 @@ class NamedTuple {
   template <int... _is, class... AdditionalArgs>
   auto make_fields(std::integer_sequence<int, _is...>,
                    AdditionalArgs&&... _args) && {
-    const auto wrap = [this]<int _i>(Index<_i>) {
-      using FieldType = internal::nth_element_t<_i, FieldTypes...>;
-      return FieldType(std::move(rfl::get<_i>(values_)));
-    };
-    return rfl::make_tuple(wrap(Index<_is>{})...,
-                           std::forward<AdditionalArgs>(_args)...);
+    return rfl::make_tuple(
+        std::remove_cvref_t<FieldTypes>(std::move(rfl::get<_is>(values_)))...,
+        std::forward<AdditionalArgs>(_args)...);
   }
 
   /// @brief Generates the fields for the NamedTuple (const lvalue overload).
@@ -594,11 +596,8 @@ class NamedTuple {
   template <int... _is, class... AdditionalArgs>
   auto make_fields(std::integer_sequence<int, _is...>,
                    AdditionalArgs... _args) const& {
-    const auto wrap = [this]<int _i>(Index<_i>) {
-      using FieldType = internal::nth_element_t<_i, FieldTypes...>;
-      return FieldType(rfl::get<_i>(values_));
-    };
-    return rfl::make_tuple(wrap(Index<_is>{})..., _args...);
+    return rfl::make_tuple(
+        std::remove_cvref_t<FieldTypes>(rfl::get<_is>(values_))..., _args...);
   }
 
   /// @brief Generates a new NamedTuple with one value replaced with a new
@@ -702,7 +701,12 @@ class NamedTuple {
   Values values_;
 
   /// @brief The position of rfl::ExtraFields, or -1 if there aren't any.
-  constexpr static int pos_extra_fields_ = find_extra_fields();
+  constexpr static int pos_extra_fields_ =
+      internal::find_extra_fields<FieldTypes...>();
+
+  static_assert(pos_extra_fields_ != -2,
+                "There can only be one rfl::ExtraFields in any struct or "
+                "named tuple.");
 };
 
 // ----------------------------------------------------------------------------
