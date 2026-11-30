@@ -4,18 +4,15 @@
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
 
 #include <string>
-#include <type_traits>
 
-#include "enchantum.hpp"  // NOLINT(unused-includes)
+#include "../lookup.hpp"
+#include "entries.hpp"
 
 namespace rfl::internal::enums::cpp20 {
 
 template <class EnumType>
-auto to_string(const EnumType e) {
-  const auto s = enchantum::to_string(e);
-  return s.empty()
-             ? std::to_string(static_cast<std::underlying_type_t<EnumType>>(e))
-             : std::string(s);
+std::string to_string(const EnumType e) {
+  return lookup_to_string<EnumType, EnchantumEntries<EnumType>>(e);
 }
 
 }  // namespace rfl::internal::enums::cpp20

@@ -3,15 +3,19 @@
 
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
 
+#include <optional>
 #include <string_view>
+#include <type_traits>
 
-#include "enchantum.hpp"  // NOLINT(unused-includes)
+#include "../lookup.hpp"
+#include "entries.hpp"
 
 namespace rfl::internal::enums::cpp20 {
 
 template <class EnumType>
-auto from_string(const std::string_view _str) {
-  return enchantum::cast<EnumType>(_str);
+constexpr std::optional<std::remove_cv_t<EnumType>> from_string(
+    const std::string_view _str) noexcept {
+  return lookup_from_string<EnumType, EnchantumEntries<EnumType>>(_str);
 }
 
 }  // namespace rfl::internal::enums::cpp20
