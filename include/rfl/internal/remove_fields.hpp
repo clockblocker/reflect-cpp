@@ -1,82 +1,102 @@
 #ifndef RFL_INTERNAL_REMOVEFIELDS_HPP_
 #define RFL_INTERNAL_REMOVEFIELDS_HPP_
 
+#include <array>
+#include <cstddef>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "../NamedTuple.hpp"
-#include "../Tuple.hpp"
-#include "../define_named_tuple.hpp"
+#include "IndexedTypeMap.hpp"
 #include "StringLiteral.hpp"
+#include "is_named_tuple.hpp"
 
 namespace rfl {
 namespace internal {
 
-/// Recursively builds a new NamedTuple type from the FieldTypes, leaving out
-/// the field signified by _name.
-template <class _OldNamedTupleType, StringLiteral _name,
-          class _NewNamedTupleType, int _i>
-struct remove_single_field;
-
-/// Special case - _i == 0
-template <class _OldNamedTupleType, StringLiteral _name,
-          class _NewNamedTupleType>
-struct remove_single_field<_OldNamedTupleType, _name, _NewNamedTupleType, 0> {
-  using type = _NewNamedTupleType;
+template <std::size_t N>
+struct KeepFieldsPlan {
+  std::array<std::size_t, N> indices{};
+  std::size_t count = 0;
 };
 
-/// General case.
-template <class _OldNamedTupleType, StringLiteral _name,
-          class _NewNamedTupleType, int _i>
-struct remove_single_field {
-  using OldNamedTupleType = std::remove_cvref_t<_OldNamedTupleType>;
+template <class NamedTupleType, StringLiteral... _names>
+struct KeepFieldsPlanHolder;
 
-  constexpr static int num_fields =
-      rfl::tuple_size_v<typename OldNamedTupleType::Fields>;
+template <class... FieldTypes, StringLiteral... _names>
+struct KeepFieldsPlanHolder<NamedTuple<FieldTypes...>, _names...> {
+  static consteval KeepFieldsPlan<sizeof...(FieldTypes)> compute() noexcept {
+    KeepFieldsPlan<sizeof...(FieldTypes)> result{};
+    if constexpr (sizeof...(FieldTypes) > 0) {
+      if constexpr (sizeof...(_names) == 0) {
+        for (std::size_t i = 0; i < sizeof...(FieldTypes); ++i) {
+          result.indices[i] = i;
+        }
+        result.count = sizeof...(FieldTypes);
+      } else {
+        constexpr std::array<std::string_view, sizeof...(FieldTypes)>
+            field_names{
+                std::remove_cvref_t<FieldTypes>::name_.string_view()...};
+        constexpr std::array<std::string_view, sizeof...(_names)> remove_names{
+            _names.string_view()...};
+        for (std::size_t i = 0; i < sizeof...(FieldTypes); ++i) {
+          bool remove = false;
+          for (std::size_t j = 0; j < sizeof...(_names); ++j) {
+            if (field_names[i] == remove_names[j]) {
+              remove = true;
+              break;
+            }
+          }
+          if (!remove) {
+            result.indices[result.count++] = i;
+          }
+        }
+      }
+    }
+    return result;
+  }
 
-  using FieldType = std::remove_cvref_t<
-      tuple_element_t<num_fields - _i, typename OldNamedTupleType::Fields>>;
-
-  using NewNamedTupleType =
-      std::conditional_t<_name == FieldType::name_, _NewNamedTupleType,
-                         define_named_tuple_t<_NewNamedTupleType, FieldType>>;
-
-  using type = typename remove_single_field<OldNamedTupleType, _name,
-                                            NewNamedTupleType, _i - 1>::type;
+  static constexpr auto plan = compute();
 };
 
-/// Recursively removes all of the fields signified by _head and _tail from the
-/// NamedTupleType.
-template <class _NamedTupleType, StringLiteral _head, StringLiteral... _tail>
-struct remove_fields;
+template <class PlanHolder, class Map, class Seq>
+struct build_filtered_named_tuple;
 
-/// Special case - only head is left.
-template <class _NamedTupleType, StringLiteral _head>
-struct remove_fields<_NamedTupleType, _head> {
-  using NamedTupleType = std::remove_cvref_t<_NamedTupleType>;
-
-  constexpr static int num_fields =
-      rfl::tuple_size_v<typename NamedTupleType::Fields>;
-
-  using type = typename remove_single_field<NamedTupleType, _head, NamedTuple<>,
-                                            num_fields>::type;
+template <class PlanHolder, class Map, std::size_t... Is>
+struct build_filtered_named_tuple<PlanHolder, Map,
+                                  std::index_sequence<Is...>> {
+  using type =
+      NamedTuple<indexed_type_at_t<PlanHolder::plan.indices[Is], Map>...>;
 };
 
-/// General case.
-template <class _NamedTupleType, StringLiteral _head, StringLiteral... _tail>
+/// Removes all of the fields signified by _names from the NamedTupleType in a
+/// single pass.
+template <class _NamedTupleType, StringLiteral... _names>
 struct remove_fields {
-  using NamedTupleType = std::remove_cvref_t<_NamedTupleType>;
+  using CleanType = std::remove_cvref_t<_NamedTupleType>;
+  static_assert(is_named_tuple<CleanType>::value,
+                "rfl::remove_fields_t requires an rfl::NamedTuple type.");
+  using type =
+      typename std::conditional_t<is_named_tuple<CleanType>::value,
+                                  remove_fields<CleanType, _names...>,
+                                  std::type_identity<NamedTuple<>>>::type;
+};
 
-  constexpr static int num_fields =
-      rfl::tuple_size_v<typename NamedTupleType::Fields>;
+template <class... FieldTypes, StringLiteral... _names>
+struct remove_fields<NamedTuple<FieldTypes...>, _names...> {
+  using PlanHolder = KeepFieldsPlanHolder<NamedTuple<FieldTypes...>, _names...>;
+  using Map = IndexedTypeMap<std::remove_cvref_t<FieldTypes>...>;
+  using type = typename build_filtered_named_tuple<
+      PlanHolder, Map, std::make_index_sequence<PlanHolder::plan.count>>::type;
+};
 
-  using NewNamedTupleType =
-      typename remove_single_field<NamedTupleType, _head, NamedTuple<>,
-                                   num_fields>::type;
-
-  using type = typename remove_fields<NewNamedTupleType, _tail...>::type;
+template <StringLiteral... _names>
+struct remove_fields<NamedTuple<>, _names...> {
+  using type = NamedTuple<>;
 };
 
 }  // namespace internal
 }  // namespace rfl
 
-#endif  // RFL_REMOVEFIELDS_HPP_
+#endif  // RFL_INTERNAL_REMOVEFIELDS_HPP_
