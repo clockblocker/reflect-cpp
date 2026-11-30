@@ -203,8 +203,8 @@ class ViewReader {
       if (!already_assigned) {
         std::stringstream stream;
         stream << "Value named '" << i << "' not used.";
-        errors_->emplace_back(
-            make_nested_error(static_cast<size_t>(i), stream.str()));
+        errors_->emplace_back(make_nested_error(
+            static_cast<size_t>(i), stream.str(), ErrorKind::unknown_field));
       }
     }
   }
@@ -356,8 +356,8 @@ class ViewReader {
         "sense, because schemaful formats cannot have extra fields.");
     std::stringstream stream;
     stream << "Value named '" << _current_name << "' not used.";
-    _errors->emplace_back(
-        make_nested_error(std::string(_current_name), stream.str()));
+    _errors->emplace_back(make_nested_error(
+        std::string(_current_name), stream.str(), ErrorKind::unknown_field));
   }
 
   template <int... is>
@@ -389,8 +389,8 @@ class ViewReader {
       if (!already_assigned) {
         std::stringstream stream;
         stream << "Value named '" << _index << "' not used.";
-        _errors->emplace_back(
-            make_nested_error(static_cast<size_t>(_index), stream.str()));
+        _errors->emplace_back(make_nested_error(
+            static_cast<size_t>(_index), stream.str(), ErrorKind::unknown_field));
       }
     }
   }
