@@ -2,15 +2,19 @@
 #define RFL_CLI_USAGE_HPP_
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <exception>
-#include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "../NamedTuple.hpp"
 #include "../Processors.hpp"
 #include "../Result.hpp"
 #include "../SnakeCaseToKebabCase.hpp"
@@ -62,52 +66,92 @@ struct UsageArg {
   std::string description;
 };
 
-/// Whether a missing field of type `ValueType` inside root type `U` is filled
-/// in by the parser's default-value path. Mirrors
-/// `NamedTupleParser::handle_one_missing_field` without invoking `T{}` at
-/// runtime (for structs, `schema::make` already constructs `T{}` once if and
-/// only if `has_default_val_v<T>` is true).
-template <class U, class ValueType>
+/// Compile-time metadata for one top-level field used by usage().
+struct UsageFieldDescriptor {
+  std::string_view name;
+  bool required = true;
+};
+
+/// Whether a missing field of type `ValueType` inside a root type described by
+/// `(_is_named_tuple, _is_default_constructible)` is filled in by the parser's
+/// default-value path. Mirrors `NamedTupleParser::handle_one_missing_field`
+/// without invoking `T{}` at runtime (for structs, `schema::make` already
+/// constructs `T{}` once if and only if `has_default_val_v<T>` is true).
+template <bool _is_named_tuple, bool _is_default_constructible, class ValueType>
 constexpr bool usage_default_val_is_optional() {
   if constexpr (!rfl::internal::is_default_val_v<ValueType>) {
     return false;
-  } else if constexpr (rfl::internal::is_named_tuple_v<U>) {
+  } else if constexpr (_is_named_tuple) {
     using Inner = typename rfl::internal::default_val_t<ValueType>::Type;
     return !std::is_const_v<ValueType> &&
            std::is_default_constructible_v<Inner> &&
            std::is_default_constructible_v<ValueType>;
   } else {
-    return std::is_default_constructible_v<U>;
+    return _is_default_constructible;
   }
 }
 
-template <class U, class NamedTupleType, class ProcessorsType, size_t _i>
-void add_usage_field_meta(std::map<std::string, UsageFieldMeta>* _meta) {
-  using Info = field_info<NamedTupleType, _i>;
+/// Builds the compile-time usage descriptor for a single field.
+/// Parameterized only on (FieldType, ProcessorsType) and root-type flags
+/// (never the enclosing NamedTuple or struct type) so instantiations stay O(F).
+template <class FieldType, class ProcessorsType, bool _is_named_tuple,
+          bool _is_default_constructible>
+constexpr UsageFieldDescriptor make_usage_field_descriptor() {
+  using Info = field_info<FieldType>;
   using RawValueType =
       std::remove_reference_t<std::remove_pointer_t<typename Info::InnerType>>;
   using ValueType = std::remove_cvref_t<typename Info::InnerType>;
-  auto& meta = (*_meta)[std::string(Info::name())];
   // The same condition as in NamedTupleParser::handle_one_missing_field.
   // The schema cannot tell on its own, because it marks a DefaultVal field as
   // optional even where the parser requires it.
-  meta.required =
-      !usage_default_val_is_optional<U, RawValueType>()
+  constexpr bool required =
+      !usage_default_val_is_optional<_is_named_tuple, _is_default_constructible,
+                                     RawValueType>()
       && !rfl::internal::is_extra_fields_v<ValueType>
       && (rfl::internal::no_optionals_v<ProcessorsType>
           || parsing::is_required<ValueType, false>());
+  return UsageFieldDescriptor{Info::name(), required};
+}
+
+template <class ProcessorsType, bool _is_named_tuple,
+          bool _is_default_constructible, class... FieldTypes>
+constexpr std::array<UsageFieldDescriptor, sizeof...(FieldTypes)>
+make_usage_field_descriptors(const NamedTuple<FieldTypes...>*) {
+  return std::array<UsageFieldDescriptor, sizeof...(FieldTypes)>{{
+      make_usage_field_descriptor<std::remove_cvref_t<FieldTypes>,
+                                  ProcessorsType, _is_named_tuple,
+                                  _is_default_constructible>()...}};
+}
+
+/// Populates the top-level usage metadata map from a flat table of compile-time
+/// field descriptors.
+inline std::unordered_map<std::string_view, UsageFieldMeta>
+populate_usage_field_meta(const UsageFieldDescriptor* _descriptors,
+                          const size_t _count) {
+  std::unordered_map<std::string_view, UsageFieldMeta> meta;
+  meta.reserve(_count);
+  for (size_t i = 0; i < _count; ++i) {
+    meta[_descriptors[i].name].required = _descriptors[i].required;
+  }
+  return meta;
 }
 
 /// Collects whether each top-level field is required from the same
 /// compile-time traits that the parser uses, so the help matches what the
 /// parser accepts. Positional, Short and flags come from the parser's option
 /// table (make_options).
-template <class U, class NamedTupleType, class ProcessorsType, size_t... _is>
-std::map<std::string, UsageFieldMeta> collect_usage_field_meta(
-    std::index_sequence<_is...>) {
-  std::map<std::string, UsageFieldMeta> meta;
-  (add_usage_field_meta<U, NamedTupleType, ProcessorsType, _is>(&meta), ...);
-  return meta;
+template <class U, class ProcessorsType>
+std::unordered_map<std::string_view, UsageFieldMeta>
+collect_usage_field_meta() {
+  using NT = option_fields_t<U, ProcessorsType>;
+  if constexpr (NT::size() == 0) {
+    return {};
+  } else {
+    static constexpr auto descriptors = make_usage_field_descriptors<
+        ProcessorsType, rfl::internal::is_named_tuple_v<U>,
+        std::is_default_constructible_v<U>>(static_cast<const NT*>(nullptr));
+    return populate_usage_field_meta(descriptors.data(), descriptors.size());
+  }
 }
 
 /// Walks the format-agnostic schema of the struct and collects one UsageArg
@@ -116,16 +160,21 @@ class UsageCollector {
  public:
   using Type = parsing::schema::Type;
 
-  UsageCollector(const parsing::schema::Definition* _definition,
-                 const std::map<std::string, UsageFieldMeta>* _meta,
-                 const Options* _options,
-                 const bool _optionals_are_required)
+  UsageCollector(
+      const parsing::schema::Definition* _definition,
+      const std::unordered_map<std::string_view, UsageFieldMeta>* _meta,
+      const Options* _options, const bool _optionals_are_required)
       : definition_(_definition),
         meta_(_meta),
         options_(_options),
         optionals_are_required_(_optionals_are_required) {
+    short_names_.reserve(_options->short_options.size());
     for (const auto& [short_name, path] : _options->short_options) {
       short_names_[path] = short_name;
+    }
+    positionals_.reserve(_options->positionals.size());
+    for (const auto& name : _options->positionals) {
+      positionals_.emplace(name);
     }
   }
 
@@ -228,12 +277,10 @@ class UsageCollector {
       // Children of an optional object are only needed if it is given.
       arg.required = _parent.required;
       if (is_root) {
-        const auto& positionals = options_->positionals;
-        arg.positional = std::find(positionals.begin(), positionals.end(),
-                                   name) != positionals.end();
+        arg.positional = positionals_.contains(name);
         const auto short_name = short_names_.find(name);
         if (short_name != short_names_.end()) {
-          arg.short_name = short_name->second;
+          arg.short_name = std::string(short_name->second);
         }
         const auto it = meta_->find(name);
         if (it != meta_->end()) {
@@ -271,11 +318,13 @@ class UsageCollector {
 
  private:
   const parsing::schema::Definition* definition_;
-  const std::map<std::string, UsageFieldMeta>* meta_;
+  const std::unordered_map<std::string_view, UsageFieldMeta>* meta_;
   const Options* options_;
   const bool optionals_are_required_;
   /// The rfl::Short aliases, by the path of their field.
-  std::map<std::string, std::string> short_names_;
+  std::unordered_map<std::string_view, std::string_view> short_names_;
+  /// The rfl::Positional top-level field names for O(1) lookup.
+  std::unordered_set<std::string_view> positionals_;
   std::set<std::string> visiting_;
   std::vector<UsageArg> args_;
 };
@@ -421,13 +470,9 @@ rfl::Result<std::string> usage(const std::string& _program_name,
   return internal::check_short_names(options).and_then(
       [&](auto) -> rfl::Result<std::string> {
         try {
-          std::map<std::string, internal::UsageFieldMeta> meta;
+          std::unordered_map<std::string_view, internal::UsageFieldMeta> meta;
           if constexpr (internal::is_option_struct_v<U>) {
-            using NamedTupleType =
-                internal::option_fields_t<U, ProcessorsType>;
-            meta = internal::collect_usage_field_meta<U, NamedTupleType,
-                                                      ProcessorsType>(
-                std::make_index_sequence<NamedTupleType::size()>{});
+            meta = internal::collect_usage_field_meta<U, ProcessorsType>();
           }
           // The schema takes the default values from a default-constructed
           // T, which can throw.
