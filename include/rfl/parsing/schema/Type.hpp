@@ -145,9 +145,46 @@ struct RFL_API Type {
   Type(const VariantType& _variant);
 
   /**
+   * @brief Move constructor from a variant.
+   *
+   * @param _variant The variant to move from.
+   */
+  Type(VariantType&& _variant) noexcept;
+
+  /**
+   * @brief Copy constructor.
+   *
+   * @param _other The type to copy from.
+   */
+  Type(const Type& _other);
+
+  /**
+   * @brief Move constructor.
+   *
+   * @param _other The type to move from.
+   */
+  Type(Type&& _other) noexcept;
+
+  /**
    * @brief Destructor.
    */
   ~Type();
+
+  /**
+   * @brief Copy assignment operator.
+   *
+   * @param _other The type to copy from.
+   * @return Reference to this type.
+   */
+  Type& operator=(const Type& _other);
+
+  /**
+   * @brief Move assignment operator.
+   *
+   * @param _other The type to move from.
+   * @return Reference to this type.
+   */
+  Type& operator=(Type&& _other) noexcept;
 
   /// A type can be determined to be any of the above.
   VariantType variant_;

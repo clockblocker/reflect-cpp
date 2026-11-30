@@ -26,6 +26,8 @@ SOFTWARE.
 
 #include "rfl/parsing/schema/Type.hpp"
 
+#include <utility>
+
 namespace rfl::parsing::schema {
 
 /// Requires a lot of template instantiation, so we do not want this to be
@@ -35,6 +37,16 @@ Type::Type() : variant_() {}
 
 Type::Type(const VariantType& _variant) : variant_(_variant) {}
 
+Type::Type(VariantType&& _variant) noexcept : variant_(std::move(_variant)) {}
+
+Type::Type(const Type&) = default;
+
+Type::Type(Type&&) noexcept = default;
+
 Type::~Type() = default;
+
+Type& Type::operator=(const Type&) = default;
+
+Type& Type::operator=(Type&&) noexcept = default;
 
 }  // namespace rfl::parsing::schema
