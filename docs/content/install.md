@@ -36,6 +36,33 @@ Simply use [this recipe](https://conan.io/center/recipes/reflect-cpp).
 
 ## Option 3: Compilation using cmake
 
+### Using FetchContent
+
+To consume reflect-cpp directly from a CMake project with JSON support only (zero external dependencies — `yyjson`, `ctre`, and `enchantum` are bundled):
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(reflectcpp
+  GIT_REPOSITORY https://github.com/munich-data-engineering/reflect-cpp.git
+  GIT_TAG main # replace with a release tag containing CMake 3.20 / subproject support
+  GIT_SHALLOW TRUE
+  GIT_SUBMODULES "")
+FetchContent_MakeAvailable(reflectcpp)
+target_link_libraries(your_project PRIVATE reflectcpp::reflectcpp)
+```
+
+To enable additional serialization formats (for example YAML), set the corresponding `REFLECTCPP_*` option **before** `FetchContent_MakeAvailable(reflectcpp)`:
+
+```cmake
+set(REFLECTCPP_YAML ON)
+FetchContent_MakeAvailable(reflectcpp)
+target_link_libraries(your_project PRIVATE reflectcpp::reflectcpp)
+```
+
+When reflect-cpp is consumed as a subproject, `REFLECTCPP_USE_VCPKG` defaults to `OFF`, so each non-JSON format's underlying library (such as `yaml-cpp`) is resolved via `find_package` from your system packages, vcpkg toolchain, or Conan generator.
+
+### Building standalone
+
 This will compile reflect-cpp with JSON support only. You can then include reflect-cpp in your project and link to the binary.
 
 ```bash
@@ -43,6 +70,8 @@ cmake -S . -B build -DCMAKE_CXX_STANDARD=20 -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 4  # gcc, clang
 cmake --build build --config Release -j 4  # MSVC
 ```
+
+> **Tip (Windows multi-config installs):** When installing both `Debug` and `Release` configurations into the same prefix with Visual Studio, pass `-DCMAKE_DEBUG_POSTFIX=d` so Debug (`reflectcppd.lib`) and Release (`reflectcpp.lib`) libraries coexist without overwriting each other.
 
 ## Option 4: Include source files into your own build
 
@@ -72,11 +101,9 @@ cmake --build build -j 4 # gcc, clang
 cmake --build build --config Release -j 4 # MSVC
 ```
 
-To use reflect-cpp in your project:
+To use reflect-cpp in your project as a subdirectory, set any optional format flags **before** `add_subdirectory`:
 
 ```cmake
-add_subdirectory(reflect-cpp) # Add this project as a subdirectory
-
 set(REFLECTCPP_AVRO ON) # Optional
 set(REFLECTCPP_BSON ON) # Optional
 set(REFLECTCPP_CBOR ON) # Optional
@@ -87,7 +114,9 @@ set(REFLECTCPP_UBJSON ON) # Optional
 set(REFLECTCPP_XML ON) # Optional
 set(REFLECTCPP_YAML ON) # Optional
 
-target_link_libraries(your_project PRIVATE reflectcpp) # Link against the library
+add_subdirectory(reflect-cpp) # Add this project as a subdirectory
+
+target_link_libraries(your_project PRIVATE reflectcpp::reflectcpp) # Link against the library
 ```
 
 ### Troubleshooting vcpkg

@@ -48,11 +48,12 @@ reflect-cpp and sqlgen fill important gaps in C++ development. They reduce boile
     - [Extra fields](#extra-fields)
     - [Reflective programming](#reflective-programming)
     - [Standard Library Integration](#support-for-containers)
+  - [Installation](#installation)
   - [The team behind reflect-cpp](#the-team-behind-reflect-cpp)
   - [License](#license)
 
 ### More in our [documentation](https://munich-data-engineering.github.io/reflect-cpp):
-  - [Installation ↗](https://munich-data-engineering.github.io/reflect-cpp/install/#option-2-compilation-using-cmake)
+  - [Installation ↗](https://munich-data-engineering.github.io/reflect-cpp/install/#option-3-compilation-using-cmake)
   - [C++26 reflection ↗](https://munich-data-engineering.github.io/reflect-cpp/cpp26_reflection)
   - [Benchmarks ↗](https://munich-data-engineering.github.io/reflect-cpp/benchmarks)
   - [How to contribute ↗](https://munich-data-engineering.github.io/reflect-cpp/contributing)
@@ -699,6 +700,29 @@ The following compilers are supported for C++-20:
 The following compilers are supported for C++-26:
 - GCC 16.2 or higher
 
+### Using CMake FetchContent
+
+JSON-only (zero external dependencies — `yyjson`, `ctre`, and `enchantum` are bundled):
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(reflectcpp
+  GIT_REPOSITORY https://github.com/munich-data-engineering/reflect-cpp.git
+  GIT_TAG main # replace with a release tag containing CMake 3.20 / subproject support
+  GIT_SHALLOW TRUE
+  GIT_SUBMODULES "")
+FetchContent_MakeAvailable(reflectcpp)
+target_link_libraries(your_project PRIVATE reflectcpp::reflectcpp)
+```
+
+To enable additional formats (for example YAML), set the corresponding `REFLECTCPP_*` option **before** `FetchContent_MakeAvailable(reflectcpp)` (non-JSON format libraries are resolved via `find_package` from system packages, vcpkg, or Conan because `REFLECTCPP_USE_VCPKG` defaults to `OFF` when consumed as a subproject):
+
+```cmake
+set(REFLECTCPP_YAML ON)
+FetchContent_MakeAvailable(reflectcpp)
+target_link_libraries(your_project PRIVATE reflectcpp::reflectcpp)
+```
+
 ### Using vcpkg
 
 https://vcpkg.io/en/package/reflectcpp
@@ -734,7 +758,7 @@ cmake --build build -j 4 # gcc, clang
 cmake --build build --config Release -j 4 # MSVC
 ```
 
-For other installation methods, refer to the [documentation](https://munich-data-engineering.github.io/reflect-cpp/docs-readme).
+For other installation methods, refer to the [documentation](https://munich-data-engineering.github.io/reflect-cpp/install).
 
 ### Compiling with C++-26 reflection
 
