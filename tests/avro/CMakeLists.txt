@@ -1,4 +1,4 @@
-project(reflect-cpp-avro-tests)
+project(reflect-cpp-avro-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 
