@@ -89,7 +89,7 @@ struct Reader {
       if (size == 0) {
         return VectorType{};
       }
-      const auto data = internal::ptr_cast<const ValueType*>(ptr);
+      const auto data = rfl::internal::ptr_cast<const ValueType*>(ptr);
       return VectorType(data, data + size);
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, bool>()) {
       if (type != AVRO_BOOLEAN) {
@@ -144,7 +144,7 @@ struct Reader {
             "Could not cast to numeric value. The type must be integral.");
       }
 
-    } else if constexpr (internal::is_literal_v<T>) {
+    } else if constexpr (rfl::internal::is_literal_v<T>) {
       int value = 0;
       const auto err = avro_value_get_enum(_var.val_, &value);
       if (err) {

@@ -34,4 +34,14 @@ Schema<T> to_schema() noexcept {
 }
 }  // namespace rfl::avro
 
+namespace rfl::avro::internal {
+
+template <class T, class... Ps>
+const Schema<T>& cached_schema() noexcept {
+  thread_local const auto schema = to_schema<T, Ps...>();
+  return schema;
+}
+
+}  // namespace rfl::avro::internal
+
 #endif
