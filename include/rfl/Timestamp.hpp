@@ -74,9 +74,10 @@ class Timestamp {
     try {
       return Timestamp(_str);
     } catch (const std::exception& e) {
-      return error(e.what());
+      return error(e.what(), ErrorKind::invalid_value);
     } catch (...) {
-      return error("Unknown exception while parsing timestamp.");
+      return error("Unknown exception while parsing timestamp.",
+                   ErrorKind::invalid_value);
     }
   }
 
@@ -86,6 +87,11 @@ class Timestamp {
   /// @return Result containing the Timestamp if parsing succeeded, or an error otherwise
   static Result<Timestamp> from_string(const std::string& _str) noexcept {
     return from_string(_str.c_str());
+  }
+
+  /// Exception-free reflection hook for parsers.
+  static Result<Timestamp> from_reflection(const std::string& _str) noexcept {
+    return from_string(_str);
   }
 
   /// Generic factory method for creating a Timestamp from a string.

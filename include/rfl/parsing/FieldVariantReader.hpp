@@ -47,7 +47,8 @@ class FieldVariantReader {
     if (*field_variant_) {
       *field_variant_ = error(
           "Could not parse rfl::Variant: Expected the object to have "
-          "exactly one field, but found more than one.");
+          "exactly one field, but found more than one.",
+          ErrorKind::invalid_value);
       return;
     }
     try_matching_fields(
@@ -58,7 +59,7 @@ class FieldVariantReader {
       stream << "Could not parse rfl::Variant, could not match field named "
                 "'"
              << _disc_value << "'.";
-      *field_variant_ = error(stream.str());
+      *field_variant_ = error(stream.str(), ErrorKind::invalid_value);
     }
   }
 
