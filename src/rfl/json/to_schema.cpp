@@ -139,9 +139,12 @@ schema::Type handle_validation_type(
             }
             return handle_validation_type(_type, ValidationType{.variant_ = v},
                                           _no_required);
+          } else {
+            return t;
           }
+        } else {
+          return t;
         }
-        return t;
       };
 
       return rfl::visit(handle_size_variant, t.value, _v.size_limit_->variant_);
