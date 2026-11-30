@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_VECTORPARSER_HPP_
 #define RFL_PARSING_VECTORPARSER_HPP_
 
+#include <cstddef>
 #include <iterator>
 #include <map>
 #include <string>
@@ -91,8 +92,13 @@ struct VectorParser {
     if constexpr (treat_as_map()) {
       MapParser<R, W, VecType, ProcessorsType>::write(_w, _vec, _parent);
     } else {
-      auto arr = ParentType::add_array(
-          _w, std::distance(_vec.begin(), _vec.end()), _parent);
+      size_t size = 0;
+      if constexpr (requires { static_cast<size_t>(_vec.size()); }) {
+        size = static_cast<size_t>(_vec.size());
+      } else {
+        size = static_cast<size_t>(std::distance(_vec.begin(), _vec.end()));
+      }
+      auto arr = ParentType::add_array(_w, size, _parent);
       const auto new_parent = typename ParentType::Array{&arr};
       for (const auto& v : _vec) {
         Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::write(_w, v,
