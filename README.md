@@ -709,8 +709,7 @@ include(FetchContent)
 FetchContent_Declare(reflectcpp
   GIT_REPOSITORY https://github.com/munich-data-engineering/reflect-cpp.git
   GIT_TAG main # replace with a release tag containing CMake 3.20 / subproject support
-  GIT_SHALLOW TRUE
-  GIT_SUBMODULES "")
+  GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(reflectcpp)
 target_link_libraries(your_project PRIVATE reflectcpp::reflectcpp)
 ```
@@ -741,12 +740,13 @@ cmake --build build -j 4  # gcc, clang
 cmake --build build --config Release -j 4  # MSVC
 ```
 
-To install all supported serialization formats, first install vcpkg:
+To install all supported serialization formats, first install vcpkg and set `VCPKG_ROOT`:
 
 ```bash
-git submodule update --init
+git clone https://github.com/microsoft/vcpkg.git
 ./vcpkg/bootstrap-vcpkg.sh # Linux, macOS
 ./vcpkg/bootstrap-vcpkg.bat # Windows
+export VCPKG_ROOT="$PWD/vcpkg" # Linux, macOS (or set VCPKG_ROOT on Windows)
 # You may be prompted to install additional dependencies.
 ```
 

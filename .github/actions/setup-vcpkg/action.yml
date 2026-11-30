@@ -20,16 +20,25 @@ runs:
           --retry-delay 10 --connect-timeout 30 --output {dst} {url}
       run: |
         cache_dir="${RUNNER_TEMP//\\//}/vcpkg-binary-cache"
+        vcpkg_dir="${RUNNER_TEMP//\\//}/vcpkg"
         mkdir -p "$cache_dir"
+        vcpkg_commit=$(sed -n 's/.*"baseline"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' vcpkg-configuration.json | head -n 1)
+        if [ -z "$vcpkg_commit" ]; then
+          echo "::error::Failed to read vcpkg baseline from vcpkg-configuration.json"
+          exit 1
+        fi
         echo "VCPKG_BINARY_SOURCES=clear;files,$cache_dir,readwrite" >> "$GITHUB_ENV"
         echo "X_VCPKG_ASSET_SOURCES=$X_VCPKG_ASSET_SOURCES" >> "$GITHUB_ENV"
         echo "cache-path=$cache_dir" >> "$GITHUB_OUTPUT"
-        echo "vcpkg-revision=$(git rev-parse HEAD:vcpkg)" >> "$GITHUB_OUTPUT"
+        echo "vcpkg-dir=$vcpkg_dir" >> "$GITHUB_OUTPUT"
+        echo "vcpkg-revision=$vcpkg_commit" >> "$GITHUB_OUTPUT"
         echo "image-version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
     # run-vcpkg requires binaryCachePath to exist before the action starts.
     - uses: lukka/run-vcpkg@v11
       with:
+        vcpkgDirectory: ${{ steps.config.outputs.vcpkg-dir }}
+        vcpkgGitCommitId: ${{ steps.config.outputs.vcpkg-revision }}
         binaryCachePath: ${{ steps.config.outputs.cache-path }}
 
     - name: Cache vcpkg binaries
