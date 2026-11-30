@@ -42,8 +42,8 @@ inline auto visit(F&& _f, V&& _v)
 /// @return The result of the visitor function
 template <class F, TaggedUnionBased T>
 inline auto visit(F&& _f, T&& _tagged_union)
-    -> decltype(std::declval<T&&>().variant().visit(std::declval<F&&>())) {
-  return std::forward<T>(_tagged_union).variant().visit(std::forward<F>(_f));
+    -> decltype(std::declval<T&&>().visit(std::declval<F&&>())) {
+  return std::forward<T>(_tagged_union).visit(std::forward<F>(_f));
 }
 
 /// Visits multiple variants with a visitor function (Cartesian product).
@@ -53,9 +53,10 @@ inline auto visit(F&& _f, T&& _tagged_union)
 /// @return The result of the visitor function applied to all combinations
 template <class F, class Head, class... Tail>
 inline auto visit(F&& _f, Head&& _head, Tail&&... _tail) {
-  const auto f_outer = [&](auto& _h) {
-    const auto f_inner = [&](auto&... _t) {
-      return std::forward<F>(_f)(_h, _t...);
+  const auto f_outer = [&](auto&& _h) {
+    const auto f_inner = [&](auto&&... _t) {
+      return std::forward<F>(_f)(std::forward<decltype(_h)>(_h),
+                                 std::forward<decltype(_t)>(_t)...);
     };
     return visit(f_inner, std::forward<Tail>(_tail)...);
   };

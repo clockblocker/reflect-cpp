@@ -8,6 +8,10 @@
 
 namespace rfl::internal::variant {
 
+template <class F, class FirstAltRef>
+using visit_result_t =
+    std::remove_cv_t<decltype(std::declval<F>()(std::declval<FirstAltRef>()))>;
+
 template <class F, class... AlternativeTypes>
 using result_t = std::remove_cv_t<decltype(
     std::declval<std::remove_cvref_t<F>>()(
