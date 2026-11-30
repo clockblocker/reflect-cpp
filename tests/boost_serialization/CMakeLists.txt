@@ -1,4 +1,4 @@
-project(reflect-cpp-boost-serialization-tests)
+project(reflect-cpp-boost-serialization-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 
