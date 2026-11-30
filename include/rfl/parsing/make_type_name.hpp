@@ -4,6 +4,7 @@
 #include <cctype>
 #include <string>
 
+#include "../SchemaName.hpp"
 #include "../type_name_t.hpp"
 #include "is_tagged_union_wrapper.hpp"
 
@@ -25,15 +26,29 @@ inline std::string replace_non_alphanumeric(std::string _str) {
 /**
  * @brief Generates a type name for the type U.
  *
+ * Respects `rfl::SchemaName<U>` when specialized.
+ *
  * @tparam U The type to generate the name for.
  * @return The type name.
  */
 template <class U>
 static std::string make_type_name() {
   if constexpr (is_tagged_union_wrapper_v<U>) {
-    return replace_non_alphanumeric(type_name_t<typename U::Type>().str() +
-                                    "__tagged");
+    using Inner = typename U::Type;
+    if constexpr (internal::has_schema_name_v<Inner>) {
+      auto custom = internal::get_schema_name<Inner>();
+      if (!custom.empty()) {
+        return custom + "__tagged";
+      }
+    }
+    return replace_non_alphanumeric(type_name_t<Inner>().str() + "__tagged");
   } else {
+    if constexpr (internal::has_schema_name_v<U>) {
+      auto custom = internal::get_schema_name<U>();
+      if (!custom.empty()) {
+        return custom;
+      }
+    }
     return replace_non_alphanumeric(type_name_t<U>().str());
   }
 }
