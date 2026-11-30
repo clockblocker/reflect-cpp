@@ -9,6 +9,7 @@
 #include "../internal/no_optionals_v.hpp"
 #include "../parsing/NamedTupleParser.hpp"
 #include "../parsing/Parser.hpp"
+#include "../parsing/ParserGeneric.hpp"
 #include "Reader.hpp"
 #include "Writer.hpp"
 
@@ -37,8 +38,8 @@ template <class ProcessorsType>
 struct Parser<xml::Reader, xml::Writer, Generic, ProcessorsType> {
   using InputVarType = typename xml::Reader::InputVarType;
 
-  static Result<Generic> read(const xml::Reader& _r,
-                              const InputVarType& _var) noexcept {
+  static Result<Generic> read(const xml::Reader&,
+                              const InputVarType&) noexcept {
     static_assert(always_false_v<ProcessorsType>,
                   "XML does not support reading generic types.");
     return error("XML does not support reading generic types.");
@@ -46,8 +47,8 @@ struct Parser<xml::Reader, xml::Writer, Generic, ProcessorsType> {
 
   static void write(const xml::Writer& _w, const Generic& _generic,
                     const auto& _parent) {
-    Parser<xml::Reader, xml::Writer, Generic::ReflectionType,
-           ProcessorsType>::write(_w, _generic.reflection(), _parent);
+    ParserGeneric<xml::Reader, xml::Writer, ProcessorsType>::write(
+        _w, _generic, _parent);
   }
 
   static schema::Type to_schema(
