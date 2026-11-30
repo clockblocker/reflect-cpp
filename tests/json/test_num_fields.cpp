@@ -7,6 +7,27 @@
 namespace test_num_fields {
 
 struct Empty {};
+struct EmptyTagA {};
+struct EmptyTagB {};
+
+struct OneEmptyField {
+  Empty e;
+};
+
+struct TwoEmptyFields {
+  Empty e1;
+  Empty e2;
+};
+
+struct PackedNoUniqueAddress {
+  [[no_unique_address]] EmptyTagA a;
+  [[no_unique_address]] EmptyTagB b;
+};
+
+struct EmptyWithChar {
+  Empty e;
+  char c;
+};
 
 struct OneChar {
   char a;
@@ -79,6 +100,31 @@ struct AllNonDefault {
   NonDefaultConstructible c;
 };
 
+struct NonDefaultMidAndTail {
+  int a;
+  NonDefaultConstructible b;
+  int c;
+  NonDefaultConstructible d;
+};
+
+struct Leading10NonDefaultOf32 {
+  NonDefaultConstructible nd0, nd1, nd2, nd3, nd4, nd5, nd6, nd7, nd8, nd9;
+  int i00, i01, i02, i03, i04, i05, i06, i07, i08, i09, i10;
+  int i11, i12, i13, i14, i15, i16, i17, i18, i19, i20, i21;
+};
+
+struct AllNonDefault5 {
+  NonDefaultConstructible a, b, c, d, e;
+};
+
+struct TrailingNonDefaultOf32 {
+  int i00, i01, i02, i03, i04, i05, i06, i07;
+  int i08, i09, i10, i11, i12, i13, i14, i15;
+  int i16, i17, i18, i19, i20, i21, i22, i23;
+  int i24, i25, i26, i27, i28, i29, i30;
+  NonDefaultConstructible last;
+};
+
 struct WithNestedAndArray {
   ThreeFields nested;
   std::array<int, 4> arr;
@@ -87,6 +133,10 @@ struct WithNestedAndArray {
 
 TEST(json, test_num_fields_binary_search) {
   static_assert(rfl::num_fields<Empty> == 0);
+  static_assert(rfl::num_fields<OneEmptyField> == 1);
+  static_assert(rfl::num_fields<TwoEmptyFields> == 2);
+  static_assert(rfl::num_fields<PackedNoUniqueAddress> == 2);
+  static_assert(rfl::num_fields<EmptyWithChar> == 2);
   static_assert(rfl::num_fields<OneChar> == 1);
   static_assert(rfl::num_fields<TwoChars> == 2);
   static_assert(rfl::num_fields<ThreeFields> == 3);
@@ -99,6 +149,10 @@ TEST(json, test_num_fields_binary_search) {
   static_assert(rfl::num_fields<SixtyFourChars> == 64);
   static_assert(rfl::num_fields<LeadingNonDefault> == 4);
   static_assert(rfl::num_fields<AllNonDefault> == 3);
+  static_assert(rfl::num_fields<NonDefaultMidAndTail> == 4);
+  static_assert(rfl::num_fields<Leading10NonDefaultOf32> == 32);
+  static_assert(rfl::num_fields<AllNonDefault5> == 5);
+  static_assert(rfl::num_fields<TrailingNonDefaultOf32> == 32);
   static_assert(rfl::num_fields<WithNestedAndArray> == 3);
   SUCCEED();
 }
