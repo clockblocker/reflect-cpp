@@ -33,6 +33,7 @@
 #include "rfl/Hex.hpp"
 #include "rfl/IntegerBounds.hpp"
 #include "rfl/Literal.hpp"
+#include "rfl/Metadata.hpp"
 #include "rfl/NamedTuple.hpp"
 #include "rfl/NoExtraFields.hpp"
 #include "rfl/NoFieldNames.hpp"
