@@ -75,6 +75,7 @@ struct Reader {
     bool is_cycle() const noexcept { return is_cycle_; }
 
    private:
+    int mark_pos_;
     bool is_cycle_;
     bool pushed_;
   };
