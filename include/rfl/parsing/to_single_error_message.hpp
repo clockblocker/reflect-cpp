@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_TOSINGLEERRORMESSAGE_HPP_
 #define RFL_PARSING_TOSINGLEERRORMESSAGE_HPP_
 
+#include <cstddef>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -60,16 +61,18 @@ RFL_COLD inline Error to_single_error(std::vector<Error> _errors) {
   }
   std::vector<std::string> messages;
   messages.reserve(_errors.size());
+  size_t total_details = 0;
+  for (const auto& err : _errors) {
+    total_details += internal::ErrorAccess::detail_count(err);
+  }
   std::vector<ErrorDetail> details;
-  details.reserve(_errors.size());
+  details.reserve(total_details);
   for (auto& err : _errors) {
     messages.emplace_back(err.what());
-    for (auto& detail : std::move(err).details()) {
-      details.emplace_back(std::move(detail));
-    }
+    internal::ErrorAccess::append_reversed_details(std::move(err), details);
   }
-  return Error(to_single_error_message(std::move(messages)),
-               std::move(details));
+  return internal::ErrorAccess::from_reversed_details(
+      to_single_error_message(std::move(messages)), std::move(details));
 }
 
 }  // namespace rfl::parsing

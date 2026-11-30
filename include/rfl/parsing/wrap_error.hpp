@@ -24,12 +24,8 @@ namespace rfl::parsing {
 RFL_COLD inline Error wrap_error(const std::string_view _prefix,
                                  const ErrorDetail::PathSegment& _segment,
                                  Error&& _err) {
-  auto what = std::string(_prefix) + _err.what();
-  auto details = std::move(_err).details();
-  for (auto& detail : details) {
-    detail.path.insert(detail.path.begin(), _segment);
-  }
-  return Error(std::move(what), std::move(details));
+  internal::ErrorAccess::prepend_path_segment(_err, _prefix, _segment);
+  return _err;
 }
 
 /**
@@ -57,14 +53,8 @@ RFL_COLD inline Error wrap_field_error(const std::string_view _name,
  * @return The error with the added context.
  */
 RFL_COLD inline Error wrap_error(const std::string_view _prefix, Error&& _err) {
-  auto what = std::string(_prefix) + _err.what();
-  auto details = std::move(_err).details();
-  for (auto& detail : details) {
-    if (detail.path.empty()) {
-      detail.message = std::string(_prefix) + detail.message;
-    }
-  }
-  return Error(std::move(what), std::move(details));
+  internal::ErrorAccess::prepend_prefix(_err, _prefix);
+  return _err;
 }
 
 /**
@@ -77,9 +67,10 @@ RFL_COLD inline Error wrap_error(const std::string_view _prefix, Error&& _err) {
  */
 RFL_COLD inline Error make_nested_error(
     const ErrorDetail::PathSegment& _segment, std::string _msg) {
-  auto details = std::vector<ErrorDetail>(
-      {ErrorDetail{.path = {_segment}, .message = _msg}});
-  return Error(std::move(_msg), std::move(details));
+  std::vector<ErrorDetail> details;
+  details.push_back(ErrorDetail{.path = {_segment}, .message = _msg});
+  return internal::ErrorAccess::from_reversed_details(std::move(_msg),
+                                                      std::move(details));
 }
 
 }  // namespace rfl::parsing

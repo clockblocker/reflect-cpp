@@ -1,9 +1,11 @@
 #ifndef RFL_INTERNAL_ERROR_HPP_
 #define RFL_INTERNAL_ERROR_HPP_
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -31,6 +33,8 @@ struct ErrorDetail {
   bool operator==(const ErrorDetail&) const = default;
 };
 
+struct ErrorAccess;
+
 /// Defines the error class to be returned when something went wrong.
 /// This is used throughout reflect-cpp for error handling.
 class Error {
@@ -52,8 +56,7 @@ class Error {
   /// @param _details The individual failures, see details()
   Error(std::string _what, std::vector<ErrorDetail> _details)
       : what_(std::move(_what)),
-        details_(_details.empty() ? OptionalDetails()
-                                  : OptionalDetails(std::move(_details))) {}
+        details_(make_optional_details(std::move(_details))) {}
 
   /// Destructor.
   ~Error() = default;
@@ -89,7 +92,7 @@ class Error {
     if (!details_.has_value()) {
       return {ErrorDetail{.path = {}, .message = what_}};
     }
-    return *details_;
+    return to_public_details(*details_);
   }
 
   /// Moves the individual failures out of the Error object and leaves it in a
@@ -98,10 +101,13 @@ class Error {
     if (!details_.has_value()) {
       return {ErrorDetail{.path = {}, .message = std::move(what_)}};
     }
-    return std::move(*details_);
+    auto result = std::move(*details_);
+    reverse_paths(result);
+    return result;
   }
 
  private:
+  friend struct ErrorAccess;
   /// Either nothing or a heap-allocated vector of details, deep-copied along
   /// with the Error. Holding nothing is the common case: it means that the
   /// Error is just its message, and it does not allocate.
@@ -155,13 +161,106 @@ class Error {
     Ptr ptr_;
   };
 
+  RFL_COLD static void reverse_paths(std::vector<ErrorDetail>& _details) {
+    for (auto& detail : _details) {
+      std::reverse(detail.path.begin(), detail.path.end());
+    }
+  }
+
+  RFL_COLD static OptionalDetails make_optional_details(
+      std::vector<ErrorDetail>&& _details) {
+    if (_details.empty()) {
+      return OptionalDetails();
+    }
+    reverse_paths(_details);
+    return OptionalDetails(std::move(_details));
+  }
+
+  RFL_COLD static std::vector<ErrorDetail> to_public_details(
+      const std::vector<ErrorDetail>& _reversed) {
+    std::vector<ErrorDetail> result;
+    result.reserve(_reversed.size());
+    for (const auto& detail : _reversed) {
+      result.push_back(ErrorDetail{
+          .path = std::vector<ErrorDetail::PathSegment>(detail.path.rbegin(),
+                                                        detail.path.rend()),
+          .message = detail.message});
+    }
+    return result;
+  }
+
  private:
   /// Documents what went wrong
   std::string what_;
 
   /// The individual failures summarized by what_. Holds nothing, unless what_
-  /// was assembled from failures at nested locations.
+  /// was assembled from failures at nested locations. Stored with each
+  /// detail's path in leaf-to-root order so wrapping errors during unwinding
+  /// appends segments in O(1) amortized time instead of inserting at the front.
   OptionalDetails details_;
+};
+
+/// Internal helpers operating directly on Error's reversed-path detail storage
+/// so parsing wrappers and error aggregation avoid O(D^2) path shifting or
+/// repeated reversal across nesting levels.
+struct ErrorAccess {
+  RFL_COLD static Error from_reversed_details(
+      std::string _what, std::vector<ErrorDetail> _reversed_details) {
+    Error err(std::move(_what));
+    if (!_reversed_details.empty()) {
+      err.details_ = Error::OptionalDetails(std::move(_reversed_details));
+    }
+    return err;
+  }
+
+  static size_t detail_count(const Error& _err) {
+    return _err.details_.has_value() ? (*_err.details_).size() : 1;
+  }
+
+  RFL_COLD static void append_reversed_details(
+      Error&& _err, std::vector<ErrorDetail>& _out) {
+    if (!_err.details_.has_value()) {
+      _out.push_back(
+          ErrorDetail{.path = {}, .message = std::move(_err.what_)});
+      return;
+    }
+    for (auto& detail : *_err.details_) {
+      _out.push_back(std::move(detail));
+    }
+  }
+
+  RFL_COLD static void prepend_path_segment(
+      Error& _err, const std::string_view _prefix,
+      const ErrorDetail::PathSegment& _segment) {
+    if (!_err.details_.has_value()) {
+      std::vector<ErrorDetail> details;
+      details.push_back(
+          ErrorDetail{.path = {_segment}, .message = _err.what_});
+      _err.details_ = Error::OptionalDetails(std::move(details));
+    } else {
+      for (auto& detail : *_err.details_) {
+        detail.path.push_back(_segment);
+      }
+    }
+    if (!_prefix.empty()) {
+      _err.what_.insert(0, _prefix.data(), _prefix.size());
+    }
+  }
+
+  RFL_COLD static void prepend_prefix(Error& _err,
+                                      const std::string_view _prefix) {
+    if (_prefix.empty()) {
+      return;
+    }
+    _err.what_.insert(0, _prefix.data(), _prefix.size());
+    if (_err.details_.has_value()) {
+      for (auto& detail : *_err.details_) {
+        if (detail.path.empty()) {
+          detail.message.insert(0, _prefix.data(), _prefix.size());
+        }
+      }
+    }
+  }
 };
 
 }  // namespace rfl::internal
