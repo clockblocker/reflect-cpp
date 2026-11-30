@@ -138,7 +138,10 @@ struct Parser<generic::Reader, generic::Writer, json::Raw, ProcessorsType> {
 
   static Result<json::Raw> read(const generic::Reader&,
                                 const InputVarType& _var) noexcept {
-    return json::Raw::from_generic(_var);
+    if (!_var) {
+      return error("Cannot construct rfl::json::Raw from null Generic value.");
+    }
+    return json::Raw::from_generic(*_var);
   }
 
   template <class P>
