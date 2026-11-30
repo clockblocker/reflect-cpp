@@ -64,8 +64,11 @@ struct EqualTo {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value != threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be equal to ", threshold, _value));
+      return error(Error(internal::comparison_error_message(
+                             "Value expected to be equal to ", threshold,
+                             _value),
+                         ErrorKind::constraint_violation,
+                         internal::BuiltinErrorCode::equal_to));
     }
     return _value;
   }
@@ -101,8 +104,11 @@ struct Minimum {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value < threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be greater than or equal to ", threshold, _value));
+      return error(Error(internal::comparison_error_message(
+                             "Value expected to be greater than or equal to ",
+                             threshold, _value),
+                         ErrorKind::constraint_violation,
+                         internal::BuiltinErrorCode::minimum));
     }
     return _value;
   }
@@ -138,8 +144,11 @@ struct ExclusiveMinimum {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value <= threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be greater than ", threshold, _value));
+      return error(Error(internal::comparison_error_message(
+                             "Value expected to be greater than ", threshold,
+                             _value),
+                         ErrorKind::constraint_violation,
+                         internal::BuiltinErrorCode::exclusive_minimum));
     }
     return _value;
   }
@@ -175,8 +184,11 @@ struct Maximum {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value > threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be less than or equal to ", threshold, _value));
+      return error(Error(internal::comparison_error_message(
+                             "Value expected to be less than or equal to ",
+                             threshold, _value),
+                         ErrorKind::constraint_violation,
+                         internal::BuiltinErrorCode::maximum));
     }
     return _value;
   }
@@ -211,8 +223,11 @@ struct ExclusiveMaximum {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value >= threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be less than ", threshold, _value));
+      return error(Error(internal::comparison_error_message(
+                             "Value expected to be less than ", threshold,
+                             _value),
+                         ErrorKind::constraint_violation,
+                         internal::BuiltinErrorCode::exclusive_maximum));
     }
     return _value;
   }
@@ -247,8 +262,11 @@ struct NotEqualTo {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value == threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected not to be equal to ", threshold, _value));
+      return error(Error(internal::comparison_error_message(
+                             "Value expected not to be equal to ", threshold,
+                             _value),
+                         ErrorKind::constraint_violation,
+                         internal::BuiltinErrorCode::not_equal_to));
     }
     return _value;
   }
