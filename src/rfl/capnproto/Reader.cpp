@@ -9,14 +9,10 @@ static_assert(parsing::schemaful::IsSchemafulReader<Reader>,
 
 std::optional<std::pair<capnp::StructSchema::Field, size_t>>
 Reader::identify_discriminant(const InputUnionType& _union) const noexcept {
-  size_t ix = 0;
-  for (auto field : _union.val_.getSchema().getFields()) {
-    if (_union.val_.has(field)) {
-      return std::make_pair(field, ix);
-    }
-    ++ix;
+  KJ_IF_MAYBE(field, _union.val_.which()) {
+    return std::make_pair(*field, static_cast<size_t>(field->getIndex()));
   }
-  return std::optional<std::pair<capnp::StructSchema::Field, size_t>>();
+  return std::nullopt;
 }
 
 }  // namespace rfl::capnproto
