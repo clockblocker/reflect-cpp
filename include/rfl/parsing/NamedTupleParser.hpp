@@ -217,7 +217,7 @@ void build_named_tuple_field_schema(
     if constexpr (_no_field_names) {
       _schema->types_.emplace_back(std::move(s));
     } else {
-      _schema->types_[std::string(_name)] = std::move(s);
+      _schema->types_.insert(_name, std::move(s));
     }
   }
 }
@@ -492,9 +492,19 @@ struct NamedTupleParser {
       std::map<std::string, schema::Type>* _definitions,
       View* _view = nullptr) noexcept {
     SchemaType schema;
+    constexpr size_t num_schema_fields =
+        (static_cast<size_t>(
+             !internal::is_skip_v<
+                 std::remove_cvref_t<typename FieldTypes::Type>> &&
+             !internal::is_extra_fields_v<
+                 std::remove_cvref_t<typename FieldTypes::Type>>) +
+         ... + size_t{0});
+    if constexpr (num_schema_fields > 0) {
+      schema.types_.reserve(num_schema_fields);
+    }
     build_schema(_definitions, &schema, _view,
                  std::make_integer_sequence<int, size_>());
-    return schema::Type{schema};
+    return schema::Type{std::move(schema)};
   }
 
  private:

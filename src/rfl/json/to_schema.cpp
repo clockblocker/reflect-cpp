@@ -26,6 +26,8 @@ SOFTWARE.
 
 #include "rfl/json/to_schema.hpp"
 
+#include <utility>
+
 #include "rfl/json/schema/Type.hpp"
 #include "rfl/json/write.hpp"
 
@@ -81,24 +83,30 @@ schema::Type handle_validation_type(
     using ValidationType = parsing::schema::ValidationType;
     if constexpr (std::is_same<T, ValidationType::AllOf>()) {
       auto all_of = std::vector<schema::Type>();
+      all_of.reserve(_v.types_.size());
       for (const auto& t : _v.types_) {
         all_of.emplace_back(handle_validation_type(_type, t, _no_required));
       }
-      return schema::Type{.value = schema::Type::AllOf{.allOf = all_of}};
+      return schema::Type{
+          .value = schema::Type::AllOf{.allOf = std::move(all_of)}};
 
     } else if constexpr (std::is_same<T, ValidationType::AnyOf>()) {
       auto any_of = std::vector<schema::Type>();
+      any_of.reserve(_v.types_.size());
       for (const auto& t : _v.types_) {
         any_of.emplace_back(handle_validation_type(_type, t, _no_required));
       }
-      return schema::Type{.value = schema::Type::AnyOf{.anyOf = any_of}};
+      return schema::Type{
+          .value = schema::Type::AnyOf{.anyOf = std::move(any_of)}};
 
     } else if constexpr (std::is_same<T, ValidationType::OneOf>()) {
       auto one_of = std::vector<schema::Type>();
+      one_of.reserve(_v.types_.size());
       for (const auto& t : _v.types_) {
         one_of.emplace_back(handle_validation_type(_type, t, _no_required));
       }
-      return schema::Type{.value = schema::Type::OneOf{.oneOf = one_of}};
+      return schema::Type{
+          .value = schema::Type::OneOf{.oneOf = std::move(one_of)}};
 
     } else if constexpr (std::is_same<T, ValidationType::Regex>()) {
       return schema::Type{.value = schema::Type::Regex{.pattern = _v.pattern_}};
@@ -120,31 +128,32 @@ schema::Type handle_validation_type(
                       std::is_same<U, schema::Type::String>()) {
           if constexpr (std::is_same<V, ValidationType::Minimum>()) {
             _t.minSize = _size_limit.value_.visit(to_size);
-            return t;
+            return std::move(t);
 
           } else if constexpr (std::is_same<V, ValidationType::Maximum>()) {
             _t.maxSize = _size_limit.value_.visit(to_size);
-            return t;
+            return std::move(t);
 
           } else if constexpr (std::is_same<V, ValidationType::EqualTo>()) {
             _t.minSize = _size_limit.value_.visit(to_size);
             _t.maxSize = _size_limit.value_.visit(to_size);
-            return t;
+            return std::move(t);
 
           } else if constexpr (std::is_same<V, ValidationType::AnyOf>() ||
                                std::is_same<V, ValidationType::AllOf>()) {
             V v;
+            v.types_.reserve(_size_limit.types_.size());
             for (const auto& limiter : _size_limit.types_) {
               v.types_.push_back(ValidationType{ValidationType::Size{
                   .size_limit_ = rfl::Ref<ValidationType>::make(limiter)}});
             }
-            return handle_validation_type(_type, ValidationType{.variant_ = v},
-                                          _no_required);
+            return handle_validation_type(
+                _type, ValidationType{.variant_ = std::move(v)}, _no_required);
           } else {
-            return t;
+            return std::move(t);
           }
         } else {
-          return t;
+          return std::move(t);
         }
       };
 
@@ -233,6 +242,7 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
 
     } else if constexpr (std::is_same<T, Type::AnyOf>()) {
       auto any_of = std::vector<schema::Type>();
+      any_of.reserve(_t.types_.size());
       for (const auto& t : _t.types_) {
         any_of.emplace_back(type_to_json_schema_type(t, _no_required));
       }
@@ -248,29 +258,25 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
       if (!_t.default_value_.has_value()) {
         return res;
       }
-      const auto update_prediction = [&](auto _v) -> schema::Type {
+      res.value.visit([&](auto& _v) {
         _v.annotations.value_.defaultValue = *_t.default_value_;
-        return schema::Type{_v};
-      };
-      return rfl::visit(update_prediction, res.value);
+      });
+      return res;
 
     } else if constexpr (std::is_same<T, Type::Deprecated>()) {
       auto res = type_to_json_schema_type(*_t.type_, _no_required);
-      const auto update_prediction = [&](auto _v) -> schema::Type {
+      res.value.visit([&](auto& _v) {
         _v.annotations.value_.description = _t.description_;
         _v.annotations.value_.deprecated = true;
         _v.annotations.value_.deprecationMessage = _t.deprecation_message_;
-        return schema::Type{_v};
-      };
-      return rfl::visit(update_prediction, res.value);
+      });
+      return res;
 
     } else if constexpr (std::is_same<T, Type::Description>()) {
       auto res = type_to_json_schema_type(*_t.type_, _no_required);
-      const auto update_prediction = [&](auto _v) -> schema::Type {
-        _v.annotations.value_.description = _t.description_;
-        return schema::Type{_v};
-      };
-      return rfl::visit(update_prediction, res.value);
+      res.value.visit(
+          [&](auto& _v) { _v.annotations.value_.description = _t.description_; });
+      return res;
 
     } else if constexpr (std::is_same<T, Type::FixedSizeTypedArray>()) {
       return schema::Type{
@@ -287,6 +293,7 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
     } else if constexpr (std::is_same<T, Type::DescribedLiteral>()) {
       // Convert to OneOf with StringConst for each described value
       auto one_of = std::vector<schema::Type>();
+      one_of.reserve(_t.values_.size());
       for (const auto& v : _t.values_) {
         one_of.push_back(schema::Type{
             .value = schema::Type::StringConst{
@@ -298,13 +305,18 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
                                 : std::optional<std::string>(v.description_)},
                 .value = v.value_}});
       }
-      return schema::Type{.value = schema::Type::OneOf{.oneOf = one_of}};
+      return schema::Type{
+          .value = schema::Type::OneOf{.oneOf = std::move(one_of)}};
 
     } else if constexpr (std::is_same<T, Type::Object>()) {
       auto properties = rfl::Object<schema::Type>();
+      properties.reserve(_t.types_.size());
       auto required = std::vector<std::string>();
+      if (!_no_required) {
+        required.reserve(_t.types_.size());
+      }
       for (const auto& [k, v] : _t.types_) {
-        properties[k] = type_to_json_schema_type(v, _no_required);
+        properties.insert(k, type_to_json_schema_type(v, _no_required));
         if (!is_optional(v) && !_no_required) {
           required.push_back(k);
         }
@@ -325,10 +337,11 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
             }
           },
           _t.additional_properties_);
-      return schema::Type{.value = schema::Type::Object{
-                              .properties = properties,
-                              .required = required,
-                              .additionalProperties = additional_properties}};
+      return schema::Type{
+          .value = schema::Type::Object{
+              .properties = std::move(properties),
+              .required = std::move(required),
+              .additionalProperties = std::move(additional_properties)}};
 
     } else if constexpr (std::is_same<T, Type::Optional>()) {
       auto has_annotations = [](const schema::Type::Annotations& _a) {
@@ -353,9 +366,12 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
         }
         return inner;
       }
+      auto any_of = std::vector<schema::Type>();
+      any_of.reserve(2);
+      any_of.emplace_back(std::move(inner));
+      any_of.emplace_back(schema::Type{schema::Type::Null{}});
       return schema::Type{
-          .value = schema::Type::AnyOf{
-              .anyOf = {std::move(inner), schema::Type{schema::Type::Null{}}}}};
+          .value = schema::Type::AnyOf{.anyOf = std::move(any_of)}};
 
     } else if constexpr (std::is_same<T, Type::Reference>()) {
       return schema::Type{
@@ -369,10 +385,12 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
 
     } else if constexpr (std::is_same<T, Type::Tuple>()) {
       auto items = std::vector<schema::Type>();
+      items.reserve(_t.types_.size());
       for (const auto& t : _t.types_) {
         items.emplace_back(type_to_json_schema_type(t, _no_required));
       }
-      return schema::Type{.value = schema::Type::Tuple{.prefixItems = items}};
+      return schema::Type{
+          .value = schema::Type::Tuple{.prefixItems = std::move(items)}};
 
     } else if constexpr (std::is_same<T, Type::TypedArray>()) {
       return schema::Type{
@@ -385,9 +403,12 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
           handle_validation_type(*_t.type_, _t.validation_, _no_required);
       if (rfl::holds_alternative<Type::BoundedInteger>(_t.type_->variant_)) {
         auto bounded = type_to_json_schema_type(*_t.type_, _no_required);
+        auto all_of = std::vector<schema::Type>();
+        all_of.reserve(2);
+        all_of.emplace_back(std::move(bounded));
+        all_of.emplace_back(std::move(validated));
         return schema::Type{
-            .value = schema::Type::AllOf{
-                .allOf = {std::move(bounded), std::move(validated)}}};
+            .value = schema::Type::AllOf{.allOf = std::move(all_of)}};
       }
       return validated;
 
@@ -405,21 +426,22 @@ std::string to_schema_internal_schema(
     const std::string& comment) {
   auto definitions = std::map<std::string, schema::Type>();
   for (const auto& [k, v] : internal_schema.definitions_) {
-    definitions[k] = type_to_json_schema_type(v, _no_required);
+    definitions.emplace_hint(definitions.end(), k,
+                             type_to_json_schema_type(v, _no_required));
   }
   using JSONSchemaType =
       typename TypeHelper<schema::Type::ReflectionType>::JSONSchemaType;
-  const auto to_schema = [&](auto&& _root) -> JSONSchemaType {
+  const auto to_schema = [&](auto& _root) -> JSONSchemaType {
     using U = std::decay_t<decltype(_root)>;
     return schema::JSONSchema<U>{
         .comment =
-            !comment.empty() ? std::optional(std::move(comment)) : std::nullopt,
-        .root = std::forward<decltype(_root)>(_root),
-        .definitions = definitions,
+            !comment.empty() ? std::optional<std::string>(comment) : std::nullopt,
+        .root = std::move(_root),
+        .definitions = std::move(definitions),
     };
   };
   auto root = type_to_json_schema_type(internal_schema.root_, _no_required);
-  const auto json_schema = rfl::visit(to_schema, std::move(root.value));
+  const auto json_schema = rfl::visit(to_schema, root.value);
   return write(json_schema, _flag);
 }
 
