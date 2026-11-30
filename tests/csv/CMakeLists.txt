@@ -1,4 +1,4 @@
-project(reflect-cpp-csv-tests)
+project(reflect-cpp-csv-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 

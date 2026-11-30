@@ -1,4 +1,4 @@
-project(reflect-cpp-all-format-benchmarks)
+project(reflect-cpp-all-format-benchmarks LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 

@@ -1,4 +1,9 @@
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2")
+if (NOT MSVC)
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2")
+elseif (REFLECTCPP_STRICT_WARNINGS)
+    # Restore /W3 for test targets after top-level CMakeLists strips /W3 before setting /W4 on reflectcpp.
+    add_compile_options(/W3)
+endif ()
 
 # Note: Adding -Wno-stringop-overflow is necessary, because of false positive warnings, see https://gcc.gnu.org/bugzilla/show_bug.cgi?id=110498
 if (MSVC)

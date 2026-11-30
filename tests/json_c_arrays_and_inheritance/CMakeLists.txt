@@ -1,4 +1,4 @@
-project(reflect-cpp-json-c-arrays-and-inheritance-tests)
+project(reflect-cpp-json-c-arrays-and-inheritance-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 
