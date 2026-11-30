@@ -33,6 +33,7 @@ The resulting JSON string looks like this:
 
 reflect-cpp currently supports the following processors:
 
+- `rfl::AddNullFields`
 - `rfl::AddStructName`
 - `rfl::AddTagsToVariants`
 - `rfl::AddNamespacedTagsToVariants`
