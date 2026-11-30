@@ -3,7 +3,9 @@
 
 #include <flatbuffers/flexbuffers.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <exception>
 #include <string>
 #include <string_view>
@@ -39,9 +41,22 @@ struct Reader {
   rfl::Result<InputVarType> get_field_from_object(
       const std::string& _name, const InputObjectType& _obj) const noexcept {
     const auto keys = _obj.Keys();
-    for (size_t i = 0; i < keys.size(); ++i) {
-      if (_name == keys[i].AsString().c_str()) {
-        return _obj.Values()[i];
+    const auto values = _obj.Values();
+    size_t lo = 0;
+    size_t hi = std::min(keys.size(), values.size());
+    while (lo < hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      const char* const key = keys[mid].AsKey();
+      const int cmp = std::strcmp(key, _name.c_str());
+      if (cmp < 0) {
+        lo = mid + 1;
+      } else if (cmp > 0) {
+        hi = mid;
+      } else {
+        if (_name == key) {
+          return values[mid];
+        }
+        break;
       }
     }
     return error("Map does not contain any element called '" + _name + "'.");
