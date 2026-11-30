@@ -9,7 +9,6 @@
 #include <type_traits>
 #include <utility>
 
-#include "../Ref.hpp"
 #include "../Tuple.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
@@ -124,9 +123,10 @@ class ViewReaderWithDefault {
    */
   ViewReaderWithDefault(const R* _r, ViewType* _view,
                         FieldErrors<ProcessorsType>* _errors)
-      : r_(_r), view_(_view), errors_(_errors) {
-    found_->fill(false);
-  }
+      : r_(_r), view_(_view), errors_(_errors) {}
+
+  ViewReaderWithDefault(const ViewReaderWithDefault&) = delete;
+  ViewReaderWithDefault& operator=(const ViewReaderWithDefault&) = delete;
 
   ~ViewReaderWithDefault() = default;
 
@@ -135,7 +135,7 @@ class ViewReaderWithDefault {
    *
    * @return The boolean array.
    */
-  const std::array<bool, size_>& found() const { return *found_; }
+  const std::array<bool, size_>& found() const { return found_; }
 
   /**
    * @brief Reads a single field into the view.
@@ -154,11 +154,10 @@ class ViewReaderWithDefault {
         static_cast<void>(_name);
       }
     } else if constexpr (size_ <= 4) {
-      assign_to_matching_field_small(*r_, _name, _var, view_, errors_,
-                                     found_.get(),
+      assign_to_matching_field_small(*r_, _name, _var, view_, errors_, &found_,
                                      std::make_integer_sequence<int, size_>());
     } else {
-      assign_to_matching_field(*r_, _name, _var, view_, errors_, found_.get(),
+      assign_to_matching_field(*r_, _name, _var, view_, errors_, &found_,
                                next_idx_,
                                std::make_integer_sequence<int, size_>());
     }
@@ -278,7 +277,7 @@ class ViewReaderWithDefault {
   ViewType* view_;
 
   /// Indicates that a certain field has been found.
-  rfl::Ref<std::array<bool, size_>> found_;
+  mutable std::array<bool, size_> found_{};
 
   /// Stores field errors according to the selected processor policy.
   FieldErrors<ProcessorsType>* errors_;
