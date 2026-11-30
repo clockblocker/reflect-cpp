@@ -1,4 +1,4 @@
-project(reflect-cpp-yas-tests)
+project(reflect-cpp-yas-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 
