@@ -1,68 +1,116 @@
 #ifndef RFL_INTERNAL_HASFIELDS_HPP_
 #define RFL_INTERNAL_HASFIELDS_HPP_
 
+#include <array>
 #include <type_traits>
 #include <utility>
 
-#include "../Tuple.hpp"
-//#include "all_fields.hpp"
+#include "bind_to_tuple.hpp"
 #include "is_field.hpp"
 #include "is_flatten_field.hpp"
-#include "ptr_tuple_t.hpp"
 #include "is_named_tuple.hpp"
-
 
 namespace rfl {
 namespace internal {
 
-template <class TupleType>
-constexpr bool all_fields_or_flatten() {
-  const auto is_true_for_one =
-      []<int _i>(std::integral_constant<int, _i>) -> bool {
-    using T = std::remove_cvref_t<tuple_element_t<_i, TupleType>>;
-    if constexpr (is_flatten_field_v<T>) {
-      return all_fields_or_flatten<
-          ptr_tuple_t<typename std::remove_pointer_t<T>::Type>>();
-    } else {
-      return is_field_v<T>;
-    }
-  };
+struct FieldAnnotationFlags {
+  bool some;
+  bool all;
+};
 
-  return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-    return (true && ... && is_true_for_one(std::integral_constant<int, _is>{}));
+template <bool _some, bool _all>
+struct FieldAnnotationResult {
+  static constexpr bool some = _some;
+  static constexpr bool all = _all;
+};
+
+template <class T>
+struct HasFieldsDeref {
+  using Type = std::remove_cvref_t<T>;
+};
+
+template <class T>
+struct HasFieldsDeref<T*> : HasFieldsDeref<std::remove_cvref_t<T>> {};
+
+template <class U>
+struct HasFieldsForStruct;
+
+template <class Member>
+consteval FieldAnnotationFlags has_fields_member_flags() noexcept {
+  using U = std::remove_cvref_t<Member>;
+  if constexpr (is_flatten_field<U>::value) {
+    using Inner =
+        typename HasFieldsDeref<std::remove_cvref_t<typename U::Type>>::Type;
+    return HasFieldsForStruct<Inner>::flags;
+  } else {
+    constexpr bool is_f = is_field<U>::value;
+    return FieldAnnotationFlags{is_f, is_f};
   }
-  (std::make_integer_sequence<int, rfl::tuple_size_v<TupleType>>());
 }
 
-template <class TupleType>
-constexpr bool some_fields_or_flatten() {
-  const auto is_true_for_one =
-      []<int _i>(std::integral_constant<int, _i>) -> bool {
-    using T = std::remove_cvref_t<tuple_element_t<_i, TupleType>>;
-    if constexpr (is_flatten_field_v<T>) {
-      return some_fields_or_flatten<
-          ptr_tuple_t<typename std::remove_pointer_t<T>::Type>>();
-    } else {
-      return is_field_v<T>;
+template <class... Fields>
+consteval FieldAnnotationFlags has_fields_combine_flags() noexcept {
+  if constexpr (sizeof...(Fields) == 0) {
+    return FieldAnnotationFlags{false, true};
+  } else if constexpr (!(false || ... ||
+                         is_flatten_field<
+                             std::remove_cvref_t<Fields>>::value)) {
+    return FieldAnnotationFlags{
+        (false || ... || is_field<std::remove_cvref_t<Fields>>::value),
+        (true && ... && is_field<std::remove_cvref_t<Fields>>::value)};
+  } else {
+    constexpr std::array<FieldAnnotationFlags, sizeof...(Fields)> flags{
+        has_fields_member_flags<Fields>()...};
+    bool some = false;
+    bool all = true;
+    for (const auto& f : flags) {
+      some = some || f.some;
+      all = all && f.all;
     }
-  };
-
-  return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-    return (false || ... ||
-            is_true_for_one(std::integral_constant<int, _is>{}));
+    return FieldAnnotationFlags{some, all};
   }
-  (std::make_integer_sequence<int, rfl::tuple_size_v<TupleType>>());
 }
+
+struct HasFieldsVisitor {
+  template <class... Fields>
+  constexpr auto operator()(Fields&...) const noexcept {
+    constexpr auto flags = has_fields_combine_flags<Fields...>();
+    return FieldAnnotationResult<flags.some, flags.all>{};
+  }
+};
+
+template <class U>
+struct HasFieldsForStruct {
+  static constexpr FieldAnnotationFlags flags{false, false};
+};
+
+template <class... Fields>
+struct HasFieldsForStruct<NamedTuple<Fields...>> {
+  static constexpr FieldAnnotationFlags flags{sizeof...(Fields) > 0, true};
+};
+
+template <class U>
+  requires(!is_named_tuple<U>::value && std::is_class_v<U>
+#ifndef REFLECTCPP_USE_CPP26_REFLECTION
+           && std::is_aggregate_v<U>
+#endif
+           )
+struct HasFieldsForStruct<U> {
+  using Result = decltype(rfl::internal::apply_to_fields(std::declval<U&>(),
+                                                         HasFieldsVisitor{}));
+  static constexpr FieldAnnotationFlags flags{Result::some, Result::all};
+};
 
 template <class T>
 constexpr bool has_fields() {
   if constexpr (is_named_tuple_v<T>) {
     return true;
   } else {
-    using TupleType = ptr_tuple_t<T>;
-    if constexpr (some_fields_or_flatten<TupleType>()) {
+    using U = typename HasFieldsDeref<std::remove_cvref_t<T>>::Type;
+    constexpr auto flags = HasFieldsForStruct<U>::flags;
+    if constexpr (flags.some) {
       static_assert(
-          all_fields_or_flatten<TupleType>(),
+          flags.all,
           "If some of your fields are annotated using rfl::Field<...>, "
           "then you must annotate all of your fields. "
           "Also, you cannot combine annotated and "
