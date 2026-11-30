@@ -12,6 +12,7 @@
 #include "Literal.hpp"
 #include "Tuple.hpp"
 #include "apply.hpp"
+#include "default.hpp"
 #include "get.hpp"
 #include "internal/StringLiteral.hpp"
 #include "internal/find_index.hpp"
@@ -22,7 +23,30 @@
 
 namespace rfl {
 
+/// A named tuple behaves like a tuple,
+/// but the fields have explicit names, which
+/// allows for reflection.
+/// It is one of the core types in the library, and is used as the underlying
+/// type for structs. When we reflect a struct, we get a named tuple where each
+/// field corresponds to a field in the struct, and the field names are the same
+/// as the struct's field names. IMPORTANT: We have two template
+/// specializations. One with fields, one without fields.
+template <class... FieldTypes>
+class NamedTuple;
+
 namespace internal {
+
+struct from_values_t {
+  explicit from_values_t() = default;
+};
+
+inline constexpr from_values_t from_values{};
+
+struct from_values_tuple_t {
+  explicit from_values_tuple_t() = default;
+};
+
+inline constexpr from_values_tuple_t from_values_tuple{};
 
 /// Finds the position of rfl::ExtraFields in a field pack, returning -1 if none
 /// is present or -2 if more than one is present.
@@ -46,26 +70,28 @@ consteval int find_extra_fields() noexcept {
   }
 }
 
-}  // namespace internal
+template <class T>
+struct is_named_tuple_source : std::false_type {};
 
-/// A named tuple behaves like a tuple,
-/// but the fields have explicit names, which
-/// allows for reflection.
-/// It is one of the core types in the library, and is used as the underlying
-/// type for structs. When we reflect a struct, we get a named tuple where each
-/// field corresponds to a field in the struct, and the field names are the same
-/// as the struct's field names. IMPORTANT: We have two template
-/// specializations. One with fields, one without fields.
-template <class... FieldTypes>
-class NamedTuple;
+template <StringLiteral _name, class FType>
+struct is_named_tuple_source<Field<_name, FType>> : std::true_type {};
+
+template <class... Fs>
+struct is_named_tuple_source<NamedTuple<Fs...>> : std::true_type {};
+
+template <class... Fs>
+struct is_named_tuple_source<rfl::Tuple<Fs...>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_named_tuple_source_v =
+    is_named_tuple_source<std::remove_cvref_t<T>>::value;
+
+}  // namespace internal
 
 // ----------------------------------------------------------------------------
 
 template <class... FieldTypes>
 class NamedTuple {
-  template <int _i>
-  struct Index {};
-
   static constexpr auto seq_ =
       std::make_integer_sequence<int, sizeof...(FieldTypes)>();
 
@@ -86,17 +112,16 @@ class NamedTuple {
   /// @param _values Const lvalue references to the values for each field.
   NamedTuple(
       const typename std::remove_cvref<FieldTypes>::type::Type&... _values)
-      : values_(rfl::make_tuple(_values...)) {}
+      : values_(_values...) {}
 
   /// @brief Construct NamedTuple from fields (rvalue).
   /// @param _fields Rvalue references to fields.
   NamedTuple(FieldTypes&&... _fields)
-      : values_(rfl::make_tuple(std::move(_fields.value_)...)) {}
+      : values_(std::move(_fields.value_)...) {}
 
   /// @brief Construct NamedTuple from fields (const lvalue).
   /// @param _fields Const lvalue references to fields.
-  NamedTuple(const FieldTypes&... _fields)
-      : values_(rfl::make_tuple(_fields.value_...)) {}
+  NamedTuple(const FieldTypes&... _fields) : values_(_fields.value_...) {}
 
   /// @brief Construct NamedTuple from a tuple containing fields (rvalue).
   /// @param _tup Tuple of fields.
@@ -108,6 +133,21 @@ class NamedTuple {
   /// @param _tup Tuple of fields.
   NamedTuple(const rfl::Tuple<FieldTypes...>& _tup)
       : NamedTuple(rfl::make_from_tuple<NamedTuple<FieldTypes...>>(_tup)) {}
+
+  /// @brief Construct NamedTuple directly from its Values tuple (rvalue).
+  explicit NamedTuple(internal::from_values_tuple_t, Values&& _values) noexcept(
+      std::is_nothrow_move_constructible_v<Values>)
+      : values_(std::move(_values)) {}
+
+  /// @brief Construct NamedTuple directly from its Values tuple (const lvalue).
+  explicit NamedTuple(internal::from_values_tuple_t, const Values& _values)
+      : values_(_values) {}
+
+  /// @brief Construct NamedTuple directly from raw field values.
+  template <class... Args>
+    requires(sizeof...(Args) == sizeof...(FieldTypes))
+  explicit NamedTuple(internal::from_values_t, Args&&... _args)
+      : values_(std::forward<Args>(_args)...) {}
 
   /// @brief Copy constructor.
   /// @param _other Another NamedTuple to copy from.
@@ -122,119 +162,40 @@ class NamedTuple {
   /// @param _other Another NamedTuple to copy from.
   template <class... OtherFieldTypes>
   NamedTuple(const NamedTuple<OtherFieldTypes...>& _other)
-      : NamedTuple(retrieve_fields(_other.fields(), seq_)) {}
+      : values_(retrieve_const_value<FieldTypes>(_other)...) {}
 
   /// @brief Move constructor from another NamedTuple with possibly different
   /// field types.
   /// @param _other Another NamedTuple to move from.
   template <class... OtherFieldTypes>
   NamedTuple(NamedTuple<OtherFieldTypes...>&& _other)
-      : NamedTuple(retrieve_fields(
-            std::forward<NamedTuple<OtherFieldTypes...>>(_other).fields(),
-            seq_)) {}
+      : values_(retrieve_moved_value<FieldTypes>(std::move(_other))...) {}
 
   /// @brief Destructor.
   ~NamedTuple() = default;
 
   /// @brief Returns a new NamedTuple with additional fields (rvalue overload).
-  /// @tparam _name Name of the field to add.
-  /// @tparam FType Type of the field to add.
-  /// @tparam Tail Additional fields to add.
-  /// @param _head Field to add.
-  /// @param _tail Additional fields to add.
+  /// @tparam Head First field, tuple of fields, or NamedTuple to add.
+  /// @tparam Tail Additional fields, tuples of fields, or NamedTuples to add.
+  /// @param _head First source to add.
+  /// @param _tail Additional sources to add.
   /// @return New NamedTuple with added fields.
-  template <internal::StringLiteral _name, class FType, class... Tail>
-  auto add(Field<_name, FType>&& _head, Tail&&... _tail) && {
-    using Head = Field<_name, FType>;
-    if constexpr (sizeof...(Tail) > 0) {
-      return NamedTuple<FieldTypes..., std::remove_cvref_t<Head>>(
-                 std::move(*this).make_fields(seq_, std::forward<Head>(_head)))
-          .add(std::forward<Tail>(_tail)...);
-    } else {
-      return NamedTuple<FieldTypes..., std::remove_cvref_t<Head>>(
-          std::move(*this).make_fields(seq_, std::forward<Head>(_head)));
-    }
-  }
+  template <class Head, class... Tail>
+    requires(internal::is_named_tuple_source_v<Head> && ... &&
+             internal::is_named_tuple_source_v<Tail>)
+  auto add(Head&& _head, Tail&&... _tail) &&;
 
   /// @brief Returns a new NamedTuple with additional fields (const lvalue
   /// overload).
-  /// @tparam _name Name of the field to add.
-  /// @tparam FType Type of the field to add.
-  /// @tparam Tail Additional fields to add.
-  /// @param _head Field to add.
-  /// @param _tail Additional fields to add.
+  /// @tparam Head First field, tuple of fields, or NamedTuple to add.
+  /// @tparam Tail Additional fields, tuples of fields, or NamedTuples to add.
+  /// @param _head First source to add.
+  /// @param _tail Additional sources to add.
   /// @return New NamedTuple with added fields.
-  template <internal::StringLiteral _name, class FType, class... Tail>
-  auto add(Field<_name, FType> _head, const Tail&... _tail) const& {
-    using Head = Field<_name, FType>;
-    if constexpr (sizeof...(Tail) > 0) {
-      return NamedTuple<FieldTypes..., std::remove_cvref_t<Head>>(
-                 make_fields(seq_, _head))
-          .add(_tail...);
-    } else {
-      return NamedTuple<FieldTypes..., std::remove_cvref_t<Head>>(
-          make_fields(seq_, _head));
-    }
-  }
-
-  /// @brief Add fields from a tuple (rvalue overload).
-  /// @tparam TupContent Types of the tuple contents.
-  /// @tparam Tail Additional fields to add.
-  /// @param _tuple Tuple of fields to add.
-  /// @param _tail Additional fields to add.
-  /// @return New NamedTuple with added fields.
-  template <class... TupContent, class... Tail>
-  auto add(rfl::Tuple<TupContent...>&& _tuple, Tail&&... _tail) && {
-    if constexpr (sizeof...(Tail) > 0) {
-      return std::move(*this)
-          .add_tuple(std::forward<rfl::Tuple<TupContent...>>(_tuple))
-          .add(std::forward<Tail>(_tail)...);
-    } else {
-      return std::move(*this).add_tuple(
-          std::forward<rfl::Tuple<TupContent...>>(_tuple));
-    }
-  }
-
-  /// @brief Add fields from a tuple (const lvalue overload).
-  /// @tparam TupContent Types of the tuple contents.
-  /// @tparam Tail Additional fields to add.
-  /// @param _tuple Tuple of fields to add.
-  /// @param _tail Additional fields to add.
-  /// @return New NamedTuple with added fields.
-  template <class... TupContent, class... Tail>
-  auto add(rfl::Tuple<TupContent...> _tuple, const Tail&... _tail) const& {
-    if constexpr (sizeof...(Tail) > 0) {
-      return add_tuple(std::move(_tuple)).add(_tail...);
-    } else {
-      return add_tuple(std::move(_tuple));
-    }
-  }
-
-  /// @brief Add fields from another NamedTuple (rvalue overload).
-  /// @tparam TupContent Types of the NamedTuple fields.
-  /// @tparam Tail Additional fields to add.
-  /// @param _named_tuple NamedTuple to add fields from.
-  /// @param _tail Additional fields to add.
-  /// @return New NamedTuple with added fields.
-  template <class... TupContent, class... Tail>
-  auto add(NamedTuple<TupContent...>&& _named_tuple, Tail&&... _tail) && {
-    return std::move(*this).add(
-        std::forward<rfl::Tuple<TupContent...>>(
-            std::forward<NamedTuple<TupContent...>>(_named_tuple).fields()),
-        std::forward<Tail>(_tail)...);
-  }
-
-  /// @brief Add fields from another NamedTuple (const lvalue overload).
-  /// @tparam TupContent Types of the NamedTuple fields.
-  /// @tparam Tail Additional fields to add.
-  /// @param _named_tuple NamedTuple to add fields from.
-  /// @param _tail Additional fields to add.
-  /// @return New NamedTuple with added fields.
-  template <class... TupContent, class... Tail>
-  auto add(NamedTuple<TupContent...> _named_tuple,
-           const Tail&... _tail) const& {
-    return add(_named_tuple.fields(), _tail...);
-  }
+  template <class Head, class... Tail>
+    requires(internal::is_named_tuple_source_v<Head> && ... &&
+             internal::is_named_tuple_source_v<Tail>)
+  auto add(Head&& _head, Tail&&... _tail) const&;
 
   /// @brief Applies a function to each field, returning a new NamedTuple with
   /// the results (rvalue overload).
@@ -247,7 +208,7 @@ class NamedTuple {
       return rfl::tuple_cat(_f(std::move(_fields)).fields()...);
     };
     const auto to_nt = []<class... NewFields>(rfl::Tuple<NewFields...>&& _tup) {
-      return NamedTuple<NewFields...>(_tup);
+      return NamedTuple<NewFields...>(std::move(_tup));
     };
     auto new_fields = rfl::apply(transform_field, std::move(*this).fields());
     return to_nt(std::move(new_fields));
@@ -264,9 +225,9 @@ class NamedTuple {
       return rfl::tuple_cat(_f(std::move(_fields)).fields()...);
     };
     const auto to_nt = []<class... NewFields>(rfl::Tuple<NewFields...>&& _tup) {
-      return NamedTuple<NewFields...>(_tup);
+      return NamedTuple<NewFields...>(std::move(_tup));
     };
-    auto new_fields = rfl::apply(transform_field, std::move(fields()));
+    auto new_fields = rfl::apply(transform_field, fields());
     return to_nt(std::move(new_fields));
   }
 
@@ -388,104 +349,27 @@ class NamedTuple {
 
   /// @brief Replaces one or several fields, returning a new version with the
   /// non-replaced fields left unchanged (rvalue overload).
-  /// @tparam _name Name of the field to replace.
-  /// @tparam FType Type of the field to replace.
-  /// @tparam OtherRFields Other fields to replace.
-  /// @param _field Field to replace.
-  /// @param _other_fields Other fields to replace.
+  /// @tparam Head First field, tuple of fields, or NamedTuple to replace.
+  /// @tparam Tail Additional replacement sources.
+  /// @param _head First replacement source.
+  /// @param _tail Additional replacement sources.
   /// @return New NamedTuple with replaced fields.
-  template <internal::StringLiteral _name, class FType, class... OtherRFields>
-  auto replace(Field<_name, FType>&& _field,
-               OtherRFields&&... _other_fields) && {
-    using RField = Field<_name, FType>;
-    constexpr auto num_other_fields = sizeof...(OtherRFields);
-    if constexpr (num_other_fields == 0) {
-      return std::move(*this).template replace_value<RField>(_field.value_);
-    } else {
-      return std::move(*this)
-          .template replace_value<RField>(_field.value_)
-          .replace(std::forward<OtherRFields>(_other_fields)...);
-    }
-  }
+  template <class Head, class... Tail>
+    requires(internal::is_named_tuple_source_v<Head> && ... &&
+             internal::is_named_tuple_source_v<Tail>)
+  auto replace(Head&& _head, Tail&&... _tail) &&;
 
   /// @brief Replaces one or several fields, returning a new version with the
   /// non-replaced fields left unchanged (const lvalue overload).
-  /// @tparam _name Name of the field to replace.
-  /// @tparam FType Type of the field to replace.
-  /// @tparam OtherRFields Other fields to replace.
-  /// @param _field Field to replace.
-  /// @param _other_fields Other fields to replace.
+  /// @tparam Head First field, tuple of fields, or NamedTuple to replace.
+  /// @tparam Tail Additional replacement sources.
+  /// @param _head First replacement source.
+  /// @param _tail Additional replacement sources.
   /// @return New NamedTuple with replaced fields.
-  template <internal::StringLiteral _name, class FType, class... OtherRFields>
-  auto replace(Field<_name, FType> _field,
-               const OtherRFields&... _other_fields) const& {
-    using RField = Field<_name, FType>;
-    constexpr auto num_other_fields = sizeof...(OtherRFields);
-    if constexpr (num_other_fields == 0) {
-      return replace_value<RField>(std::move(_field.value_));
-    } else {
-      return replace_value<RField>(std::move(_field.value_))
-          .replace(_other_fields...);
-    }
-  }
-
-  /// @brief Replace fields from a tuple (rvalue overload).
-  /// @tparam TupContent Types of the tuple contents.
-  /// @tparam Tail Additional fields to replace.
-  /// @param _tuple Tuple of fields to replace.
-  /// @param _tail Additional fields to replace.
-  /// @return New NamedTuple with replaced fields.
-  template <class... TupContent, class... Tail>
-  auto replace(rfl::Tuple<TupContent...>&& _tuple, Tail&&... _tail) && {
-    if constexpr (sizeof...(Tail) > 0) {
-      return std::move(*this)
-          .replace_tuple(std::forward<rfl::Tuple<TupContent...>>(_tuple))
-          .replace(std::forward<Tail>(_tail)...);
-    } else {
-      return std::move(*this).replace_tuple(
-          std::forward<rfl::Tuple<TupContent...>>(_tuple));
-    }
-  }
-
-  /// @brief Replace fields from a tuple (const lvalue overload).
-  /// @tparam TupContent Types of the tuple contents.
-  /// @tparam Tail Additional fields to replace.
-  /// @param _tuple Tuple of fields to replace.
-  /// @param _tail Additional fields to replace.
-  /// @return New NamedTuple with replaced fields.
-  template <class... TupContent, class... Tail>
-  auto replace(rfl::Tuple<TupContent...> _tuple, const Tail&... _tail) const& {
-    if constexpr (sizeof...(Tail) > 0) {
-      return replace_tuple(std::move(_tuple)).replace(_tail...);
-    } else {
-      return replace_tuple(std::move(_tuple));
-    }
-  }
-
-  /// @brief Replace fields from another NamedTuple (rvalue overload).
-  /// @tparam TupContent Types of the NamedTuple fields.
-  /// @tparam Tail Additional fields to replace.
-  /// @param _named_tuple NamedTuple to replace fields from.
-  /// @param _tail Additional fields to replace.
-  /// @return New NamedTuple with replaced fields.
-  template <class... TupContent, class... Tail>
-  auto replace(NamedTuple<TupContent...>&& _named_tuple, Tail&&... _tail) && {
-    return std::move(*this).replace(
-        std::forward<NamedTuple<TupContent...>>(_named_tuple).fields(),
-        std::forward<Tail>(_tail)...);
-  }
-
-  /// @brief Replace fields from another NamedTuple (const lvalue overload).
-  /// @tparam TupContent Types of the NamedTuple fields.
-  /// @tparam Tail Additional fields to replace.
-  /// @param _named_tuple NamedTuple to replace fields from.
-  /// @param _tail Additional fields to replace.
-  /// @return New NamedTuple with replaced fields.
-  template <class... TupContent, class... Tail>
-  auto replace(NamedTuple<TupContent...> _named_tuple,
-               const Tail&... _tail) const& {
-    return replace(_named_tuple.fields(), _tail...);
-  }
+  template <class Head, class... Tail>
+    requires(internal::is_named_tuple_source_v<Head> && ... &&
+             internal::is_named_tuple_source_v<Tail>)
+  auto replace(Head&& _head, Tail&&... _tail) const&;
 
   /// @brief Returns the size of the NamedTuple (number of fields, not counting
   /// ExtraFields individually).
@@ -503,7 +387,7 @@ class NamedTuple {
       return rfl::make_tuple(_f(std::move(fields))...);
     };
     const auto to_nt = []<class... NewFields>(rfl::Tuple<NewFields...>&& _tup) {
-      return NamedTuple<NewFields...>(_tup);
+      return NamedTuple<NewFields...>(std::move(_tup));
     };
     auto new_fields = rfl::apply(transform_field, std::move(*this).fields());
     return to_nt(std::move(new_fields));
@@ -520,9 +404,9 @@ class NamedTuple {
       return rfl::make_tuple(_f(std::move(fields))...);
     };
     const auto to_nt = []<class... NewFields>(rfl::Tuple<NewFields...>&& _tup) {
-      return NamedTuple<NewFields...>(_tup);
+      return NamedTuple<NewFields...>(std::move(_tup));
     };
-    auto new_fields = rfl::apply(transform_field, std::move(fields()));
+    auto new_fields = rfl::apply(transform_field, fields());
     return to_nt(std::move(new_fields));
   }
 
@@ -535,32 +419,6 @@ class NamedTuple {
   const Values& values() const { return values_; }
 
  private:
-  /// @brief Adds the elements of a tuple to a newly created NamedTuple (rvalue
-  /// overload).
-  /// @tparam TupContent Types of the tuple contents.
-  /// @param _tuple Tuple of fields to add.
-  /// @return New NamedTuple with added fields.
-  template <class... TupContent>
-  constexpr auto add_tuple(rfl::Tuple<TupContent...>&& _tuple) && {
-    const auto a = [this](auto&&... _fields) {
-      return std::move(*this).add(std::forward<TupContent>(_fields)...);
-    };
-    return rfl::apply(a, std::forward<rfl::Tuple<TupContent...>>(_tuple));
-  }
-
-  /// @brief Adds the elements of a tuple to a newly created NamedTuple (const
-  /// lvalue overload).
-  /// @tparam TupContent Types of the tuple contents.
-  /// @param _tuple Tuple of fields to add.
-  /// @return New NamedTuple with added fields.
-  template <class... TupContent>
-  constexpr auto add_tuple(rfl::Tuple<TupContent...>&& _tuple) const& {
-    const auto a = [this](auto&&... _fields) {
-      return this->add(std::forward<TupContent>(_fields)...);
-    };
-    return rfl::apply(a, std::forward<rfl::Tuple<TupContent...>>(_tuple));
-  }
-
   /// @brief Calculates the number of fields, counting ExtraFields individually.
   /// @tparam _pos Position of ExtraFields.
   /// @return Number of fields.
@@ -577,123 +435,65 @@ class NamedTuple {
 
   /// @brief Generates the fields for the NamedTuple (rvalue overload).
   /// @tparam _is Indices of the fields.
-  /// @tparam AdditionalArgs Additional arguments to append.
-  /// @param _args Additional fields to append.
   /// @return Tuple of fields.
-  template <int... _is, class... AdditionalArgs>
-  auto make_fields(std::integer_sequence<int, _is...>,
-                   AdditionalArgs&&... _args) && {
+  template <int... _is>
+  auto make_fields(std::integer_sequence<int, _is...>) && {
     return rfl::make_tuple(
-        std::remove_cvref_t<FieldTypes>(std::move(rfl::get<_is>(values_)))...,
-        std::forward<AdditionalArgs>(_args)...);
+        std::remove_cvref_t<FieldTypes>(std::move(rfl::get<_is>(values_)))...);
   }
 
   /// @brief Generates the fields for the NamedTuple (const lvalue overload).
   /// @tparam _is Indices of the fields.
-  /// @tparam AdditionalArgs Additional arguments to append.
-  /// @param _args Additional fields to append.
   /// @return Tuple of fields.
-  template <int... _is, class... AdditionalArgs>
-  auto make_fields(std::integer_sequence<int, _is...>,
-                   AdditionalArgs... _args) const& {
+  template <int... _is>
+  auto make_fields(std::integer_sequence<int, _is...>) const& {
     return rfl::make_tuple(
-        std::remove_cvref_t<FieldTypes>(rfl::get<_is>(values_))..., _args...);
+        std::remove_cvref_t<FieldTypes>(rfl::get<_is>(values_))...);
   }
 
-  /// @brief Generates a new NamedTuple with one value replaced with a new
-  /// value.
-  /// @tparam _index Index of the field to replace.
-  /// @tparam V Tuple of values.
-  /// @tparam T Value to replace with.
-  /// @tparam _is Indices of the fields.
-  /// @param _values Tuple of values.
-  /// @param _val Value to replace with.
-  /// @return New NamedTuple with replaced value.
-  template <int _index, class V, class T, int... _is>
-  auto make_replaced(V&& _values, T&& _val,
-                     std::integer_sequence<int, _is...>) const {
-    const auto wrap = [&]<int _i>(Index<_i>) {
-      if constexpr (_i == _index) {
-        return std::forward<T>(_val);
-      } else {
-        using FieldType = internal::nth_element_t<_i, FieldTypes...>;
-        using U = typename FieldType::Type;
-        return FieldType(std::forward<U>(rfl::get<_i>(_values)));
-      }
-    };
-    return NamedTuple<FieldTypes...>(wrap(Index<_is>{})...);
+  /// @brief Retrieves a single field value by name from another NamedTuple
+  /// without materializing an intermediate tuple of fields (const lvalue).
+  template <class TargetField, class... OtherFieldTypes>
+  static decltype(auto) retrieve_const_value(
+      const NamedTuple<OtherFieldTypes...>& _other) {
+    using CleanTarget = std::remove_cvref_t<TargetField>;
+    using DstType = typename CleanTarget::Type;
+    constexpr int index =
+        internal::find_index<CleanTarget::name_,
+                             typename NamedTuple<OtherFieldTypes...>::Fields>();
+    const auto& val = rfl::get<index>(_other.values());
+    if constexpr (std::is_same_v<std::remove_cvref_t<decltype(val)>,
+                                 std::remove_cvref_t<DstType>>) {
+      return val;
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(val)>,
+                                        Default>) {
+      return DstType();
+    } else {
+      return static_cast<DstType>(val);
+    }
   }
 
-  /// @brief Replaces the field signified by the field type (rvalue overload).
-  /// @tparam Field Field type to replace.
-  /// @tparam T Value to replace with.
-  /// @param _val Value to replace with.
-  /// @return New NamedTuple with replaced value.
-  template <class Field, class T>
-  NamedTuple<FieldTypes...> replace_value(T&& _val) && {
-    using FieldType = std::remove_cvref_t<Field>;
-    constexpr auto index = internal::find_index<FieldType::name_, Fields>();
-    return make_replaced<index>(std::move(values_), std::forward<T>(_val),
-                                seq_);
-  }
-
-  /// @brief Replaces the field signified by the field type (const lvalue
-  /// overload).
-  /// @tparam Field Field type to replace.
-  /// @tparam T Value to replace with.
-  /// @param _val Value to replace with.
-  /// @return New NamedTuple with replaced value.
-  template <class Field, class T>
-  NamedTuple<FieldTypes...> replace_value(T&& _val) const& {
-    using FieldType = std::remove_cvref_t<Field>;
-    constexpr auto index = internal::find_index<FieldType::name_, Fields>();
-    auto values = values_;
-    return make_replaced<index>(std::move(values), std::forward<T>(_val), seq_);
-  }
-
-  /// @brief Replaces fields from a tuple (rvalue overload).
-  /// @tparam TupContent Types of the tuple contents.
-  /// @param _tuple Tuple of fields to replace.
-  /// @return New NamedTuple with replaced fields.
-  template <class... TupContent>
-  auto replace_tuple(rfl::Tuple<TupContent...>&& _tuple) && {
-    const auto r = [this](auto&&... _fields) {
-      return std::move(*this).replace(std::forward<TupContent>(_fields)...);
-    };
-    return rfl::apply(r, std::forward<rfl::Tuple<TupContent...>>(_tuple));
-  }
-
-  /// @brief Replaces fields from a tuple (const lvalue overload).
-  /// @tparam TupContent Types of the tuple contents.
-  /// @param _tuple Tuple of fields to replace.
-  /// @return New NamedTuple with replaced fields.
-  template <class... TupContent>
-  auto replace_tuple(rfl::Tuple<TupContent...>&& _tuple) const& {
-    const auto r = [this](auto&&... _fields) {
-      return this->replace(std::forward<TupContent>(_fields)...);
-    };
-    return rfl::apply(r, std::forward<rfl::Tuple<TupContent...>>(_tuple));
-  }
-
-  /// @brief Retrieves the fields from another tuple.
-  /// @tparam OtherFieldTypes Types of the other tuple's fields.
-  /// @tparam _is Indices of the fields.
-  /// @param _other_fields Tuple of fields to retrieve from.
-  /// @return Tuple of fields matching the current NamedTuple's field types.
-  template <class... OtherFieldTypes, int... _is>
-  constexpr static Fields retrieve_fields(
-      rfl::Tuple<OtherFieldTypes...>&& _other_fields,
-      std::integer_sequence<int, _is...>) {
-    const auto get_field = [&]<int _i>(Index<_i>) {
-      constexpr auto field_name =
-          internal::nth_element_t<_i, FieldTypes...>::name_;
-      constexpr auto index =
-          internal::find_index<field_name, rfl::Tuple<OtherFieldTypes...>>();
-      using FieldType = internal::nth_element_t<_i, FieldTypes...>;
-      using T = std::remove_cvref_t<typename FieldType::Type>;
-      return FieldType(std::forward<T>(rfl::get<index>(_other_fields).value_));
-    };
-    return rfl::make_tuple(get_field(Index<_is>{})...);
+  /// @brief Retrieves a single field value by name from another NamedTuple
+  /// without materializing an intermediate tuple of fields (rvalue).
+  template <class TargetField, class... OtherFieldTypes>
+  static decltype(auto) retrieve_moved_value(
+      NamedTuple<OtherFieldTypes...>&& _other) {
+    using CleanTarget = std::remove_cvref_t<TargetField>;
+    using DstType = typename CleanTarget::Type;
+    constexpr int index =
+        internal::find_index<CleanTarget::name_,
+                             typename NamedTuple<OtherFieldTypes...>::Fields>();
+    auto& val = rfl::get<index>(_other.values());
+    using ValNoRef = std::remove_reference_t<decltype(val)>;
+    if constexpr (std::is_same_v<ValNoRef, DstType>) {
+      return std::move(val);
+    } else if constexpr (std::is_same_v<std::remove_cv_t<ValNoRef>, Default>) {
+      return DstType();
+    } else if constexpr (std::is_const_v<ValNoRef>) {
+      return static_cast<DstType>(val);
+    } else {
+      return static_cast<DstType>(std::move(val));
+    }
   }
 
  private:
@@ -722,55 +522,33 @@ class NamedTuple<> {
   /// @brief Default constructor for empty NamedTuple.
   NamedTuple() {}
 
+  /// @brief Construct empty NamedTuple directly from its Values tuple (rvalue).
+  explicit NamedTuple(internal::from_values_tuple_t, Values&&) noexcept {}
+
+  /// @brief Construct empty NamedTuple directly from its Values tuple (const
+  /// lvalue).
+  explicit NamedTuple(internal::from_values_tuple_t, const Values&) noexcept {}
+
+  /// @brief Construct empty NamedTuple directly from zero values.
+  explicit NamedTuple(internal::from_values_t) noexcept {}
+
   /// @brief Destructor.
   ~NamedTuple() = default;
 
   /// @brief Returns a new NamedTuple with additional fields.
-  /// @tparam _name Name of the field to add.
-  /// @tparam FType Type of the field to add.
-  /// @tparam Tail Additional fields to add.
-  /// @param _head Field to add.
-  /// @param _tail Additional fields to add.
+  /// @tparam Head First field, tuple of fields, or NamedTuple to add.
+  /// @tparam Tail Additional fields, tuples of fields, or NamedTuples to add.
+  /// @param _head First source to add.
+  /// @param _tail Additional sources to add.
   /// @return New NamedTuple with added fields.
-  template <internal::StringLiteral _name, class FType, class... Tail>
-  auto add(Field<_name, FType> _head, const Tail&... _tail) const {
-    if constexpr (sizeof...(Tail) > 0) {
-      return NamedTuple<Field<_name, FType>>(std::move(_head)).add(_tail...);
-    } else {
-      return NamedTuple<Field<_name, FType>>(std::move(_head));
-    }
-  }
-
-  /// @brief Add fields from a tuple.
-  /// @tparam TupContent Types of the tuple contents.
-  /// @tparam Tail Additional fields to add.
-  /// @param _tuple Tuple of fields to add.
-  /// @param _tail Additional fields to add.
-  /// @return New NamedTuple with added fields.
-  template <class... TupContent, class... Tail>
-  auto add(rfl::Tuple<TupContent...> _tuple, const Tail&... _tail) const {
-    if constexpr (sizeof...(Tail) > 0) {
-      return NamedTuple<TupContent...>(std::move(_tuple)).add(_tail...);
-    } else {
-      return NamedTuple<TupContent...>(std::move(_tuple));
-    }
-  }
-
-  /// @brief Add fields from another NamedTuple.
-  /// @tparam TupContent Types of the NamedTuple fields.
-  /// @tparam Tail Additional fields to add.
-  /// @param _named_tuple NamedTuple to add fields from.
-  /// @param _tail Additional fields to add.
-  /// @return New NamedTuple with added fields.
-  template <class... TupContent, class... Tail>
-  auto add(NamedTuple<TupContent...> _named_tuple, const Tail&... _tail) const {
-    return add(_named_tuple.fields(), _tail...);
-  }
+  template <class Head, class... Tail>
+    requires(internal::is_named_tuple_source_v<Head> && ... &&
+             internal::is_named_tuple_source_v<Tail>)
+  auto add(Head&& _head, Tail&&... _tail) const;
 
   /// @brief Applies a function to each field, returning a new NamedTuple
   /// (always empty).
   /// @tparam F Callable type.
-  /// @param _f Function to apply.
   /// @return Empty NamedTuple.
   template <typename F>
   auto and_then(const F&) const {
@@ -779,7 +557,6 @@ class NamedTuple<> {
 
   /// @brief Does nothing at all (for empty NamedTuple).
   /// @tparam F Callable type.
-  /// @param _f Function to apply.
   template <typename F>
   void apply(F&&) const {}
 
@@ -801,7 +578,6 @@ class NamedTuple<> {
 
   /// @brief Returns an empty NamedTuple.
   /// @tparam F Callable type.
-  /// @param _f Function to apply.
   /// @return Empty NamedTuple.
   template <typename F>
   auto transform(const F&) const {
@@ -812,6 +588,500 @@ class NamedTuple<> {
   /// @return Empty tuple.
   auto values() const { return rfl::Tuple(); }
 };
+
+// ----------------------------------------------------------------------------
+
+namespace internal {
+
+template <class T>
+struct NamedTupleSourceTraits;
+
+template <StringLiteral _name, class FType>
+struct NamedTupleSourceTraits<Field<_name, FType>> {
+  static constexpr std::size_t size = 1;
+  using AsNamedTuple = NamedTuple<Field<_name, FType>>;
+
+  static consteval std::array<std::string_view, 1> names() noexcept {
+    return {_name.string_view()};
+  }
+
+  template <std::size_t I>
+  static auto& value_at(Field<_name, FType>& _f) noexcept {
+    static_assert(I == 0);
+    return _f.value_;
+  }
+
+  template <std::size_t I>
+  static const auto& value_at(const Field<_name, FType>& _f) noexcept {
+    static_assert(I == 0);
+    return _f.value_;
+  }
+};
+
+template <class... Fs>
+struct NamedTupleSourceTraits<NamedTuple<Fs...>> {
+  static constexpr std::size_t size = sizeof...(Fs);
+  using AsNamedTuple = NamedTuple<Fs...>;
+
+  static consteval std::array<std::string_view, sizeof...(Fs)>
+  names() noexcept {
+    if constexpr (sizeof...(Fs) == 0) {
+      return {};
+    } else {
+      return {std::remove_cvref_t<Fs>::name_.string_view()...};
+    }
+  }
+
+  template <std::size_t I>
+  static auto& value_at(NamedTuple<Fs...>& _nt) noexcept {
+    return rfl::get<static_cast<int>(I)>(_nt.values());
+  }
+
+  template <std::size_t I>
+  static const auto& value_at(const NamedTuple<Fs...>& _nt) noexcept {
+    return rfl::get<static_cast<int>(I)>(_nt.values());
+  }
+};
+
+template <class... Fs>
+struct NamedTupleSourceTraits<rfl::Tuple<Fs...>> {
+  static constexpr std::size_t size = sizeof...(Fs);
+  using AsNamedTuple = NamedTuple<std::remove_cvref_t<Fs>...>;
+
+  static consteval std::array<std::string_view, sizeof...(Fs)>
+  names() noexcept {
+    if constexpr (sizeof...(Fs) == 0) {
+      return {};
+    } else {
+      return {std::remove_cvref_t<Fs>::name_.string_view()...};
+    }
+  }
+
+  template <std::size_t I>
+  static auto& value_at(rfl::Tuple<Fs...>& _tup) noexcept {
+    return rfl::get<static_cast<int>(I)>(_tup).value_;
+  }
+
+  template <std::size_t I>
+  static const auto& value_at(const rfl::Tuple<Fs...>& _tup) noexcept {
+    return rfl::get<static_cast<int>(I)>(_tup).value_;
+  }
+};
+
+template <class T>
+struct is_field_source : std::false_type {};
+
+template <StringLiteral _name, class FType>
+struct is_field_source<Field<_name, FType>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_movable_rvalue_v =
+    !std::is_lvalue_reference_v<T> &&
+    !std::is_const_v<std::remove_reference_t<T>>;
+
+template <std::size_t I, class T>
+struct IndexedSourceRef {
+  T&& ref;
+};
+
+template <class Seq, class... Sources>
+struct SourceRefPackImpl;
+
+template <std::size_t... Is, class... Sources>
+struct SourceRefPackImpl<std::index_sequence<Is...>, Sources...>
+    : IndexedSourceRef<Is, Sources>... {
+  constexpr explicit SourceRefPackImpl(Sources&&... _sources) noexcept
+      : IndexedSourceRef<Is, Sources>{std::forward<Sources>(_sources)}... {}
+};
+
+template <std::size_t I, class T>
+constexpr T&& get_source_ref(IndexedSourceRef<I, T>& _slot) noexcept {
+  return std::forward<T>(_slot.ref);
+}
+
+template <class... NTs>
+struct concat_add_named_tuples;
+
+template <class... Fs1, class... Fs2>
+struct concat_add_named_tuples<NamedTuple<Fs1...>, NamedTuple<Fs2...>> {
+  using type = NamedTuple<Fs1..., Fs2...>;
+};
+
+template <class... Fs1, class... Fs2, class... Fs3>
+struct concat_add_named_tuples<NamedTuple<Fs1...>, NamedTuple<Fs2...>,
+                               NamedTuple<Fs3...>> {
+  using type = NamedTuple<Fs1..., Fs2..., Fs3...>;
+};
+
+template <class... Fs1, class... Fs2, class... Fs3, class... Fs4>
+struct concat_add_named_tuples<NamedTuple<Fs1...>, NamedTuple<Fs2...>,
+                               NamedTuple<Fs3...>, NamedTuple<Fs4...>> {
+  using type = NamedTuple<Fs1..., Fs2..., Fs3..., Fs4...>;
+};
+
+template <std::size_t I, class Pack>
+using add_source_nt_at_t = typename NamedTupleSourceTraits<
+    std::remove_cvref_t<decltype(rfl::internal::get_source_ref<I>(
+        std::declval<Pack&>()))>>::AsNamedTuple;
+
+template <class Pack, std::size_t Begin, std::size_t Count>
+struct merge_add_named_tuple_units {
+  static constexpr std::size_t q1 = Count / 4;
+  static constexpr std::size_t q2 = Count / 2;
+  static constexpr std::size_t q3 = (3 * Count) / 4;
+  using type = typename concat_add_named_tuples<
+      typename merge_add_named_tuple_units<Pack, Begin, q1>::type,
+      typename merge_add_named_tuple_units<Pack, Begin + q1, q2 - q1>::type,
+      typename merge_add_named_tuple_units<Pack, Begin + q2, q3 - q2>::type,
+      typename merge_add_named_tuple_units<Pack, Begin + q3,
+                                           Count - q3>::type>::type;
+};
+
+template <class Pack, std::size_t Begin>
+struct merge_add_named_tuple_units<Pack, Begin, 1> {
+  using type = add_source_nt_at_t<Begin, Pack>;
+};
+
+template <class Pack, std::size_t Begin>
+struct merge_add_named_tuple_units<Pack, Begin, 2> {
+  using type =
+      typename concat_add_named_tuples<add_source_nt_at_t<Begin, Pack>,
+                                       add_source_nt_at_t<Begin + 1, Pack>>::
+          type;
+};
+
+template <class Pack, std::size_t Begin>
+struct merge_add_named_tuple_units<Pack, Begin, 3> {
+  using type = typename concat_add_named_tuples<
+      add_source_nt_at_t<Begin, Pack>, add_source_nt_at_t<Begin + 1, Pack>,
+      add_source_nt_at_t<Begin + 2, Pack>>::type;
+};
+
+template <bool TailAllFields, class Pack, class Head, class... Tail>
+struct add_result_named_tuple_dispatch {
+  using type = typename merge_add_named_tuple_units<Pack, 0,
+                                                    1 + sizeof...(Tail)>::type;
+};
+
+template <class Pack, class... Fs, class... TailFields>
+struct add_result_named_tuple_dispatch<true, Pack, NamedTuple<Fs...>,
+                                       TailFields...> {
+  using type = NamedTuple<Fs..., TailFields...>;
+};
+
+template <class Pack, class S0, class S1>
+struct add_result_named_tuple_dispatch<false, Pack, S0, S1> {
+  using type = typename concat_add_named_tuples<
+      typename NamedTupleSourceTraits<S0>::AsNamedTuple,
+      typename NamedTupleSourceTraits<S1>::AsNamedTuple>::type;
+};
+
+struct FlatIndex {
+  std::size_t source_idx = 0;
+  std::size_t elem_idx = 0;
+};
+
+template <std::size_t Total>
+struct AddPlan {
+  std::array<FlatIndex, Total> map{};
+};
+
+template <class... CleanSources>
+consteval auto compute_add_plan() noexcept {
+  constexpr std::array<std::size_t, sizeof...(CleanSources)> sizes{
+      NamedTupleSourceTraits<CleanSources>::size...};
+  constexpr std::size_t total =
+      (std::size_t{0} + ... + NamedTupleSourceTraits<CleanSources>::size);
+  AddPlan<total> result{};
+  std::size_t out = 0;
+  for (std::size_t s = 0; s < sizeof...(CleanSources); ++s) {
+    for (std::size_t e = 0; e < sizes[s]; ++e) {
+      result.map[out++] = FlatIndex{s, e};
+    }
+  }
+  return result;
+}
+
+template <class... CleanSources>
+struct AddPlanHolder {
+  static constexpr auto plan = compute_add_plan<CleanSources...>();
+};
+
+template <std::size_t N>
+struct ReplacePlan {
+  std::array<FlatIndex, N> map{};
+  bool all_found = true;
+};
+
+template <std::size_t SrcIdx, class CleanSrc, std::size_t N>
+consteval void apply_replace_source(
+    const std::array<std::string_view, N>& _dst_names,
+    ReplacePlan<N>& _result) noexcept {
+  constexpr std::size_t M = NamedTupleSourceTraits<CleanSrc>::size;
+  if constexpr (M > 0) {
+    constexpr auto rep_names = NamedTupleSourceTraits<CleanSrc>::names();
+    for (std::size_t e = 0; e < M; ++e) {
+      bool found = false;
+      for (std::size_t d = 0; d < N; ++d) {
+        if (_dst_names[d] == rep_names[e]) {
+          _result.map[d] = FlatIndex{SrcIdx, e};
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        _result.all_found = false;
+      }
+    }
+  }
+}
+
+template <class DstNT, class... CleanRepSources, std::size_t... Js>
+consteval auto compute_replace_plan_impl(std::index_sequence<Js...>) noexcept {
+  constexpr std::size_t N = DstNT::size();
+  ReplacePlan<N> result{};
+  for (std::size_t i = 0; i < N; ++i) {
+    result.map[i] = FlatIndex{0, i};
+  }
+  constexpr auto dst_names = NamedTupleSourceTraits<DstNT>::names();
+  (apply_replace_source<Js + 1, CleanRepSources, N>(dst_names, result), ...);
+  return result;
+}
+
+template <class DstNT, class... CleanRepSources>
+consteval auto compute_replace_plan() noexcept {
+  return compute_replace_plan_impl<DstNT, CleanRepSources...>(
+      std::index_sequence_for<CleanRepSources...>{});
+}
+
+template <class DstNT, class... CleanRepSources>
+struct ReplacePlanHolder {
+  static constexpr auto plan = compute_replace_plan<DstNT, CleanRepSources...>();
+};
+
+template <std::size_t Total, std::size_t NumSources>
+consteval bool plan_all_movable(
+    const std::array<FlatIndex, Total>& _map,
+    const std::array<bool, NumSources>& _movable) noexcept {
+  for (std::size_t i = 0; i < Total; ++i) {
+    if (!_movable[_map[i].source_idx]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <std::size_t Total, std::size_t NumSources>
+consteval bool plan_all_lvalue(
+    const std::array<FlatIndex, Total>& _map,
+    const std::array<bool, NumSources>& _movable) noexcept {
+  for (std::size_t i = 0; i < Total; ++i) {
+    if (_movable[_map[i].source_idx]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <class ResultNT>
+struct all_fields_copy_constructible;
+
+template <class... ResultFieldTypes>
+struct all_fields_copy_constructible<NamedTuple<ResultFieldTypes...>> {
+  static constexpr bool value =
+      (std::is_copy_constructible_v<
+           typename std::remove_cvref_t<ResultFieldTypes>::Type> &&
+       ...);
+};
+
+// rfl::Tuple only exposes homogeneous all-const-ref and all-rvalue-ref
+// constructors (no mixed per-element forwarding constructor). When constructing
+// a NamedTuple from a mix of lvalue and rvalue sources:
+//  - If any result field is non-copy-constructible (e.g. move-only), we must
+//    use the all-rvalue-ref path so movable/defaulted fields move directly.
+//  - If all fields are copy-constructible and all selected sources are lvalues,
+//    or *this (source 0) is an lvalue while not every selected source is an
+//    rvalue, prefer the all-const-ref path so unchanged lvalue fields are
+//    copied once directly into Tuple rather than copied into a prvalue
+//    temporary and then moved.
+//  - Otherwise (all selected sources are rvalues, or *this is an rvalue), use
+//    the all-rvalue-ref path so *this fields are moved directly with 0 copies.
+template <class ResultNT, std::size_t Total, std::size_t NumSources>
+consteval bool should_use_copy(
+    const std::array<FlatIndex, Total>& _map,
+    const std::array<bool, NumSources>& _movable) noexcept {
+  if constexpr (!all_fields_copy_constructible<ResultNT>::value) {
+    return false;
+  } else {
+    const bool all_movable = plan_all_movable(_map, _movable);
+    const bool all_lvalue = plan_all_lvalue(_map, _movable);
+    return all_lvalue || (!all_movable && !_movable[0]);
+  }
+}
+
+template <std::size_t SourceIdx, std::size_t ElemIdx, class DstType, class Pack>
+decltype(auto) get_source_elem_for_move(Pack& _pack) {
+  decltype(auto) src = get_source_ref<SourceIdx>(_pack);
+  using SrcRef = decltype(src);
+  using CleanSrc = std::remove_cvref_t<SrcRef>;
+  if constexpr (is_movable_rvalue_v<SrcRef>) {
+    auto& val =
+        NamedTupleSourceTraits<CleanSrc>::template value_at<ElemIdx>(src);
+    using ValNoRef = std::remove_reference_t<decltype(val)>;
+    if constexpr (std::is_same_v<ValNoRef, DstType>) {
+      return std::move(val);
+    } else if constexpr (std::is_same_v<std::remove_cv_t<ValNoRef>, Default>) {
+      return DstType();
+    } else if constexpr (std::is_const_v<ValNoRef>) {
+      return static_cast<DstType>(val);
+    } else {
+      return static_cast<DstType>(std::move(val));
+    }
+  } else {
+    const auto& val =
+        NamedTupleSourceTraits<CleanSrc>::template value_at<ElemIdx>(src);
+    if constexpr (std::is_same_v<std::remove_cvref_t<decltype(val)>, Default>) {
+      return DstType();
+    } else {
+      return static_cast<DstType>(val);
+    }
+  }
+}
+
+template <std::size_t SourceIdx, std::size_t ElemIdx, class DstType, class Pack>
+decltype(auto) get_source_elem_for_copy(Pack& _pack) {
+  const auto& src = get_source_ref<SourceIdx>(_pack);
+  using CleanSrc = std::remove_cvref_t<decltype(src)>;
+  const auto& val =
+      NamedTupleSourceTraits<CleanSrc>::template value_at<ElemIdx>(src);
+  if constexpr (std::is_same_v<std::remove_cvref_t<decltype(val)>,
+                               std::remove_cvref_t<DstType>>) {
+    return val;
+  } else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(val)>,
+                                      Default>) {
+    return DstType();
+  } else {
+    return static_cast<DstType>(val);
+  }
+}
+
+template <class ResultNT, class PlanHolder, bool UseCopy, class Seq>
+struct ConstructNamedTupleFromPlan;
+
+template <class... ResultFieldTypes, class PlanHolder, bool UseCopy,
+          std::size_t... Is>
+struct ConstructNamedTupleFromPlan<NamedTuple<ResultFieldTypes...>, PlanHolder,
+                                   UseCopy, std::index_sequence<Is...>> {
+  template <class Pack>
+  static NamedTuple<ResultFieldTypes...> make(Pack& _pack) {
+    if constexpr (UseCopy) {
+      return NamedTuple<ResultFieldTypes...>(
+          from_values,
+          get_source_elem_for_copy<
+              PlanHolder::plan.map[Is].source_idx,
+              PlanHolder::plan.map[Is].elem_idx,
+              typename std::remove_cvref_t<ResultFieldTypes>::Type>(_pack)...);
+    } else {
+      return NamedTuple<ResultFieldTypes...>(
+          from_values,
+          get_source_elem_for_move<
+              PlanHolder::plan.map[Is].source_idx,
+              PlanHolder::plan.map[Is].elem_idx,
+              typename std::remove_cvref_t<ResultFieldTypes>::Type>(_pack)...);
+    }
+  }
+};
+
+template <class Head, class... Tail>
+auto add_named_tuple_impl(Head&& _head, Tail&&... _tail) {
+  using Pack =
+      SourceRefPackImpl<std::make_index_sequence<1 + sizeof...(Tail)>, Head,
+                        Tail...>;
+  using ResultNT = typename add_result_named_tuple_dispatch<
+      (is_field_source<std::remove_cvref_t<Tail>>::value && ...), Pack,
+      std::remove_cvref_t<Head>, std::remove_cvref_t<Tail>...>::type;
+  constexpr std::size_t total = ResultNT::size();
+  if constexpr (total == 0) {
+    return NamedTuple<>();
+  } else {
+    using PlanHolder =
+        AddPlanHolder<std::remove_cvref_t<Head>, std::remove_cvref_t<Tail>...>;
+    constexpr std::array<bool, 1 + sizeof...(Tail)> movable{
+        is_movable_rvalue_v<Head>, is_movable_rvalue_v<Tail>...};
+    constexpr bool use_copy =
+        should_use_copy<ResultNT>(PlanHolder::plan.map, movable);
+    Pack pack(std::forward<Head>(_head), std::forward<Tail>(_tail)...);
+    return ConstructNamedTupleFromPlan<
+        ResultNT, PlanHolder, use_copy,
+        std::make_index_sequence<total>>::make(pack);
+  }
+}
+
+template <class DstNT, class... RepSources>
+auto replace_named_tuple_impl(DstNT&& _dst, RepSources&&... _reps) {
+  using CleanDst = std::remove_cvref_t<DstNT>;
+  using PlanHolder =
+      ReplacePlanHolder<CleanDst, std::remove_cvref_t<RepSources>...>;
+  static_assert(PlanHolder::plan.all_found, "No matching field found.");
+  constexpr std::size_t N = CleanDst::size();
+  constexpr std::array<bool, 1 + sizeof...(RepSources)> movable{
+      is_movable_rvalue_v<DstNT>, is_movable_rvalue_v<RepSources>...};
+  constexpr bool use_copy =
+      should_use_copy<CleanDst>(PlanHolder::plan.map, movable);
+  SourceRefPackImpl<std::make_index_sequence<1 + sizeof...(RepSources)>, DstNT,
+                    RepSources...>
+      pack(std::forward<DstNT>(_dst), std::forward<RepSources>(_reps)...);
+  return ConstructNamedTupleFromPlan<
+      CleanDst, PlanHolder, use_copy, std::make_index_sequence<N>>::make(pack);
+}
+
+}  // namespace internal
+
+template <class... FieldTypes>
+template <class Head, class... Tail>
+  requires(internal::is_named_tuple_source_v<Head> && ... &&
+           internal::is_named_tuple_source_v<Tail>)
+auto NamedTuple<FieldTypes...>::add(Head&& _head, Tail&&... _tail) && {
+  return internal::add_named_tuple_impl(std::move(*this),
+                                        std::forward<Head>(_head),
+                                        std::forward<Tail>(_tail)...);
+}
+
+template <class... FieldTypes>
+template <class Head, class... Tail>
+  requires(internal::is_named_tuple_source_v<Head> && ... &&
+           internal::is_named_tuple_source_v<Tail>)
+auto NamedTuple<FieldTypes...>::add(Head&& _head, Tail&&... _tail) const& {
+  return internal::add_named_tuple_impl(*this, std::forward<Head>(_head),
+                                        std::forward<Tail>(_tail)...);
+}
+
+template <class... FieldTypes>
+template <class Head, class... Tail>
+  requires(internal::is_named_tuple_source_v<Head> && ... &&
+           internal::is_named_tuple_source_v<Tail>)
+auto NamedTuple<FieldTypes...>::replace(Head&& _head, Tail&&... _tail) && {
+  return internal::replace_named_tuple_impl(std::move(*this),
+                                            std::forward<Head>(_head),
+                                            std::forward<Tail>(_tail)...);
+}
+
+template <class... FieldTypes>
+template <class Head, class... Tail>
+  requires(internal::is_named_tuple_source_v<Head> && ... &&
+           internal::is_named_tuple_source_v<Tail>)
+auto NamedTuple<FieldTypes...>::replace(Head&& _head, Tail&&... _tail) const& {
+  return internal::replace_named_tuple_impl(*this, std::forward<Head>(_head),
+                                            std::forward<Tail>(_tail)...);
+}
+
+template <class Head, class... Tail>
+  requires(internal::is_named_tuple_source_v<Head> && ... &&
+           internal::is_named_tuple_source_v<Tail>)
+auto NamedTuple<>::add(Head&& _head, Tail&&... _tail) const {
+  return internal::add_named_tuple_impl(*this, std::forward<Head>(_head),
+                                        std::forward<Tail>(_tail)...);
+}
 
 // ----------------------------------------------------------------------------
 
@@ -853,7 +1123,7 @@ inline auto operator*(const NamedTuple<FieldTypes...>& _tup,
 template <internal::StringLiteral _name, class Type, class... FieldTypes>
 inline auto operator*(const rfl::Field<_name, Type>& _f,
                       const NamedTuple<FieldTypes...>& _tup) {
-  return NamedTuple(_f).add(_tup);
+  return NamedTuple<>().add(_f, _tup);
 }
 
 /// @brief Operator* to combine two NamedTuples.
@@ -894,7 +1164,7 @@ inline auto operator*(rfl::Field<_name1, Type1>&& _f1,
 template <internal::StringLiteral _name, class Type, class... FieldTypes>
 inline auto operator*(NamedTuple<FieldTypes...>&& _tup,
                       rfl::Field<_name, Type>&& _f) {
-  return _tup.add(std::forward<Field<_name, Type>>(_f));
+  return std::move(_tup).add(std::move(_f));
 }
 
 /// @brief Operator* to add a NamedTuple to a field (rvalue overload).
@@ -907,8 +1177,7 @@ inline auto operator*(NamedTuple<FieldTypes...>&& _tup,
 template <internal::StringLiteral _name, class Type, class... FieldTypes>
 inline auto operator*(rfl::Field<_name, Type>&& _f,
                       NamedTuple<FieldTypes...>&& _tup) {
-  return NamedTuple(std::forward<Field<_name, Type>>(_f))
-      .add(std::forward<NamedTuple<FieldTypes...>>(_tup));
+  return NamedTuple<>().add(std::move(_f), std::move(_tup));
 }
 
 /// @brief Operator* to combine two NamedTuples (rvalue overload).
@@ -920,7 +1189,7 @@ inline auto operator*(rfl::Field<_name, Type>&& _f,
 template <class... FieldTypes1, class... FieldTypes2>
 inline auto operator*(NamedTuple<FieldTypes1...>&& _tup1,
                       NamedTuple<FieldTypes2...>&& _tup2) {
-  return _tup1.add(std::forward<NamedTuple<FieldTypes2...>>(_tup2));
+  return std::move(_tup1).add(std::move(_tup2));
 }
 
 }  // namespace rfl
