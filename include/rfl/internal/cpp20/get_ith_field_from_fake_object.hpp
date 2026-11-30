@@ -5,18 +5,40 @@
 
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 
 #include "../../always_false.hpp"
-#include "../nth_element.hpp"
 #include "get_fake_object.hpp"
 #include "num_fields.hpp"
 
 namespace rfl::internal::cpp20 {
 
+template <std::size_t _i, class Ptr>
+struct IndexedFieldPtr {
+  Ptr ptr_;
+};
+
+template <class Seq, class... Ptrs>
+struct FieldPtrPack;
+
+template <std::size_t... _is, class... Ptrs>
+struct FieldPtrPack<std::index_sequence<_is...>, Ptrs...>
+    : IndexedFieldPtr<_is, Ptrs>... {};
+
+template <class... Refs>
+constexpr auto make_field_ptr_pack_from_refs(Refs&... _refs) noexcept {
+  return FieldPtrPack<std::index_sequence_for<Refs...>, Refs*...>{{&_refs}...};
+}
+
+template <std::size_t _i, class Ptr>
+constexpr Ptr select_field_ptr(const IndexedFieldPtr<_i, Ptr>& _p) noexcept {
+  return _p.ptr_;
+}
+
 template <class T, std::size_t n>
 struct field_extractor {
-  template <int _i, class U>
-  static consteval auto get_ptr(U&) {
+  template <class U>
+  static consteval auto get_ptrs(U&) {
     static_assert(
         rfl::always_false_v<T>,
         "\n\nThis error occurs for one of two reasons:\n\n"
@@ -30,19 +52,30 @@ struct field_extractor {
         "classes or custom parsers in the documentation "
         "for solutions to this problem.\n\n");
   }
+
+  template <int _i, class U>
+  static consteval auto get_ptr(U& _obj) {
+    return get_ptrs(_obj);
+  }
 };
 
 #define RFL_INTERNAL_FAKE_OBJECT_IF_YOU_SEE_AN_ERROR_REFER_TO_DOCUMENTATION_ON_C_ARRAYS( \
     n, ...)                                                                              \
   template <class T>                                                                     \
   struct field_extractor<T, n> {                                                         \
+    template <class U>                                                                   \
+    static consteval auto get_ptrs(U& _obj) {                                            \
+      auto& [__VA_ARGS__] = _obj;                                                        \
+      return rfl::internal::cpp20::make_field_ptr_pack_from_refs(__VA_ARGS__);           \
+    }                                                                                    \
     template <int _i, class U>                                                           \
     static consteval auto get_ptr(U& _obj) {                                             \
-      auto& [__VA_ARGS__] = _obj;                                                        \
-      const auto get_ptrs = [](auto&... _refs) {                                         \
-        return nth_element<_i>(&_refs...);                                               \
-      };                                                                                 \
-      return get_ptrs(__VA_ARGS__);                                                      \
+      static_assert(_i >= 0, "N out of bounds.");                                        \
+      static_assert(static_cast<std::size_t>(_i) < n, "N out of bounds.");               \
+      if constexpr (_i >= 0 && static_cast<std::size_t>(_i) < n) {                       \
+        return rfl::internal::cpp20::select_field_ptr<                                   \
+            static_cast<std::size_t>(_i)>(get_ptrs(_obj));                               \
+      }                                                                                  \
     }                                                                                    \
   }
 
@@ -2816,6 +2849,17 @@ RFL_INTERNAL_FAKE_OBJECT_IF_YOU_SEE_AN_ERROR_REFER_TO_DOCUMENTATION_ON_C_ARRAYS(
     f249, f250, f251, f252, f253, f254, f255);
 
 #undef RFL_INTERNAL_FAKE_OBJECT_IF_YOU_SEE_AN_ERROR_REFER_TO_DOCUMENTATION_ON_C_ARRAYS
+
+template <class T, class U>
+consteval auto get_field_ptrs(U& _obj) {
+  return field_extractor<T, num_fields<T>>::get_ptrs(_obj);
+}
+
+template <class T>
+consteval auto get_field_ptrs_from_fake_object() {
+  using Type = std::remove_cvref_t<T>;
+  return get_field_ptrs<Type>(get_fake_object<Type>());
+}
 
 template <class T, int _i, class U>
 consteval auto get_ith_field_ptr(U& _obj) {
