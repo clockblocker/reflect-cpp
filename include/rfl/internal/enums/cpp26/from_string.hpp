@@ -3,22 +3,19 @@
 
 #ifdef REFLECTCPP_USE_CPP26_REFLECTION
 
-#include <meta>
 #include <optional>
 #include <string_view>
 #include <type_traits>
 
+#include "../lookup.hpp"
+#include "entries.hpp"
+
 namespace rfl::internal::enums::cpp26 {
 
 template <class EnumType>
-std::optional<EnumType> from_string(const std::string_view _str) {
-  template for (constexpr auto e : std::define_static_array(
-                    std::meta::enumerators_of(^^EnumType))) {
-    if (_str == std::meta::identifier_of(e)) {
-      return [:e:];
-    }
-  }
-  return std::nullopt;
+constexpr std::optional<std::remove_cv_t<EnumType>> from_string(
+    const std::string_view _str) noexcept {
+  return lookup_from_string<EnumType, Cpp26Entries<EnumType>>(_str);
 }
 
 }  // namespace rfl::internal::enums::cpp26
