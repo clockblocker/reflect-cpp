@@ -1,4 +1,4 @@
-project(reflect-cpp-json-benchmarks)
+project(reflect-cpp-json-benchmarks LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 
