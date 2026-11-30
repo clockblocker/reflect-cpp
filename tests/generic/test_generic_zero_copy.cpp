@@ -4,10 +4,14 @@
 #include <optional>
 #include <rfl.hpp>
 #include <rfl/Generic.hpp>
+#include <rfl/from_generic.hpp>
+#include <rfl/generic/Reader.hpp>
 #include <rfl/json.hpp>
+#include <rfl/json/Raw.hpp>
 #include <rfl/parsing/is_empty.hpp>
 #include <rfl/to_generic.hpp>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -19,6 +23,11 @@ struct DeepNode {
   int level;
   std::vector<int> tags;
   std::optional<rfl::Box<DeepNode>> next;
+};
+
+struct RawHolder {
+  std::string name;
+  rfl::json::Raw payload;
 };
 
 struct TaggedGenericHolder {
@@ -181,6 +190,58 @@ TEST(generic, test_parsing_is_empty_generic) {
   EXPECT_FALSE(rfl::parsing::is_empty(engaged_null_opt));
 }
 
+TEST(generic, test_generic_reader_zero_copy_and_null_safety) {
+  const rfl::generic::Reader reader;
+
+  // Null pointer safety across all Reader operations.
+  EXPECT_TRUE(reader.is_empty(nullptr));
+  EXPECT_FALSE(reader.to_array(nullptr).has_value());
+  EXPECT_FALSE(reader.to_object(nullptr).has_value());
+  EXPECT_FALSE(reader.to_basic_type<int>(nullptr).has_value());
+  EXPECT_FALSE(reader.to_basic_type<std::string>(nullptr).has_value());
+  EXPECT_FALSE(reader.get_field_from_array(0, nullptr).has_value());
+  EXPECT_FALSE(reader.get_field_from_object("x", nullptr).has_value());
+
+  struct DummyArrayReader {
+    std::optional<rfl::Error> read(const rfl::Generic*) const {
+      return std::nullopt;
+    }
+  };
+  struct DummyObjectReader {
+    void read(const std::string_view&, const rfl::Generic*) const {}
+  };
+  EXPECT_TRUE(reader.read_array(DummyArrayReader{}, nullptr).has_value());
+  EXPECT_TRUE(reader.read_object(DummyObjectReader{}, nullptr).has_value());
+
+  // Zero-copy pointer identity for object and array traversal.
+  rfl::Generic::Array inner_arr;
+  inner_arr.push_back(rfl::Generic(int64_t{10}));
+  inner_arr.push_back(rfl::Generic(int64_t{20}));
+
+  rfl::Generic::Object root_obj;
+  root_obj.insert(std::string("items"), rfl::Generic(std::move(inner_arr)));
+  const rfl::Generic root(std::move(root_obj));
+
+  const auto obj_res = reader.to_object(&root);
+  ASSERT_TRUE(obj_res.has_value()) << obj_res.error().what();
+  EXPECT_EQ(*obj_res, std::get_if<rfl::Generic::Object>(&root.variant()));
+
+  const auto field_res = reader.get_field_from_object("items", *obj_res);
+  ASSERT_TRUE(field_res.has_value()) << field_res.error().what();
+  EXPECT_EQ(*field_res, &((*obj_res)->begin()->second));
+
+  const auto arr_res = reader.to_array(*field_res);
+  ASSERT_TRUE(arr_res.has_value()) << arr_res.error().what();
+  EXPECT_EQ(*arr_res, std::get_if<rfl::Generic::Array>(&(*field_res)->variant()));
+
+  const auto elem_res = reader.get_field_from_array(1, *arr_res);
+  ASSERT_TRUE(elem_res.has_value()) << elem_res.error().what();
+  EXPECT_EQ(*elem_res, &((**arr_res)[1]));
+
+  EXPECT_FALSE(reader.get_field_from_array(2, *arr_res).has_value());
+  EXPECT_FALSE(reader.get_field_from_object("missing", *obj_res).has_value());
+}
+
 TEST(generic, test_deep_nested_generic_round_trip) {
   // Depth-80 alternating object/array Generic tree.
   const rfl::Generic original = make_alternating_generic(80);
@@ -191,11 +252,40 @@ TEST(generic, test_deep_nested_generic_round_trip) {
   EXPECT_EQ(*parsed, original);
   EXPECT_EQ(rfl::json::write(*parsed), json_str);
 
-  // Depth-80 typed recursive struct through to_generic / json.
+  const auto via_generic = rfl::from_generic<rfl::Generic>(*parsed);
+  ASSERT_TRUE(via_generic.has_value()) << via_generic.error().what();
+  EXPECT_EQ(*via_generic, original);
+
+  // Depth-80 typed recursive struct through to_generic / from_generic / json.
   const DeepNode typed_tree = make_deep_node(80);
   const std::string typed_json = rfl::json::write(typed_tree);
   const rfl::Generic as_generic = rfl::to_generic(typed_tree);
   EXPECT_EQ(rfl::json::write(as_generic), typed_json);
+
+  const auto back_to_typed = rfl::from_generic<DeepNode>(as_generic);
+  ASSERT_TRUE(back_to_typed.has_value()) << back_to_typed.error().what();
+  EXPECT_EQ(rfl::json::write(*back_to_typed), typed_json);
+}
+
+TEST(generic, test_json_raw_with_generic_reader) {
+  const auto raw_res =
+      rfl::json::Raw::from_string(R"({"nested":[1,true,"ok",null]})");
+  ASSERT_TRUE(raw_res.has_value()) << raw_res.error().what();
+
+  const RawHolder holder{.name = "event", .payload = *raw_res};
+  const rfl::Generic g = rfl::to_generic(holder);
+  const auto round_tripped = rfl::from_generic<RawHolder>(g);
+  ASSERT_TRUE(round_tripped.has_value()) << round_tripped.error().what();
+  EXPECT_EQ(round_tripped->name, holder.name);
+  EXPECT_EQ(round_tripped->payload, holder.payload);
+
+  // Null Generic pointer must return an error rather than dereferencing null.
+  const rfl::generic::Reader reader;
+  const auto null_raw =
+      rfl::parsing::Parser<rfl::generic::Reader, rfl::generic::Writer,
+                           rfl::json::Raw, rfl::Processors<>>::read(reader,
+                                                                    nullptr);
+  EXPECT_FALSE(null_raw.has_value());
 }
 
 TEST(generic, test_generic_with_namespaced_variant_tags_and_schema) {
