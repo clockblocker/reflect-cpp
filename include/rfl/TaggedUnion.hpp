@@ -106,8 +106,7 @@ struct TaggedUnion {
   /// @param _f The function to apply to the active alternative
   /// @return The result of applying _f to the active alternative
   template <class F>
-  auto visit(F&& _f)
-      -> decltype(std::declval<VariantType>().visit(std::declval<F&&>())) {
+  decltype(auto) visit(F&& _f) {
     return variant_.visit(std::forward<F>(_f));
   }
 
@@ -117,8 +116,7 @@ struct TaggedUnion {
   /// @param _f The function to apply to the active alternative
   /// @return The result of applying _f to the active alternative
   template <class F>
-  auto visit(F&& _f) const
-      -> decltype(std::declval<VariantType>().visit(std::declval<F&&>())) {
+  decltype(auto) visit(F&& _f) const {
     return variant_.visit(std::forward<F>(_f));
   }
 
@@ -160,16 +158,7 @@ using possible_tags_t = typename PossibleTags<T>::Type;
 template <internal::StringLiteral _discriminator, class... Ts>
 bool operator==(const TaggedUnion<_discriminator, Ts...>& lhs,
                 const TaggedUnion<_discriminator, Ts...>& rhs) {
-  return (lhs.variant().index() == rhs.variant().index()) &&
-         lhs.variant().visit([&rhs](const auto& l) {
-           return rhs.variant().visit([&l](const auto& r) -> bool {
-             if constexpr (std::is_same_v<std::decay_t<decltype(l)>,
-                                          std::decay_t<decltype(r)>>)
-               return l == r;
-             else
-               return false;
-           });
-         });
+  return internal::variant::Access::equals(lhs.variant(), rhs.variant());
 }
 
 }  // namespace rfl
