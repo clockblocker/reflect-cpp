@@ -3,6 +3,7 @@
 
 #include <locale.h>
 
+#include <algorithm>
 #include <charconv>
 #include <clocale>
 #include <concepts>
@@ -12,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 #include "../Result.hpp"
 
@@ -46,6 +48,71 @@ struct InputEnvArrayType {
   std::string prefix;
 };
 
+namespace internal {
+
+template <class T>
+  requires std::same_as<T, std::string>
+rfl::Result<T> parse_value_cstr(const char* _data, const std::size_t _size,
+                                const std::string&) noexcept {
+  return std::string(_data, _size);
+}
+
+template <class T>
+  requires std::same_as<T, bool>
+rfl::Result<T> parse_value_cstr(const char* _data, const std::size_t _size,
+                                const std::string& _path) noexcept {
+  const std::string_view sv(_data, _size);
+  if (sv.empty() || sv == "true" || sv == "1") {
+    return true;
+  }
+  if (sv == "false" || sv == "0") {
+    return false;
+  }
+  return error("Could not cast '" + std::string(sv) + "' to boolean for key '" +
+               _path + "'.");
+}
+
+// std::from_chars for float/double is unavailable in Apple libc++.
+// std::strtod depends on the C locale (LC_NUMERIC), so "3.14" can fail
+// under locales that use comma as decimal separator.
+// Use strtod_l with an explicit "C" locale on all platforms for consistency.
+// Precondition: _data is null-terminated at _data[_size] == '\0'.
+template <class T>
+  requires(std::is_floating_point_v<T>)
+rfl::Result<T> parse_value_cstr(const char* _data, const std::size_t _size,
+                                const std::string& _path) noexcept {
+  char* end = nullptr;
+#ifdef _WIN32
+  const auto c_locale = _create_locale(LC_NUMERIC, "C");
+  const double value = _strtod_l(_data, &end, c_locale);
+  _free_locale(c_locale);
+#else
+  const auto c_locale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+  const double value = strtod_l(_data, &end, c_locale);
+  freelocale(c_locale);
+#endif
+  if (end != _data + _size) {
+    return error("Could not cast '" + std::string(_data, _size) +
+                 "' to floating point for key '" + _path + "'.");
+  }
+  return static_cast<T>(value);
+}
+
+template <class T>
+  requires(std::is_integral_v<T> && !std::same_as<T, bool>)
+rfl::Result<T> parse_value_cstr(const char* _data, const std::size_t _size,
+                                const std::string& _path) noexcept {
+  T value;
+  const auto [ptr, ec] = std::from_chars(_data, _data + _size, value);
+  if (ec != std::errc() || ptr != _data + _size) {
+    return error("Could not cast '" + std::string(_data, _size) +
+                 "' to integer for key '" + _path + "'.");
+  }
+  return value;
+}
+
+}  // namespace internal
+
 // --- Constrained overloads for string-to-type parsing ---
 
 /// Parses a string value to std::string (identity function).
@@ -70,14 +137,7 @@ template <class T>
   requires std::same_as<T, bool>
 rfl::Result<T> parse_value(const std::string& _str,
                            const std::string& _path) noexcept {
-  if (_str.empty() || _str == "true" || _str == "1") {
-    return true;
-  }
-  if (_str == "false" || _str == "0") {
-    return false;
-  }
-  return error("Could not cast '" + _str + "' to boolean for key '" + _path +
-               "'.");
+  return internal::parse_value_cstr<T>(_str.c_str(), _str.size(), _path);
 }
 
 /// Parses a string value to a floating-point number.
@@ -87,29 +147,11 @@ rfl::Result<T> parse_value(const std::string& _str,
 /// @param _str The string to parse
 /// @param _path The ENV argument path (for error messages)
 /// @return A Result containing the parsed number or an error
-// std::from_chars for float/double is unavailable in Apple libc++.
-// std::strtod depends on the C locale (LC_NUMERIC), so "3.14" can fail
-// under locales that use comma as decimal separator.
-// Use strtod_l with an explicit "C" locale on all platforms for consistency.
 template <class T>
   requires(std::is_floating_point_v<T>)
 rfl::Result<T> parse_value(const std::string& _str,
                            const std::string& _path) noexcept {
-  char* end = nullptr;
-#ifdef _WIN32
-  const auto c_locale = _create_locale(LC_NUMERIC, "C");
-  const double value = _strtod_l(_str.c_str(), &end, c_locale);
-  _free_locale(c_locale);
-#else
-  const auto c_locale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
-  const double value = strtod_l(_str.c_str(), &end, c_locale);
-  freelocale(c_locale);
-#endif
-  if (end != _str.c_str() + _str.size()) {
-    return error("Could not cast '" + _str + "' to floating point for key '" +
-                 _path + "'.");
-  }
-  return static_cast<T>(value);
+  return internal::parse_value_cstr<T>(_str.c_str(), _str.size(), _path);
 }
 
 /// Parses a string value to an integral type (excluding bool).
@@ -122,14 +164,7 @@ template <class T>
   requires(std::is_integral_v<T> && !std::same_as<T, bool>)
 rfl::Result<T> parse_value(const std::string& _str,
                            const std::string& _path) noexcept {
-  T value;
-  const auto [ptr, ec] =
-      std::from_chars(_str.data(), _str.data() + _str.size(), value);
-  if (ec != std::errc() || ptr != _str.data() + _str.size()) {
-    return error("Could not cast '" + _str + "' to integer for key '" + _path +
-                 "'.");
-  }
-  return value;
+  return internal::parse_value_cstr<T>(_str.c_str(), _str.size(), _path);
 }
 
 /// Parser for environment variables. Provides methods to read fields from ENV
@@ -142,6 +177,10 @@ struct Reader {
 
   template <class T>
   static constexpr bool has_custom_constructor = false;
+
+  /// Snapshots the current process environment once into a sorted table so
+  /// all subsequent lookups and prefix scans run in O(log E) time.
+  Reader() { snapshot_environ(); }
 
   /// Gets a specific element from a ENV array by index.
   /// @param _idx The index of the element to retrieve
@@ -174,20 +213,24 @@ struct Reader {
     if (_var.path.empty()) {
       return true;
     }
-    if (has_env_var(_var.path.c_str())) {
+    const auto it = lower_bound_key(_var.path);
+    if (it == entries_.end()) {
+      return true;
+    }
+    if (compare_keys(key_view(*it), _var.path) == 0) {
       return false;
     }
-    const auto prefix = _var.path + "_";
-    for (char** env = get_environ(); *env != nullptr; ++env) {
-      const std::string env_entry(*env);
-      if (env_entry.size() <= prefix.size()) {
-        continue;
-      }
-      if (env_entry.compare(0, prefix.size(), prefix) == 0) {
-        return false;
-      }
+    if (compare_key_with_underscore_prefix(key_view(*it), _var.path) < 0) {
+      const auto prefix_it = std::lower_bound(
+          it + 1, entries_.end(), std::string_view(_var.path),
+          [this](const Entry& _entry, const std::string_view _base) noexcept {
+            return compare_key_with_underscore_prefix(key_view(_entry), _base) <
+                   0;
+          });
+      return prefix_it == entries_.end() ||
+             !starts_with_underscore_prefix(key_view(*prefix_it), _var.path);
     }
-    return true;
+    return !starts_with_underscore_prefix(key_view(*it), _var.path);
   }
 
   /// Reads all elements from a ENV array using the provided array reader.
@@ -233,29 +276,21 @@ struct Reader {
       using NamesType = typename ViewType::Names;
       const auto names = NamesType::names();
       for (const auto& name : names) {
-        const auto child_path = _obj.prefix.empty() ? name : _obj.prefix + name;
-        const auto var = InputVarType{.path = child_path};
+        const auto var = InputVarType{
+            .path = _obj.prefix.empty() ? name : _obj.prefix + name};
         if (!is_empty(var)) {
           _object_reader.read(std::string_view(name), var);
         }
       }
 
     } else {
-      for (char** env = get_environ(); *env != nullptr; ++env) {
-        const std::string env_entry(*env);
-        if (env_entry.size() <= _obj.prefix.size()) {
-          continue;
-        }
-        if (env_entry.compare(0, _obj.prefix.size(), _obj.prefix) == 0) {
-          const auto pos_eq = env_entry.find('=');
-          if (pos_eq == std::string::npos) {
-            continue;
-          }
-          const auto name =
-              env_entry.substr(_obj.prefix.size(), pos_eq - _obj.prefix.size());
-          const auto var = InputVarType{.path = env_entry.substr(0, pos_eq)};
-          _object_reader.read(std::string_view(name), var);
-        }
+      for (auto it = lower_bound_key(_obj.prefix);
+           it != entries_.end() && starts_with_key(key_view(*it), _obj.prefix);
+           ++it) {
+        const auto key = key_view(*it);
+        const auto name = key.substr(_obj.prefix.size());
+        const auto var = InputVarType{.path = std::string(key)};
+        _object_reader.read(name, var);
       }
     }
 
@@ -268,11 +303,12 @@ struct Reader {
   /// @return A Result containing the converted value or an error
   template <class T>
   rfl::Result<T> to_basic_type(const InputVarType& _var) const noexcept {
-    const auto str = get_value(_var);
-    if (!str) {
+    const auto* entry = find_entry(_var.path);
+    if (entry == nullptr) {
       return error("No value for key '" + _var.path + "'.");
     }
-    return parse_value<T>(*str, _var.path);
+    return internal::parse_value_cstr<T>(value_cstr(*entry), entry->val_len,
+                                         _var.path);
   }
 
   /// Converts a ENV variable to an array by splitting the value on commas.
@@ -304,42 +340,175 @@ struct Reader {
   }
 
  private:
-  static bool has_env_var(const char* _name) noexcept {
-    if (_name == nullptr || *_name == '\0') {
-      return false;
+  struct Entry {
+    std::size_t key_off;
+    std::size_t key_len;
+    std::size_t val_off;
+    std::size_t val_len;
+  };
+
+  static unsigned char normalize_key_char(const char _c) noexcept {
+    const auto uc = static_cast<unsigned char>(_c);
+#ifdef _WIN32
+    if (uc >= static_cast<unsigned char>('a') &&
+        uc <= static_cast<unsigned char>('z')) {
+      return static_cast<unsigned char>(uc - ('a' - 'A'));
     }
-#ifdef _MSC_VER
-    std::size_t required_size = 0;
-    return ::getenv_s(&required_size, nullptr, 0, _name) == 0 &&
-           required_size > 0;
+#endif
+    return uc;
+  }
+
+  static int compare_keys(const std::string_view _a,
+                          const std::string_view _b) noexcept {
+#ifdef _WIN32
+    const auto min_len = _a.size() < _b.size() ? _a.size() : _b.size();
+    for (std::size_t i = 0; i < min_len; ++i) {
+      const auto ca = normalize_key_char(_a[i]);
+      const auto cb = normalize_key_char(_b[i]);
+      if (ca != cb) {
+        return ca < cb ? -1 : 1;
+      }
+    }
+    if (_a.size() < _b.size()) {
+      return -1;
+    }
+    if (_a.size() > _b.size()) {
+      return 1;
+    }
+    return 0;
 #else
-    return std::getenv(_name) != nullptr;
+    return _a.compare(_b);
 #endif
   }
 
-  static std::optional<std::string> get_value(
-      const InputVarType& _var) noexcept {
-    if (_var.path.empty()) {
-      return std::nullopt;
+  static bool starts_with_key(const std::string_view _key,
+                              const std::string_view _prefix) noexcept {
+    if (_key.size() < _prefix.size()) {
+      return false;
     }
-#ifdef _MSC_VER
-    char* env_value = nullptr;
-    if (::_dupenv_s(&env_value, nullptr, _var.path.c_str()) == 0 &&
-        env_value != nullptr) {
-      std::string result(env_value);
-      std::free(env_value);
-      return result;
+    return compare_keys(_key.substr(0, _prefix.size()), _prefix) == 0;
+  }
+
+  static int compare_key_with_underscore_prefix(
+      const std::string_view _key, const std::string_view _base) noexcept {
+    const auto n = _base.size();
+    const auto prefix_cmp =
+        compare_keys(_key.substr(0, _key.size() < n ? _key.size() : n), _base);
+    if (prefix_cmp != 0) {
+      return prefix_cmp;
     }
-    return std::nullopt;
-#else
-    const char* env_value = std::getenv(_var.path.c_str());
-    if (env_value) {
-      return std::string(env_value);
-    } else {
-      return std::nullopt;
+    if (_key.size() == n) {
+      return -1;
+    }
+    const auto c = normalize_key_char(_key[n]);
+    constexpr auto underscore = static_cast<unsigned char>('_');
+    if (c < underscore) {
+      return -1;
+    }
+    if (c > underscore) {
+      return 1;
+    }
+    return _key.size() == n + 1 ? 0 : 1;
+  }
+
+  static bool starts_with_underscore_prefix(
+      const std::string_view _key, const std::string_view _base) noexcept {
+    return _key.size() > _base.size() && _key[_base.size()] == '_' &&
+           compare_keys(_key.substr(0, _base.size()), _base) == 0;
+  }
+
+  std::string_view key_view(const Entry& _entry) const noexcept {
+    return std::string_view(buffer_.data() + _entry.key_off, _entry.key_len);
+  }
+
+  const char* value_cstr(const Entry& _entry) const noexcept {
+    return buffer_.data() + _entry.val_off;
+  }
+
+  std::vector<Entry>::const_iterator lower_bound_key(
+      const std::string_view _key) const noexcept {
+    return std::lower_bound(
+        entries_.begin(), entries_.end(), _key,
+        [this](const Entry& _entry, const std::string_view _target) noexcept {
+          return compare_keys(key_view(_entry), _target) < 0;
+        });
+  }
+
+  const Entry* find_entry(const std::string_view _key) const noexcept {
+    if (_key.empty()) {
+      return nullptr;
+    }
+    const auto it = lower_bound_key(_key);
+    if (it != entries_.end() && compare_keys(key_view(*it), _key) == 0) {
+      return &(*it);
+    }
+    return nullptr;
+  }
+
+  void snapshot_environ() {
+    char** env = get_environ();
+#ifdef _WIN32
+    // In wide-character entry points (wmain / wWinMain), the UCRT initializes
+    // _environ lazily on the first narrow environment access.
+    if (env == nullptr) {
+      std::size_t req = 0;
+      static_cast<void>(::getenv_s(&req, nullptr, 0, ""));
+      env = get_environ();
     }
 #endif
+    if (env == nullptr) {
+      return;
+    }
+
+    std::size_t count = 0;
+    for (char** cur = env; *cur != nullptr; ++cur) {
+      ++count;
+    }
+    if (count == 0) {
+      return;
+    }
+
+    entries_.reserve(count);
+    buffer_.reserve(count * std::size_t{32});
+
+    for (char** cur = env; *cur != nullptr; ++cur) {
+      const std::string_view raw(*cur);
+      const auto pos_eq = raw.find('=');
+      if (pos_eq == std::string_view::npos || pos_eq == 0) {
+        continue;
+      }
+      const auto base = buffer_.size();
+      buffer_.append(raw);
+      buffer_.push_back('\0');
+      entries_.push_back(Entry{
+          .key_off = base,
+          .key_len = pos_eq,
+          .val_off = base + pos_eq + 1,
+          .val_len = raw.size() - pos_eq - 1,
+      });
+    }
+
+    std::sort(entries_.begin(), entries_.end(),
+              [this](const Entry& _a, const Entry& _b) noexcept {
+                const auto cmp = compare_keys(key_view(_a), key_view(_b));
+                if (cmp != 0) {
+                  return cmp < 0;
+                }
+                return _a.key_off < _b.key_off;
+              });
+
+    // Preserve first-occurrence semantics matching getenv() if environ
+    // contains duplicate keys.
+    entries_.erase(
+        std::unique(entries_.begin(), entries_.end(),
+                    [this](const Entry& _a, const Entry& _b) noexcept {
+                      return compare_keys(key_view(_a), key_view(_b)) == 0;
+                    }),
+        entries_.end());
   }
+
+  std::string buffer_;
+  std::vector<Entry> entries_;
 };
 
 }  // namespace rfl::env
