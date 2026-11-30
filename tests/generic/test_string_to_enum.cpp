@@ -139,6 +139,18 @@ TEST(generic, test_string_to_enum_flag_enums) {
       rfl::string_to_enum<Flags64>("flag_a|1099511627776"sv);
   ASSERT_TRUE(high_bit.has_value());
   EXPECT_EQ(static_cast<uint64_t>(*high_bit), (1ULL << 0) | (1ULL << 40));
+
+  // Signed flag enum with sign bit set must terminate cleanly (no signed
+  // right-shift infinite loop) and round-trip through string_to_enum.
+  const auto signed_msb =
+      static_cast<Perm>(static_cast<int>(1u << 31)) | Perm::read;
+  const auto signed_msb_str = rfl::enum_to_string(signed_msb);
+  EXPECT_EQ(signed_msb_str,
+            "read|" + std::to_string(std::numeric_limits<int>::min()));
+  const auto parsed_signed_msb = rfl::string_to_enum<Perm>(signed_msb_str);
+  ASSERT_TRUE(parsed_signed_msb.has_value())
+      << parsed_signed_msb.error().what();
+  EXPECT_EQ(*parsed_signed_msb, signed_msb);
 }
 
 TEST(generic, test_string_to_enum_numeric_fallback) {

@@ -1,6 +1,7 @@
 #ifndef RFL_ENUMNAMES_HPP_
 #define RFL_ENUMNAMES_HPP_
 
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <iterator>
@@ -9,6 +10,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "Processors.hpp"
 #include "TransformEnumNames.hpp"
@@ -85,10 +87,14 @@ concept HasEnumTransformFn = requires(std::string_view _s) {
                                    decltype(EnumNames<E>::transform(_s))>;
 };
 
+template <class E>
+inline constexpr bool has_enum_overrides_v =
+    HasEnumOverridesVar<std::remove_cvref_t<E>> ||
+    HasAnyEnumOverridesFn<std::remove_cvref_t<E>>;
+
 template <class E, EnumNameTransform _transform = EnumNameTransform::none>
 inline constexpr bool has_custom_enum_names_for_transform_v =
-    HasEnumOverridesVar<std::remove_cvref_t<E>> ||
-    HasAnyEnumOverridesFn<std::remove_cvref_t<E>> ||
+    has_enum_overrides_v<E> ||
     HasEnumTransformConst<std::remove_cvref_t<E>> ||
     HasEnumTransformFn<std::remove_cvref_t<E>> ||
     (_transform != EnumNameTransform::none);
@@ -117,15 +123,49 @@ get_enum_overrides() {
   }
 }
 
-template <class E, EnumNameTransform _transform = EnumNameTransform::none>
-inline std::string resolve_enum_wire_name_for_transform(
-    const E _val, const std::string_view _raw_name) {
+template <class E>
+struct IndexedEnumOverride {
+  std::underlying_type_t<E> value;
+  std::size_t first_index;
+  std::string_view wire;
+};
+
+template <class E>
+inline const std::vector<IndexedEnumOverride<std::remove_cvref_t<E>>>&
+get_sorted_enum_overrides() {
   using U = std::remove_cvref_t<E>;
-  for (const auto& [e, wire] : get_enum_overrides<U>()) {
-    if (e == _val) {
-      return std::string(wire);
+  static const auto kSorted = []() {
+    using Underlying = std::underlying_type_t<U>;
+    const auto raw = get_enum_overrides<U>();
+    std::vector<IndexedEnumOverride<U>> sorted;
+    sorted.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+      sorted.push_back(IndexedEnumOverride<U>{
+          static_cast<Underlying>(raw[i].first), i, raw[i].second});
     }
-  }
+    std::sort(sorted.begin(), sorted.end(),
+              [](const IndexedEnumOverride<U>& _a,
+                 const IndexedEnumOverride<U>& _b) {
+                if (_a.value != _b.value) {
+                  return _a.value < _b.value;
+                }
+                return _a.first_index < _b.first_index;
+              });
+    sorted.erase(std::unique(sorted.begin(), sorted.end(),
+                             [](const IndexedEnumOverride<U>& _a,
+                                const IndexedEnumOverride<U>& _b) {
+                               return _a.value == _b.value;
+                             }),
+                 sorted.end());
+    return sorted;
+  }();
+  return kSorted;
+}
+
+template <class E, EnumNameTransform _transform = EnumNameTransform::none>
+inline std::string transform_enum_raw_name_for_transform(
+    const std::string_view _raw_name) {
+  using U = std::remove_cvref_t<E>;
   if constexpr (HasEnumTransformFn<U>) {
     return std::string(EnumNames<U>::transform(_raw_name));
   } else if constexpr (HasEnumTransformConst<U>) {
@@ -135,6 +175,26 @@ inline std::string resolve_enum_wire_name_for_transform(
   } else {
     return std::string(_raw_name);
   }
+}
+
+template <class E, EnumNameTransform _transform = EnumNameTransform::none>
+inline std::string resolve_enum_wire_name_for_transform(
+    const E _val, const std::string_view _raw_name) {
+  using U = std::remove_cvref_t<E>;
+  if constexpr (has_enum_overrides_v<U>) {
+    using Underlying = std::underlying_type_t<U>;
+    const auto target = static_cast<Underlying>(_val);
+    const auto& sorted = get_sorted_enum_overrides<U>();
+    const auto it = std::lower_bound(
+        sorted.begin(), sorted.end(), target,
+        [](const IndexedEnumOverride<U>& _entry, const Underlying _key) {
+          return _entry.value < _key;
+        });
+    if (it != sorted.end() && it->value == target) {
+      return std::string(it->wire);
+    }
+  }
+  return transform_enum_raw_name_for_transform<U, _transform>(_raw_name);
 }
 
 template <class E, class ProcessorsType = Processors<>>
