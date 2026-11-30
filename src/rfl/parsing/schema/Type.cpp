@@ -35,6 +35,14 @@ Type::Type() : variant_() {}
 
 Type::Type(const VariantType& _variant) : variant_(_variant) {}
 
+Type::Type(const Type& _other) = default;
+
+Type::Type(Type&& _other) noexcept = default;
+
 Type::~Type() = default;
+
+Type& Type::operator=(const Type& _other) = default;
+
+Type& Type::operator=(Type&& _other) noexcept = default;
 
 }  // namespace rfl::parsing::schema

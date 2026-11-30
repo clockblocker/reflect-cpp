@@ -140,9 +140,12 @@ schema::Type handle_validation_type(
             }
             return handle_validation_type(_type, ValidationType{.variant_ = v},
                                           _no_required);
+          } else {
+            return t;
           }
+        } else {
+          return t;
         }
-        return t;
       };
 
       return rfl::visit(handle_size_variant, t.value, _v.size_limit_->variant_);
@@ -329,11 +332,11 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
 
     } else if constexpr (std::is_same<T, Type::Optional>()) {
       auto has_annotations = [](const schema::Type::Annotations& _a) {
-        const auto& [description, deprecated, deprecation_message,
-                     default_value] = _a;
-        return description.has_value() || deprecated.has_value() ||
-               deprecation_message.has_value() ||
-               default_value.value().has_value();
+        const auto& [ann_description, ann_deprecated, ann_deprecation_message,
+                     ann_default_value] = _a;
+        return ann_description.has_value() || ann_deprecated.has_value() ||
+               ann_deprecation_message.has_value() ||
+               ann_default_value.value().has_value();
       };
       auto inner = type_to_json_schema_type(*_t.type_, _no_required);
       if (auto* any_of = rfl::get_if<schema::Type::AnyOf>(&inner.value);
