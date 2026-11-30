@@ -71,7 +71,7 @@ std::vector<char> write(const auto& _obj, const auto& _schema) {
 template <class... Ps>
 std::vector<char> write(const auto& _obj) {
   using T = std::remove_cvref_t<decltype(_obj)>;
-  const auto schema = to_schema<T, Ps...>();
+  const auto& schema = internal::cached_schema<T, Ps...>();
   return write<Ps...>(_obj, schema);
 }
 

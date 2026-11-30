@@ -42,11 +42,11 @@ auto read(const InputVarType& _obj) {
 /// @param _schema The Avro schema to use for deserialization
 /// @return A Result containing the deserialized object or an error
 template <class T, class... Ps>
-Result<internal::wrap_in_rfl_array_t<T>> read(
+Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
     const concepts::ByteLike auto* _bytes, const size_t _size,
     const Schema<T>& _schema) noexcept {
   avro_reader_t avro_reader =
-      avro_reader_memory(internal::ptr_cast<const char*>(_bytes), _size);
+      avro_reader_memory(rfl::internal::ptr_cast<const char*>(_bytes), _size);
   avro_value_t root;
   int res = avro_generic_value_new(_schema.iface(), &root);
   if (res != 0) {
@@ -75,7 +75,8 @@ Result<internal::wrap_in_rfl_array_t<T>> read(
 /// @return A Result containing the deserialized object or an error
 template <class T, class... Ps>
 auto read(const concepts::ByteLike auto* _bytes, const size_t _size) {
-  const auto schema = to_schema<std::remove_cvref_t<T>, Ps...>();
+  const auto& schema =
+      internal::cached_schema<std::remove_cvref_t<T>, Ps...>();
   return read<T, Ps...>(_bytes, _size, schema);
 }
 

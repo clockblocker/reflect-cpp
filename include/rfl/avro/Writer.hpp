@@ -389,7 +389,7 @@ class RFL_API Writer {
             avro_strerror());
       }
 
-    } else if constexpr (internal::is_literal_v<T>) {
+    } else if constexpr (rfl::internal::is_literal_v<T>) {
       int result = avro_value_set_enum(_val, static_cast<int>(_var.value()));
       if (result != 0) {
         throw std::runtime_error(
