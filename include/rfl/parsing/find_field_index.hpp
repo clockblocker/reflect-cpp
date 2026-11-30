@@ -93,6 +93,43 @@ constexpr void sort_field_name_table(
   }
 }
 
+/// Looks up `_name` in a `FieldNameEntry` table (linear scan with
+/// `field_name_equals` for small tables `<= 8`, binary search on a sorted
+/// table for `> 8`), returning the matching `field_idx` or `-1` if not found.
+inline int find_in_field_name_table(const std::array<FieldNameEntry, 0>&,
+                                    const std::string_view) noexcept {
+  return -1;
+}
+
+template <std::size_t _n>
+inline int find_in_field_name_table(
+    const std::array<FieldNameEntry, _n>& _table,
+    const std::string_view _name) noexcept {
+  if constexpr (_n <= 8) {
+    for (std::size_t i = 0; i < _n; ++i) {
+      if (field_name_equals(_table[i].name, _name)) {
+        return _table[i].field_idx;
+      }
+    }
+    return -1;
+  } else {
+    std::size_t lo = 0;
+    std::size_t hi = _n;
+    while (lo < hi) {
+      const std::size_t mid = lo + (hi - lo) / 2;
+      if (_table[mid].name < _name) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo < _n && field_name_equals(_table[lo].name, _name)) {
+      return _table[lo].field_idx;
+    }
+    return -1;
+  }
+}
+
 /// Compile-time field name lookup keyed solely on a NamedTuple's `Names`
 /// (`rfl::Literal<_names...>`), so the lookup table is independent of field
 /// value types (e.g., `rfl::Description` wrappers) and shared across
@@ -104,6 +141,8 @@ template <>
 struct FieldNameLookup<Literal<>> {
   static constexpr std::size_t size_ = 0;
   static constexpr std::array<std::string_view, 0> decl_names_{};
+
+  static inline int find_direct(const std::string_view) noexcept { return -1; }
 
   static RFL_COLD int find(const std::string_view) noexcept { return -1; }
 
@@ -133,7 +172,7 @@ struct FieldNameLookup<Literal<_names...>> {
     return table;
   }
 
-  static RFL_COLD int find(const std::string_view _name) noexcept {
+  static inline int find_direct(const std::string_view _name) noexcept {
     if constexpr (size_ <= 8) {
       for (std::size_t i = 0; i < size_; ++i) {
         if (field_name_equals(decl_names_[i], _name)) {
@@ -143,21 +182,12 @@ struct FieldNameLookup<Literal<_names...>> {
       return -1;
     } else {
       static constexpr auto table = make_table();
-      std::size_t lo = 0;
-      std::size_t hi = table.size();
-      while (lo < hi) {
-        const std::size_t mid = lo + (hi - lo) / 2;
-        if (table[mid].name < _name) {
-          lo = mid + 1;
-        } else {
-          hi = mid;
-        }
-      }
-      if (lo < table.size() && field_name_equals(table[lo].name, _name)) {
-        return table[lo].field_idx;
-      }
-      return -1;
+      return find_in_field_name_table(table, _name);
     }
+  }
+
+  static RFL_COLD int find(const std::string_view _name) noexcept {
+    return find_direct(_name);
   }
 
   static RFL_ALWAYS_INLINE int find_with_hint(const std::string_view _name,

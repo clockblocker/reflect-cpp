@@ -2,8 +2,11 @@
 #define RFL_PARSING_FIELD_VARIANT_PARSER_HPP_
 
 #include <map>
+#include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
@@ -18,6 +21,32 @@
 #include "schema/Type.hpp"
 
 namespace rfl::parsing {
+
+/// Namespace-scope visitor for writing one externally tagged field alternative,
+/// parameterized only by `(R, W, ProcessorsType, P)` and the active `FieldType`
+/// — never the enclosing `FieldTypes...` pack.
+template <class R, class W, class ProcessorsType, class P>
+struct FieldVariantWriter {
+  const W& w_;
+  const P& parent_;
+
+  template <class FieldType>
+  void operator()(const FieldType& _field) const {
+    const auto named_tuple = make_named_tuple(internal::to_ptr_field(_field));
+    using NamedTupleType = std::remove_cvref_t<decltype(named_tuple)>;
+    Parser<R, W, NamedTupleType, ProcessorsType>::write(w_, named_tuple,
+                                                        parent_);
+  }
+};
+
+/// Namespace-scope schema builder for one externally tagged field alternative,
+/// parameterized only by `(R, W, FieldType, ProcessorsType)`.
+template <class R, class W, class FieldType, class ProcessorsType>
+inline schema::Type field_variant_alternative_to_schema(
+    std::map<std::string, schema::Type>* _definitions) noexcept {
+  using NamedTupleType = NamedTuple<std::remove_cvref_t<FieldType>>;
+  return Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(_definitions);
+}
 
 /// To be used when all options of the variants are rfl::Field. Essentially,
 /// this is an externally tagged union.
@@ -44,24 +73,23 @@ struct FieldVariantParser {
         "Externally tagged variants cannot have duplicate field "
         "names.");
 
-    const auto to_result = [&](const auto _obj) -> ResultType {
-      auto field_variant = std::optional<Result<FieldVariantType>>();
-      const auto reader =
-          FieldVariantReader<R, W, ProcessorsType, FieldTypes...>(
-              &_r, &field_variant);
-      auto err = _r.read_object(reader, _obj);
-      if (err) {
-        return error(std::move(*err));
-      }
-      if (!field_variant) {
-        return error(
-            "Could not parse: Expected the object to have "
-            "exactly one field, but found none.");
-      }
-      return std::move(*field_variant);
-    };
-
-    return _r.to_object(_var).and_then(to_result);
+    auto obj = _r.to_object(_var);
+    if (!obj) [[unlikely]] {
+      return error(std::move(obj).error());
+    }
+    auto field_variant = std::optional<Result<FieldVariantType>>();
+    const auto reader = FieldVariantReader<R, W, ProcessorsType, FieldTypes...>(
+        &_r, &field_variant);
+    auto err = _r.read_object(reader, *obj);
+    if (err) [[unlikely]] {
+      return error(std::move(*err));
+    }
+    if (!field_variant) [[unlikely]] {
+      return error(
+          "Could not parse: Expected the object to have "
+          "exactly one field, but found none.");
+    }
+    return std::move(*field_variant);
   }
 
   /**
@@ -80,12 +108,7 @@ struct FieldVariantParser {
         "Externally tagged variants cannot have duplicate field "
         "names.");
 
-    _v.visit([&](const auto& _field) {
-      const auto named_tuple = make_named_tuple(internal::to_ptr_field(_field));
-      using NamedTupleType = std::remove_cvref_t<decltype(named_tuple)>;
-      Parser<R, W, NamedTupleType, ProcessorsType>::write(_w, named_tuple,
-                                                          _parent);
-    });
+    _v.visit(FieldVariantWriter<R, W, ProcessorsType, P>{_w, _parent});
   }
 
   /**
@@ -96,19 +119,15 @@ struct FieldVariantParser {
    */
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions) {
+    std::vector<schema::Type> types;
+    types.reserve(sizeof...(FieldTypes));
+    (types.emplace_back(
+         field_variant_alternative_to_schema<R, W, FieldTypes, ProcessorsType>(
+             _definitions)),
+     ...);
     return schema::Type{schema::Type::AnyOf{
-        .types_ = std::vector<schema::Type>(
-            {one_field_to_type<FieldTypes>(_definitions)...}),
+        .types_ = std::move(types),
         .mutually_exclusive_ = internal::variants_as_one_of_v<ProcessorsType>}};
-  }
-
- private:
-  template <class FieldType>
-  static schema::Type one_field_to_type(
-      std::map<std::string, schema::Type>* _definitions) noexcept {
-    using NamedTupleType = NamedTuple<std::remove_cvref_t<FieldType>>;
-    return Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
-        _definitions);
   }
 };
 }  // namespace rfl::parsing
