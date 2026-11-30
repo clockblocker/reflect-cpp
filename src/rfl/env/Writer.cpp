@@ -46,19 +46,19 @@ Writer::Writer() {}
 
 Writer::OutputArrayType Writer::array_as_root(
     const size_t /*_size*/) const noexcept {
-  return OutputArrayType{.prefix = ""};
+  return OutputArrayType{.prefix = "", .values = {}};
 }
 
 Writer::OutputObjectType Writer::object_as_root(
     const size_t /*_size*/) const noexcept {
-  return OutputObjectType{.prefix = ""};
+  return OutputObjectType{.prefix = "", .fields = {}};
 }
 
 Writer::OutputArrayType Writer::add_array_to_array(
     const size_t /*_size*/, OutputArrayType* _parent) const {
-  const auto arr =
-      OutputArrayType{.prefix = _parent->prefix +
-                                std::to_string(_parent->values->size()) + "_"};
+  const auto arr = OutputArrayType{
+      .prefix = _parent->prefix + std::to_string(_parent->values->size()) + "_",
+      .values = {}};
   _parent->values->emplace_back(arr);
   return arr;
 }
@@ -66,8 +66,8 @@ Writer::OutputArrayType Writer::add_array_to_array(
 Writer::OutputArrayType Writer::add_array_to_object(
     const std::string_view& _name, const size_t /*_size*/,
     OutputObjectType* _parent) const {
-  const auto arr =
-      OutputArrayType{.prefix = _parent->prefix + std::string(_name) + "_"};
+  const auto arr = OutputArrayType{
+      .prefix = _parent->prefix + std::string(_name) + "_", .values = {}};
   _parent->fields->emplace(std::string(_name), arr);
   return arr;
 }
@@ -75,17 +75,17 @@ Writer::OutputArrayType Writer::add_array_to_object(
 Writer::OutputObjectType Writer::add_object_to_object(
     const std::string_view& _name, const size_t /*_size*/,
     OutputObjectType* _parent) const {
-  const auto obj =
-      OutputObjectType{.prefix = _parent->prefix + std::string(_name) + "_"};
+  const auto obj = OutputObjectType{
+      .prefix = _parent->prefix + std::string(_name) + "_", .fields = {}};
   _parent->fields->emplace(std::string(_name), obj);
   return obj;
 }
 
 Writer::OutputObjectType Writer::add_object_to_array(
     const size_t /*_size*/, OutputArrayType* _parent) const {
-  const auto obj =
-      OutputObjectType{.prefix = _parent->prefix +
-                                 std::to_string(_parent->values->size()) + "_"};
+  const auto obj = OutputObjectType{
+      .prefix = _parent->prefix + std::to_string(_parent->values->size()) + "_",
+      .fields = {}};
   _parent->values->emplace_back(obj);
   return obj;
 }
