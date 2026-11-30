@@ -31,6 +31,8 @@ struct ErrorDetail {
   bool operator==(const ErrorDetail&) const = default;
 };
 
+struct ErrorAccess;
+
 /// Defines the error class to be returned when something went wrong.
 /// This is used throughout reflect-cpp for error handling.
 class Error {
@@ -50,10 +52,10 @@ class Error {
   /// summarizes.
   /// @param _what The error message describing what went wrong
   /// @param _details The individual failures, see details()
+  template <class Detail = ErrorDetail>
   Error(std::string _what, std::vector<ErrorDetail> _details)
       : what_(std::move(_what)),
-        details_(_details.empty() ? OptionalDetails()
-                                  : OptionalDetails(std::move(_details))) {}
+        details_(make_optional_details<Detail>(std::move(_details))) {}
 
   /// Destructor.
   ~Error() = default;
@@ -85,23 +87,28 @@ class Error {
   /// Returns the individual failures summarized by what(), each with the
   /// location at which it occurred. An error that was constructed from a
   /// message only is reported as a single failure at the root.
-  std::vector<ErrorDetail> details() const& {
+  template <class Detail = ErrorDetail>
+  std::vector<Detail> details() const& {
     if (!details_.has_value()) {
-      return {ErrorDetail{.path = {}, .message = what_}};
+      return {Detail{.path = {}, .message = what_}};
     }
-    return *details_;
+    return to_public_details<Detail>(*details_);
   }
 
   /// Moves the individual failures out of the Error object and leaves it in a
   /// moved from state.
-  std::vector<ErrorDetail> details() && {
+  template <class Detail = ErrorDetail>
+  std::vector<Detail> details() && {
     if (!details_.has_value()) {
-      return {ErrorDetail{.path = {}, .message = std::move(what_)}};
+      return {Detail{.path = {}, .message = std::move(what_)}};
     }
-    return std::move(*details_);
+    auto result = std::move(*details_);
+    reverse_paths<Detail>(result);
+    return result;
   }
 
  private:
+  friend struct ErrorAccess;
   /// Either nothing or a heap-allocated vector of details, deep-copied along
   /// with the Error. Holding nothing is the common case: it means that the
   /// Error is just its message, and it does not allocate.
@@ -155,12 +162,53 @@ class Error {
     Ptr ptr_;
   };
 
+  template <class Detail = ErrorDetail>
+  RFL_COLD static void reverse_paths(std::vector<Detail>& _details) {
+    for (auto& detail : _details) {
+      const std::size_t n = detail.path.size();
+      for (std::size_t i = 0; i < n / 2; ++i) {
+        auto tmp = std::move(detail.path[i]);
+        detail.path[i] = std::move(detail.path[n - 1 - i]);
+        detail.path[n - 1 - i] = std::move(tmp);
+      }
+    }
+  }
+
+  template <class Detail = ErrorDetail>
+  RFL_COLD static OptionalDetails make_optional_details(
+      std::vector<Detail>&& _details) {
+    if (_details.empty()) {
+      return OptionalDetails();
+    }
+    reverse_paths(_details);
+    return OptionalDetails(std::move(_details));
+  }
+
+  template <class Detail = ErrorDetail>
+  RFL_COLD static std::vector<Detail> to_public_details(
+      const std::vector<Detail>& _reversed) {
+    std::vector<Detail> result;
+    result.reserve(_reversed.size());
+    for (const auto& detail : _reversed) {
+      std::vector<typename Detail::PathSegment> path;
+      path.reserve(detail.path.size());
+      for (std::size_t i = detail.path.size(); i > 0; --i) {
+        path.push_back(detail.path[i - 1]);
+      }
+      result.push_back(
+          Detail{.path = std::move(path), .message = detail.message});
+    }
+    return result;
+  }
+
  private:
   /// Documents what went wrong
   std::string what_;
 
   /// The individual failures summarized by what_. Holds nothing, unless what_
-  /// was assembled from failures at nested locations.
+  /// was assembled from failures at nested locations. Stored with each
+  /// detail's path in leaf-to-root order so wrapping errors during unwinding
+  /// appends segments in O(1) amortized time instead of inserting at the front.
   OptionalDetails details_;
 };
 
