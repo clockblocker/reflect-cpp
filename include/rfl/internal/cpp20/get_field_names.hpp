@@ -3,6 +3,7 @@
 
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
 
+#include <cstddef>
 #include <type_traits>
 #include <utility>
 
@@ -104,6 +105,24 @@ consteval auto get_field_name() {
 #pragma clang diagnostic ignored "-Wundefined-inline"
 #endif
 
+template <class T, std::size_t... _is>
+#if __GNUC__
+#ifndef __clang__
+[[gnu::no_sanitize_undefined]]
+#endif
+#endif
+consteval auto extract_field_names(std::index_sequence<_is...>) {
+  constexpr auto ptrs = get_field_ptrs_from_fake_object<T>();
+#if defined(__clang__)
+  return concat_literals(
+      get_field_name<T,
+                     wrap(rfl::internal::cpp20::select_field_ptr<_is>(ptrs))>()...);
+#else
+  return concat_literals(
+      get_field_name<T, rfl::internal::cpp20::select_field_ptr<_is>(ptrs)>()...);
+#endif
+}
+
 template <class T>
 #if __GNUC__
 #ifndef __clang__
@@ -113,21 +132,12 @@ template <class T>
 consteval auto get_field_names() {
   using Type = std::remove_cvref_t<T>;
   if constexpr (std::is_pointer_v<Type>) {
-    return get_field_names<std::remove_pointer_t<T>>();
+    return get_field_names<std::remove_pointer_t<Type>>();
+  } else if constexpr (num_fields<Type> == 0) {
+    return rfl::Literal<>();
   } else {
-#if defined(__clang__)
-    const auto get = []<std::size_t... _is>(std::index_sequence<_is...>) {
-      return concat_literals(
-          get_field_name<Type,
-                         wrap(get_ith_field_from_fake_object<T, _is>())>()...);
-    };
-#else
-    const auto get = []<std::size_t... _is>(std::index_sequence<_is...>) {
-      return concat_literals(
-          get_field_name<Type, get_ith_field_from_fake_object<T, _is>()>()...);
-    };
-#endif
-    return get(std::make_index_sequence<num_fields<T>>());
+    return extract_field_names<Type>(
+        std::make_index_sequence<num_fields<Type>>());
   }
 }
 

@@ -1,41 +1,47 @@
 #ifndef RFL_INTERNAL_NTH_ELEMENT_HPP_
 #define RFL_INTERNAL_NTH_ELEMENT_HPP_
 
+#include <cstddef>
 #include <utility>
 
 namespace rfl::internal {
 
-template <class T, int N, int _i>
-struct ElementWrapper {
-  T t_;
+template <std::size_t _i, class T>
+struct IndexedValue {
+  T&& value_;
 };
 
-template <int N, class T1, int _i1, class T2, int _i2>
-constexpr auto operator|(const ElementWrapper<T1, N, _i1>& _e1,
-                         const ElementWrapper<T2, N, _i2>& _e2) {
-  if constexpr (_i1 == N) {
-    return _e1;
-  } else {
-    return _e2;
-  }
+template <class Seq, class... Ts>
+struct IndexedValuePack;
+
+template <std::size_t... _is, class... Ts>
+struct IndexedValuePack<std::index_sequence<_is...>, Ts...>
+    : IndexedValue<_is, Ts>... {};
+
+template <class... Ts>
+constexpr auto make_indexed_value_pack(Ts&&... _ts) noexcept {
+  return IndexedValuePack<std::index_sequence_for<Ts...>, Ts...>{
+      {static_cast<Ts&&>(_ts)}...};
 }
 
-template <class Head, class... Tail>
-constexpr auto find_matching_element(const Head& _head, const Tail&... _tail) {
-  return (_head | ... | _tail);
+template <std::size_t _i, class T>
+constexpr T&& select_indexed_value(const IndexedValue<_i, T>& _v) noexcept {
+  return static_cast<T&&>(_v.value_);
 }
 
-template <int N, class... Ts, int... _is>
-constexpr auto wrap_elements(Ts... _ts, std::integer_sequence<int, _is...>) {
-  return find_matching_element(ElementWrapper<Ts, N, _is>{_ts}...).t_;
-}
-
+/// Returns the N-th argument with perfect forwarding (`decltype(auto)`):
+/// lvalues are returned as lvalue references and rvalues as rvalue references,
+/// avoiding copies and supporting move-only types. Callers passing temporaries
+/// must consume or copy the returned reference within the full-expression.
 template <int N, class... Ts>
-constexpr auto nth_element(Ts... _ts) {
+constexpr decltype(auto) nth_element(Ts&&... _ts) noexcept {
   static_assert(N >= 0, "N out of bounds.");
-  static_assert(N < sizeof...(Ts), "N out of bounds.");
-  return wrap_elements<N, Ts...>(
-      _ts..., std::make_integer_sequence<int, sizeof...(Ts)>());
+  static_assert(static_cast<std::size_t>(N) < sizeof...(Ts),
+                "N out of bounds.");
+  if constexpr (N >= 0 && static_cast<std::size_t>(N) < sizeof...(Ts)) {
+    return rfl::internal::select_indexed_value<static_cast<std::size_t>(N)>(
+        rfl::internal::make_indexed_value_pack(static_cast<Ts&&>(_ts)...));
+  }
 }
 
 }  // namespace rfl::internal
