@@ -134,6 +134,13 @@ struct RFL_API Type {
   Type(const VariantType& _variant);
 
   /**
+   * @brief Move constructor from a variant.
+   *
+   * @param _variant The variant to move from.
+   */
+  Type(VariantType&& _variant) noexcept;
+
+  /**
    * @brief Copy constructor.
    */
   Type(const Type& _other);

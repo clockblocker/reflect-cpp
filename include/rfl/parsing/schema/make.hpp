@@ -2,6 +2,7 @@
 #define RFL_PARSING_SCHEMA_MAKE_HPP_
 
 #include <map>
+#include <utility>
 
 #include "../Parser.hpp"
 #include "Definition.hpp"
@@ -22,7 +23,8 @@ template <class R, class W, class T, class ProcessorsType>
 Definition make() {
   std::map<std::string, Type> definitions;
   auto root = Parser<R, W, T, ProcessorsType>::to_schema(&definitions);
-  return Definition{.root_ = root, .definitions_ = definitions};
+  return Definition{.root_ = std::move(root),
+                    .definitions_ = std::move(definitions)};
 }
 
 }  // namespace rfl::parsing::schema
