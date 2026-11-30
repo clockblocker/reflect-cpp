@@ -1,4 +1,4 @@
-project(reflect-cpp-toml-tests)
+project(reflect-cpp-toml-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 
