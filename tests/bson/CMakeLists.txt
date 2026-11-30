@@ -1,4 +1,4 @@
-project(reflect-cpp-bson-tests)
+project(reflect-cpp-bson-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 

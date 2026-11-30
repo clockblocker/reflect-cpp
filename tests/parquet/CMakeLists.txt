@@ -1,4 +1,4 @@
-project(reflect-cpp-parquet-tests)
+project(reflect-cpp-parquet-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 
