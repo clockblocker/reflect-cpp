@@ -105,6 +105,34 @@ rfl::capnproto::write(person, std::cout) << std::endl;
 
 (Since Cap'n Proto is a binary format, the readability of this will be limited, but it might be useful for debugging).
 
+## Reader options
+
+Cap'n Proto enforces a default traversal limit of 64 MiB (`8 * 1024 * 1024` words) and a default nesting limit of 64 when reading messages. You can pass a `capnp::ReaderOptions` struct to any `rfl::capnproto::read` overload (byte buffers, containers, explicit schemas, or `std::istream`) or `rfl::capnproto::read_unpacked` overload to raise the limit for large messages or tighten it for untrusted input:
+
+```cpp
+capnp::ReaderOptions options;
+options.traversalLimitInWords = 64ULL * 1024 * 1024;  // 512 MiB
+
+const rfl::Result<Person> result = rfl::capnproto::read<Person>(bytes, options);
+const rfl::Result<Person> from_stream = rfl::capnproto::read<Person>(my_istream, options);
+```
+
+Limit violations and corrupt or truncated messages are reported as `rfl::Error` via `rfl::Result` rather than throwing uncaught exceptions.
+
+## Unpacked flat-array reading and writing
+
+By default, `rfl::capnproto::write` and `rfl::capnproto::read` use Cap'n Proto's packed wire format. When exchanging messages in memory, over shared memory, or from `mmap`-backed buffers, you can skip packing and unpacking with `rfl::capnproto::write_unpacked` and `rfl::capnproto::read_unpacked`:
+
+```cpp
+const kj::Array<capnp::word> words = rfl::capnproto::write_unpacked(person);
+
+// Read directly from kj::Array<capnp::word>, kj::ArrayPtr<const capnp::word>,
+// std::span<const capnp::word>, or (const capnp::word*, size_t).
+const rfl::Result<Person> result = rfl::capnproto::read_unpacked<Person>(words);
+```
+
+Both `write_unpacked` and `read_unpacked` accept an optional explicit `rfl::capnproto::Schema<T>`, and `read_unpacked` also accepts an optional `capnp::ReaderOptions`.
+
 ## Custom constructors
 
 One of the great things about C++ is that it gives you control over
