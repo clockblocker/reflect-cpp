@@ -15,6 +15,7 @@
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
+#include "peel_transparent_wrappers.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "wrap_error.hpp"
 
@@ -54,6 +55,23 @@ RFL_COLD void record_uninitialized_field_error(const std::string_view _name,
   _errors->emplace_back(wrap_field_error(_name, std::move(_err)));
 }
 
+/// Parses a single unwrapped core type and records any error into `_errors`.
+/// Parameterized only by (R, W, CoreType, ProcessorsType) so distinct
+/// Description/Deprecated/Rename/Short wrapper strings share one compiled read
+/// instantiation.
+template <class R, class W, class CoreType, class ProcessorsType>
+auto read_uninitialized_view_field_core(
+    const R& _r, const typename R::InputVarType& _var,
+    const std::string_view _name, FieldErrors<ProcessorsType>* _errors,
+    const size_t _reserve_errors) {
+  auto res = Parser<R, W, CoreType, ProcessorsType>::read(_r, _var);
+  if (!res) [[unlikely]] {
+    record_uninitialized_field_error(_name, std::move(res).error(), _errors,
+                                     _reserve_errors);
+  }
+  return res;
+}
+
 /// Reads one field into an uninitialized view slot. Free function parameterized
 /// only by (R, W, OriginalType, ProcessorsType)—never the enclosing ViewType—so
 /// instantiations do not repeat the full NamedTuple in mangled symbol names or
@@ -64,22 +82,52 @@ RFL_ALWAYS_INLINE void assign_uninitialized_view_field_inline(
     const std::string_view _name, OriginalType& _slot, bool& _is_set,
     FieldErrors<ProcessorsType>* _errors, const size_t _reserve_errors) {
   using T = std::remove_cvref_t<std::remove_pointer_t<OriginalType>>;
-  auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
-  if (!res) [[unlikely]] {
-    record_uninitialized_field_error(_name, std::move(res).error(), _errors,
-                                     _reserve_errors);
-    return;
-  }
-  if constexpr (std::is_pointer_v<OriginalType>) {
-    placement_move_field(_slot, &(*res));
+  if constexpr (is_peeled_read_v<T, R>) {
+    using CoreType = peeled_read_type_t<T, R>;
+    auto res =
+        read_uninitialized_view_field_core<R, W, CoreType, ProcessorsType>(
+            _r, _var, _name, _errors, _reserve_errors);
+    if (!res) [[unlikely]] {
+      return;
+    }
+    if constexpr (std::is_pointer_v<OriginalType>) {
+      ::new (const_cast<T*>(_slot))
+          T(wrap_peeled_read<T, R>(std::move(*res)));
+    } else {
+      _slot = wrap_peeled_read<T, R>(std::move(*res));
+    }
+    _is_set = true;
   } else {
-    _slot = std::move(*res);
+    auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
+    if (!res) [[unlikely]] {
+      record_uninitialized_field_error(_name, std::move(res).error(), _errors,
+                                       _reserve_errors);
+      return;
+    }
+    if constexpr (std::is_pointer_v<OriginalType>) {
+      placement_move_field(_slot, &(*res));
+    } else {
+      _slot = std::move(*res);
+    }
+    _is_set = true;
   }
-  _is_set = true;
 }
 
 template <class R, class W, class OriginalType, class ProcessorsType>
+  requires(!is_peeled_read_v<
+           std::remove_cvref_t<std::remove_pointer_t<OriginalType>>, R>)
 inline void assign_uninitialized_view_field(
+    const R& _r, const typename R::InputVarType& _var,
+    const std::string_view _name, OriginalType& _slot, bool& _is_set,
+    FieldErrors<ProcessorsType>* _errors, const size_t _reserve_errors) {
+  assign_uninitialized_view_field_inline<R, W, OriginalType, ProcessorsType>(
+      _r, _var, _name, _slot, _is_set, _errors, _reserve_errors);
+}
+
+template <class R, class W, class OriginalType, class ProcessorsType>
+  requires(is_peeled_read_v<
+           std::remove_cvref_t<std::remove_pointer_t<OriginalType>>, R>)
+RFL_PEEL_ALWAYS_INLINE void assign_uninitialized_view_field(
     const R& _r, const typename R::InputVarType& _var,
     const std::string_view _name, OriginalType& _slot, bool& _is_set,
     FieldErrors<ProcessorsType>* _errors, const size_t _reserve_errors) {

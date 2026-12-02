@@ -2,6 +2,7 @@
 #define RFL_PARSING_NAMEDTUPLEPARSER_HPP_
 
 #include <array>
+#include <cstddef>
 #include <exception>
 #include <map>
 #include <sstream>
@@ -35,6 +36,7 @@
 #include "call_destructors_where_necessary.hpp"
 #include "is_empty.hpp"
 #include "is_required.hpp"
+#include "peel_transparent_wrappers.hpp"
 #include "schema/Type.hpp"
 #include "to_single_error_message.hpp"
 #include "wrap_error.hpp"
@@ -77,6 +79,27 @@ concept CanEmitDefault =
 }  // namespace rfl
 
 namespace rfl::parsing {
+
+/// Wraps an inner schema::Type in peeled outer-to-inner Description/Deprecated
+/// metadata nodes without instantiating Parser::to_schema per literal string.
+inline schema::Type wrap_schema_type(schema::Type _inner,
+                                     const SchemaWrapperMeta* _metas,
+                                     const std::size_t _count) {
+  for (std::size_t k = _count; k > 0; --k) {
+    const auto& m = _metas[k - 1];
+    if (m.kind == SchemaWrapperKind::description) {
+      _inner = schema::Type{schema::Type::Description{
+          .description_ = std::string(m.description),
+          .type_ = Ref<schema::Type>::make(std::move(_inner))}};
+    } else {
+      _inner = schema::Type{schema::Type::Deprecated{
+          .deprecation_message_ = std::string(m.deprecation_message),
+          .description_ = std::string(m.description),
+          .type_ = Ref<schema::Type>::make(std::move(_inner))}};
+    }
+  }
+  return _inner;
+}
 
 template <class R, class W, bool _ignore_empty_containers, bool _all_required,
           bool _no_field_names, class ProcessorsType, class... FieldTypes>
@@ -251,8 +274,8 @@ struct NamedTupleParser {
                                   const NamedTuple<FieldTypes...>& _tup,
                                   OutputObjectOrArrayType* _ptr) {
     using FieldType = internal::nth_element_t<_i, FieldTypes...>;
-    using ValueType = std::remove_cvref_t<typename FieldType::Type>;
-    const auto value = rfl::get<_i>(_tup);
+    const auto& value = peel_write_value(rfl::get<_i>(_tup));
+    using ValueType = std::remove_cvref_t<decltype(value)>;
     if constexpr (internal::is_extra_fields_v<ValueType>) {
       for (const auto& [k, v] : *value) {
         const auto new_parent = make_parent(k, _ptr);
@@ -291,22 +314,44 @@ struct NamedTupleParser {
     using F = internal::nth_element_t<_i, FieldTypes...>;
     using U = std::remove_cvref_t<typename F::Type>;
     if constexpr (!internal::is_skip_v<U> && !internal::is_extra_fields_v<U>) {
-      // Add default value here
-      auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
-      if constexpr (!std::is_same_v<View, void> && internal::CanEmitDefault<U>) {
-        s.variant_.visit([&](auto& value) {
-          if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>,
-                                       schema::Type::DefaultVal>) {
-            value.default_value_ =
-                rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get());
-          }
-        });
-      }
-      if constexpr (_no_field_names) {
-        _schema->types_.emplace_back(std::move(s));
+      if constexpr (is_peeled_field_v<U>) {
+        static_cast<void>(_view);
+        using PeeledU = peeled_type_t<U>;
+        auto s = Parser<R, W, PeeledU, ProcessorsType>::to_schema(_definitions);
+        if constexpr (peel_transparent_traits<U>::schema_meta_count > 0) {
+          static constexpr auto kMetas = make_field_schema_metas<U>();
+          s = wrap_schema_type(std::move(s), kMetas.data(), kMetas.size());
+        }
+        if constexpr (_no_field_names) {
+          _schema->types_.emplace_back(std::move(s));
+        } else {
+          _schema->types_[std::string(F::name())] = std::move(s);
+        }
       } else {
-        _schema->types_[std::string(F::name())] = std::move(s);
+        // Add default value here
+        auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
+        if constexpr (!std::is_same_v<View, void> &&
+                      internal::CanEmitDefault<U>) {
+          s.variant_.visit([&](auto& value) {
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>,
+                                         schema::Type::DefaultVal>) {
+              value.default_value_ =
+                  rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get());
+            }
+          });
+        } else {
+          static_cast<void>(_view);
+        }
+        if constexpr (_no_field_names) {
+          _schema->types_.emplace_back(std::move(s));
+        } else {
+          _schema->types_[std::string(F::name())] = std::move(s);
+        }
       }
+    } else {
+      static_cast<void>(_definitions);
+      static_cast<void>(_schema);
+      static_cast<void>(_view);
     }
   };
 
