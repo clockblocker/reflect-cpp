@@ -108,13 +108,20 @@ class TupleReader {
         try {
           ::new (&(rfl::get<_i>(*tuple_))) CurrentType();
           ++num_set_;
-        } catch (std::exception& e) {
+        } catch (const std::exception& e) {
           *_err = make_nested_error(
               static_cast<size_t>(_i),
               "Field " + std::to_string(_i) +
                   " was missing, and its default value could not be "
                   "constructed: " +
                   e.what());
+          return;
+        } catch (...) {
+          *_err = make_nested_error(
+              static_cast<size_t>(_i),
+              "Field " + std::to_string(_i) +
+                  " was missing, and its default value could not be "
+                  "constructed: unknown exception.");
           return;
         }
       }
