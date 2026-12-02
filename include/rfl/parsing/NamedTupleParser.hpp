@@ -2,6 +2,7 @@
 #define RFL_PARSING_NAMEDTUPLEPARSER_HPP_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <map>
@@ -41,6 +42,7 @@
 #include "call_destructors_where_necessary.hpp"
 #include "is_empty.hpp"
 #include "is_required.hpp"
+#include "peel_transparent_wrappers.hpp"
 #include "schema/Type.hpp"
 #include "to_single_error_message.hpp"
 #include "wrap_error.hpp"
@@ -190,16 +192,36 @@ RFL_ALWAYS_INLINE auto extract_schema_field_ptr(const SlotT& _slot) noexcept {
   }
 }
 
-/// Free per-field schema helper parameterized only by field type U and its
-/// view-slot pointer type (never the enclosing NamedTuple's FieldTypes...
-/// pack). Deduces `FieldValPtrT` independently of `U` so both raw C-array
-/// pointers (`T (*)[N]` vs `rfl::internal::Array<T[N]>`) and non-pointer
-/// processor-added slots (`const void*` / `nullptr`) work cleanly.
+/// Wraps an inner schema::Type in peeled outer-to-inner Description/Deprecated
+/// metadata nodes without instantiating Parser::to_schema per literal string.
+inline schema::Type wrap_schema_type(schema::Type _inner,
+                                     const SchemaWrapperMeta* _metas,
+                                     const std::size_t _count) {
+  for (std::size_t k = _count; k > 0; --k) {
+    const auto& m = _metas[k - 1];
+    if (m.kind == SchemaWrapperKind::description) {
+      _inner = schema::Type{schema::Type::Description{
+          .description_ = std::string(m.description),
+          .type_ = Ref<schema::Type>::make(std::move(_inner))}};
+    } else {
+      _inner = schema::Type{schema::Type::Deprecated{
+          .deprecation_message_ = std::string(m.deprecation_message),
+          .description_ = std::string(m.description),
+          .type_ = Ref<schema::Type>::make(std::move(_inner))}};
+    }
+  }
+  return _inner;
+}
+
+/// Core per-field schema helper parameterized only by the unwrapped type U and
+/// its view-slot pointer type (never by Description/Deprecated/Rename/Short
+/// string literals or the enclosing NamedTuple's FieldTypes... pack).
 template <class R, class W, bool _no_field_names, class ProcessorsType, class U,
           class SchemaType, class FieldValPtrT>
-void build_named_tuple_field_schema(
+void build_named_tuple_field_schema_core(
     std::map<std::string, schema::Type>* _definitions, SchemaType* _schema,
-    const std::string_view _name, const FieldValPtrT _field_val) noexcept {
+    const std::string_view _name, const FieldValPtrT _field_val,
+    const SchemaWrapperMeta* _metas, const std::size_t _meta_count) noexcept {
   using PtrT = std::remove_cvref_t<FieldValPtrT>;
   if constexpr (!internal::is_skip_v<U> && !internal::is_extra_fields_v<U>) {
     auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
@@ -213,12 +235,55 @@ void build_named_tuple_field_schema(
                 internal::get_default_val(*_field_val).get()),
             &s);
       }
+    } else {
+      static_cast<void>(_field_val);
+    }
+    if (_meta_count > 0) {
+      s = wrap_schema_type(std::move(s), _metas, _meta_count);
     }
     if constexpr (_no_field_names) {
+      static_cast<void>(_name);
       _schema->types_.emplace_back(std::move(s));
     } else {
       _schema->types_.insert(_name, std::move(s));
     }
+  } else {
+    static_cast<void>(_definitions);
+    static_cast<void>(_schema);
+    static_cast<void>(_name);
+    static_cast<void>(_field_val);
+    static_cast<void>(_metas);
+    static_cast<void>(_meta_count);
+  }
+}
+
+/// Free per-field schema helper parameterized only by field type U and its
+/// view-slot pointer type (never the enclosing NamedTuple's FieldTypes...
+/// pack). Deduces `FieldValPtrT` independently of `U` so both raw C-array
+/// pointers (`T (*)[N]` vs `rfl::internal::Array<T[N]>`) and non-pointer
+/// processor-added slots (`const void*` / `nullptr`) work cleanly.
+template <class R, class W, bool _no_field_names, class ProcessorsType, class U,
+          class SchemaType, class FieldValPtrT>
+RFL_PEEL_ALWAYS_INLINE void build_named_tuple_field_schema(
+    std::map<std::string, schema::Type>* _definitions, SchemaType* _schema,
+    const std::string_view _name, const FieldValPtrT _field_val) noexcept {
+  if constexpr (is_peeled_field_v<U>) {
+    static_cast<void>(_field_val);
+    using PeeledU = peeled_type_t<U>;
+    if constexpr (peel_transparent_traits<U>::schema_meta_count > 0) {
+      static constexpr auto kMetas = make_field_schema_metas<U>();
+      build_named_tuple_field_schema_core<R, W, _no_field_names, ProcessorsType,
+                                          PeeledU>(
+          _definitions, _schema, _name, nullptr, kMetas.data(), kMetas.size());
+    } else {
+      build_named_tuple_field_schema_core<R, W, _no_field_names, ProcessorsType,
+                                          PeeledU>(
+          _definitions, _schema, _name, nullptr, nullptr, 0);
+    }
+  } else {
+    build_named_tuple_field_schema_core<R, W, _no_field_names, ProcessorsType,
+                                        U>(
+        _definitions, _schema, _name, _field_val, nullptr, 0);
   }
 }
 
@@ -520,7 +585,7 @@ struct NamedTupleParser {
     (write_named_tuple_field<R, W, _ignore_empty_containers, _all_required,
                              _no_field_names, ProcessorsType>(
          _w, internal::nth_element_t<_is, FieldTypes...>::name_.string_view(),
-         rfl::get<_is>(_tup), _ptr),
+         peel_write_value(rfl::get<_is>(_tup)), _ptr),
      ...);
   }
 

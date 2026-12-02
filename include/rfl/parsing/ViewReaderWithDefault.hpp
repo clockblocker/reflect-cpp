@@ -17,6 +17,7 @@
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
 #include "find_field_index.hpp"
+#include "peel_transparent_wrappers.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -58,6 +59,69 @@ RFL_COLD void record_default_field_error(const std::string_view _name,
   _errors->emplace_back(wrap_field_error(_name, std::move(_err)));
 }
 
+/// Parses a single unwrapped core type and records any error into `_errors`.
+/// Parameterized only by (R, W, CoreType, ProcessorsType) so distinct
+/// Description/Deprecated/Rename/Short wrapper strings share one compiled read
+/// instantiation.
+template <class R, class W, class CoreType, class ProcessorsType>
+auto read_default_view_field_core(const R& _r,
+                                  const typename R::InputVarType& _var,
+                                  const std::string_view _name,
+                                  FieldErrors<ProcessorsType>* _errors) {
+  auto res = Parser<R, W, CoreType, ProcessorsType>::read(_r, _var);
+  if (!res) [[unlikely]] {
+    record_default_field_error(_name, std::move(res).error(), _errors);
+  }
+  return res;
+}
+
+template <class R, class W, class OriginalType, class ProcessorsType>
+RFL_ALWAYS_INLINE void assign_default_view_field_inline(
+    const R& _r, const typename R::InputVarType& _var,
+    const std::string_view _name, OriginalType& _slot,
+    FieldErrors<ProcessorsType>* _errors);
+
+template <class R, class W, class OriginalType, class ProcessorsType>
+  requires(!is_peeled_read_v<
+           std::remove_cvref_t<std::remove_pointer_t<OriginalType>>, R>)
+inline void assign_default_view_field(
+    const R& _r, const typename R::InputVarType& _var,
+    const std::string_view _name, OriginalType& _slot,
+    FieldErrors<ProcessorsType>* _errors);
+
+template <bool _inline_core, class R, class W, class OriginalType,
+          class ProcessorsType>
+RFL_PEEL_ALWAYS_INLINE void assign_default_peeled_view_field(
+    const R& _r, const typename R::InputVarType& _var,
+    const std::string_view _name, OriginalType& _slot,
+    FieldErrors<ProcessorsType>* _errors) {
+  using Pointee = std::remove_pointer_t<OriginalType>;
+  using T = std::remove_cvref_t<Pointee>;
+  using CoreType = peeled_read_type_t<T, R>;
+  if constexpr (std::is_pointer_v<OriginalType> && !std::is_const_v<Pointee>) {
+    auto* core_ptr = peel_read_mut_ptr<R>(*_slot);
+    if constexpr (_inline_core) {
+      assign_default_view_field_inline<R, W, CoreType*, ProcessorsType>(
+          _r, _var, _name, core_ptr, _errors);
+    } else {
+      assign_default_view_field<R, W, CoreType*, ProcessorsType>(
+          _r, _var, _name, core_ptr, _errors);
+    }
+  } else {
+    auto res = read_default_view_field_core<R, W, CoreType, ProcessorsType>(
+        _r, _var, _name, _errors);
+    if (!res) [[unlikely]] {
+      return;
+    }
+    auto wrapped = wrap_peeled_read<T, R>(std::move(*res));
+    if constexpr (std::is_pointer_v<OriginalType>) {
+      move_assign_field(_slot, &wrapped);
+    } else {
+      _slot = std::move(wrapped);
+    }
+  }
+}
+
 /// Reads one field into an already-constructed view slot. Free function
 /// parameterized only by (R, W, OriginalType, ProcessorsType)—never the
 /// enclosing ViewType—so instantiations do not repeat the full NamedTuple in
@@ -68,24 +132,42 @@ RFL_ALWAYS_INLINE void assign_default_view_field_inline(
     const std::string_view _name, OriginalType& _slot,
     FieldErrors<ProcessorsType>* _errors) {
   using T = std::remove_cvref_t<std::remove_pointer_t<OriginalType>>;
-  auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
-  if (!res) [[unlikely]] {
-    record_default_field_error(_name, std::move(res).error(), _errors);
-    return;
-  }
-  if constexpr (std::is_pointer_v<OriginalType>) {
-    move_assign_field(_slot, &(*res));
+  if constexpr (is_peeled_read_v<T, R>) {
+    assign_default_peeled_view_field<true, R, W, OriginalType, ProcessorsType>(
+        _r, _var, _name, _slot, _errors);
   } else {
-    _slot = std::move(*res);
+    auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
+    if (!res) [[unlikely]] {
+      record_default_field_error(_name, std::move(res).error(), _errors);
+      return;
+    }
+    if constexpr (std::is_pointer_v<OriginalType>) {
+      move_assign_field(_slot, &(*res));
+    } else {
+      _slot = std::move(*res);
+    }
   }
 }
 
 template <class R, class W, class OriginalType, class ProcessorsType>
+  requires(!is_peeled_read_v<
+           std::remove_cvref_t<std::remove_pointer_t<OriginalType>>, R>)
 inline void assign_default_view_field(
     const R& _r, const typename R::InputVarType& _var,
     const std::string_view _name, OriginalType& _slot,
     FieldErrors<ProcessorsType>* _errors) {
   assign_default_view_field_inline<R, W, OriginalType, ProcessorsType>(
+      _r, _var, _name, _slot, _errors);
+}
+
+template <class R, class W, class OriginalType, class ProcessorsType>
+  requires(is_peeled_read_v<
+           std::remove_cvref_t<std::remove_pointer_t<OriginalType>>, R>)
+RFL_PEEL_ALWAYS_INLINE void assign_default_view_field(
+    const R& _r, const typename R::InputVarType& _var,
+    const std::string_view _name, OriginalType& _slot,
+    FieldErrors<ProcessorsType>* _errors) {
+  assign_default_peeled_view_field<false, R, W, OriginalType, ProcessorsType>(
       _r, _var, _name, _slot, _errors);
 }
 
