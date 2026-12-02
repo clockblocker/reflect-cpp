@@ -1,4 +1,4 @@
-project(reflect-cpp-flexbuffers-tests)
+project(reflect-cpp-flexbuffers-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 

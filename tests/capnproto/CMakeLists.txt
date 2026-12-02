@@ -1,4 +1,4 @@
-project(reflect-cpp-capnproto-tests)
+project(reflect-cpp-capnproto-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 list(FILTER SOURCES EXCLUDE REGEX ".*/compile_fail/.*")
