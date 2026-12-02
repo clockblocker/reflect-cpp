@@ -47,26 +47,28 @@ Writer::OutputArrayType Writer::add_array_to_object(
 
 Writer::OutputObjectType Writer::add_object_to_array(
     const size_t /*_size*/, OutputArrayType* _parent) const {
-  subdocs_->emplace_back(rfl::Box<BSONType>());
+  subdocs_->emplace_back();
   const bool ok = bson_array_builder_append_document_begin(
-      _parent->val_, &(subdocs_->back()->val_));
+      _parent->val_, &(subdocs_->back().val_));
   if (!ok) {
+    subdocs_->pop_back();
     throw std::runtime_error("Could not object to array.");
   }
-  return OutputObjectType(&subdocs_->back()->val_, IsArray{_parent->val_});
+  return OutputObjectType(&subdocs_->back().val_, IsArray{_parent->val_});
 }
 
 Writer::OutputObjectType Writer::add_object_to_object(
     const std::string_view& _name, const size_t /*_size*/,
     OutputObjectType* _parent) const {
-  subdocs_->emplace_back(rfl::Box<BSONType>());
+  subdocs_->emplace_back();
   const bool ok = bson_append_document_begin(_parent->val_, _name.data(),
                                              static_cast<int>(_name.size()),
-                                             &(subdocs_->back()->val_));
+                                             &(subdocs_->back().val_));
   if (!ok) {
+    subdocs_->pop_back();
     throw std::runtime_error("Could not add object to object.");
   }
-  return OutputObjectType(&subdocs_->back()->val_, IsObject{_parent->val_});
+  return OutputObjectType(&subdocs_->back().val_, IsObject{_parent->val_});
 }
 
 Writer::OutputVarType Writer::add_null_to_array(
@@ -123,12 +125,14 @@ void Writer::end_object(OutputObjectType* _obj) const {
     if constexpr (std::is_same<Type, IsArray>()) {
       const bool ok =
           bson_array_builder_append_document_end(_parent.ptr_, _obj->val_);
+      subdocs_->pop_back();
       if (!ok) {
         throw std::runtime_error("Could not end object.");
       }
 
     } else if constexpr (std::is_same<Type, IsObject>()) {
       const bool ok = bson_append_document_end(_parent.ptr_, _obj->val_);
+      subdocs_->pop_back();
       if (!ok) {
         throw std::runtime_error("Could not end object.");
       }
