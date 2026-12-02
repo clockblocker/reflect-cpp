@@ -24,6 +24,12 @@ namespace rfl {
 
 namespace internal {
 
+struct from_values_tuple_t {
+  explicit from_values_tuple_t() = default;
+};
+
+inline constexpr from_values_tuple_t from_values_tuple{};
+
 /// Finds the position of rfl::ExtraFields in a field pack, returning -1 if none
 /// is present or -2 if more than one is present.
 template <class... FieldTypes>
@@ -108,6 +114,15 @@ class NamedTuple {
   /// @param _tup Tuple of fields.
   NamedTuple(const rfl::Tuple<FieldTypes...>& _tup)
       : NamedTuple(rfl::make_from_tuple<NamedTuple<FieldTypes...>>(_tup)) {}
+
+  /// @brief Construct NamedTuple directly from its Values tuple (rvalue).
+  explicit NamedTuple(internal::from_values_tuple_t, Values&& _values) noexcept(
+      std::is_nothrow_move_constructible_v<Values>)
+      : values_(std::move(_values)) {}
+
+  /// @brief Construct NamedTuple directly from its Values tuple (const lvalue).
+  explicit NamedTuple(internal::from_values_tuple_t, const Values& _values)
+      : values_(_values) {}
 
   /// @brief Copy constructor.
   /// @param _other Another NamedTuple to copy from.
@@ -721,6 +736,13 @@ class NamedTuple<> {
 
   /// @brief Default constructor for empty NamedTuple.
   NamedTuple(){};
+
+  /// @brief Construct empty NamedTuple directly from its Values tuple (rvalue).
+  explicit NamedTuple(internal::from_values_tuple_t, Values&&) noexcept {}
+
+  /// @brief Construct empty NamedTuple directly from its Values tuple (const
+  /// lvalue).
+  explicit NamedTuple(internal::from_values_tuple_t, const Values&) noexcept {}
 
   /// @brief Destructor.
   ~NamedTuple() = default;
