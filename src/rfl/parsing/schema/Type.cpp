@@ -47,6 +47,7 @@ Type::Type(Int64 _v) noexcept : variant_(_v) {}
 Type::Type(UInt32 _v) noexcept : variant_(_v) {}
 Type::Type(UInt64 _v) noexcept : variant_(_v) {}
 Type::Type(Integer _v) noexcept : variant_(_v) {}
+Type::Type(BoundedInteger _v) noexcept : variant_(_v) {}
 Type::Type(Float _v) noexcept : variant_(_v) {}
 Type::Type(Double _v) noexcept : variant_(_v) {}
 Type::Type(String _v) noexcept : variant_(_v) {}
