@@ -1,7 +1,6 @@
 #ifndef RFL_PATTERNVALIDATOR_HPP_
 #define RFL_PATTERNVALIDATOR_HPP_
 
-#include <sstream>
 #include <string>
 #include <utility>
 
@@ -35,10 +34,8 @@ struct PatternValidator {
             ctll::construct_from_pointer, _regex.arr_.data()}>(_str)) {
       return std::move(_str);
     } else {
-      std::stringstream stream;
-      stream << "String '" << _str << "' did not match format '" << _name.str()
-             << "': '" << _regex.str() << "'.";
-      return error(stream.str());
+      return error("String '" + _str + "' did not match format '" +
+                   _name.str() + "': '" + _regex.str() + "'.");
     }
   }
 
