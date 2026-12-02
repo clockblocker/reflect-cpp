@@ -6,6 +6,7 @@
 #include <charconv>
 #include <clocale>
 #include <concepts>
+#include <cstddef>
 #include <cstdlib>
 #include <optional>
 #include <string>
@@ -170,14 +171,13 @@ struct Reader {
   /// @param _var The ENV variable to check
   /// @return true if the variable is empty, false otherwise
   bool is_empty(const InputVarType& _var) const noexcept {
-    const auto str = std::getenv(_var.path.c_str());
-    if (str != nullptr) {
-      return false;
-    }
     if (_var.path.empty()) {
       return true;
     }
-    const auto prefix = _var.path.empty() ? std::string("") : _var.path + "_";
+    if (has_env_var(_var.path.c_str())) {
+      return false;
+    }
+    const auto prefix = _var.path + "_";
     for (char** env = get_environ(); *env != nullptr; ++env) {
       const std::string env_entry(*env);
       if (env_entry.size() <= prefix.size()) {
@@ -304,14 +304,41 @@ struct Reader {
   }
 
  private:
+  static bool has_env_var(const char* _name) noexcept {
+    if (_name == nullptr || *_name == '\0') {
+      return false;
+    }
+#ifdef _MSC_VER
+    std::size_t required_size = 0;
+    return ::getenv_s(&required_size, nullptr, 0, _name) == 0 &&
+           required_size > 0;
+#else
+    return std::getenv(_name) != nullptr;
+#endif
+  }
+
   static std::optional<std::string> get_value(
       const InputVarType& _var) noexcept {
+    if (_var.path.empty()) {
+      return std::nullopt;
+    }
+#ifdef _MSC_VER
+    char* env_value = nullptr;
+    if (::_dupenv_s(&env_value, nullptr, _var.path.c_str()) == 0 &&
+        env_value != nullptr) {
+      std::string result(env_value);
+      std::free(env_value);
+      return result;
+    }
+    return std::nullopt;
+#else
     const char* env_value = std::getenv(_var.path.c_str());
     if (env_value) {
       return std::string(env_value);
     } else {
       return std::nullopt;
     }
+#endif
   }
 };
 
