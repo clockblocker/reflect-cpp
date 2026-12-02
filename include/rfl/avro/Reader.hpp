@@ -14,6 +14,7 @@
 #include "../always_false.hpp"
 #include "../concepts.hpp"
 #include "../internal/is_literal.hpp"
+#include "../internal/ptr_cast.hpp"
 #include "../parsing/schemaful/IsSchemafulReader.hpp"
 
 namespace rfl::avro {
