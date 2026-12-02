@@ -155,7 +155,7 @@ class Result {
   template <class F>
   auto and_then(const F& _f) && {
     /// Result_U is expected to be of type Result<U>.
-    using Result_U = typename std::invoke_result<F, T>::type;
+    using Result_U = decltype(_f(std::move(*this).get_t()));
     if (success_) {
       return Result_U(_f(std::move(*this).get_t()));
     } else {
@@ -179,7 +179,7 @@ class Result {
   template <class F>
   auto and_then(const F& _f) const& {
     /// Result_U is expected to be of type Result<U>.
-    using Result_U = typename std::invoke_result<F, T>::type;
+    using Result_U = decltype(_f(get_t()));
     if (success_) {
       return Result_U(_f(get_t()));
     } else {
@@ -336,7 +336,7 @@ class Result {
   template <class F>
   RFL_ALWAYS_INLINE auto transform(const F& _f) && {
     /// Result_U is expected to be of type Result<U>.
-    using U = decltype(std::declval<F>()(std::declval<T>()));
+    using U = decltype(_f(std::move(*this).get_t()));
     if (success_) {
       return Result<U>(_f(std::move(*this).get_t()));
     } else {
@@ -356,7 +356,7 @@ class Result {
   template <class F>
   auto transform(const F& _f) const& {
     /// Result_U is expected to be of type Result<U>.
-    using U = typename std::invoke_result<F, T>::type;
+    using U = decltype(_f(get_t()));
     if (success_) {
       return Result<U>(_f(get_t()));
     } else {
