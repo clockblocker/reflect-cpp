@@ -485,7 +485,10 @@ struct Parser {
     using Type = schema::Type;
 
     if constexpr (internal::is_basic_type_v<U>) {
-      return ParserBasicType<R, W, U, Processors<>>::to_schema(_definitions);
+      using BasicProcessors =
+          std::conditional_t<internal::integer_bounds_v<ProcessorsType>,
+                             Processors<IntegerBounds>, Processors<>>;
+      return ParserBasicType<R, W, U, BasicProcessors>::to_schema(_definitions);
 
     } else if constexpr (is_bytestring_v<U>) {
       return ParserBytestring<R, W, Processors<>>::to_schema(_definitions);

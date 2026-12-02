@@ -201,7 +201,8 @@ std::string_view numeric_type_to_string(const parsing::schema::Type& _type) {
                   std::is_same_v<T, Type::Int64> ||
                   std::is_same_v<T, Type::UInt32> ||
                   std::is_same_v<T, Type::UInt64> ||
-                  std::is_same_v<T, Type::Integer>) {
+                  std::is_same_v<T, Type::Integer> ||
+                  std::is_same_v<T, Type::BoundedInteger>) {
       return "integer";
     } else {
       return "number";
@@ -493,6 +494,12 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       emit_annotations(_doc, _obj, _ann);
       add_lit_field(_doc, _obj, "type", "boolean");
 
+    } else if constexpr (std::is_same_v<T, Type::BoundedInteger>) {
+      add_lit_field(_doc, _obj, "type", "integer");
+      emit_annotations(_doc, _obj, _ann);
+      add_field(_doc, _obj, "minimum", yyjson_mut_sint(_doc, _t.minimum_));
+      add_field(_doc, _obj, "maximum", yyjson_mut_uint(_doc, _t.maximum_));
+
     } else if constexpr (std::is_same_v<T, Type::Int32> ||
                          std::is_same_v<T, Type::Int64> ||
                          std::is_same_v<T, Type::UInt32> ||
@@ -701,8 +708,18 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       }
 
     } else if constexpr (std::is_same_v<T, Type::Validated>) {
-      emit_validation_fields(_doc, _obj, *_t.type_, _t.validation_,
-                             _no_required, _ann, _bounds);
+      if (rfl::holds_alternative<Type::BoundedInteger>(_t.type_->variant_)) {
+        emit_annotations(_doc, _obj, _ann);
+        yyjson_mut_val* arr = make_arr(_doc);
+        add_arr_val(arr,
+                    emit_type_object(_doc, *_t.type_, _no_required, {}, {}));
+        add_arr_val(arr, emit_validation_object(_doc, *_t.type_, _t.validation_,
+                                                _no_required, {}, {}));
+        add_field(_doc, _obj, "allOf", arr);
+      } else {
+        emit_validation_fields(_doc, _obj, *_t.type_, _t.validation_,
+                               _no_required, _ann, _bounds);
+      }
 
     } else {
       static_assert(rfl::always_false_v<T>, "Not all cases were covered.");
