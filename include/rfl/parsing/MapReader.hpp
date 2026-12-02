@@ -10,6 +10,7 @@
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/has_reflection_type_v.hpp"
+#include "../internal/is_validator.hpp"
 #include "Parser_base.hpp"
 #include "wrap_error.hpp"
 
@@ -46,7 +47,15 @@ class MapReader {
             const InputVarType& _var) const noexcept {
     auto res = get_pair(_name, _var);
     if (res) {
-      map_->emplace(std::move(*res));
+      if constexpr (requires(MapType& _map,
+                             std::pair<KeyType, ValueType>&& _pair) {
+                      typename MapType::key_compare;
+                      _map.emplace_hint(_map.end(), std::move(_pair));
+                    }) {
+        map_->emplace_hint(map_->end(), std::move(*res));
+      } else {
+        map_->emplace(std::move(*res));
+      }
     } else {
       errors_->emplace_back(wrap_field_error(_name, std::move(res).error()));
     }
@@ -65,8 +74,10 @@ class MapReader {
       } else {
         static_assert(always_false_v<T>, "Unsupported type");
       }
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(e.what());
+    } catch (...) {
+      return error("Unknown exception while parsing map key.");
     }
   }
 
@@ -75,12 +86,28 @@ class MapReader {
                   "Expected an rvalue");
     const auto to_pair =
         [&](auto&& _key) -> Result<std::pair<KeyType, ValueType>> {
-      try {
-        using K = decltype(_key);
-        return std::make_pair(KeyType(std::forward<K>(_key)),
-                              std::move(_pair.second));
-      } catch (std::exception& e) {
-        return error(e.what());
+      using K = decltype(_key);
+      if constexpr (internal::is_validator_v<KeyType>) {
+        try {
+          return KeyType::from_value(std::forward<K>(_key))
+              .transform([&](KeyType&& _validated) {
+                return std::make_pair(std::move(_validated),
+                                      std::move(_pair.second));
+              });
+        } catch (const std::exception& e) {
+          return error(e.what());
+        } catch (...) {
+          return error("Unknown exception while constructing validated map key.");
+        }
+      } else {
+        try {
+          return std::make_pair(KeyType(std::forward<K>(_key)),
+                                std::move(_pair.second));
+        } catch (const std::exception& e) {
+          return error(e.what());
+        } catch (...) {
+          return error("Unknown exception while constructing map key.");
+        }
       }
     };
 

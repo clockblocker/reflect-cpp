@@ -2,6 +2,7 @@
 #define RFL_OBJECT_HPP_
 
 #include <algorithm>
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -127,6 +128,10 @@ class Object {
   /// The maximum possible size of the object.
   /// @return The maximum number of elements that can be stored
   auto max_size() const { return data_.max_size(); }
+
+  /// Reserves storage for at least the specified number of elements.
+  /// @param _n The minimum number of elements to allocate storage for
+  void reserve(const std::size_t _n) { data_.reserve(_n); }
 
   /// Inserts new elements at the end (variadic copy version).
   /// @tparam Args Types of the values to insert

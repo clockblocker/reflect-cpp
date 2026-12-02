@@ -5,6 +5,7 @@
 #include <string>
 #include <type_traits>
 
+#include "../Generic.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/HasFromReflectionMethod.hpp"
@@ -23,6 +24,7 @@
 #include "../internal/processed_t.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "../internal/to_ptr_named_tuple.hpp"
+#include "../internal/variants_as_one_of_v.hpp"
 #include "../to_view.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "MapParser.hpp"
@@ -40,6 +42,7 @@
 #include "ParserEnum.hpp"
 #include "ParserExpected.hpp"
 #include "ParserFilepath.hpp"
+#include "ParserGeneric.hpp"
 #include "ParserOptional.hpp"
 #include "ParserPair.hpp"
 #include "ParserPositional.hpp"
@@ -226,8 +229,10 @@ struct Parser {
         try {
           using NT = decltype(_named_tuple);
           return Reflector<T>::to(std::forward<NT>(_named_tuple));
-        } catch (std::exception& e) {
+        } catch (const std::exception& e) {
           return error(e.what());
+        } catch (...) {
+          return error("Unknown exception in Reflector::to.");
         }
       };
       return Parser<R, W, typename Reflector<T>::ReflType,
@@ -260,8 +265,10 @@ struct Parser {
             } else {
               return T{std::forward<NT>(_named_tuple)};
             }
-          } catch (std::exception& e) {
+          } catch (const std::exception& e) {
             return error(e.what());
+          } catch (...) {
+            return error("Unknown exception while constructing reflected type.");
           }
         };
         return Parser<R, W, ReflectionType, ProcessorsType>::read(_r, _var)
@@ -429,6 +436,9 @@ struct Parser {
     } else if constexpr (schemaful::IsSchemafulWriter<W> &&
                          internal::is_literal_v<T>) {
       ParentType::add_value(_w, _var, _parent);
+
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, Generic>) {
+      ParserGeneric<R, W, ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (internal::has_reflection_type_v<T>) {
       using ReflectionType = std::remove_cvref_t<typename T::ReflectionType>;
@@ -609,6 +619,14 @@ struct Parser {
     } else if constexpr (internal::is_validator_v<U>) {
       return make_validated<U>(_definitions);
 
+    } else if constexpr (std::is_same_v<U, Generic> &&
+                         internal::variants_as_one_of_v<ProcessorsType>) {
+      // rfl::Generic's alternatives overlap (1 is both an integer and a
+      // number), so its schema stays anyOf even under VariantsAsOneOf.
+      return Parser<R, W, Generic,
+                    internal::remove_variants_as_one_of_t<ProcessorsType>>::
+          to_schema(_definitions);
+
     } else if constexpr (internal::has_reflection_type_v<U> ||
                          internal::has_read_reflector<U> ||
                          internal::has_write_reflector<U>) {
@@ -750,11 +768,15 @@ struct Parser {
           return error(std::move(*err));
         }
         return t;
-      } catch (std::exception& e) {
+      } catch (const std::exception& e) {
         return error(e.what());
+      } catch (...) {
+        return error("Unknown exception while reading struct with defaults.");
       }
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(default_construction_error(e.what()));
+    } catch (...) {
+      return error(default_construction_error("unknown exception"));
     }
   }
 

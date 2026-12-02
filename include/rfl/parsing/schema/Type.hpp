@@ -2,6 +2,7 @@
 #define RFL_PARSING_SCHEMA_TYPE_HPP_
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -33,6 +34,11 @@ struct RFL_API Type {
 
   struct Integer {};
 
+  struct BoundedInteger {
+    std::int64_t minimum_;
+    std::uint64_t maximum_;
+  };
+
   struct Float {};
 
   struct Double {};
@@ -41,6 +47,11 @@ struct RFL_API Type {
 
   struct AnyOf {
     std::vector<Type> types_;
+    /// True if a value may match only one of the types: always for a tagged
+    /// union, whose alternatives differ in their tag, and for other variants
+    /// when the VariantsAsOneOf processor is passed. JSON schema emits these
+    /// as oneOf instead of anyOf.
+    bool mutually_exclusive_ = false;
   };
 
   struct Deprecated {
@@ -116,8 +127,8 @@ struct RFL_API Type {
 
   using VariantType =
       rfl::Variant<Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
-                   UInt64, Integer, Float, Double, String, AnyOf, DefaultVal,
-                   Deprecated, Description, DescribedLiteral,
+                   UInt64, Integer, BoundedInteger, Float, Double, String,
+                   AnyOf, DefaultVal, Deprecated, Description, DescribedLiteral,
                    FixedSizeTypedArray, Literal, Object, Optional, Reference,
                    StringMap, Tuple, TypedArray, Validated>;
 
@@ -134,9 +145,36 @@ struct RFL_API Type {
   Type(const VariantType& _variant);
 
   /**
+   * @brief Move constructor from a variant.
+   *
+   * @param _variant The variant to move from.
+   */
+  Type(VariantType&& _variant) noexcept;
+
+  /**
+   * @brief Copy constructor.
+   */
+  Type(const Type& _other);
+
+  /**
+   * @brief Move constructor.
+   */
+  Type(Type&& _other) noexcept;
+
+  /**
    * @brief Destructor.
    */
   ~Type();
+
+  /**
+   * @brief Copy assignment operator.
+   */
+  Type& operator=(const Type& _other);
+
+  /**
+   * @brief Move assignment operator.
+   */
+  Type& operator=(Type&& _other) noexcept;
 
   /// A type can be determined to be any of the above.
   VariantType variant_;

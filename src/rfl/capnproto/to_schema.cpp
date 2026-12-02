@@ -26,6 +26,8 @@ SOFTWARE.
 
 #include "rfl/capnproto/to_schema.hpp"
 
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <string>
@@ -139,6 +141,18 @@ schema::Type reference_to_capnproto_schema_type(
   }
 }
 
+inline bool is_literal_type(const parsing::schema::Type& _type) {
+  return _type.variant_.visit([](const auto& _v) -> bool {
+    using T = std::remove_cvref_t<decltype(_v)>;
+    if constexpr (std::is_same_v<T, parsing::schema::Type::Description> ||
+                  std::is_same_v<T, parsing::schema::Type::Deprecated>) {
+      return is_literal_type(*_v.type_);
+    } else {
+      return std::is_same_v<T, parsing::schema::Type::Literal>;
+    }
+  });
+}
+
 schema::Type string_map_to_capnproto_schema_type(
     const parsing::schema::Type::StringMap& _map,
     const std::map<std::string, parsing::schema::Type>& _definitions,
@@ -151,12 +165,7 @@ schema::Type string_map_to_capnproto_schema_type(
     if constexpr (std::is_same_v<T, Type::Reference>) {
       const auto it = _definitions.find(_value.type_name);
       return _cnp_types->enums_.contains(_value.type_name) ||
-             (it != _definitions.end() &&
-              it->second.variant_.visit([](const auto& _definition) {
-                return std::is_same_v<
-                    std::remove_cvref_t<decltype(_definition)>,
-                    parsing::schema::Type::Literal>;
-              }));
+             (it != _definitions.end() && is_literal_type(it->second));
     } else {
       return !std::is_same_v<T, Type::Data> && !std::is_same_v<T, Type::Text> &&
              !std::is_same_v<T, Type::List> && !std::is_same_v<T, Type::Map> &&
@@ -195,6 +204,20 @@ schema::Type type_to_capnproto_schema_type(
     } else if constexpr (std::is_same<T, Type::Int32>() ||
                          std::is_same<T, Type::Integer>()) {
       return schema::Type{.value = schema::Type::Int32{}};
+
+    } else if constexpr (std::is_same<T, Type::BoundedInteger>()) {
+      if (_t.minimum_ < 0) {
+        const bool fits_i32 =
+            _t.minimum_ >= std::numeric_limits<std::int32_t>::min() &&
+            _t.maximum_ <= static_cast<std::uint64_t>(
+                               std::numeric_limits<std::int32_t>::max());
+        return fits_i32 ? schema::Type{.value = schema::Type::Int32{}}
+                        : schema::Type{.value = schema::Type::Int64{}};
+      }
+      const bool fits_u32 =
+          _t.maximum_ <= std::numeric_limits<std::uint32_t>::max();
+      return fits_u32 ? schema::Type{.value = schema::Type::UInt32{}}
+                      : schema::Type{.value = schema::Type::UInt64{}};
 
     } else if constexpr (std::is_same<T, Type::Int64>()) {
       return schema::Type{.value = schema::Type::Int64{}};

@@ -2,10 +2,14 @@
 #define RFL_CAPNPROTO_READER_HPP_
 
 #include <capnp/dynamic.h>
+#include <capnp/schema.h>
+#include <kj/exception.h>
 
+#include <cstddef>
 #include <exception>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -62,7 +66,8 @@ class RFL_API Reader {
       if (type != capnp::DynamicValue::TEXT) {
         return error("Could not cast to string.");
       }
-      return std::string(_var.val_.as<capnp::Text>().cStr());
+      const auto text = _var.val_.as<capnp::Text>();
+      return std::string(text.cStr(), text.size());
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>,
                                       rfl::Bytestring>() ||
@@ -150,70 +155,125 @@ class RFL_API Reader {
   template <class ArrayReader>
   std::optional<Error> read_array(const ArrayReader& _array_reader,
                                   const InputArrayType& _arr) const noexcept {
-    if constexpr (requires { _array_reader.reserve(_arr.val_.size()); }) {
-      if (auto err = _array_reader.reserve(_arr.val_.size())) {
-        return err;
+    try {
+      if constexpr (requires { _array_reader.reserve(_arr.val_.size()); }) {
+        if (auto err = _array_reader.reserve(_arr.val_.size())) {
+          return err;
+        }
       }
-    }
-    for (auto element : _arr.val_) {
-      auto err = _array_reader.read(InputVarType{std::move(element)});
-      if (err) {
-        return err;
+      for (auto element : _arr.val_) {
+        auto err = _array_reader.read(InputVarType{std::move(element)});
+        if (err) {
+          return err;
+        }
       }
+      return std::nullopt;
+    } catch (const kj::Exception& e) {
+      return Error{e.getDescription().cStr()};
+    } catch (const std::exception& e) {
+      return Error{e.what()};
+    } catch (...) {
+      return Error{"Unknown Cap'n Proto error."};
     }
-    return std::nullopt;
   }
 
   template <class MapReader>
   std::optional<Error> read_map(const MapReader& _map_reader,
                                 const InputMapType& _map) const noexcept {
     try {
-      const auto entries = _map.val_.get("entries").as<capnp::DynamicList>();
+      const auto map_schema = _map.val_.getSchema();
+      const auto map_fields = map_schema.getFields();
+      const auto entries_field =
+          (map_fields.size() > 0 &&
+           std::string_view(map_fields[0].getProto().getName().cStr(),
+                            map_fields[0].getProto().getName().size()) ==
+               "entries")
+              ? map_fields[0]
+              : map_schema.getFieldByName("entries");
+      const auto entries =
+          _map.val_.get(entries_field).as<capnp::DynamicList>();
+      const auto entry_schema =
+          entries.getSchema().getElementType().asStruct();
+      const auto entry_fields = entry_schema.getFields();
+      const auto key_field =
+          (entry_fields.size() > 0 &&
+           std::string_view(entry_fields[0].getProto().getName().cStr(),
+                            entry_fields[0].getProto().getName().size()) ==
+               "key")
+              ? entry_fields[0]
+              : entry_schema.getFieldByName("key");
+      const auto value_field =
+          (entry_fields.size() > 1 &&
+           std::string_view(entry_fields[1].getProto().getName().cStr(),
+                            entry_fields[1].getProto().getName().size()) ==
+               "value")
+              ? entry_fields[1]
+              : entry_schema.getFieldByName("value");
       for (auto entry : entries) {
         auto s = entry.template as<capnp::DynamicStruct>();
-        const auto key = s.get("key").as<capnp::Text>();
+        const auto key = s.get(key_field).as<capnp::Text>();
         _map_reader.read(std::string_view(key.cStr(), key.size()),
-                         InputVarType{s.get("value")});
+                         InputVarType{s.get(value_field)});
       }
       return std::nullopt;
-    } catch (std::exception& e) {
+    } catch (const kj::Exception& e) {
+      return Error{e.getDescription().cStr()};
+    } catch (const std::exception& e) {
       return Error{e.what()};
+    } catch (...) {
+      return Error{"Unknown Cap'n Proto error."};
     }
   }
 
   template <class ObjectReader>
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    const InputObjectType& _obj) const noexcept {
-    const auto fields = _obj.val_.getSchema().getFields();
-    if constexpr (requires {
-                    std::make_integer_sequence<int, ObjectReader::size()>{};
-                  }) {
-      if (fields.size() == ObjectReader::size()) {
-        [&]<int... Is>(std::integer_sequence<int, Is...>) {
-          (_object_reader.read(std::integral_constant<int, Is>{},
-                               InputVarType{_obj.val_.get(fields[Is])}),
-           ...);
-        }(std::make_integer_sequence<int, ObjectReader::size()>{});
-        return std::nullopt;
+    try {
+      const auto fields = _obj.val_.getSchema().getFields();
+      if constexpr (requires {
+                      std::make_integer_sequence<int, ObjectReader::size()>{};
+                    }) {
+        if (fields.size() == ObjectReader::size()) {
+          [&]<int... Is>(std::integer_sequence<int, Is...>) {
+            (_object_reader.read(std::integral_constant<int, Is>{},
+                                 InputVarType{_obj.val_.get(fields[Is])}),
+             ...);
+          }(std::make_integer_sequence<int, ObjectReader::size()>{});
+          return std::nullopt;
+        }
       }
+      int i = 0;
+      for (auto field : fields) {
+        _object_reader.read(i++, InputVarType{_obj.val_.get(field)});
+      }
+      return std::nullopt;
+    } catch (const kj::Exception& e) {
+      return Error{e.getDescription().cStr()};
+    } catch (const std::exception& e) {
+      return Error{e.what()};
+    } catch (...) {
+      return Error{"Unknown Cap'n Proto error."};
     }
-    int i = 0;
-    for (auto field : fields) {
-      _object_reader.read(i++, InputVarType{_obj.val_.get(field)});
-    }
-    return std::nullopt;
   }
 
   template <class VariantType, class UnionReaderType>
   rfl::Result<VariantType> read_union(
       const InputUnionType& _union) const noexcept {
-    const auto opt_pair = identify_discriminant(_union);
-    if (!opt_pair) {
-      return error("Could not get the discriminant.");
+    try {
+      const auto opt_pair = identify_discriminant(_union);
+      if (!opt_pair) {
+        return error("Could not get the discriminant.");
+      }
+      const auto& [field, disc] = *opt_pair;
+      return UnionReaderType::read(*this, disc,
+                                   InputVarType{_union.val_.get(field)});
+    } catch (const kj::Exception& e) {
+      return error(e.getDescription().cStr());
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown Cap'n Proto error.");
     }
-    const auto& [field, disc] = *opt_pair;
-    return UnionReaderType::read(*this, disc,
-                                 InputVarType{_union.val_.get(field)});
   }
 
   template <class T>
@@ -221,8 +281,12 @@ class RFL_API Reader {
       const InputVarType& _var) const noexcept {
     try {
       return T::from_capnproto_obj(_var);
-    } catch (std::exception& e) {
+    } catch (const kj::Exception& e) {
+      return error(e.getDescription().cStr());
+    } catch (const std::exception& e) {
       return error(e.what());
+    } catch (...) {
+      return error("Unknown Cap'n Proto error.");
     }
   }
 

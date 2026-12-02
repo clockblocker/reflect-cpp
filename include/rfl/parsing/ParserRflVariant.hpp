@@ -1,17 +1,26 @@
 #ifndef RFL_PARSING_PARSER_RFL_VARIANT_HPP_
 #define RFL_PARSING_PARSER_RFL_VARIANT_HPP_
 
+#include <cstddef>
 #include <map>
+#include <optional>
+#include <string>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
+#include "../Field.hpp"
+#include "../NamedTuple.hpp"
 #include "../Result.hpp"
 #include "../Variant.hpp"
 #include "../internal/add_tags_to_variants_v.hpp"
 #include "../internal/all_fields.hpp"
-#include "../internal/nth_element_t.hpp"
+#include "../internal/always_inline.hpp"
+#include "../internal/to_ptr_field.hpp"
+#include "../internal/variants_as_one_of_v.hpp"
+#include "../make_named_tuple.hpp"
 #include "../visit.hpp"
 #include "FieldVariantParser.hpp"
-#include "Parent.hpp"
 #include "Parser_base.hpp"
 #include "VariantAlternativeWrapper.hpp"
 #include "schema/Type.hpp"
@@ -19,6 +28,7 @@
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "schemaful/VariantReader.hpp"
 #include "to_single_error_message.hpp"
+#include "variant_alternative_helpers.hpp"
 
 namespace rfl::parsing {
 
@@ -31,6 +41,17 @@ struct is_rfl_variant<rfl::Variant<T...>> : std::true_type {};
 template <class T>
 constexpr bool is_rfl_variant_v = is_rfl_variant<std::remove_cvref_t<T>>::value;
 
+template <class VariantType, class AltType>
+RFL_ALWAYS_INLINE bool emplace_rfl_variant_if_present(
+    std::optional<VariantType>* _result,
+    std::optional<AltType>&& _alt) noexcept {
+  if (_alt) {
+    _result->emplace(std::move(*_alt));
+    return true;
+  }
+  return false;
+}
+
 template <class R, class W, class T, class ProcessorsType>
 class ParserRflVariant;
 
@@ -38,8 +59,6 @@ template <class R, class W, class... AlternativeTypes, class ProcessorsType>
   requires AreReaderAndWriter<R, W, rfl::Variant<AlternativeTypes...>>
 class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
                        ProcessorsType> {
-  using ParentType = Parent<W>;
-
  public:
   using InputVarType = typename R::InputVarType;
 
@@ -93,21 +112,7 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
           });
 
     } else {
-      std::optional<rfl::Variant<AlternativeTypes...>> result;
-      std::vector<std::string> errors;
-      read_variant(
-          _r, _var, &result, &errors,
-          std::make_integer_sequence<int, sizeof...(AlternativeTypes)>());
-      if (result) {
-        return std::move(*result);
-      } else {
-        return error(
-            to_single_error_message(errors,
-                                    "Could not parse the variant. Each of the "
-                                    "possible alternatives failed "
-                                    "for the following reasons: ",
-                                    100000));
-      }
+      return read_untagged_variant(_r, _var);
     }
   }
 
@@ -142,16 +147,9 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
       }
 
     } else if constexpr (schemaful::IsSchemafulWriter<W>) {
-      return rfl::visit(
-          [&](const auto& _v) {
-            using Type = std::remove_cvref_t<decltype(_v)>;
-            auto u = ParentType::add_union(_w, _parent);
-            using UnionType = typename ParentType::template Union<decltype(u)>;
-            auto p = UnionType{.index_ = static_cast<size_t>(_variant.index()),
-                               .union_ = &u};
-            Parser<R, W, Type, ProcessorsType>::write(_w, _v, p);
-          },
-          _variant);
+      rfl::visit(SchemafulVariantAlternativeWriter<R, W, ProcessorsType, P>{
+                     _w, _parent, static_cast<std::size_t>(_variant.index())},
+                 _variant);
 
     } else if constexpr (internal::add_tags_to_variants_v<ProcessorsType> ||
                          internal::add_namespaced_tags_to_variants_v<
@@ -169,11 +167,8 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
           _w, _variant.visit(to_field_variant), _parent);
 
     } else {
-      const auto handle = [&](const auto& _v) {
-        using Type = std::remove_cvref_t<decltype(_v)>;
-        Parser<R, W, Type, ProcessorsType>::write(_w, _v, _parent);
-      };
-      return rfl::visit(handle, _variant);
+      rfl::visit(VariantAlternativeWriter<R, W, ProcessorsType, P>{_w, _parent},
+                 _variant);
     }
   }
 
@@ -200,47 +195,40 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
           _definitions);
 
     } else {
+      std::vector<schema::Type> types;
+      types.reserve(sizeof...(AlternativeTypes));
+      (types.emplace_back(
+           variant_alternative_to_schema<R, W, AlternativeTypes,
+                                         ProcessorsType>(_definitions)),
+       ...);
       return schema::Type{schema::Type::AnyOf{
-          .types_ = std::vector<schema::Type>(
-              {one_field_to_type<AlternativeTypes>(_definitions)...})}};
+          .types_ = std::move(types),
+          .mutually_exclusive_ =
+              internal::variants_as_one_of_v<ProcessorsType>}};
     }
   }
 
  private:
-  template <class AltType>
-  static schema::Type one_field_to_type(
-      std::map<std::string, schema::Type>* _definitions) noexcept {
-    return Parser<R, W, std::remove_cvref_t<AltType>,
-                  ProcessorsType>::to_schema(_definitions);
-  }
-
-  template <int _i>
-  static void read_one_alternative(
-      const R& _r, const InputVarType& _var,
-      std::optional<rfl::Variant<AlternativeTypes...>>* _result,
-      std::vector<std::string>* _errors) noexcept {
-    if (!*_result) {
-      using AltType =
-          std::remove_cvref_t<internal::nth_element_t<_i, AlternativeTypes...>>;
-      auto res = Parser<R, W, AltType, ProcessorsType>::read(_r, _var);
-      if (res) {
-        *_result = std::move(*res);
-      } else {
-        // Reserve lazily, so that reading an alternative that matches
-        // does not allocate.
-        _errors->reserve(sizeof...(AlternativeTypes));
-        _errors->emplace_back(std::move(res).error().what());
-      }
+  static Result<rfl::Variant<AlternativeTypes...>> read_untagged_variant(
+      const R& _r, const InputVarType& _var) noexcept {
+    std::optional<rfl::Variant<AlternativeTypes...>> result;
+    std::vector<std::string> errors;
+    const bool matched =
+        (emplace_rfl_variant_if_present(
+             &result,
+             try_read_variant_alternative<R, W, AlternativeTypes,
+                                          ProcessorsType>(
+                 _r, _var, &errors, sizeof...(AlternativeTypes))) ||
+         ...);
+    if (matched && result) [[likely]] {
+      return std::move(*result);
     }
-  }
-
-  template <int... _is>
-  static void read_variant(
-      const R& _r, const InputVarType& _var,
-      std::optional<rfl::Variant<AlternativeTypes...>>* _result,
-      std::vector<std::string>* _errors,
-      std::integer_sequence<int, _is...>) noexcept {
-    (read_one_alternative<_is>(_r, _var, _result, _errors), ...);
+    return error(
+        to_single_error_message(errors,
+                                "Could not parse the variant. Each of the "
+                                "possible alternatives failed "
+                                "for the following reasons: ",
+                                100000));
   }
 };
 

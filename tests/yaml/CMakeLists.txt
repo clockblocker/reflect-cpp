@@ -1,4 +1,4 @@
-project(reflect-cpp-yaml-tests)
+project(reflect-cpp-yaml-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 

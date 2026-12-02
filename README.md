@@ -48,11 +48,12 @@ reflect-cpp and sqlgen fill important gaps in C++ development. They reduce boile
     - [Extra fields](#extra-fields)
     - [Reflective programming](#reflective-programming)
     - [Standard Library Integration](#support-for-containers)
+  - [Installation](#installation)
   - [The team behind reflect-cpp](#the-team-behind-reflect-cpp)
   - [License](#license)
 
 ### More in our [documentation](https://munich-data-engineering.github.io/reflect-cpp):
-  - [Installation ↗](https://munich-data-engineering.github.io/reflect-cpp/install/#option-2-compilation-using-cmake)
+  - [Installation ↗](https://munich-data-engineering.github.io/reflect-cpp/install/#option-3-compilation-using-cmake)
   - [C++26 reflection ↗](https://munich-data-engineering.github.io/reflect-cpp/cpp26_reflection)
   - [Benchmarks ↗](https://munich-data-engineering.github.io/reflect-cpp/benchmarks)
   - [How to contribute ↗](https://munich-data-engineering.github.io/reflect-cpp/contributing)
@@ -373,6 +374,17 @@ struct Config {
 // ./app data.csv -o /tmp/out -v --count=10
 ```
 
+`rfl::cli::usage` generates the help text from the same struct, for instance for `--help`:
+
+```cpp
+if (argc > 1 && std::string_view(argv[1]) == "--help") {
+  std::cout << rfl::cli::usage<Config>(argv[0], true).value();
+  // Usage: ./app <input-file> -o|--output-dir=<value> -v|--verbose[=<bool>] --count=<value>
+  //
+  // Arguments: ...
+}
+```
+
 Nested structs, `std::optional`, `std::vector`, enums, `rfl::Flatten` and `rfl::Rename` are all supported. Refer to the [documentation](https://munich-data-engineering.github.io/reflect-cpp/cli) for details.
 
 ### Error messages
@@ -671,6 +683,7 @@ In addition, it supports the following custom containers:
 - `rfl::Tuple`: An alternative to `std::tuple` that compiles considerably faster.
 - `rfl::Validator`: Allows for automatic input validation.
 - `rfl::Variant`: An alternative to `std::variant` that compiles considerably faster.
+- `rfl::json::Raw`: Holds a raw JSON value for passthrough serialization and deserialization (JSON only; [details](https://munich-data-engineering.github.io/reflect-cpp/supported_formats/json/#raw-json-passthrough-rfljsonraw)).
 
 #### Custom classes
 
@@ -686,6 +699,29 @@ The following compilers are supported for C++-20:
 
 The following compilers are supported for C++-26:
 - GCC 16.2 or higher
+
+### Using CMake FetchContent
+
+JSON-only (zero external dependencies — `yyjson`, `ctre`, and `enchantum` are bundled):
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(reflectcpp
+  GIT_REPOSITORY https://github.com/munich-data-engineering/reflect-cpp.git
+  GIT_TAG main # replace with a release tag containing CMake 3.20 / subproject support
+  GIT_SHALLOW TRUE
+  GIT_SUBMODULES "")
+FetchContent_MakeAvailable(reflectcpp)
+target_link_libraries(your_project PRIVATE reflectcpp::reflectcpp)
+```
+
+To enable additional formats (for example YAML), set the corresponding `REFLECTCPP_*` option **before** `FetchContent_MakeAvailable(reflectcpp)` (non-JSON format libraries are resolved via `find_package` from system packages, vcpkg, or Conan because `REFLECTCPP_USE_VCPKG` defaults to `OFF` when consumed as a subproject):
+
+```cmake
+set(REFLECTCPP_YAML ON)
+FetchContent_MakeAvailable(reflectcpp)
+target_link_libraries(your_project PRIVATE reflectcpp::reflectcpp)
+```
 
 ### Using vcpkg
 
@@ -722,7 +758,7 @@ cmake --build build -j 4 # gcc, clang
 cmake --build build --config Release -j 4 # MSVC
 ```
 
-For other installation methods, refer to the [documentation](https://munich-data-engineering.github.io/reflect-cpp/docs-readme).
+For other installation methods, refer to the [documentation](https://munich-data-engineering.github.io/reflect-cpp/install).
 
 ### Compiling with C++-26 reflection
 
@@ -752,3 +788,5 @@ reflect-cpp includes [YYJSON](https://github.com/ibireme/yyjson), the fastest JS
 reflect-cpp includes [compile-time-regular-expressions](https://github.com/hanickadot/compile-time-regular-expressions). CTRE is written by Hana Dusíková and released under the Apache-2.0 License with LLVM exceptions.
 
 reflect-cpp includes [enchantum](https://github.com/ZXShady/enchantum/tree/main). enchantum is written by ZXShady and also released under the MIT License.
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full third-party license texts, SPDX identifiers, and CMake/feature inclusion conditions.
