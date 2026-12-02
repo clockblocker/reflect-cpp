@@ -2,9 +2,16 @@
 #define RFL_INTERNAL_TRANSFORMSNAKECASE_HPP_
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <ranges>
+#include <type_traits>
+#include <utility>
 
+#include "../Field.hpp"
+#include "../NamedTuple.hpp"
 #include "StringLiteral.hpp"
+#include "is_rename.hpp"
 
 namespace rfl::internal {
 
@@ -78,6 +85,82 @@ consteval auto transform_snake_to_kebab() {
     result[shift++] = c == '_' ? '-' : c;
   }
   return StringLiteral<src.size() + 1>(result);
+}
+
+struct SnakeCaseToCamelCaseTransform {
+  template <StringLiteral _name>
+  static consteval auto apply() {
+    return transform_snake_case<_name, /*_capitalize=*/false>();
+  }
+};
+
+struct SnakeCaseToPascalCaseTransform {
+  template <StringLiteral _name>
+  static consteval auto apply() {
+    return transform_snake_case<_name, /*_capitalize=*/true>();
+  }
+};
+
+struct SnakeCaseToKebabCaseTransform {
+  template <StringLiteral _name>
+  static consteval auto apply() {
+    return transform_snake_to_kebab<_name>();
+  }
+};
+
+struct CamelCaseToSnakeCaseTransform {
+  template <StringLiteral _name>
+  static consteval auto apply() {
+    return transform_camel_case<_name>();
+  }
+};
+
+struct ToAllCapsTransform {
+  template <StringLiteral _name>
+  static consteval auto apply() {
+    return to_all_caps<_name>();
+  }
+};
+
+template <class NameTransform, class FieldType,
+          bool ShouldTransform =
+              (std::remove_cvref_t<FieldType>::name() != "xml_content" &&
+               !is_rename_v<typename std::remove_cvref_t<FieldType>::Type>)>
+struct transform_case_field {
+  using type = std::remove_cvref_t<FieldType>;
+};
+
+template <class NameTransform, class FieldType>
+struct transform_case_field<NameTransform, FieldType, true> {
+  using CleanField = std::remove_cvref_t<FieldType>;
+  using type = Field<NameTransform::template apply<CleanField::name_>(),
+                     typename CleanField::Type>;
+};
+
+/// Transforms all eligible field names of a NamedTuple in-place by moving its
+/// underlying values tuple directly without intermediate field-tuple copies.
+template <class NameTransform, class... FieldTypes>
+auto transform_named_tuple_case(NamedTuple<FieldTypes...>&& _named_tuple) {
+  if constexpr (sizeof...(FieldTypes) == 0) {
+    return NamedTuple<>();
+  } else {
+    using NewNamedTuple = NamedTuple<
+        typename transform_case_field<NameTransform, FieldTypes>::type...>;
+    return NewNamedTuple(from_values_tuple, std::move(_named_tuple.values()));
+  }
+}
+
+/// Transforms all eligible field names of a NamedTuple by copying its
+/// underlying values tuple directly without intermediate field-tuple copies.
+template <class NameTransform, class... FieldTypes>
+auto transform_named_tuple_case(const NamedTuple<FieldTypes...>& _named_tuple) {
+  if constexpr (sizeof...(FieldTypes) == 0) {
+    return NamedTuple<>();
+  } else {
+    using NewNamedTuple = NamedTuple<
+        typename transform_case_field<NameTransform, FieldTypes>::type...>;
+    return NewNamedTuple(from_values_tuple, _named_tuple.values());
+  }
 }
 
 }  // namespace rfl::internal
