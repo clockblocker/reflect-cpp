@@ -2,10 +2,13 @@
 #define RFL_CAPNPROTO_READER_HPP_
 
 #include <capnp/dynamic.h>
+#include <capnp/schema.h>
 
+#include <cstddef>
 #include <exception>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -62,7 +65,8 @@ class RFL_API Reader {
       if (type != capnp::DynamicValue::TEXT) {
         return error("Could not cast to string.");
       }
-      return std::string(_var.val_.as<capnp::Text>().cStr());
+      const auto text = _var.val_.as<capnp::Text>();
+      return std::string(text.cStr(), text.size());
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>,
                                       rfl::Bytestring>() ||
@@ -168,15 +172,42 @@ class RFL_API Reader {
   std::optional<Error> read_map(const MapReader& _map_reader,
                                 const InputMapType& _map) const noexcept {
     try {
-      const auto entries = _map.val_.get("entries").as<capnp::DynamicList>();
+      const auto map_schema = _map.val_.getSchema();
+      const auto map_fields = map_schema.getFields();
+      const auto entries_field =
+          (map_fields.size() > 0 &&
+           std::string_view(map_fields[0].getProto().getName().cStr(),
+                            map_fields[0].getProto().getName().size()) ==
+               "entries")
+              ? map_fields[0]
+              : map_schema.getFieldByName("entries");
+      const auto entries =
+          _map.val_.get(entries_field).as<capnp::DynamicList>();
+      const auto entry_schema =
+          entries.getSchema().getElementType().asStruct();
+      const auto entry_fields = entry_schema.getFields();
+      const auto key_field =
+          (entry_fields.size() > 0 &&
+           std::string_view(entry_fields[0].getProto().getName().cStr(),
+                            entry_fields[0].getProto().getName().size()) ==
+               "key")
+              ? entry_fields[0]
+              : entry_schema.getFieldByName("key");
+      const auto value_field =
+          (entry_fields.size() > 1 &&
+           std::string_view(entry_fields[1].getProto().getName().cStr(),
+                            entry_fields[1].getProto().getName().size()) ==
+               "value")
+              ? entry_fields[1]
+              : entry_schema.getFieldByName("value");
       for (auto entry : entries) {
         auto s = entry.template as<capnp::DynamicStruct>();
-        const auto key = s.get("key").as<capnp::Text>();
+        const auto key = s.get(key_field).as<capnp::Text>();
         _map_reader.read(std::string_view(key.cStr(), key.size()),
-                         InputVarType{s.get("value")});
+                         InputVarType{s.get(value_field)});
       }
       return std::nullopt;
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return Error{e.what()};
     }
   }
