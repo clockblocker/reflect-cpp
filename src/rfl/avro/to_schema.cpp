@@ -26,6 +26,9 @@ SOFTWARE.
 
 #include "rfl/avro/to_schema.hpp"
 
+#include <cstdint>
+#include <limits>
+
 #include "rfl/avro/schema/Type.hpp"
 #include "rfl/json.hpp"
 #include "rfl/parsing/schemaful/tuple_to_object.hpp"
@@ -62,6 +65,14 @@ schema::Type type_to_avro_schema_type(
                          std::is_same<T, Type::UInt32>() ||
                          std::is_same<T, Type::UInt64>()) {
       return schema::Type{.value = schema::Type::Long{}};
+
+    } else if constexpr (std::is_same<T, Type::BoundedInteger>()) {
+      const bool fits_i32 =
+          _t.minimum_ >= std::numeric_limits<std::int32_t>::min() &&
+          _t.maximum_ <= static_cast<std::uint64_t>(
+                             std::numeric_limits<std::int32_t>::max());
+      return fits_i32 ? schema::Type{.value = schema::Type::Int{}}
+                      : schema::Type{.value = schema::Type::Long{}};
 
     } else if constexpr (std::is_same<T, Type::Float>()) {
       return schema::Type{.value = schema::Type::Float{}};
