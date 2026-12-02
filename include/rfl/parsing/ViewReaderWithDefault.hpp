@@ -12,11 +12,14 @@
 #include "../Tuple.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
+#include "../internal/default_if_null_v.hpp"
 #include "../internal/is_array.hpp"
+#include "../internal/no_duplicate_keys_v.hpp"
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
 #include "find_field_index.hpp"
+#include "is_nullable.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -68,6 +71,12 @@ RFL_ALWAYS_INLINE void assign_default_view_field_inline(
     const std::string_view _name, OriginalType& _slot,
     FieldErrors<ProcessorsType>* _errors) {
   using T = std::remove_cvref_t<std::remove_pointer_t<OriginalType>>;
+  if constexpr (internal::default_if_null_v<ProcessorsType> &&
+                !is_nullable_v<T>) {
+    if (_r.is_empty(_var)) {
+      return;
+    }
+  }
   auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
     record_default_field_error(_name, std::move(res).error(), _errors);
@@ -112,7 +121,15 @@ class ViewReaderWithDefault {
   using InputVarType = typename R::InputVarType;
   using ViewType = _ViewType;
 
+  static constexpr bool no_duplicate_keys =
+      internal::no_duplicate_keys_v<ProcessorsType>;
+  static_assert(!no_duplicate_keys ||
+                    internal::reader_supports_no_duplicate_keys_v<R>,
+                "rfl::NoDuplicateKeys is not supported by this reader.");
+
   static constexpr size_t size_ = ViewType::size();
+  static constexpr bool has_aliases_ =
+      internal::has_any_aliases<typename ViewType::Fields>();
 
   /**
    * @brief Constructor.
@@ -153,7 +170,7 @@ class ViewReaderWithDefault {
       } else {
         static_cast<void>(_name);
       }
-    } else if constexpr (size_ <= 4) {
+    } else if constexpr (!has_aliases_ && size_ <= 4) {
       assign_to_matching_field_small(*r_, _name, _var, view_, errors_, &found_,
                                      std::make_integer_sequence<int, size_>());
     } else {
@@ -161,6 +178,15 @@ class ViewReaderWithDefault {
                                next_idx_,
                                std::make_integer_sequence<int, size_>());
     }
+  }
+
+  /**
+   * @brief Records a field-level error reported directly by the reader (for
+   * example, a duplicate key).
+   */
+  void add_error(Error&& _err) const {
+    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
+    errors_->emplace_back(std::move(_err));
   }
 
   /**
@@ -214,9 +240,15 @@ class ViewReaderWithDefault {
     using Fields = typename ViewType::Fields;
     bool matched = false;
     if constexpr (size_ > 0) {
-      if (const int idx = FieldNameLookup<typename ViewType::Names>::
-              find_with_hint(_current_name, _next_idx);
-          idx >= 0 && idx != ViewType::pos_extra_fields()) {
+      int idx = -1;
+      if constexpr (has_aliases_) {
+        idx = FieldNameLookupWithAliases<Fields>::find_with_hint(_current_name,
+                                                                 _next_idx);
+      } else {
+        idx = FieldNameLookup<typename ViewType::Names>::find_with_hint(
+            _current_name, _next_idx);
+      }
+      if (idx >= 0 && idx != ViewType::pos_extra_fields()) {
         if (!(*_found)[static_cast<size_t>(idx)]) {
           (*_found)[static_cast<size_t>(idx)] = true;
           static_cast<void>(
@@ -230,6 +262,20 @@ class ViewReaderWithDefault {
                     : false) ||
                ...));
           matched = true;
+        } else if constexpr (has_aliases_) {
+          if (FieldNameLookupWithAliases<Fields>::field_has_alias_
+                  [static_cast<size_t>(idx)]) {
+            const auto primary = FieldNameLookupWithAliases<Fields>::decl_names_
+                [static_cast<size_t>(idx)];
+            std::string msg = "Field named '";
+            msg += primary;
+            msg += "' was specified more than once (conflicting key '";
+            msg += _current_name;
+            msg += "').";
+            _errors->emplace_back(
+                make_nested_error(std::string(_current_name), std::move(msg)));
+            matched = true;
+          }
         }
       }
     }
@@ -265,8 +311,8 @@ class ViewReaderWithDefault {
     stream << "Value named '" << std::string(_current_name)
            << "' not used. Remove the rfl::NoExtraFields processor or add "
               "rfl::ExtraFields to avoid this error message.";
-    _errors->emplace_back(
-        make_nested_error(std::string(_current_name), stream.str()));
+    _errors->emplace_back(make_nested_error(
+        std::string(_current_name), stream.str(), ErrorKind::unknown_field));
   }
 
  private:

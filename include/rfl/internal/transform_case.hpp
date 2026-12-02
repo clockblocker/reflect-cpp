@@ -11,6 +11,7 @@
 #include "../Field.hpp"
 #include "../NamedTuple.hpp"
 #include "StringLiteral.hpp"
+#include "is_alias.hpp"
 #include "is_rename.hpp"
 
 namespace rfl::internal {
@@ -125,7 +126,8 @@ struct ToAllCapsTransform {
 template <class NameTransform, class FieldType,
           bool ShouldTransform =
               (std::remove_cvref_t<FieldType>::name() != "xml_content" &&
-               !is_rename_v<typename std::remove_cvref_t<FieldType>::Type>)>
+               !is_rename_v<remove_alias_t<
+                   typename std::remove_cvref_t<FieldType>::Type>>)>
 struct transform_case_field {
   using type = std::remove_cvref_t<FieldType>;
 };

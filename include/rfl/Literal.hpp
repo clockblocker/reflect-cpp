@@ -292,7 +292,7 @@ RFL_COLD inline Unexpected<Error> make_unsupported_literal_error(
     msg += '\'';
   }
   msg += '.';
-  return rfl::error(std::move(msg));
+  return rfl::error(std::move(msg), ErrorKind::invalid_value);
 }
 
 }  // namespace internal
@@ -377,7 +377,7 @@ class Literal {
         return Literal<fields_...>(_value);
       }
     }
-    return error("Value cannot exceed number of fields.");
+    return error("Value cannot exceed number of fields.", ErrorKind::invalid_value);
   }
 
   /// Determines whether the literal contains the string (runtime check).

@@ -5,7 +5,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "../../ExtraFields.hpp"
 #include "../../Flatten.hpp"
 #include "../../Generic.hpp"
 #include "../../Literal.hpp"
@@ -20,10 +22,13 @@ namespace rfl::json::schema {
 struct Type {
   /// Common annotation fields shared by all schema subtypes.
   struct Annotations {
+    std::optional<std::string> title{};
     std::optional<std::string> description{};
     std::optional<bool> deprecated{};
     std::optional<std::string> deprecationMessage{};
     rfl::Rename<"default", std::optional<rfl::Generic>> defaultValue{};
+    std::optional<std::vector<rfl::Generic>> examples{};
+    rfl::ExtraFields<rfl::Generic> extensions{};
   };
 
   struct Boolean {
@@ -46,6 +51,7 @@ struct Type {
   struct String {
     Literal<"string"> type{};
     rfl::Flatten<Annotations> annotations{};
+    std::optional<std::string> format{};
     rfl::Rename<"minLength", std::optional<size_t>> minSize{};
     rfl::Rename<"maxLength", std::optional<size_t>> maxSize{};
     std::optional<std::string> contentEncoding{};

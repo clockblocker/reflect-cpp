@@ -28,6 +28,7 @@ reflect-cpp and sqlgen fill important gaps in C++ development. They reduce boile
 - Simple [installation](https://munich-data-engineering.github.io/reflect-cpp/install)
 - Simple extendability to [other serialization formats](https://munich-data-engineering.github.io/reflect-cpp/supported_formats/supporting_your_own_format)
 - Simple extendability to [custom classes](https://munich-data-engineering.github.io/reflect-cpp/concepts/custom_classes)
+- Read-only field aliases via [`rfl::Alias`](https://munich-data-engineering.github.io/reflect-cpp/alias) for backwards-compatible schema and config migration
 - Being one of the fastest serialization libraries in existence, as demonstrated by our [benchmarks](https://munich-data-engineering.github.io/reflect-cpp/benchmarks)
 
 <br>
@@ -80,6 +81,7 @@ The following table lists the serialization formats currently supported by refle
 | CSV          | [Apache Arrow](https://arrow.apache.org/)            | >= 21.0.0    | Apache 2.0 | Tabular textual format                               |
 | flexbuffers  | [flatbuffers](https://github.com/google/flatbuffers) | >= 23.5.26   | Apache 2.0 | Schema-less version of flatbuffers, binary format    |
 | msgpack      | [msgpack-c](https://github.com/msgpack/msgpack-c)    | >= 6.0.0     | BSL 1.0    | JSON-like binary format                              |
+| nlohmann/json| [nlohmann/json](https://github.com/nlohmann/json)    | >= 3.11.3    | MIT        | Header-only DOM adapter (`nlohmann::json`, `ordered_json`) |
 | parquet      | [Apache Arrow](https://arrow.apache.org/)            | >= 21.0.0    | Apache 2.0 | Tabular binary format                                |
 | TOML         | [toml++](https://github.com/marzer/tomlplusplus)     | >= 3.4.0     | MIT        | Textual format with an emphasis on readability       |
 | UBJSON       | [jsoncons](https://github.com/danielaparker/jsoncons)| >= 0.176.0   | BSL 1.0    | JSON-like binary format                              |
@@ -438,6 +440,8 @@ The resulting JSON schema looks like this:
 
 Note that this is currently supported for JSON only, since most other formats do not support schemata in the first place.
 
+If you prefer not to embed long description strings into your field types, you can also attach struct-level and per-field descriptions and deprecation messages out of band by specializing `rfl::Metadata<T>` ([details](https://munich-data-engineering.github.io/reflect-cpp/json_schema/#out-of-band-metadata-rflmetadata)).
+
 ### Enums
 
 reflect-cpp supports scoped enumerations:
@@ -709,8 +713,7 @@ include(FetchContent)
 FetchContent_Declare(reflectcpp
   GIT_REPOSITORY https://github.com/munich-data-engineering/reflect-cpp.git
   GIT_TAG main # replace with a release tag containing CMake 3.20 / subproject support
-  GIT_SHALLOW TRUE
-  GIT_SUBMODULES "")
+  GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(reflectcpp)
 target_link_libraries(your_project PRIVATE reflectcpp::reflectcpp)
 ```
@@ -741,12 +744,13 @@ cmake --build build -j 4  # gcc, clang
 cmake --build build --config Release -j 4  # MSVC
 ```
 
-To install all supported serialization formats, first install vcpkg:
+To install all supported serialization formats, first install vcpkg and set `VCPKG_ROOT`:
 
 ```bash
-git submodule update --init
+git clone https://github.com/microsoft/vcpkg.git
 ./vcpkg/bootstrap-vcpkg.sh # Linux, macOS
 ./vcpkg/bootstrap-vcpkg.bat # Windows
+export VCPKG_ROOT="$PWD/vcpkg" # Linux, macOS (or set VCPKG_ROOT on Windows)
 # You may be prompted to install additional dependencies.
 ```
 

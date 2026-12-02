@@ -12,6 +12,7 @@
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
 #include "../internal/is_array.hpp"
+#include "../internal/no_duplicate_keys_v.hpp"
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
@@ -116,7 +117,15 @@ class ViewReader {
   using InputVarType = typename R::InputVarType;
   using ViewType = _ViewType;
 
+  static constexpr bool no_duplicate_keys =
+      internal::no_duplicate_keys_v<ProcessorsType>;
+  static_assert(!no_duplicate_keys ||
+                    internal::reader_supports_no_duplicate_keys_v<R>,
+                "rfl::NoDuplicateKeys is not supported by this reader.");
+
   static constexpr size_t size_ = ViewType::size();
+  static constexpr bool has_aliases_ =
+      internal::has_any_aliases<typename ViewType::Fields>();
 
   /**
    * @brief Constructor.
@@ -151,7 +160,7 @@ class ViewReader {
       } else {
         static_cast<void>(_name);
       }
-    } else if constexpr (size_ <= 4) {
+    } else if constexpr (!has_aliases_ && size_ <= 4) {
       assign_to_matching_name_small(*r_, _name, _var, view_, errors_, found_,
                                     set_,
                                     std::make_integer_sequence<int, size_>());
@@ -160,6 +169,16 @@ class ViewReader {
                               next_idx_,
                               std::make_integer_sequence<int, size_>());
     }
+  }
+
+  /**
+   * @brief Records a field-level error reported directly by the reader (for
+   * example, a duplicate key).
+   */
+  void add_error(Error&& _err) const {
+    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
+    errors_->reserve(size_);
+    errors_->emplace_back(std::move(_err));
   }
 
   /**
@@ -203,8 +222,8 @@ class ViewReader {
       if (!already_assigned) {
         std::stringstream stream;
         stream << "Value named '" << i << "' not used.";
-        errors_->emplace_back(
-            make_nested_error(static_cast<size_t>(i), stream.str()));
+        errors_->emplace_back(make_nested_error(
+            static_cast<size_t>(i), stream.str(), ErrorKind::unknown_field));
       }
     }
   }
@@ -305,13 +324,34 @@ class ViewReader {
       std::integer_sequence<int, is...> _seq) {
     bool matched = false;
     if constexpr (size_ > 0) {
-      if (const int idx = FieldNameLookup<typename ViewType::Names>::
-              find_with_hint(_current_name, _next_idx);
-          idx >= 0 && idx != ViewType::pos_extra_fields()) {
+      int idx = -1;
+      if constexpr (has_aliases_) {
+        idx = FieldNameLookupWithAliases<typename ViewType::Fields>::
+            find_with_hint(_current_name, _next_idx);
+      } else {
+        idx = FieldNameLookup<typename ViewType::Names>::find_with_hint(
+            _current_name, _next_idx);
+      }
+      if (idx >= 0 && idx != ViewType::pos_extra_fields()) {
         if (!(*_found)[static_cast<size_t>(idx)]) {
           (*_found)[static_cast<size_t>(idx)] = true;
           assign_by_index(_r, idx, _var, _view, _errors, _set, _seq);
           matched = true;
+        } else if constexpr (has_aliases_) {
+          if (FieldNameLookupWithAliases<typename ViewType::Fields>::
+                  field_has_alias_[static_cast<size_t>(idx)]) {
+            const auto primary =
+                FieldNameLookupWithAliases<typename ViewType::Fields>::
+                    decl_names_[static_cast<size_t>(idx)];
+            std::string msg = "Field named '";
+            msg += primary;
+            msg += "' was specified more than once (conflicting key '";
+            msg += _current_name;
+            msg += "').";
+            _errors->emplace_back(
+                make_nested_error(std::string(_current_name), std::move(msg)));
+            matched = true;
+          }
         }
       }
     }
@@ -356,8 +396,8 @@ class ViewReader {
         "sense, because schemaful formats cannot have extra fields.");
     std::stringstream stream;
     stream << "Value named '" << _current_name << "' not used.";
-    _errors->emplace_back(
-        make_nested_error(std::string(_current_name), stream.str()));
+    _errors->emplace_back(make_nested_error(
+        std::string(_current_name), stream.str(), ErrorKind::unknown_field));
   }
 
   template <int... is>
@@ -389,8 +429,8 @@ class ViewReader {
       if (!already_assigned) {
         std::stringstream stream;
         stream << "Value named '" << _index << "' not used.";
-        _errors->emplace_back(
-            make_nested_error(static_cast<size_t>(_index), stream.str()));
+        _errors->emplace_back(make_nested_error(
+            static_cast<size_t>(_index), stream.str(), ErrorKind::unknown_field));
       }
     }
   }

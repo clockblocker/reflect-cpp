@@ -193,7 +193,7 @@ Result<std::remove_cvref_t<EnumType>> string_to_enum_with_transform(
       }
     }
     msg += "].";
-    return error(msg);
+    return error(std::move(msg), ErrorKind::invalid_value);
   };
 
   const auto cast_numbers_or_names =

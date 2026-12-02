@@ -12,6 +12,7 @@
 #include "../Result.hpp"
 #include "../Tuple.hpp"
 #include "../Variant.hpp"
+#include "../internal/max_depth.hpp"
 #include "../internal/no_duplicate_field_names.hpp"
 #include "../internal/to_ptr_field.hpp"
 #include "../internal/variants_as_one_of_v.hpp"
@@ -77,20 +78,39 @@ struct FieldVariantParser {
     if (!obj) [[unlikely]] {
       return error(std::move(obj).error());
     }
+    if constexpr (internal::max_depth_v<ProcessorsType> > 0) {
+      const internal::ParseDepthGuard<internal::max_depth_v<ProcessorsType>>
+          depth_guard;
+      if (depth_guard.exceeded()) [[unlikely]] {
+        return error(depth_guard.make_error());
+      }
+      return read_object_impl(_r, *obj);
+    } else {
+      return read_object_impl(_r, *obj);
+    }
+  }
+
+ private:
+  static ResultType read_object_impl(const R& _r,
+                                     const auto& _obj) noexcept {
     auto field_variant = std::optional<Result<FieldVariantType>>();
-    const auto reader = FieldVariantReader<R, W, ProcessorsType, FieldTypes...>(
-        &_r, &field_variant);
-    auto err = _r.read_object(reader, *obj);
-    if (err) [[unlikely]] {
+    const auto reader =
+        FieldVariantReader<R, W, ProcessorsType, FieldTypes...>(&_r,
+                                                                &field_variant);
+    auto err = _r.read_object(reader, _obj);
+    if (err) {
       return error(std::move(*err));
     }
-    if (!field_variant) [[unlikely]] {
+    if (!field_variant) {
       return error(
           "Could not parse: Expected the object to have "
-          "exactly one field, but found none.");
+          "exactly one field, but found none.",
+          ErrorKind::invalid_value);
     }
     return std::move(*field_variant);
   }
+
+ public:
 
   /**
    * @brief Writes a field variant to the output.

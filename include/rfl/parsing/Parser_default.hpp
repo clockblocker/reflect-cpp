@@ -1,34 +1,48 @@
 #ifndef RFL_PARSING_PARSER_DEFAULT_HPP_
 #define RFL_PARSING_PARSER_DEFAULT_HPP_
 
+#include <array>
+#include <cstddef>
 #include <map>
+#include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "../Generic.hpp"
+#include "../Metadata.hpp"
 #include "../Result.hpp"
+#include "../SchemaExtension.hpp"
+#include "../Tuple.hpp"
 #include "../always_false.hpp"
 #include "../internal/HasFromReflectionMethod.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
 #include "../internal/default_if_missing_v.hpp"
+#include "../internal/default_if_null_v.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/has_reflector.hpp"
+#include "../internal/is_alias.hpp"
 #include "../internal/is_basic_type.hpp"
 #include "../internal/is_deprecated.hpp"
 #include "../internal/is_description.hpp"
 #include "../internal/is_literal.hpp"
+#include "../internal/is_safe_default_constructible.hpp"
 #include "../internal/is_validator.hpp"
+#include "../internal/no_duplicate_keys_v.hpp"
 #include "../internal/processed_t.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "../internal/to_ptr_named_tuple.hpp"
 #include "../internal/variants_as_one_of_v.hpp"
+#include "../named_tuple_t.hpp"
 #include "../to_view.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "MapParser.hpp"
 #include "Parent.hpp"
+#include "ParserAlias.hpp"
 #include "ParserArray.hpp"
 #include "ParserAtomic.hpp"
 #include "ParserAtomicFlag.hpp"
@@ -43,6 +57,7 @@
 #include "ParserExpected.hpp"
 #include "ParserFilepath.hpp"
 #include "ParserGeneric.hpp"
+#include "ParserNullable.hpp"
 #include "ParserOptional.hpp"
 #include "ParserPair.hpp"
 #include "ParserPositional.hpp"
@@ -61,6 +76,7 @@
 #include "ParserStringView.hpp"
 #include "ParserTaggedUnion.hpp"
 #include "ParserTimePoint.hpp"
+#include "ParserTriState.hpp"
 #include "ParserTuple.hpp"
 #include "ParserUniquePtr.hpp"
 #include "ParserVariant.hpp"
@@ -69,6 +85,8 @@
 #include "Parser_base.hpp"
 #include "VectorParser.hpp"
 #include "call_destructors_where_necessary.hpp"
+#include "default_construct.hpp"
+#include "is_nullable.hpp"
 #include "is_string_map.hpp"
 #include "make_type_name.hpp"
 #include "schema/Type.hpp"
@@ -77,6 +95,28 @@
 #include "tagged_union_wrapper_no_ptr.hpp"
 
 namespace rfl::parsing {
+
+template <class T>
+struct is_dynamic_span : std::false_type {};
+
+template <class T>
+struct is_dynamic_span<std::span<T, std::dynamic_extent>> : std::true_type {};
+
+template <class T>
+constexpr bool is_dynamic_span_v =
+    is_dynamic_span<std::remove_cvref_t<T>>::value;
+
+inline void apply_schema_annotations(schema::Type* _schema,
+                                     const SchemaAnnotations& _ann) {
+  if (_ann.empty()) {
+    return;
+  }
+  *_schema = schema::Type{schema::Type::Annotated{
+      .title_ = _ann.title,
+      .examples_ = _ann.examples,
+      .extensions_ = _ann.extensions,
+      .type_ = Ref<schema::Type>::make(std::move(*_schema))}};
+}
 
 /// Default case - anything that cannot be explicitly matched.
 template <class R, class W, class T, class ProcessorsType>
@@ -95,6 +135,28 @@ struct Parser {
    * @return A Result containing the parsed value or an error.
    */
   static RFL_ALWAYS_INLINE auto read(const R& _r, const InputVarType& _var) {
+    static_assert(!internal::no_duplicate_keys_v<ProcessorsType> ||
+                      internal::reader_supports_no_duplicate_keys_v<R>,
+                  "rfl::NoDuplicateKeys is not supported by this reader.");
+    if constexpr (internal::default_if_null_v<ProcessorsType> &&
+                  !is_nullable_v<T> &&
+                  (internal::is_basic_type_v<T> || is_bytestring_v<T> ||
+                   is_vectorstring_v<T> || is_string_map_v<T> ||
+                   is_vector_like_v<T> || is_variant_v<T> ||
+                   is_rfl_variant_v<T> || is_tagged_union_v<T> ||
+                   is_expected_v<T> || is_duration_v<T> || is_filepath_v<T> ||
+                   is_dynamic_span_v<T> || is_time_point_v<T> ||
+                   is_array_v<T> || is_rfl_array_v<T> || is_tuple_v<T> ||
+                   is_rfl_tuple_v<T> || is_pair_v<T> || std::is_enum_v<T> ||
+                   is_wstring_v<T> || is_string_view_v<T> ||
+                   (schemaful::IsSchemafulReader<R> &&
+                    internal::is_literal_v<T>) ||
+                   R::template has_custom_constructor<T>) &&
+                  internal::is_safe_default_constructible_v<T>) {
+      if (_r.is_empty(_var)) {
+        return default_construct<T>();
+      }
+    }
     if constexpr (internal::is_basic_type_v<T>) {
       return ParserBasicType<R, W, T, ProcessorsType>::read(_r, _var);
 
@@ -122,6 +184,14 @@ struct Parser {
       return ParserOptional<R, W, typename std::remove_cvref_t<T>::value_type,
                             ProcessorsType>::read(_r, _var);
 
+    } else if constexpr (is_nullable_wrapper_v<T>) {
+      return ParserNullable<R, W, typename std::remove_cvref_t<T>::value_type,
+                            ProcessorsType>::read(_r, _var);
+
+    } else if constexpr (is_tri_state_v<T>) {
+      return ParserTriState<R, W, typename std::remove_cvref_t<T>::value_type,
+                            ProcessorsType>::read(_r, _var);
+
     } else if constexpr (is_box_v<T>) {
       using IsBox = is_box<std::remove_cvref_t<T>>;
       return ParserBox<R, W, typename IsBox::element_type, IsBox::copyability,
@@ -143,6 +213,10 @@ struct Parser {
 
     } else if constexpr (is_rename_v<T>) {
       return ParserRename<R, W, T, ProcessorsType>::read(_r, _var);
+
+    } else if constexpr (internal::is_alias<std::remove_cvref_t<T>>::value) {
+      return ParserAlias<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(
+          _r, _var);
 
     } else if constexpr (is_result_v<T>) {
       return ParserResult<R, W, T, ProcessorsType>::read(_r, _var);
@@ -225,6 +299,18 @@ struct Parser {
                           ProcessorsType>::read(_r, _var);
 
     } else if constexpr (internal::has_read_reflector<T>) {
+      if constexpr (internal::default_if_null_v<ProcessorsType> &&
+                    !is_nullable_v<T>) {
+        if (_r.is_empty(_var)) {
+          if constexpr (internal::is_safe_default_constructible_v<T>) {
+            return default_construct<T>();
+          } else {
+            return Result<T>(
+                error("Cannot construct non-default-constructible type '" +
+                      type_name_t<T>().str() + "' from a null value."));
+          }
+        }
+      }
       const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {
         try {
           using NT = decltype(_named_tuple);
@@ -248,12 +334,29 @@ struct Parser {
 
     } else {
       if constexpr (internal::has_reflection_type_v<T>) {
+        if constexpr (internal::default_if_null_v<ProcessorsType> &&
+                      !is_nullable_v<T>) {
+          if (_r.is_empty(_var)) {
+            if constexpr (internal::is_safe_default_constructible_v<T>) {
+              return default_construct<T>();
+            } else {
+              return Result<T>(
+                  error("Cannot construct non-default-constructible type '" +
+                        type_name_t<T>().str() + "' from a null value."));
+            }
+          }
+        }
         using ReflectionType = std::remove_cvref_t<typename T::ReflectionType>;
         const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {
           try {
             using NT = decltype(_named_tuple);
             if constexpr (internal::HasFromReflectionMethod<T>) {
-              return T::from_reflection(std::forward<NT>(_named_tuple));
+              auto res = T::from_reflection(std::forward<NT>(_named_tuple));
+              if constexpr (std::convertible_to<decltype(res), Result<T>>) {
+                return res;
+              } else {
+                return Result<T>(T(std::move(res)));
+              }
             } else if constexpr (internal::is_literal_v<T>) {
               // Unlike the constructor, from_string does not throw when the
               // string is not one of the literal's values.
@@ -275,7 +378,9 @@ struct Parser {
             .and_then(wrap_in_t);
 
       } else if constexpr (internal::default_if_missing_v<ProcessorsType> ||
-                           internal::has_default_val_v<T>) {
+                           internal::has_default_val_v<T> ||
+                           (internal::default_if_null_v<ProcessorsType> &&
+                            internal::is_safe_default_constructible_v<T>)) {
         return read_struct_with_default(_r, _var);
 
       } else {
@@ -321,6 +426,14 @@ struct Parser {
       ParserOptional<R, W, typename std::remove_cvref_t<T>::value_type,
                      ProcessorsType>::write(_w, _var, _parent);
 
+    } else if constexpr (is_nullable_wrapper_v<T>) {
+      ParserNullable<R, W, typename std::remove_cvref_t<T>::value_type,
+                     ProcessorsType>::write(_w, _var, _parent);
+
+    } else if constexpr (is_tri_state_v<T>) {
+      ParserTriState<R, W, typename std::remove_cvref_t<T>::value_type,
+                     ProcessorsType>::write(_w, _var, _parent);
+
     } else if constexpr (is_box_v<T>) {
       using IsBox = is_box<std::remove_cvref_t<T>>;
       ParserBox<R, W, typename IsBox::element_type, IsBox::copyability,
@@ -348,6 +461,10 @@ struct Parser {
 
     } else if constexpr (is_rename_v<T>) {
       ParserRename<R, W, T, ProcessorsType>::write(_w, _var, _parent);
+
+    } else if constexpr (internal::is_alias<std::remove_cvref_t<T>>::value) {
+      ParserAlias<R, W, std::remove_cvref_t<T>, ProcessorsType>::write(
+          _w, _var, _parent);
 
     } else if constexpr (is_duration_v<T>) {
       using U = std::remove_cvref_t<T>;
@@ -497,6 +614,14 @@ struct Parser {
       return ParserOptional<R, W, typename U::value_type,
                             ProcessorsType>::to_schema(_definitions);
 
+    } else if constexpr (is_nullable_wrapper_v<U>) {
+      return ParserNullable<R, W, typename U::value_type,
+                            ProcessorsType>::to_schema(_definitions);
+
+    } else if constexpr (is_tri_state_v<U>) {
+      return ParserTriState<R, W, typename U::value_type,
+                            ProcessorsType>::to_schema(_definitions);
+
     } else if constexpr (is_box_v<U>) {
       using IsBox = is_box<U>;
       return ParserBox<R, W, typename IsBox::element_type, IsBox::copyability,
@@ -519,6 +644,9 @@ struct Parser {
 
     } else if constexpr (is_rename_v<U>) {
       return ParserRename<R, W, U, ProcessorsType>::to_schema(_definitions);
+
+    } else if constexpr (internal::is_alias<std::remove_cvref_t<U>>::value) {
+      return ParserAlias<R, W, U, ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_result_v<U>) {
       return ParserResult<R, W, U, ProcessorsType>::to_schema(_definitions);
@@ -610,14 +738,37 @@ struct Parser {
     } else if constexpr (rfl::internal::is_deprecated_v<U>) {
       return make_deprecated<U>(_definitions);
 
-    } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U>) {
-      return make_reference<U>(_definitions);
-
     } else if constexpr (internal::is_literal_v<U>) {
       return Type{Type::Literal{.values_ = U::strings()}};
 
     } else if constexpr (internal::is_validator_v<U>) {
-      return make_validated<U>(_definitions);
+      auto validated = make_validated<U>(_definitions);
+      if constexpr (internal::has_schema_annotations_v<U>) {
+        apply_schema_annotations(&validated,
+                                 internal::get_schema_annotations<U>());
+      }
+      return validated;
+
+    } else if constexpr (internal::schema_extension_inline_v<U> &&
+                         (internal::has_reflection_type_v<U> ||
+                          internal::has_read_reflector<U> ||
+                          internal::has_write_reflector<U>)) {
+      schema::Type inner = [&]() {
+        if constexpr (internal::has_reflection_type_v<U>) {
+          return Parser<R, W, typename U::ReflectionType,
+                        ProcessorsType>::to_schema(_definitions);
+        } else {
+          return Parser<R, W, typename Reflector<U>::ReflType,
+                        ProcessorsType>::to_schema(_definitions);
+        }
+      }();
+      if constexpr (internal::has_schema_annotations_v<U>) {
+        apply_schema_annotations(&inner, internal::get_schema_annotations<U>());
+      }
+      return inner;
+
+    } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U>) {
+      return make_reference<U>(_definitions);
 
     } else if constexpr (std::is_same_v<U, Generic> &&
                          internal::variants_as_one_of_v<ProcessorsType>) {
@@ -671,6 +822,8 @@ struct Parser {
       (*_definitions)[name] =
           Type{Type::Integer{}};  // Placeholder to avoid infinite loop.
 
+      using MetaType = unwrap_tagged_union_wrapper_t<U>;
+
       if constexpr (internal::has_reflection_type_v<U>) {
         (*_definitions)[name] =
             Parser<R, W, typename U::ReflectionType, ProcessorsType>::to_schema(
@@ -683,27 +836,85 @@ struct Parser {
 
       } else {
         using NamedTupleType = internal::processed_t<U, ProcessorsType>;
-        // The schema takes the default values of rfl::DefaultVal fields from
-        // a default-constructed instance. A tagged union wrapper holds its
-        // alternative through a pointer that U{} leaves null, so we construct
-        // the wrapper that holds the alternative by value instead.
+        // The schema takes the default values of rfl::DefaultVal fields (and
+        // all fields under rfl::DefaultIfMissing) from a default-constructed
+        // instance. A tagged union wrapper holds its alternative through a
+        // pointer that U{} leaves null, so we construct the wrapper that holds
+        // the alternative by value instead.
         using DefaultsType = tagged_union_wrapper_no_ptr_t<U>;
+
+        std::span<const FieldMeta> field_meta;
+        std::span<const std::string_view> raw_names_span;
+        if constexpr (internal::has_field_metadata_v<MetaType>) {
+          field_meta = internal::get_field_metadata<MetaType>();
+          if constexpr (!std::is_same_v<ProcessorsType, Processors<>>) {
+            using RawNT = named_tuple_t<U>;
+            if constexpr (!std::is_same_v<NamedTupleType, RawNT> &&
+                          RawNT::size() > 0 &&
+                          NamedTupleType::size() >= RawNT::size()) {
+              // Processors such as rfl::AddStructName prepend synthetic fields
+              // before U's real members. Shift raw_names by the prefix length
+              // so index i aligns with NamedTupleType's field i.
+              static constexpr auto raw_names =
+                  []<size_t... _is>(std::index_sequence<_is...>) {
+                    constexpr size_t prefix =
+                        NamedTupleType::size() - RawNT::size();
+                    std::array<std::string_view, NamedTupleType::size()> arr{};
+                    ((arr[prefix + _is] =
+                          tuple_element_t<_is, typename RawNT::Fields>::name()),
+                     ...);
+                    return arr;
+                  }(std::make_index_sequence<RawNT::size()>());
+              raw_names_span = raw_names;
+            }
+          }
+        }
         if constexpr (internal::has_default_val_v<U>) {
           static_assert(requires { DefaultsType{}; },
                         "A struct with rfl::DefaultVal fields must be "
                         "default-constructible, because the default values "
                         "come from a default-constructed instance.");
-          auto defaults = DefaultsType{};
-          auto view = ProcessorsType::template process<DefaultsType>(
-              to_view(defaults));
-          (*_definitions)[name] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
-                  _definitions, &view);
+        }
+        if constexpr (internal::has_default_val_v<U> ||
+                      (internal::default_if_missing_v<ProcessorsType> &&
+                       internal::is_safe_default_constructible_v<
+                           DefaultsType>)) {
+          try {
+            auto defaults = DefaultsType{};
+            auto view = ProcessorsType::template process<DefaultsType>(
+                to_view(defaults));
+            (*_definitions)[name] =
+                Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
+                    _definitions, &view, field_meta, raw_names_span);
+          } catch (...) {
+            if constexpr (internal::has_default_val_v<U> &&
+                          !internal::default_if_missing_v<ProcessorsType>) {
+              throw;
+            }
+            (*_definitions)[name] =
+                Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
+                    _definitions, static_cast<void*>(nullptr), field_meta,
+                    raw_names_span);
+          }
         } else {
           (*_definitions)[name] =
               Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
-                  _definitions);
+                  _definitions, static_cast<void*>(nullptr), field_meta,
+                  raw_names_span);
         }
+      }
+
+      if constexpr (internal::has_struct_description_v<MetaType>) {
+        auto desc = internal::get_struct_description<MetaType>();
+        if (!desc.empty()) {
+          (*_definitions)[name] = Type{Type::Description{
+              .description_ = std::move(desc),
+              .type_ = Ref<Type>::make(std::move((*_definitions)[name]))}};
+        }
+      }
+      if constexpr (internal::has_schema_annotations_v<U>) {
+        apply_schema_annotations(&(*_definitions)[name],
+                                 internal::get_schema_annotations<U>());
       }
     }
     return Type{Type::Reference{name}};
@@ -758,6 +969,11 @@ struct Parser {
       // This might fail, for instance if the default value of a field does not
       // satisfy its validator. The outer handler is for this line only.
       auto t = T{};
+      if constexpr (internal::default_if_null_v<ProcessorsType>) {
+        if (_r.is_empty(_var)) {
+          return t;
+        }
+      }
       try {
         auto view = ProcessorsType::template process<T>(to_view(t));
         using ViewType = decltype(view);
@@ -771,7 +987,7 @@ struct Parser {
       } catch (const std::exception& e) {
         return error(e.what());
       } catch (...) {
-        return error("Unknown exception while reading struct with defaults.");
+        return error("Unknown exception thrown while reading struct.");
       }
     } catch (const std::exception& e) {
       return error(default_construction_error(e.what()));
@@ -784,9 +1000,12 @@ struct Parser {
   /// own, the exception reads as if the input was wrong, so we name the struct
   /// and explain why it was default-constructed.
   RFL_COLD static Error default_construction_error(const char* _what) {
-    const std::string reason = internal::has_default_val_v<T>
-                                   ? "it contains rfl::DefaultVal"
-                                   : "it is read with rfl::DefaultIfMissing";
+    const std::string reason =
+        internal::has_default_val_v<T>
+            ? "it contains rfl::DefaultVal"
+            : (internal::default_if_missing_v<ProcessorsType>
+                   ? "it is read with rfl::DefaultIfMissing"
+                   : "it is read with rfl::DefaultIfNull");
     return Error(
         "Could not default-construct " + type_name_t<T>().str() +
         ", which is required because " + reason +

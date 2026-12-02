@@ -33,14 +33,19 @@ The resulting JSON string looks like this:
 
 reflect-cpp currently supports the following processors:
 
+- `rfl::AddNullFields`
 - `rfl::AddStructName`
 - `rfl::AddTagsToVariants`
 - `rfl::AddNamespacedTagsToVariants`
 - `rfl::AllowRawPtrs`
 - `rfl::DefaultIfMissing`
+- `rfl::DefaultIfNull`
+- `rfl::DefaultTag`
 - `rfl::DurationsAsCount`
 - `rfl::EnumNamesOnly`
 - `rfl::FailFast`
+- `rfl::MaxDepth`
+- `rfl::NoDuplicateKeys`
 - `rfl::NoExtraFields`
 - `rfl::NoFieldNames`
 - `rfl::NoOptionals`
@@ -315,6 +320,54 @@ Note that the struct is default-constructed before it is read. Every field
 therefore needs a valid default value, even if the field is in the input.
 This is explained in the documentation on `rfl::DefaultVal`.
 
+### `rfl::DefaultIfNull`
+
+The `rfl::DefaultIfNull` processor is only relevant for reading data. For writing data, it will make no difference.
+
+Usually, when a non-nullable value is `null` or empty in the input (for example, an empty or comment-only YAML document, a YAML key with no value such as `tags:` or `logging:`, or a JSON `null`), reading fails with a parse error.
+If you pass `rfl::DefaultIfNull`, null/empty values are replaced by the target's default value instead (when the target type is default-constructible):
+
+```cpp
+struct Logging {
+  std::string level = "info";
+};
+
+struct Config {
+  int port = 8080;
+  std::string host = "localhost";
+  std::vector<std::string> tags;
+  std::map<std::string, std::string> env;
+  Logging logging;
+  std::map<std::string, Logging> modules;
+};
+```
+
+```yaml
+port: null
+host:
+tags:
+env:
+logging:
+modules:
+  network:
+```
+
+```cpp
+const auto cfg = rfl::yaml::read<Config, rfl::DefaultIfNull>(yaml_str).value();
+// cfg.port == 8080, cfg.host == "localhost", cfg.tags.empty(), cfg.env.empty(),
+// cfg.logging.level == "info", cfg.modules["network"].level == "info"
+```
+
+Empty or comment-only YAML documents (and root `null` in JSON) also produce a default-constructed `Config{}`.
+
+Key details:
+
+- **In-class member initializers are preserved:** For default-constructible structs, `port: null` preserves `8080` rather than overwriting it with `0`.
+- **Nullable types still decode `null` as empty:** `std::optional<T>`, `std::unique_ptr<T>`, `std::shared_ptr<T>`, raw pointers, and `rfl::Generic` always decode an explicit `null` as `std::nullopt` / `nullptr` / `rfl::Generic::Null` — even if the field has a non-null in-class initializer such as `std::optional<int> x = 5`.
+- **Missing fields remain required unless combined with `rfl::DefaultIfMissing`:** `rfl::DefaultIfNull` only applies to null/empty values that are present (or a null root document). Combine `rfl::DefaultIfMissing, rfl::DefaultIfNull` when you want both missing fields and null values to fall back to defaults.
+- **Non-default-constructible types:** If a type is not default-constructible, encountering `null` falls back to normal error reporting rather than failing to compile.
+- **Default-constructible structs are default-constructed before reading:** To preserve in-class member initializers, default-constructible structs are default-constructed before their fields are read. Every field of such a struct therefore needs a valid default value (for example, a `rfl::Validator` whose default constructor throws will cause reading to return an error, even if the field is present in the input). This is explained in the documentation on `rfl::DefaultVal`.
+
 ### `rfl::DurationsAsCount`
 
 By default, `std::chrono::duration` types are written as an object containing
@@ -367,6 +420,61 @@ Failed to parse field 'color': Invalid enum value: '2'. Must be one of [red, gre
 This processor only affects reading. Enum values that cannot be matched to
 a declared name are still written as their integer representation.
 
+### `rfl::DefaultTag`
+
+By default, reading an `rfl::TaggedUnion` fails if the discriminator field is
+missing from the input object. Pass `rfl::DefaultTag<"_discriminator", "_tag">`
+to fall back to a specific tag when that discriminator field is absent:
+
+```cpp
+using Schema = rfl::TaggedUnion<"version", ConfigV1, ConfigV2>;
+
+// Unversioned input defaults to ConfigV1 ("1"); explicit "version" still
+// dispatches (and rejects invalid/non-string values).
+const auto cfg =
+    rfl::yaml::read<Schema, rfl::DefaultTag<"version", "1">>(yaml_str);
+```
+
+The default tag is validated at compile time against the union's allowed tags.
+`DefaultTag` is a read-side fallback: writing always emits the explicit
+discriminator field (and `to_schema` keeps it required). Multiple
+`rfl::DefaultTag` processors with distinct discriminators may be combined in one
+`rfl::Processors<...>` bundle.
+
+### `rfl::MaxDepth`
+
+By default, deserialization does not enforce a nesting depth limit. Pass
+`rfl::MaxDepth<N>` to bound container and struct nesting depth and return an
+`rfl::Error` instead of overflowing the C++ call stack on deeply nested
+untrusted inputs (such as `rfl::Generic` or recursive `rfl::Box<Node>` structs):
+
+```cpp
+const auto result =
+    rfl::json::read<rfl::Generic, rfl::MaxDepth<64>>(untrusted_json);
+```
+
+When `rfl::MaxDepth` is not passed, there is zero runtime overhead. Note that
+`MaxDepth` guards reflect-cpp's own parser walk (effective for iterative
+readers such as `yyjson`); formats backed by recursive third-party parsers
+(`yaml-cpp`, `pugixml`, `toml++`) may still hit stack limits inside the
+underlying parser before reflect-cpp walks the DOM.
+
+### `rfl::NoDuplicateKeys`
+
+By default, `rfl::json::read` and `rfl::yaml::read` keep their existing behavior
+when an input object or mapping contains repeated keys. Pass
+`rfl::NoDuplicateKeys` to reject duplicate keys and report each repeated key as
+an error. Works across structs, maps, `rfl::Object`, `rfl::Generic`,
+`rfl::FieldVariant`, and `rfl::TaggedUnion`. Passing `rfl::NoDuplicateKeys` to a
+reader that does not support duplicate-key detection fails at compile time
+(`static_assert`):
+
+```cpp
+const auto json_res =
+    rfl::json::read<Config, rfl::NoExtraFields, rfl::NoDuplicateKeys>(json_str);
+const auto yaml_res =
+    rfl::yaml::read<Config, rfl::NoExtraFields, rfl::NoDuplicateKeys>(yaml_str);
+```
 ### `rfl::NoExtraFields`
 
 When reading an object and the object contains a field that cannot be
@@ -527,6 +635,26 @@ The resulting JSON string looks like this:
 ```json
 {"FirstName":"Homer","LastName":"Simpson","Age":45}
 ```
+
+## `rfl::Int64AsString`
+
+Passing `rfl::Int64AsString` serializes and deserializes 64-bit (and wider) integer fields (`int64_t`, `uint64_t`, etc.) as base-10 strings while keeping narrower integers (`int32_t`, `uint32_t`, etc.) as numbers. This lets you share one plain C++ struct across binary/columnar formats (CBOR, MsgPack, Parquet, Arrow) and JavaScript/Protobuf-JSON APIs that lose integer precision above `2^53 - 1`.
+
+```cpp
+struct Trade {
+  int64_t trade_id;
+  uint64_t sequence;
+  int32_t quantity;
+};
+
+const auto json_string = rfl::json::write<rfl::Int64AsString>(
+    Trade{.trade_id = 9007199254740993LL, .sequence = 18446744073709551615ULL, .quantity = 5});
+// {"trade_id":"9007199254740993","sequence":"18446744073709551615","quantity":5}
+
+const auto trade = rfl::json::read<Trade, rfl::Int64AsString>(json_string).value();
+```
+
+`rfl::json::to_schema<Trade, rfl::Int64AsString>()` emits `{"type":"string","format":"int64"}` / `{"type":"string","format":"uint64"}` for 64-bit integer fields and `{"type":"integer"}` for narrower integers.
 
 ## Combining several processors
 

@@ -61,7 +61,9 @@ struct OneOf {
       if (_errors.size() == sizeof...(Cs)) {
         return _value;
       }
-      return error(make_error_message(_errors));
+      return error(Error(make_error_message(_errors),
+                         ErrorKind::constraint_violation,
+                         internal::BuiltinErrorCode::one_of));
     } else {
       return validate_impl<T, Tail...>(_value, std::move(_errors));
     }

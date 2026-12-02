@@ -12,6 +12,7 @@
 #include "../Variant.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
+#include "../internal/no_duplicate_keys_v.hpp"
 #include "Parser_base.hpp"
 #include "find_field_index.hpp"
 #include "wrap_error.hpp"
@@ -25,7 +26,7 @@ RFL_COLD inline Error make_field_variant_unknown_field_error(
   msg.append("Could not parse rfl::Variant, could not match field named '");
   msg.append(_disc_value);
   msg.append("'.");
-  return Error(std::move(msg));
+  return Error(std::move(msg), ErrorKind::invalid_value);
 }
 
 RFL_COLD inline Error make_field_variant_field_error(
@@ -77,6 +78,12 @@ class FieldVariantReader {
       FieldNameLookup<Literal<std::remove_cvref_t<FieldTypes>::name_...>>;
 
  public:
+  static constexpr bool no_duplicate_keys =
+      internal::no_duplicate_keys_v<ProcessorsType>;
+  static_assert(!no_duplicate_keys ||
+                    internal::reader_supports_no_duplicate_keys_v<R>,
+                "rfl::NoDuplicateKeys is not supported by this reader.");
+
   /**
    * @brief Constructor.
    *
@@ -100,7 +107,8 @@ class FieldVariantReader {
     if (*field_variant_) [[unlikely]] {
       *field_variant_ = error(
           "Could not parse rfl::Variant: Expected the object to have "
-          "exactly one field, but found more than one.");
+          "exactly one field, but found more than one.",
+          ErrorKind::invalid_value);
       return;
     }
     const int idx = NameLookup::find_direct(_disc_value);

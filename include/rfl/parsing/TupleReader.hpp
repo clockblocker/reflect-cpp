@@ -52,7 +52,7 @@ RFL_COLD inline Error make_tuple_element_parse_error(const size_t _index,
 
 RFL_COLD inline Error make_tuple_too_many_fields_error(const size_t _size) {
   return Error("Expected " + std::to_string(_size) +
-               " fields, but got at least one more.");
+               " fields, but got at least one more.", ErrorKind::invalid_length);
 }
 
 /// Reads one element into an uninitialized tuple slot. Free function
@@ -96,7 +96,7 @@ inline bool handle_missing_tuple_element(const size_t _index, Target* _slot,
                 is_required<CurrentType, _ignore_empty_containers>()) {
     *_err = make_nested_error(
         _index,
-        "Field " + std::to_string(_index) + " was required, but missing.");
+        "Field " + std::to_string(_index) + " was required, but missing.", ErrorKind::missing_field);
     return true;
   } else if constexpr (std::is_nothrow_default_constructible_v<CurrentType>) {
     ::new (const_cast<CurrentType*>(_slot)) CurrentType();
@@ -115,14 +115,14 @@ inline bool handle_missing_tuple_element(const size_t _index, Target* _slot,
           "Field " + std::to_string(_index) +
               " was missing, and its default value could not be "
               "constructed: " +
-              e.what());
+              e.what(), ErrorKind::missing_field);
       return true;
     } catch (...) {
       *_err = make_nested_error(
           _index,
           "Field " + std::to_string(_index) +
               " was missing, and its default value could not be "
-              "constructed: unknown exception.");
+              "constructed: unknown exception.", ErrorKind::missing_field);
       return true;
     }
   }

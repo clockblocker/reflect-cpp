@@ -17,6 +17,7 @@
 #include "../internal/StringLiteral.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
+#include "../internal/default_tag.hpp"
 #include "../internal/has_fields.hpp"
 #include "../internal/make_tag.hpp"
 #include "../internal/no_field_names_v.hpp"
@@ -83,11 +84,12 @@ RFL_COLD inline Error make_tagged_union_unknown_tag_error(
       _no_field_names
           ? ErrorDetail::PathSegment(size_t{0})
           : ErrorDetail::PathSegment(std::string(_discriminator_name));
-  return make_nested_error(seg, std::move(msg));
+  return make_nested_error(seg, std::move(msg), ErrorKind::invalid_value);
 }
 
 RFL_COLD inline Error make_tagged_union_missing_discriminator_error(
-    const std::string_view _discriminator_name, const bool _no_field_names) {
+    const std::string_view _discriminator_name, const bool _no_field_names,
+    const ErrorKind _kind = ErrorKind::other) {
   std::string msg;
   msg.reserve(96 + _discriminator_name.size());
   msg.append("Could not parse tagged union: Could not find field '");
@@ -97,7 +99,7 @@ RFL_COLD inline Error make_tagged_union_missing_discriminator_error(
       _no_field_names
           ? ErrorDetail::PathSegment(size_t{0})
           : ErrorDetail::PathSegment(std::string(_discriminator_name));
-  return make_nested_error(seg, std::move(msg));
+  return make_nested_error(seg, std::move(msg), _kind);
 }
 
 RFL_COLD inline Error make_tagged_union_alternative_error(
@@ -170,6 +172,15 @@ struct TaggedUnionTagLookup {
     return false;
   }
 
+  static constexpr bool contains_tag(const std::string_view _disc_value) noexcept {
+    for (const auto& entry : sorted_table_) {
+      if (entry.name == _disc_value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static inline int find(const std::string_view _disc_value) noexcept {
     return find_in_field_name_table(sorted_table_, _disc_value);
   }
@@ -189,13 +200,21 @@ struct TaggedUnionTagLookup {
   }
 };
 
+struct TaggedUnionDiscriminator {
+  std::string value;
+  bool defaulted = false;
+};
+
 /// Retrieves the discriminator string from a tagged union input object/array.
-/// Parameterized only by `(R, _discriminator, _no_field_names)` — never
-/// `AlternativeTypes...`.
-template <class R, internal::StringLiteral _discriminator, bool _no_field_names>
-inline Result<std::string> get_tagged_union_discriminator(
+/// Parameterized only by `(R, _discriminator, _no_field_names, ProcessorsType)` —
+/// never `AlternativeTypes...`.
+template <class R, internal::StringLiteral _discriminator, bool _no_field_names,
+          class ProcessorsType>
+inline Result<TaggedUnionDiscriminator> get_tagged_union_discriminator(
     const R& _r, const typename R::InputVarType& _var) noexcept {
   if constexpr (_no_field_names) {
+    static_assert(!internal::has_default_tag_v<ProcessorsType, _discriminator>,
+                  "rfl::DefaultTag cannot be used with rfl::NoFieldNames.");
     auto arr = _r.to_array(_var);
     if (!arr) [[unlikely]] {
       return error(std::move(arr).error());
@@ -203,14 +222,15 @@ inline Result<std::string> get_tagged_union_discriminator(
     auto field = _r.get_field_from_array(0, *arr);
     if (!field) [[unlikely]] {
       return error(make_tagged_union_missing_discriminator_error(
-          _discriminator.string_view(), true));
+          _discriminator.string_view(), true, field.error().kind()));
     }
     auto disc = _r.template to_basic_type<std::string>(*field);
     if (!disc) [[unlikely]] {
       return error(make_tagged_union_missing_discriminator_error(
-          _discriminator.string_view(), true));
+          _discriminator.string_view(), true, disc.error().kind()));
     }
-    return std::move(*disc);
+    return TaggedUnionDiscriminator{.value = std::move(*disc),
+                                    .defaulted = false};
   } else {
     auto obj = _r.to_object(_var);
     if (!obj) [[unlikely]] {
@@ -218,15 +238,28 @@ inline Result<std::string> get_tagged_union_discriminator(
     }
     auto field = _r.get_field_from_object(_discriminator.str(), *obj);
     if (!field) [[unlikely]] {
+      if constexpr (internal::has_default_tag_v<ProcessorsType,
+                                                _discriminator>) {
+        static_assert(
+            internal::default_tag_count_v<ProcessorsType, _discriminator> <= 1,
+            "Multiple rfl::DefaultTag processors for the same discriminator are "
+            "not allowed.");
+        return TaggedUnionDiscriminator{
+            .value = internal::default_tag_literal_v<ProcessorsType,
+                                                     _discriminator>
+                         .str(),
+            .defaulted = true};
+      }
       return error(make_tagged_union_missing_discriminator_error(
-          _discriminator.string_view(), false));
+          _discriminator.string_view(), false, field.error().kind()));
     }
     auto disc = _r.template to_basic_type<std::string>(*field);
     if (!disc) [[unlikely]] {
       return error(make_tagged_union_missing_discriminator_error(
-          _discriminator.string_view(), false));
+          _discriminator.string_view(), false, disc.error().kind()));
     }
-    return std::move(*disc);
+    return TaggedUnionDiscriminator{.value = std::move(*disc),
+                                    .defaulted = false};
   }
 }
 
@@ -260,9 +293,26 @@ template <class R, class W, internal::StringLiteral _discriminator,
           class AlternativeType, class ProcessorsType>
 inline std::optional<std::remove_cvref_t<AlternativeType>>
 read_tagged_union_alternative(const R& _r, const std::string_view _disc_value,
+                              const bool _defaulted,
                               const typename R::InputVarType& _var,
                               std::optional<Error>* _err) noexcept {
   using CleanAltType = std::remove_cvref_t<AlternativeType>;
+  if constexpr (!internal::no_field_names_v<ProcessorsType> &&
+                internal::has_default_tag_v<ProcessorsType, _discriminator> &&
+                !named_tuple_t<CleanAltType>::Names::template contains<
+                    _discriminator>()) {
+    if (_defaulted) {
+      auto res = Parser<R, W, CleanAltType, ProcessorsType>::read(_r, _var);
+      if (!res) [[unlikely]] {
+        _err->emplace(make_tagged_union_alternative_error(
+            _discriminator.string_view(), _disc_value, std::move(res).error()));
+        return std::nullopt;
+      }
+      return std::optional<CleanAltType>(std::in_place, std::move(*res));
+    }
+  } else {
+    (void)_defaulted;
+  }
   using WrappedType = tagged_union_wrapper_no_ptr_t<
       typename tagged_union_wrapped_type<_discriminator, CleanAltType>::Type>;
   auto res = Parser<R, W, WrappedType, ProcessorsType>::read(_r, _var);
@@ -374,9 +424,8 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       return TaggedUnionType(std::move(*res));
 
     } else {
-      auto disc =
-          get_tagged_union_discriminator<R, _discriminator, no_field_names_>(
-              _r, _var);
+      auto disc = get_tagged_union_discriminator<
+          R, _discriminator, no_field_names_, ProcessorsType>(_r, _var);
       if (!disc) [[unlikely]] {
         return error(std::move(disc).error());
       }
@@ -437,13 +486,28 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
  private:
   template <int... _is>
   static ResultType find_matching_alternative(
-      const R& _r, const std::string_view _disc_value, const InputVarType& _var,
+      const R& _r, const TaggedUnionDiscriminator& _disc,
+      const InputVarType& _var,
       std::integer_sequence<int, _is...>) noexcept {
     using TagLookup = TaggedUnionTagLookup<std::remove_cvref_t<
         internal::tag_t<_discriminator, AlternativeTypes>>...>;
     static_assert(!TagLookup::has_duplicates(),
                   "Duplicate tags are not allowed inside tagged unions.");
-    const int idx = TagLookup::find(_disc_value);
+    if constexpr (internal::has_default_tag_v<ProcessorsType, _discriminator>) {
+      static_assert(!no_field_names_,
+                    "rfl::DefaultTag cannot be used with rfl::NoFieldNames.");
+      static_assert(
+          internal::default_tag_count_v<ProcessorsType, _discriminator> <= 1,
+          "Multiple rfl::DefaultTag processors for the same discriminator are "
+          "not allowed.");
+      static_assert(
+          TagLookup::contains_tag(
+              internal::default_tag_literal_v<ProcessorsType, _discriminator>
+                  .string_view()),
+          "rfl::DefaultTag default value must match one of the TaggedUnion "
+          "alternatives' tags.");
+    }
+    const int idx = TagLookup::find(_disc.value);
     std::optional<TaggedUnionType> val;
     std::optional<Error> err;
     if (idx >= 0) [[likely]] {
@@ -454,7 +518,8 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
                        read_tagged_union_alternative<
                            R, W, _discriminator,
                            std::remove_cvref_t<AlternativeTypes>,
-                           ProcessorsType>(_r, _disc_value, _var, &err)),
+                           ProcessorsType>(_r, _disc.value, _disc.defaulted,
+                                           _var, &err)),
                    true)
                 : false) ||
            ...));
@@ -466,7 +531,7 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       return error(std::move(*err));
     }
     return error(TagLookup::make_unknown_tag_error(_discriminator.string_view(),
-                                                   _disc_value,
+                                                   _disc.value,
                                                    no_field_names_));
   }
 };

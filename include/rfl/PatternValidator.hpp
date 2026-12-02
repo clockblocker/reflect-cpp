@@ -34,8 +34,10 @@ struct PatternValidator {
             ctll::construct_from_pointer, _regex.arr_.data()}>(_str)) {
       return std::move(_str);
     } else {
-      return error("String '" + _str + "' did not match format '" +
-                   _name.str() + "': '" + _regex.str() + "'.");
+      return error(Error("String '" + _str + "' did not match format '" +
+                             _name.str() + "': '" + _regex.str() + "'.",
+                         ErrorKind::constraint_violation,
+                         internal::BuiltinErrorCode::pattern));
     }
   }
 

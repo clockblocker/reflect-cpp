@@ -7,8 +7,19 @@
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/can_write_generic.hpp"
 #include "Parser_base.hpp"
 #include "schema/Type.hpp"
+
+namespace rfl::internal {
+
+template <class T, class Visited>
+struct can_write_generic_impl<std::reference_wrapper<T>, Visited>
+    : std::bool_constant<can_write_generic_v<
+          T, typename add_visited<std::reference_wrapper<T>, Visited>::type>> {
+};
+
+}  // namespace rfl::internal
 
 namespace rfl::parsing {
 

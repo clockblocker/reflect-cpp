@@ -43,7 +43,9 @@ struct RFL_API Type {
 
   struct Double {};
 
-  struct String {};
+  struct String {
+    std::optional<std::string> format_{};
+  };
 
   struct AnyOf {
     std::vector<Type> types_;
@@ -56,7 +58,10 @@ struct RFL_API Type {
 
   struct Deprecated {
     std::string deprecation_message_;
-    std::string description_;
+    /// Empty optional means no description was provided (e.g. out-of-band
+    /// `rfl::FieldMeta` with only `deprecation_message`), whereas an engaged
+    /// empty string preserves existing `rfl::Deprecated<"msg", "", T>` output.
+    std::optional<std::string> description_;
     Ref<Type> type_;
   };
 
@@ -125,10 +130,18 @@ struct RFL_API Type {
     ValidationType validation_;
   };
 
+  struct Annotated {
+    std::optional<std::string> title_;
+    std::optional<std::vector<Generic>> examples_;
+    rfl::Object<Generic> extensions_;
+    Ref<Type> type_;
+  };
+
   using VariantType =
       rfl::Variant<Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
                    UInt64, Integer, BoundedInteger, Float, Double, String,
-                   AnyOf, DefaultVal, Deprecated, Description, DescribedLiteral,
+                   AnyOf, Annotated, DefaultVal, Deprecated, Description,
+                   DescribedLiteral,
                    FixedSizeTypedArray, Literal, Object, Optional, Reference,
                    StringMap, Tuple, TypedArray, Validated>;
 

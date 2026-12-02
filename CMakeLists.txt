@@ -25,6 +25,7 @@ option(REFLECTCPP_CEREAL "Enable Cereal support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_CSV "Enable CSV support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_FLEXBUFFERS "Enable flexbuffers support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_MSGPACK "Enable msgpack support" ${REFLECTCPP_ALL_FORMATS})
+option(REFLECTCPP_NLOHMANN "Enable nlohmann/json support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_PARQUET "Enable parquet support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_XML "Enable XML support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_TOML "Enable TOML support" ${REFLECTCPP_ALL_FORMATS})
@@ -105,6 +106,7 @@ if (
         REFLECTCPP_CSV OR
         REFLECTCPP_FLEXBUFFERS OR
         REFLECTCPP_MSGPACK OR
+        REFLECTCPP_NLOHMANN OR
         REFLECTCPP_PARQUET OR
         REFLECTCPP_XML OR
         REFLECTCPP_TOML OR
@@ -182,6 +184,10 @@ if (REFLECTCPP_USE_VCPKG AND _REFLECTCPP_IS_TOP_LEVEL)
         list(APPEND VCPKG_MANIFEST_FEATURES "msgpack")
     endif()
 
+    if (REFLECTCPP_NLOHMANN OR REFLECTCPP_CHECK_HEADERS)
+        list(APPEND VCPKG_MANIFEST_FEATURES "nlohmann")
+    endif()
+
     if (REFLECTCPP_PARQUET OR REFLECTCPP_CHECK_HEADERS)
         list(APPEND VCPKG_MANIFEST_FEATURES "parquet")
     endif()
@@ -226,7 +232,10 @@ if (REFLECTCPP_USE_VCPKG AND _REFLECTCPP_IS_TOP_LEVEL)
         if (_REFLECTCPP_VCPKG_TOOLCHAIN)
             set(CMAKE_TOOLCHAIN_FILE "${_REFLECTCPP_VCPKG_TOOLCHAIN}" CACHE STRING "Vcpkg toolchain file")
         else ()
-            set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake" CACHE STRING "Vcpkg toolchain file")
+            message(FATAL_ERROR
+                "REFLECTCPP_USE_VCPKG is ON, but vcpkg was not found. "
+                "Set VCPKG_ROOT or CMAKE_TOOLCHAIN_FILE to your vcpkg installation, "
+                "or pass -DREFLECTCPP_USE_VCPKG=OFF to use external/system dependencies.")
         endif ()
     endif ()
 endif ()
@@ -689,6 +698,13 @@ if (REFLECTCPP_MSGPACK OR REFLECTCPP_CHECK_HEADERS)
         find_package(msgpack-c CONFIG REQUIRED NAMES msgpack msgpack-c msgpackc)
     endif()
     target_link_libraries(reflectcpp PUBLIC $<IF:$<TARGET_EXISTS:msgpack-c>,msgpack-c,$<IF:$<TARGET_EXISTS:msgpackc>,msgpackc,msgpack-c>>)
+endif ()
+
+if (REFLECTCPP_NLOHMANN OR REFLECTCPP_CHECK_HEADERS)
+    if (NOT TARGET nlohmann_json::nlohmann_json)
+        find_package(nlohmann_json 3.11.3 CONFIG REQUIRED)
+    endif ()
+    target_link_libraries(reflectcpp PUBLIC nlohmann_json::nlohmann_json)
 endif ()
 
 if (REFLECTCPP_PARQUET OR REFLECTCPP_CHECK_HEADERS)

@@ -195,11 +195,19 @@ class UsageCollector {
       using T = std::remove_cvref_t<decltype(_t)>;
       // Description and Deprecated wrap the inner schema node without changing
       // how the field is read. Short, Positional and Rename leave no node.
-      if constexpr (std::is_same_v<T, Type::Description>
-                    || std::is_same_v<T, Type::Deprecated>) {
+      if constexpr (std::is_same_v<T, Type::Description>) {
         if (_arg.description.empty()) {
           _arg.description = _t.description_;
         }
+        add(*_t.type_, std::move(_arg), _outermost);
+
+      } else if constexpr (std::is_same_v<T, Type::Deprecated>) {
+        if (_arg.description.empty() && _t.description_.has_value()) {
+          _arg.description = *_t.description_;
+        }
+        add(*_t.type_, std::move(_arg), _outermost);
+
+      } else if constexpr (std::is_same_v<T, Type::Annotated>) {
         add(*_t.type_, std::move(_arg), _outermost);
 
       } else if constexpr (std::is_same_v<T, Type::Optional>) {

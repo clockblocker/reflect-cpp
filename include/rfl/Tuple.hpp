@@ -71,6 +71,10 @@ class Tuple {
 
   /// Default constructor. Initializes each element with its default
   /// constructor.
+  template <class U = void>
+    requires(std::is_default_constructible_v<
+                 std::conditional_t<std::is_void_v<U>, Types, void>> &&
+             ...)
   Tuple() : Tuple(Types()...) {}
 
   /// Copy constructor. Copies all elements from another Tuple.

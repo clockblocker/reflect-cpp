@@ -46,6 +46,9 @@ bool is_optional(const parsing::schema::Type& _t) {
                                         parsing::schema::Type::Description>) {
       return is_optional(*_v.type_);
 
+    } else if constexpr (std::is_same_v<T, parsing::schema::Type::Annotated>) {
+      return is_optional(*_v.type_);
+
     } else if constexpr (std::is_same_v<T, parsing::schema::Type::Validated>) {
       return is_optional(*_v.type_);
 
@@ -232,8 +235,10 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
                          std::is_same<T, Type::Double>()) {
       return schema::Type{.value = schema::Type::Number{}};
 
-    } else if constexpr (std::is_same<T, Type::String>() ||
-                         std::is_same<T, Type::Vectorstring>()) {
+    } else if constexpr (std::is_same<T, Type::String>()) {
+      return schema::Type{.value = schema::Type::String{.format = _t.format_}};
+
+    } else if constexpr (std::is_same<T, Type::Vectorstring>()) {
       return schema::Type{.value = schema::Type::String{}};
 
     } else if constexpr (std::is_same<T, Type::Bytestring>()) {
@@ -253,6 +258,22 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
       return schema::Type{
           .value = schema::Type::AnyOf{.anyOf = std::move(any_of)}};
 
+    } else if constexpr (std::is_same<T, Type::Annotated>()) {
+      auto res = type_to_json_schema_type(*_t.type_, _no_required);
+      const auto update_annotations = [&](auto _v) -> schema::Type {
+        if (_t.title_ && !_t.title_->empty()) {
+          _v.annotations.value_.title = *_t.title_;
+        }
+        if (_t.examples_ && !_t.examples_->empty()) {
+          _v.annotations.value_.examples = *_t.examples_;
+        }
+        for (const auto& [k, val] : _t.extensions_) {
+          _v.annotations.value_.extensions[k] = val;
+        }
+        return schema::Type{std::move(_v)};
+      };
+      return rfl::visit(update_annotations, std::move(res.value));
+
     } else if constexpr (std::is_same<T, Type::DefaultVal>()) {
       auto res = type_to_json_schema_type(*_t.type_, _no_required);
       if (!_t.default_value_.has_value()) {
@@ -266,7 +287,9 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
     } else if constexpr (std::is_same<T, Type::Deprecated>()) {
       auto res = type_to_json_schema_type(*_t.type_, _no_required);
       res.value.visit([&](auto& _v) {
-        _v.annotations.value_.description = _t.description_;
+        if (_t.description_.has_value()) {
+          _v.annotations.value_.description = *_t.description_;
+        }
         _v.annotations.value_.deprecated = true;
         _v.annotations.value_.deprecationMessage = _t.deprecation_message_;
       });
@@ -345,11 +368,14 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
 
     } else if constexpr (std::is_same<T, Type::Optional>()) {
       auto has_annotations = [](const schema::Type::Annotations& _a) {
-        const auto& [ann_description, ann_deprecated, ann_deprecation_message,
-                     ann_default_value] = _a;
-        return ann_description.has_value() || ann_deprecated.has_value() ||
+        const auto& [ann_title, ann_description, ann_deprecated,
+                     ann_deprecation_message, ann_default_value, ann_examples,
+                     ann_extensions] = _a;
+        return ann_title.has_value() || ann_description.has_value() ||
+               ann_deprecated.has_value() ||
                ann_deprecation_message.has_value() ||
-               ann_default_value.value().has_value();
+               ann_default_value.value().has_value() ||
+               ann_examples.has_value() || !ann_extensions.empty();
       };
       auto inner = type_to_json_schema_type(*_t.type_, _no_required);
       if (auto* any_of = rfl::get_if<schema::Type::AnyOf>(&inner.value);

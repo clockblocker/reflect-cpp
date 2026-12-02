@@ -11,6 +11,7 @@
 #include "../always_false.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/is_validator.hpp"
+#include "../internal/no_duplicate_keys_v.hpp"
 #include "Parser_base.hpp"
 #include "wrap_error.hpp"
 
@@ -25,6 +26,12 @@ class MapReader {
       std::remove_cvref_t<typename MapType::value_type::second_type>;
 
  public:
+  static constexpr bool no_duplicate_keys =
+      internal::no_duplicate_keys_v<ProcessorsType>;
+  static_assert(!no_duplicate_keys ||
+                    internal::reader_supports_no_duplicate_keys_v<R>,
+                "rfl::NoDuplicateKeys is not supported by this reader.");
+
   /**
    * @brief Constructor.
    *
@@ -61,6 +68,14 @@ class MapReader {
     }
   }
 
+  /**
+   * @brief Records a field-level error reported directly by the reader (for
+   * example, a duplicate key).
+   */
+  void add_error(Error&& _err) const {
+    errors_->emplace_back(std::move(_err));
+  }
+
  private:
   template <class T>
   Result<T> key_to_numeric(auto& _pair) const noexcept {
@@ -75,9 +90,10 @@ class MapReader {
         static_assert(always_false_v<T>, "Unsupported type");
       }
     } catch (const std::exception& e) {
-      return error(e.what());
+      return error(e.what(), ErrorKind::invalid_value);
     } catch (...) {
-      return error("Unknown exception while parsing map key.");
+      return error("Unknown exception while parsing map key.",
+                   ErrorKind::invalid_value);
     }
   }
 
@@ -95,18 +111,20 @@ class MapReader {
                                       std::move(_pair.second));
               });
         } catch (const std::exception& e) {
-          return error(e.what());
+          return error(e.what(), ErrorKind::invalid_value);
         } catch (...) {
-          return error("Unknown exception while constructing validated map key.");
+          return error("Unknown exception while constructing validated map key.",
+                       ErrorKind::invalid_value);
         }
       } else {
         try {
           return std::make_pair(KeyType(std::forward<K>(_key)),
                                 std::move(_pair.second));
         } catch (const std::exception& e) {
-          return error(e.what());
+          return error(e.what(), ErrorKind::invalid_value);
         } catch (...) {
-          return error("Unknown exception while constructing map key.");
+          return error("Unknown exception while constructing map key.",
+                       ErrorKind::invalid_value);
         }
       }
     };

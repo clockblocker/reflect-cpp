@@ -21,7 +21,7 @@ namespace rfl::parsing {
 RFL_COLD inline Error make_default_stripped_view_too_many_fields_error(
     const size_t _size) {
   return Error("Expected a maximum of " + std::to_string(_size) +
-               " fields, but got at least one more.");
+               " fields, but got at least one more.", ErrorKind::invalid_length);
 }
 
 template <class R, class W, class _ViewType, class ProcessorsType>

@@ -16,6 +16,7 @@
 #include "../internal/add_tags_to_variants_v.hpp"
 #include "../internal/all_fields.hpp"
 #include "../internal/always_inline.hpp"
+#include "../internal/default_if_null_v.hpp"
 #include "../internal/to_ptr_field.hpp"
 #include "../internal/variants_as_one_of_v.hpp"
 #include "../make_named_tuple.hpp"
@@ -23,6 +24,7 @@
 #include "FieldVariantParser.hpp"
 #include "Parser_base.hpp"
 #include "VariantAlternativeWrapper.hpp"
+#include "is_nullable.hpp"
 #include "schema/Type.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
@@ -213,12 +215,17 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
       const R& _r, const InputVarType& _var) noexcept {
     std::optional<rfl::Variant<AlternativeTypes...>> result;
     std::vector<std::string> errors;
+    constexpr bool skip_non_nullable_on_null =
+        internal::default_if_null_v<ProcessorsType> &&
+        (is_nullable_v<AlternativeTypes> || ...);
+    const bool is_null = skip_non_nullable_on_null && _r.is_empty(_var);
     const bool matched =
-        (emplace_rfl_variant_if_present(
-             &result,
-             try_read_variant_alternative<R, W, AlternativeTypes,
-                                          ProcessorsType>(
-                 _r, _var, &errors, sizeof...(AlternativeTypes))) ||
+        ((!(is_null && !is_nullable_v<std::remove_cvref_t<AlternativeTypes>>) &&
+          emplace_rfl_variant_if_present(
+              &result,
+              try_read_variant_alternative<R, W, AlternativeTypes,
+                                           ProcessorsType>(
+                  _r, _var, &errors, sizeof...(AlternativeTypes)))) ||
          ...);
     if (matched && result) [[likely]] {
       return std::move(*result);
@@ -228,7 +235,7 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
                                 "Could not parse the variant. Each of the "
                                 "possible alternatives failed "
                                 "for the following reasons: ",
-                                100000));
+                                100000), ErrorKind::invalid_value);
   }
 };
 
