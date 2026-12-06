@@ -26,6 +26,16 @@ SOFTWARE.
 
 #include "rfl/json/Writer.hpp"
 
+#include <cstddef>
+#include <cstdlib>
+#include <istream>
+#include <iterator>
+#include <ostream>
+#include <stdexcept>
+#include <string>
+
+#include "rfl/json/internal/stream_io.hpp"
+
 namespace rfl::json {
 
 namespace {
@@ -162,5 +172,54 @@ Writer::OutputVarType Writer::add_raw_to_object(
 void Writer::end_array(OutputArrayType*) const noexcept {}
 
 void Writer::end_object(OutputObjectType*) const noexcept {}
+
+namespace internal {
+
+std::string read_from_istream(std::istream& _stream) {
+  return std::string(std::istreambuf_iterator<char>(_stream),
+                     std::istreambuf_iterator<char>());
+}
+
+std::string write_doc_to_string(yyjson_mut_doc* _doc,
+                                const yyjson_write_flag _flag) {
+  yyjson_write_err err{};
+  std::size_t len = 0;
+  char* json_c_str =
+      yyjson_mut_write_opts(_doc, _flag, nullptr, &len, &err);
+  if (!json_c_str) {
+    throw std::runtime_error("An error occured while writing to JSON: " +
+                             std::string(err.msg ? err.msg : "write error"));
+  }
+  std::string json_str;
+  try {
+    json_str.assign(json_c_str, len);
+  } catch (...) {
+    std::free(json_c_str);
+    throw;
+  }
+  std::free(json_c_str);
+  return json_str;
+}
+
+std::ostream& write_doc_to_ostream(yyjson_mut_doc* _doc, std::ostream& _stream,
+                                   const yyjson_write_flag _flag) {
+  yyjson_write_err err{};
+  char* json_c_str =
+      yyjson_mut_write_opts(_doc, _flag, nullptr, nullptr, &err);
+  if (!json_c_str) {
+    throw std::runtime_error("An error occured while writing to JSON: " +
+                             std::string(err.msg ? err.msg : "write error"));
+  }
+  try {
+    _stream << json_c_str;
+  } catch (...) {
+    std::free(json_c_str);
+    throw;
+  }
+  std::free(json_c_str);
+  return _stream;
+}
+
+}  // namespace internal
 
 }  // namespace rfl::json

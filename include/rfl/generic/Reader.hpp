@@ -2,6 +2,7 @@
 #define GENERIC_READER_HPP_
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -9,13 +10,14 @@
 #include "../Generic.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../common.hpp"
 
 namespace rfl::generic {
 
 /// Reader for the Generic type - a dynamic, format-agnostic data structure.
 /// The Generic type can represent any JSON-like structure (objects, arrays, primitives)
 /// without being tied to a specific serialization format.
-struct Reader {
+struct RFL_API Reader {
   using InputArrayType = Generic::Array;
   using InputObjectType = Generic::Object;
   using InputVarType = Generic;
@@ -28,28 +30,19 @@ struct Reader {
   /// @param _arr The Generic array
   /// @return A Result containing the element or an error if out of bounds
   rfl::Result<InputVarType> get_field_from_array(
-      const size_t _idx, const InputArrayType& _arr) const noexcept {
-    if (_idx >= _arr.size()) {
-      return error("Index " + std::to_string(_idx) + " of of bounds.");
-    }
-    return _arr[_idx];
-  }
+      const std::size_t _idx, const InputArrayType& _arr) const noexcept;
 
   /// Gets a specific field from a Generic object by name.
   /// @param _name The field name
   /// @param _obj The Generic object
   /// @return A Result containing the field value or an error if not found
   rfl::Result<InputVarType> get_field_from_object(
-      const std::string& _name, const InputObjectType& _obj) const noexcept {
-    return _obj.get(_name);
-  }
+      const std::string& _name, const InputObjectType& _obj) const noexcept;
 
   /// Checks if the Generic value is empty (null).
   /// @param _var The Generic value to check
   /// @return true if the value is null, false otherwise
-  bool is_empty(const InputVarType& _var) const noexcept {
-    return _var.is_null();
-  }
+  bool is_empty(const InputVarType& _var) const noexcept;
 
   /// Converts a Generic value to a basic C++ type.
   /// Supports strings, booleans, floating-point numbers, and integers.
@@ -118,17 +111,13 @@ struct Reader {
   /// @param _var The Generic value to convert
   /// @return A Result containing a Generic::Array or an error if not an array
   rfl::Result<InputArrayType> to_array(
-      const InputVarType& _var) const noexcept {
-    return _var.to_array();
-  }
+      const InputVarType& _var) const noexcept;
 
   /// Converts a Generic value to an object type.
   /// @param _var The Generic value to convert
   /// @return A Result containing a Generic::Object or an error if not an object
   rfl::Result<InputObjectType> to_object(
-      const InputVarType& _var) const noexcept {
-    return _var.to_object();
-  }
+      const InputVarType& _var) const noexcept;
 
   /// Custom constructors are not supported for generic types.
   /// @tparam T The type to construct (unused)

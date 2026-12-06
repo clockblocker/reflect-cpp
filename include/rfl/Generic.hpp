@@ -144,11 +144,11 @@ class RFL_API Generic {
   auto& operator=(const T& _value) {
     using Type = std::remove_cvref_t<T>;
     if constexpr (std::is_same_v<Type, bool>) {
-      value_.emplace<0>(_value);
+      assign_bool(_value);
     } else if constexpr (std::is_integral_v<Type>) {
-      value_.emplace<1>(static_cast<int64_t>(_value));
+      assign_int64(static_cast<std::int64_t>(_value));
     } else if constexpr (std::is_floating_point_v<Type>) {
-      value_.emplace<2>(static_cast<double>(_value));
+      assign_double(static_cast<double>(_value));
     } else {
       value_ = _value;
     }
@@ -170,11 +170,11 @@ class RFL_API Generic {
   auto& operator=(T&& _value) {
     using Type = std::remove_cvref_t<T>;
     if constexpr (std::is_same_v<Type, bool>) {
-      value_.emplace<0>(_value);
+      assign_bool(_value);
     } else if constexpr (std::is_integral_v<Type>) {
-      value_.emplace<1>(static_cast<int64_t>(_value));
+      assign_int64(static_cast<std::int64_t>(_value));
     } else if constexpr (std::is_floating_point_v<Type>) {
-      value_.emplace<2>(static_cast<double>(_value));
+      assign_double(static_cast<double>(_value));
     } else {
       value_ = std::move(_value);
     }
@@ -196,20 +196,11 @@ class RFL_API Generic {
 
   /// Casts the underlying value to an rfl::Generic::Array or returns an
   /// rfl::Error, if the underlying value is not an rfl::Generic::Array.
-  Result<Array> to_array() const noexcept {
-    if (auto* ptr = std::get_if<Array>(&value_)) return *ptr;
-    return error(
-        "rfl::Generic: Could not cast the underlying value to an "
-        "rfl::Generic::Array.");
-  }
+  Result<Array> to_array() const noexcept;
 
   /// Casts the underlying value to a boolean or returns an rfl::Error, if the
   /// underlying value is not a boolean.
-  Result<bool> to_bool() const noexcept {
-    if (auto* ptr = std::get_if<bool>(&value_)) return *ptr;
-    return error(
-        "rfl::Generic: Could not cast the underlying value to a boolean.");
-  }
+  Result<bool> to_bool() const noexcept;
 
   /// Casts the underlying value to a double or returns an rfl::Error, if the
   /// underlying value is not a number or the conversion would result in loss of
@@ -252,6 +243,10 @@ class RFL_API Generic {
   }
 
  private:
+  void assign_bool(bool _value) noexcept;
+  void assign_int64(std::int64_t _value) noexcept;
+  void assign_double(double _value) noexcept;
+
   /// Converts a ReflectionType to a VariantType.
   /// @param _r The reflection type (optional variant) to convert
   /// @return The converted variant type

@@ -38,8 +38,8 @@ std::string to_schema(const yyjson_write_flag _flag = 0,
                       const std::string& comment = "") {
   using P = Processors<Ps...>;
   const auto internal_schema = parsing::schema::make<Reader, Writer, T, P>();
-  return to_schema_internal_schema(internal_schema, _flag,
-                                   internal::default_if_missing_v<P>, comment);
+  return to_schema_internal_schema(
+      internal_schema, _flag, rfl::internal::default_if_missing_v<P>, comment);
 }
 }  // namespace rfl::json
 

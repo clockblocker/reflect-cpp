@@ -7,13 +7,16 @@
 #include "../thirdparty/yyjson.h"
 #endif
 
-#include <istream>
+#include <iosfwd>
+#include <string>
 #include <string_view>
 
 #include "../Processors.hpp"
+#include "../Result.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
+#include "internal/stream_io.hpp"
 
 namespace rfl {
 namespace json {
@@ -96,7 +99,7 @@ auto read(const InputVarType& _obj) {
 /// @param _flag Optional yyjson flags for parsing (default: 0). Note: YYJSON_READ_INSITU is not supported.
 /// @return Result containing either the parsed object (or array of objects) or an error message
 template <class T, class... Ps>
-Result<internal::wrap_in_rfl_array_t<T>> read(
+Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
     const std::string_view _json_str, const yyjson_read_flag _flag = 0) {
   if (_flag & YYJSON_READ_INSITU) {
     return error("YYJSON_READ_INSITU is not supported");
@@ -125,8 +128,7 @@ Result<internal::wrap_in_rfl_array_t<T>> read(
 /// @return Result containing either the parsed object (or array of objects) or an error message
 template <class T, class... Ps>
 auto read(std::istream& _stream, const yyjson_read_flag _flag = 0) {
-  const auto json_str = std::string(std::istreambuf_iterator<char>(_stream),
-                                    std::istreambuf_iterator<char>());
+  const auto json_str = rfl::json::internal::read_from_istream(_stream);
   return read<T, Ps...>(json_str, _flag);
 }
 
