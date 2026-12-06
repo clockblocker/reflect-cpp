@@ -220,7 +220,7 @@ class RFL_API Writer {
       return OutputVarType(yyjson_mut_strncpy(doc(), _var.c_str(), _var.size()));
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, Bytestring>()) {
-      const auto encoded = internal::encode_base64(_var);
+      const auto encoded = rfl::internal::encode_base64(_var);
       return OutputVarType(
           yyjson_mut_strncpy(doc(), encoded.data(), encoded.size()));
 

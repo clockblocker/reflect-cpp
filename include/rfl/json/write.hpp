@@ -7,13 +7,15 @@
 #include "../thirdparty/yyjson.h"
 #endif
 
-#include <ostream>
-#include <stdexcept>
+#include <iosfwd>
 #include <string>
+#include <type_traits>
 
 #include "../Processors.hpp"
 #include "../parsing/Parent.hpp"
 #include "Parser.hpp"
+#include "Writer.hpp"
+#include "internal/stream_io.hpp"
 
 namespace rfl {
 namespace json {
@@ -66,16 +68,7 @@ std::string write(const auto& _obj, const yyjson_write_flag _flag = 0) {
   using ParentType = parsing::Parent<Writer>;
   auto w = Writer();
   Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
-  yyjson_write_err err;
-  const char* json_c_str =
-      yyjson_mut_write_opts(w.doc(), _flag, NULL, NULL, &err);
-  if (!json_c_str) {
-    throw std::runtime_error("An error occured while writing to JSON: " +
-                             std::string(err.msg));
-  }
-  const auto json_str = std::string(json_c_str);
-  free((void*)json_c_str);
-  return json_str;
+  return rfl::json::internal::write_doc_to_string(w.doc(), _flag);
 }
 
 /// Writes a JSON representation into an ostream.
@@ -93,16 +86,7 @@ std::ostream& write(const auto& _obj, std::ostream& _stream,
   using ParentType = parsing::Parent<Writer>;
   auto w = Writer();
   Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
-  yyjson_write_err err;
-  const char* json_c_str =
-      yyjson_mut_write_opts(w.doc(), _flag, NULL, NULL, &err);
-  if (!json_c_str) {
-    throw std::runtime_error("An error occured while writing to JSON: " +
-                             std::string(err.msg));
-  }
-  _stream << json_c_str;
-  free((void*)json_c_str);
-  return _stream;
+  return rfl::json::internal::write_doc_to_ostream(w.doc(), _stream, _flag);
 }
 
 }  // namespace json

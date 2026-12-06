@@ -159,7 +159,7 @@ struct Reader {
       if (str == nullptr) {
         return error("Could not cast to a Base64 string.");
       }
-      return internal::decode_base64(
+      return rfl::internal::decode_base64(
           std::string_view(str, yyjson_get_len(_var.val_)));
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, bool>()) {

@@ -5,14 +5,12 @@
 #include <vector>
 
 #include "../Result.hpp"
-#include "load_file.hpp"
+#include "../common.hpp"
 
 namespace rfl {
 namespace io {
 
-inline Result<std::vector<char>> load_bytes(const std::string& _fname) {
-  return internal::load_file<std::vector<char>>(_fname, std::ios::binary);
-}
+RFL_API Result<std::vector<char>> load_bytes(const std::string& _fname);
 
 }  // namespace io
 }  // namespace rfl
