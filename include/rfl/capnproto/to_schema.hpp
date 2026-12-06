@@ -13,10 +13,12 @@
 #include "../parsing/schema/Type.hpp"
 #include "../parsing/schema/ValidationType.hpp"
 #include "../parsing/schema/make.hpp"
+#include "DirectPlan.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
 #include "Schema.hpp"
 #include "Writer.hpp"
+#include "get_root_name.hpp"
 #include "schema/Type.hpp"
 
 namespace rfl::capnproto {
@@ -32,7 +34,25 @@ struct SchemaHolder {
         parsing::schema::make<Reader, Writer, T,
                               Processors<SnakeCaseToCamelCase, Ps...>>();
     const auto str = to_string_representation(internal_schema);
-    return SchemaHolder<T, Ps...>{Schema<T>::from_string(str)};
+    auto schema = Schema<T>::from_string(str);
+    if constexpr (internal::capnproto::can_use_direct_codec_v<T, Ps...>) {
+      if (schema) {
+        try {
+          const auto root_name = get_root_name<std::remove_cv_t<T>, Ps...>();
+          const auto root_schema =
+              schema->value().getNested(root_name.c_str()).asStruct();
+          auto plan = internal::capnproto::compile_and_validate_direct_plan<
+              std::remove_cvref_t<T>>(root_schema);
+          if (plan) {
+            internal::capnproto::DirectPlanAccess::attach<T, Ps...>(
+                *schema, std::move(*plan));
+          }
+        } catch (...) {
+          // Fall back cleanly to DynamicStruct if plan extraction fails.
+        }
+      }
+    }
+    return SchemaHolder<T, Ps...>{std::move(schema)};
   }
 
   rfl::Result<Schema<T>> schema_;

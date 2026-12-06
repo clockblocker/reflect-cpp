@@ -22,6 +22,7 @@
 #include "../concepts.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
+#include "DirectCodec.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
 #include "Schema.hpp"
@@ -79,6 +80,15 @@ Result<internal::wrap_in_rfl_array_t<std::remove_cv_t<T>>> read(
         internal::ptr_cast<const kj::byte*>(_bytes), _size);
     auto input_stream = kj::ArrayInputStream(array_ptr);
     auto message_reader = capnp::PackedMessageReader(input_stream, _options);
+    using ObjType = std::remove_cvref_t<T>;
+    if constexpr (internal::capnproto::can_use_direct_codec_v<ObjType, Ps...>) {
+      if (const auto* plan =
+              internal::capnproto::DirectPlanAccess::get<ObjType, Ps...>(
+                  _schema)) [[likely]] {
+        return internal::capnproto::read_root_direct<ObjType>(message_reader,
+                                                              *plan);
+      }
+    }
     const auto root_name = get_root_name<std::remove_cv_t<T>, Ps...>();
     const auto root_schema = _schema.value().getNested(root_name.c_str());
     const auto input_var = InputVarType{
@@ -148,6 +158,15 @@ Result<internal::wrap_in_rfl_array_t<std::remove_cv_t<T>>> read_unpacked(
     const capnp::ReaderOptions& _options = capnp::ReaderOptions{}) {
   try {
     auto message_reader = capnp::FlatArrayMessageReader(_words, _options);
+    using ObjType = std::remove_cvref_t<T>;
+    if constexpr (internal::capnproto::can_use_direct_codec_v<ObjType, Ps...>) {
+      if (const auto* plan =
+              internal::capnproto::DirectPlanAccess::get<ObjType, Ps...>(
+                  _schema)) [[likely]] {
+        return internal::capnproto::read_root_direct<ObjType>(message_reader,
+                                                              *plan);
+      }
+    }
     const auto root_name = get_root_name<std::remove_cv_t<T>, Ps...>();
     const auto root_schema = _schema.value().getNested(root_name.c_str());
     const auto input_var = InputVarType{
