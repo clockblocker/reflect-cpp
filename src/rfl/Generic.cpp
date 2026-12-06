@@ -126,6 +126,31 @@ Generic::ReflectionType Generic::reflection() const noexcept {
                     value_);
 }
 
+void Generic::assign_bool(const bool _value) noexcept {
+  value_.emplace<0>(_value);
+}
+
+void Generic::assign_int64(const std::int64_t _value) noexcept {
+  value_.emplace<1>(_value);
+}
+
+void Generic::assign_double(const double _value) noexcept {
+  value_.emplace<2>(_value);
+}
+
+Result<Generic::Array> Generic::to_array() const noexcept {
+  if (auto* ptr = std::get_if<Array>(&value_)) return *ptr;
+  return error(
+      "rfl::Generic: Could not cast the underlying value to an "
+      "rfl::Generic::Array.");
+}
+
+Result<bool> Generic::to_bool() const noexcept {
+  if (auto* ptr = std::get_if<bool>(&value_)) return *ptr;
+  return error(
+      "rfl::Generic: Could not cast the underlying value to a boolean.");
+}
+
 Result<double> Generic::to_double() const noexcept {
   if (auto* ptr = std::get_if<double>(&value_)) return *ptr;
   if (auto* ptr = std::get_if<int64_t>(&value_)) {
