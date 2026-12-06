@@ -1,7 +1,6 @@
 #ifndef RFL_INTERNAL_MEMORYINPUTBUFFER_HPP_
 #define RFL_INTERNAL_MEMORYINPUTBUFFER_HPP_
 
-#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <streambuf>
@@ -24,8 +23,8 @@ class MemoryInputBuffer final : public std::streambuf {
  private:
   std::streamsize xsgetn(char* _dest, std::streamsize _count) override {
     if (_count <= 0) return 0;
-    const auto count =
-        std::min(_count, static_cast<std::streamsize>(egptr() - gptr()));
+    const auto avail = static_cast<std::streamsize>(egptr() - gptr());
+    const auto count = _count < avail ? _count : avail;
     if (count > 0) {
       std::memcpy(_dest, gptr(), static_cast<std::size_t>(count));
       setg(eback(), gptr() + count, egptr());

@@ -5,9 +5,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
-#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -116,8 +114,30 @@ constexpr std::array<LiteralNameEntry, _n> make_sorted_literal_table(
   return table;
 }
 
+template <class T>
+struct LiteralView {
+  const T* data_ = nullptr;
+  std::size_t size_ = 0;
+
+  constexpr LiteralView() noexcept = default;
+  constexpr LiteralView(const T* _data, const std::size_t _size) noexcept
+      : data_(_data), size_(_size) {}
+  template <std::size_t N>
+  constexpr LiteralView(const std::array<T, N>& _arr) noexcept
+      : data_(_arr.data()), size_(N) {}
+
+  constexpr const T* data() const noexcept { return data_; }
+  constexpr std::size_t size() const noexcept { return size_; }
+  constexpr bool empty() const noexcept { return size_ == 0; }
+  constexpr const T& operator[](const std::size_t _i) const noexcept {
+    return data_[_i];
+  }
+  constexpr const T* begin() const noexcept { return data_; }
+  constexpr const T* end() const noexcept { return data_ + size_; }
+};
+
 constexpr int find_literal_index_linear(
-    const std::span<const std::string_view> _names,
+    const LiteralView<std::string_view> _names,
     const std::string_view _target) noexcept {
   for (std::size_t i = 0; i < _names.size(); ++i) {
     if (_names[i] == _target) {
@@ -128,7 +148,7 @@ constexpr int find_literal_index_linear(
 }
 
 constexpr int find_literal_index_binary(
-    const std::span<const LiteralNameEntry> _table,
+    const LiteralView<LiteralNameEntry> _table,
     const std::string_view _target) noexcept {
   if (_table.empty()) {
     return -1;
@@ -148,8 +168,8 @@ constexpr int find_literal_index_binary(
 }
 
 consteval bool literal_contains_any_linear(
-    const std::span<const std::string_view> _a,
-    const std::span<const std::string_view> _b) noexcept {
+    const LiteralView<std::string_view> _a,
+    const LiteralView<std::string_view> _b) noexcept {
   for (const auto name : _a) {
     if (find_literal_index_linear(_b, name) >= 0) {
       return true;
@@ -159,8 +179,8 @@ consteval bool literal_contains_any_linear(
 }
 
 consteval bool literal_contains_any_lookup(
-    const std::span<const std::string_view> _a,
-    const std::span<const LiteralNameEntry> _b_sorted) noexcept {
+    const LiteralView<std::string_view> _a,
+    const LiteralView<LiteralNameEntry> _b_sorted) noexcept {
   for (const auto name : _a) {
     if (find_literal_index_binary(_b_sorted, name) >= 0) {
       return true;
@@ -170,8 +190,8 @@ consteval bool literal_contains_any_lookup(
 }
 
 consteval bool literal_contains_any_sorted(
-    const std::span<const LiteralNameEntry> _a_sorted,
-    const std::span<const LiteralNameEntry> _b_sorted) noexcept {
+    const LiteralView<LiteralNameEntry> _a_sorted,
+    const LiteralView<LiteralNameEntry> _b_sorted) noexcept {
   std::size_t i = 0;
   std::size_t j = 0;
   while (i < _a_sorted.size() && j < _b_sorted.size()) {
@@ -188,8 +208,8 @@ consteval bool literal_contains_any_sorted(
 }
 
 consteval bool literal_contains_all_linear(
-    const std::span<const std::string_view> _a,
-    const std::span<const std::string_view> _b) noexcept {
+    const LiteralView<std::string_view> _a,
+    const LiteralView<std::string_view> _b) noexcept {
   for (const auto name : _a) {
     if (find_literal_index_linear(_b, name) < 0) {
       return false;
@@ -199,8 +219,8 @@ consteval bool literal_contains_all_linear(
 }
 
 consteval bool literal_contains_all_lookup(
-    const std::span<const std::string_view> _a,
-    const std::span<const LiteralNameEntry> _b_sorted) noexcept {
+    const LiteralView<std::string_view> _a,
+    const LiteralView<LiteralNameEntry> _b_sorted) noexcept {
   for (const auto name : _a) {
     if (find_literal_index_binary(_b_sorted, name) < 0) {
       return false;
@@ -210,8 +230,8 @@ consteval bool literal_contains_all_lookup(
 }
 
 consteval bool literal_contains_all_sorted(
-    const std::span<const LiteralNameEntry> _a_sorted,
-    const std::span<const LiteralNameEntry> _b_sorted) noexcept {
+    const LiteralView<LiteralNameEntry> _a_sorted,
+    const LiteralView<LiteralNameEntry> _b_sorted) noexcept {
   std::size_t i = 0;
   std::size_t j = 0;
   while (i < _a_sorted.size()) {
@@ -228,7 +248,7 @@ consteval bool literal_contains_all_sorted(
 }
 
 consteval bool literal_has_duplicates_linear(
-    const std::span<const std::string_view> _names) noexcept {
+    const LiteralView<std::string_view> _names) noexcept {
   for (std::size_t i = 0; i < _names.size(); ++i) {
     for (std::size_t j = i + 1; j < _names.size(); ++j) {
       if (_names[i] == _names[j]) {
@@ -240,7 +260,7 @@ consteval bool literal_has_duplicates_linear(
 }
 
 consteval bool literal_has_duplicates_sorted(
-    const std::span<const LiteralNameEntry> _table) noexcept {
+    const LiteralView<LiteralNameEntry> _table) noexcept {
   for (std::size_t i = 1; i < _table.size(); ++i) {
     if (_table[i].name == _table[i - 1].name) {
       return true;
@@ -266,7 +286,7 @@ constexpr std::strong_ordering compare_literal_sv(
 }
 
 inline std::vector<std::string> literal_allowed_strings_vec(
-    const std::span<const std::string_view> _names) {
+    const LiteralView<std::string_view> _names) {
   std::vector<std::string> values;
   values.reserve(_names.size());
   for (const auto name : _names) {
@@ -276,8 +296,7 @@ inline std::vector<std::string> literal_allowed_strings_vec(
 }
 
 RFL_COLD inline Unexpected<Error> make_unsupported_literal_error(
-    const std::string_view _str,
-    const std::span<const std::string_view> _names) {
+    const std::string_view _str, const LiteralView<std::string_view> _names) {
   std::string msg;
   msg.reserve(80 + _str.size() + _names.size() * 8);
   msg += "Literal does not support string '";
@@ -469,7 +488,7 @@ class Literal {
   static Result<Literal> from_string(const std::string_view _str) {
     if constexpr (num_fields_ == 0) {
       return internal::make_unsupported_literal_error(
-          _str, std::span<const std::string_view>{});
+          _str, internal::LiteralView<std::string_view>{});
     } else {
       const int idx = find_index_runtime(_str);
       if (idx < 0) [[unlikely]] {
@@ -602,7 +621,7 @@ class Literal {
 
   /// Returns the number of fields in the Literal.
   /// @return The total number of possible values this literal can hold
-  static constexpr size_t size() { return num_fields_; }
+  static constexpr std::size_t size() { return num_fields_; }
 
   /// Alias for .name() - returns the string representation.
   /// @return The string value of the current literal
@@ -676,7 +695,7 @@ class Literal {
   static Result<ValueType> find_value(const std::string_view _str) {
     if constexpr (num_fields_ == 0) {
       return internal::make_unsupported_literal_error(
-          _str, std::span<const std::string_view>{});
+          _str, internal::LiteralView<std::string_view>{});
     } else {
       const int idx = find_index_runtime(_str);
       if (idx < 0) [[unlikely]] {
@@ -727,7 +746,7 @@ inline constexpr auto value_of() {
 namespace std {
 template <rfl::internal::StringLiteral... fields>
 struct hash<rfl::Literal<fields...>> {
-  size_t operator()(const rfl::Literal<fields...>& _l) const {
+  std::size_t operator()(const rfl::Literal<fields...>& _l) const noexcept {
     return hash<int>()(static_cast<int>(_l.value()));
   }
 };

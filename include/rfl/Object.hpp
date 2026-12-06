@@ -1,10 +1,10 @@
 #ifndef RFL_OBJECT_HPP_
 #define RFL_OBJECT_HPP_
 
-#include <algorithm>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -123,7 +123,15 @@ class Object {
   /// Counts occurrences of a key (0 or 1 since keys should be unique).
   /// @param key The key to count
   /// @return The number of elements with the specified key (typically 0 or 1)
-  std::size_t count(const key_type& key) const { return std::count_if(cbegin(), cend(), [&](const auto& p) { return p.first == key; }); }
+  std::size_t count(const key_type& key) const {
+    std::size_t n = 0;
+    for (const auto& p : data_) {
+      if (p.first == key) {
+        ++n;
+      }
+    }
+    return n;
+  }
 
   /// The maximum possible size of the object.
   /// @return The maximum number of elements that can be stored
@@ -312,14 +320,14 @@ class Object {
   /// Uses a rotating search pattern starting from i_ for better cache locality.
   /// @param _key The key to find
   /// @return The index of the key, or size() if not found
-  size_t find(const std::string& _key) const {
-    for (size_t i = i_; i < size(); ++i) {
+  std::size_t find(const std::string& _key) const {
+    for (std::size_t i = i_; i < size(); ++i) {
       if (data_[i].first == _key) {
         i_ = i + 1;
         return i;
       }
     }
-    for (size_t i = 0; i < i_; ++i) {
+    for (std::size_t i = 0; i < i_; ++i) {
       if (data_[i].first == _key) {
         i_ = i + 1;
         return i;
@@ -333,7 +341,7 @@ class Object {
   DataType data_;
 
   /// Allows faster access by remembering the last accessed position
-  mutable size_t i_;
+  mutable std::size_t i_;
 };
 
 }  // namespace rfl

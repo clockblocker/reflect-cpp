@@ -1,7 +1,6 @@
 #ifndef RFL_NAMEDTUPLE_HPP_
 #define RFL_NAMEDTUPLE_HPP_
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <string_view>
@@ -388,7 +387,7 @@ class NamedTuple {
 
   /// @brief Returns the number of fields, counting ExtraFields individually.
   /// @return Number of fields.
-  size_t num_fields() const {
+  std::size_t num_fields() const {
     if constexpr (pos_extra_fields() == -1) {
       return size();
     } else {
@@ -505,7 +504,7 @@ class NamedTuple {
   /// @brief Returns the size of the NamedTuple (number of fields, not counting
   /// ExtraFields individually).
   /// @return Number of fields.
-  static constexpr size_t size() { return rfl::tuple_size_v<Values>; }
+  static constexpr std::size_t size() { return rfl::tuple_size_v<Values>; }
 
   /// @brief Applies a function to every field, returning a new NamedTuple with
   /// the results (rvalue overload).
@@ -580,7 +579,7 @@ class NamedTuple {
   /// @tparam _pos Position of ExtraFields.
   /// @return Number of fields.
   template <int _pos>
-  size_t calc_num_fields() const {
+  std::size_t calc_num_fields() const {
     const auto& extra_fields = get<_pos>();
     if constexpr (std::is_pointer_v<
                       std::remove_cvref_t<decltype(extra_fields)>>) {
@@ -811,7 +810,7 @@ class NamedTuple<> {
 
   /// @brief Must always be 0.
   /// @return 0
-  size_t num_fields() const { return 0; }
+  std::size_t num_fields() const { return 0; }
 
   /// @brief Must always be -1.
   /// @return -1
@@ -819,7 +818,7 @@ class NamedTuple<> {
 
   /// @brief Must always be 0.
   /// @return 0
-  static constexpr size_t size() { return 0; }
+  static constexpr std::size_t size() { return 0; }
 
   /// @brief Returns an empty NamedTuple.
   /// @tparam F Callable type.

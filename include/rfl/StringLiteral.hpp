@@ -1,7 +1,6 @@
 #ifndef RFL_STRINGLITERAL_HPP_
 #define RFL_STRINGLITERAL_HPP_
 
-#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -28,17 +27,24 @@ struct StringLiteral {
   constexpr StringLiteral(const std::array<char, N> _arr) : arr_(_arr) {}
 
   constexpr StringLiteral(const char (&_str)[N]) {
-    std::copy_n(_str, N, std::data(arr_));
+    for (std::size_t i = 0; i < N; ++i) {
+      arr_[i] = _str[i];
+    }
   }
 
   constexpr StringLiteral(const std::string_view _str) {
-    std::copy_n(_str.data(), std::min(_str.size(), N - 1), std::data(arr_));
+    const std::size_t n = _str.size() < N - 1 ? _str.size() : N - 1;
+    for (std::size_t i = 0; i < n; ++i) {
+      arr_[i] = _str[i];
+    }
   }
 
   template <class T>
     requires(std::is_same_v<T, const char*> || std::is_same_v<T, char*>)
   explicit constexpr StringLiteral(T _data) {
-    std::copy_n(_data, N, std::data(arr_));
+    for (std::size_t i = 0; i < N; ++i) {
+      arr_[i] = _data[i];
+    }
   }
 
   /// Returns the value as a string.
@@ -78,8 +84,12 @@ constexpr inline StringLiteral<N1 + N2 - 1> operator+(
     const StringLiteral<N1>& _first,
     const StringLiteral<N2>& _second) noexcept {
   std::array<char, N1 + N2 - 1> arr{};
-  std::copy_n(_first.arr_.data(), N1 - 1, arr.data());
-  std::copy_n(_second.arr_.data(), N2 - 1, arr.data() + (N1 - 1));
+  for (std::size_t i = 0; i < N1 - 1; ++i) {
+    arr[i] = _first.arr_[i];
+  }
+  for (std::size_t i = 0; i < N2 - 1; ++i) {
+    arr[N1 - 1 + i] = _second.arr_[i];
+  }
   return StringLiteral<N1 + N2 - 1>(arr);
 }
 
