@@ -59,7 +59,10 @@ template <std::size_t N, class Write, class Read, class NativeWrite,
 void check_native(Write write, Read read, NativeWrite native_write,
                   NativeRead native_read) {
   using Bits = std::bitset<N>;
-  std::vector<Bits> patterns{Bits{}, Bits{}.set()};
+  std::vector<Bits> patterns;
+  patterns.reserve(4 + N);
+  patterns.push_back(Bits{});
+  patterns.push_back(Bits{}.set());
   for (std::size_t i = 0; i < N; ++i) patterns.push_back(Bits{}.set(i));
   Bits alternating;
   for (std::size_t i = 0; i < N; i += 2) alternating.set(i);
@@ -100,7 +103,10 @@ template <std::size_t N, class Write, class Read>
 void check_size(Write write, Read read) {
   SCOPED_TRACE(N);
   using Bits = std::bitset<N>;
-  std::vector<Bits> patterns{Bits{}, Bits{}.set()};
+  std::vector<Bits> patterns;
+  patterns.reserve(4 + N);
+  patterns.push_back(Bits{});
+  patterns.push_back(Bits{}.set());
   Bits alternating;
   for (std::size_t i = 0; i < N; i += 2) alternating.set(i);
   patterns.push_back(alternating);
