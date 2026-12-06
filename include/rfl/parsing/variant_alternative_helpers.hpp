@@ -15,18 +15,10 @@
 #include "../make_named_tuple.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 #include "schema/Type.hpp"
 
 namespace rfl::parsing {
-
-RFL_COLD inline void record_variant_alternative_error(
-    Error _err, std::vector<std::string>* _errors,
-    const std::size_t _num_alternatives) {
-  // Reserve lazily, so that reading an alternative that matches does not
-  // allocate.
-  _errors->reserve(_num_alternatives);
-  _errors->emplace_back(std::move(_err).what());
-}
 
 /// Attempts to read a single variant alternative. Parameterized only by
 /// `(R, W, AltType, ProcessorsType)` — never the enclosing variant's

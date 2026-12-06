@@ -2,8 +2,9 @@
 #define RFL_PARSING_VIEWREADERWITHDEFAULT_HPP_
 
 #include <array>
+#include <cstddef>
 #include <memory>
-#include <sstream>
+#include <new>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -16,6 +17,7 @@
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 #include "peel_transparent_wrappers.hpp"
 #include "wrap_error.hpp"
 
@@ -42,11 +44,11 @@ void move_assign_field(Target* _t, Source* _s) {
     }
   } else if constexpr (internal::is_array_v<Source>) {
     static_assert(std::is_array_v<Target>, "Expected target to be a c-array.");
-    for (size_t i = 0; i < _s->arr_.size(); ++i) {
+    for (std::size_t i = 0; i < _s->arr_.size(); ++i) {
       move_assign_field(&((*_t)[i]), &(_s->arr_[i]));
     }
   } else {
-    for (size_t i = 0; i < _s->size(); ++i) {
+    for (std::size_t i = 0; i < _s->size(); ++i) {
       move_assign_field(&((*_t)[i]), &((*_s)[i]));
     }
   }
@@ -193,7 +195,7 @@ class ViewReaderWithDefault {
   using InputVarType = typename R::InputVarType;
   using ViewType = _ViewType;
 
-  static constexpr size_t size_ = ViewType::size();
+  static constexpr std::size_t size_ = ViewType::size();
 
   /**
    * @brief Constructor.
@@ -248,7 +250,7 @@ class ViewReaderWithDefault {
    *
    * @return The size of the view.
    */
-  static constexpr size_t size() { return size_; }
+  static constexpr std::size_t size() { return size_; }
 
  private:
   template <int... is>
@@ -334,12 +336,8 @@ class ViewReaderWithDefault {
   static RFL_COLD void handle_no_extra_fields_error(
       const std::string_view _current_name,
       FieldErrors<ProcessorsType>* _errors) {
-    std::stringstream stream;
-    stream << "Value named '" << std::string(_current_name)
-           << "' not used. Remove the rfl::NoExtraFields processor or add "
-              "rfl::ExtraFields to avoid this error message.";
     _errors->emplace_back(
-        make_nested_error(std::string(_current_name), stream.str()));
+        make_unused_field_with_default_error(_current_name));
   }
 
  private:

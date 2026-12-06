@@ -2,7 +2,8 @@
 #define RFL_PARSING_VIEWREADER_HPP_
 
 #include <array>
-#include <sstream>
+#include <cstddef>
+#include <new>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -15,6 +16,7 @@
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 #include "peel_transparent_wrappers.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "wrap_error.hpp"
@@ -34,21 +36,20 @@ void placement_move_field(Target* _t, Source* _s) {
     ::new (_t) Target(std::move(*_s));
   } else if constexpr (internal::is_array_v<Source>) {
     static_assert(std::is_array_v<Target>, "Expected target to be a c-array.");
-    for (size_t i = 0; i < _s->arr_.size(); ++i) {
+    for (std::size_t i = 0; i < _s->arr_.size(); ++i) {
       placement_move_field(&((*_t)[i]), &(_s->arr_[i]));
     }
   } else {
-    for (size_t i = 0; i < _s->size(); ++i) {
+    for (std::size_t i = 0; i < _s->size(); ++i) {
       placement_move_field(&((*_t)[i]), &((*_s)[i]));
     }
   }
 }
 
 template <class FieldErrorsType>
-RFL_COLD void record_uninitialized_field_error(const std::string_view _name,
-                                               Error _err,
-                                               FieldErrorsType* _errors,
-                                               const size_t _reserve_errors) {
+RFL_COLD void record_uninitialized_field_error(
+    const std::string_view _name, Error _err, FieldErrorsType* _errors,
+    const std::size_t _reserve_errors) {
   // Reserve lazily to avoid error-vector reallocations while keeping
   // successful reads allocation-free.
   _errors->reserve(_reserve_errors);
@@ -63,7 +64,7 @@ template <class R, class W, class CoreType, class ProcessorsType>
 auto read_uninitialized_view_field_core(
     const R& _r, const typename R::InputVarType& _var,
     const std::string_view _name, FieldErrors<ProcessorsType>* _errors,
-    const size_t _reserve_errors) {
+    const std::size_t _reserve_errors) {
   auto res = Parser<R, W, CoreType, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
     record_uninitialized_field_error(_name, std::move(res).error(), _errors,
@@ -80,7 +81,7 @@ template <class R, class W, class OriginalType, class ProcessorsType>
 RFL_ALWAYS_INLINE void assign_uninitialized_view_field_inline(
     const R& _r, const typename R::InputVarType& _var,
     const std::string_view _name, OriginalType& _slot, bool& _is_set,
-    FieldErrors<ProcessorsType>* _errors, const size_t _reserve_errors) {
+    FieldErrors<ProcessorsType>* _errors, const std::size_t _reserve_errors) {
   using T = std::remove_cvref_t<std::remove_pointer_t<OriginalType>>;
   if constexpr (is_peeled_read_v<T, R>) {
     using CoreType = peeled_read_type_t<T, R>;
@@ -119,7 +120,7 @@ template <class R, class W, class OriginalType, class ProcessorsType>
 inline void assign_uninitialized_view_field(
     const R& _r, const typename R::InputVarType& _var,
     const std::string_view _name, OriginalType& _slot, bool& _is_set,
-    FieldErrors<ProcessorsType>* _errors, const size_t _reserve_errors) {
+    FieldErrors<ProcessorsType>* _errors, const std::size_t _reserve_errors) {
   assign_uninitialized_view_field_inline<R, W, OriginalType, ProcessorsType>(
       _r, _var, _name, _slot, _is_set, _errors, _reserve_errors);
 }
@@ -130,7 +131,7 @@ template <class R, class W, class OriginalType, class ProcessorsType>
 RFL_PEEL_ALWAYS_INLINE void assign_uninitialized_view_field(
     const R& _r, const typename R::InputVarType& _var,
     const std::string_view _name, OriginalType& _slot, bool& _is_set,
-    FieldErrors<ProcessorsType>* _errors, const size_t _reserve_errors) {
+    FieldErrors<ProcessorsType>* _errors, const std::size_t _reserve_errors) {
   assign_uninitialized_view_field_inline<R, W, OriginalType, ProcessorsType>(
       _r, _var, _name, _slot, _is_set, _errors, _reserve_errors);
 }
@@ -163,7 +164,7 @@ class ViewReader {
   using InputVarType = typename R::InputVarType;
   using ViewType = _ViewType;
 
-  static constexpr size_t size_ = ViewType::size();
+  static constexpr std::size_t size_ = ViewType::size();
 
   /**
    * @brief Constructor.
@@ -247,10 +248,7 @@ class ViewReader {
           "Passing rfl::NoExtraFields to a schemaful format does not make "
           "sense, because schemaful formats cannot have extra fields.");
       if (!already_assigned) {
-        std::stringstream stream;
-        stream << "Value named '" << i << "' not used.";
-        errors_->emplace_back(
-            make_nested_error(static_cast<size_t>(i), stream.str()));
+        errors_->emplace_back(make_unused_index_error(i));
       }
     }
   }
@@ -260,7 +258,7 @@ class ViewReader {
    *
    * @return The size of the view.
    */
-  static constexpr size_t size() { return size_; }
+  static constexpr std::size_t size() { return size_; }
 
  private:
   template <int... is>
@@ -403,10 +401,7 @@ class ViewReader {
         !schemaful::IsSchemafulReader<R>,
         "Passing rfl::NoExtraFields to a schemaful format does not make "
         "sense, because schemaful formats cannot have extra fields.");
-    std::stringstream stream;
-    stream << "Value named '" << _current_name << "' not used.";
-    _errors->emplace_back(
-        make_nested_error(std::string(_current_name), stream.str()));
+    _errors->emplace_back(make_unused_field_error(_current_name));
   }
 
   template <int... is>
@@ -416,9 +411,9 @@ class ViewReader {
       std::array<bool, size_>* _set, std::integer_sequence<int, is...> _seq) {
     bool already_assigned = false;
     if constexpr (size_ > 0) {
-      if (_index >= 0 && static_cast<size_t>(_index) < size_ &&
-          !(*_found)[static_cast<size_t>(_index)]) {
-        (*_found)[static_cast<size_t>(_index)] = true;
+      if (_index >= 0 && static_cast<std::size_t>(_index) < size_ &&
+          !(*_found)[static_cast<std::size_t>(_index)]) {
+        (*_found)[static_cast<std::size_t>(_index)] = true;
         already_assigned = true;
         assign_by_index(_r, _index, _var, _view, _errors, _set, _seq);
       }
@@ -436,10 +431,7 @@ class ViewReader {
           "Passing rfl::NoExtraFields to a schemaful format does not make "
           "sense, because schemaful formats cannot have extra fields.");
       if (!already_assigned) {
-        std::stringstream stream;
-        stream << "Value named '" << _index << "' not used.";
-        _errors->emplace_back(
-            make_nested_error(static_cast<size_t>(_index), stream.str()));
+        _errors->emplace_back(make_unused_index_error(_index));
       }
     }
   }

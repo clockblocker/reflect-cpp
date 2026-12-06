@@ -10,12 +10,9 @@
 #include "../../internal/always_inline.hpp"
 #include "../../internal/cold.hpp"
 #include "../Parser_base.hpp"
+#include "../cold_errors.hpp"
 
 namespace rfl::parsing::schemaful {
-
-RFL_COLD inline Error make_union_index_out_of_bounds_error() {
-  return Error("Could not parse union: Index out of bounds.");
-}
 
 /// Reads one schemaful union alternative. Parameterized only by
 /// `(R, W, AltType, ProcessorsType)` — never the enclosing `VariantType` or
@@ -54,7 +51,7 @@ class VariantReader {
    * @return A Result containing the parsed variant or an error.
    */
   static Result<VariantType> read(
-      const R& _r, const size_t _index,
+      const R& _r, const std::size_t _index,
       const typename R::InputVarType& _var) noexcept {
     if constexpr (sizeof...(AlternativeTypes) == 0) {
       static_cast<void>(_r);
@@ -72,9 +69,10 @@ class VariantReader {
   }
 
  private:
-  template <size_t... _is>
+  template <std::size_t... _is>
   static Result<VariantType> read_by_index(
-      const R& _r, const size_t _index, const typename R::InputVarType& _var,
+      const R& _r, const std::size_t _index,
+      const typename R::InputVarType& _var,
       std::index_sequence<_is...>) noexcept {
     std::optional<VariantType> val;
     std::optional<Error> err;

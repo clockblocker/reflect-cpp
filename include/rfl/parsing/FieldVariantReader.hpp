@@ -13,30 +13,11 @@
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 #include "find_field_index.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
-
-RFL_COLD inline Error make_field_variant_unknown_field_error(
-    const std::string_view _disc_value) {
-  std::string msg;
-  msg.reserve(64 + _disc_value.size());
-  msg.append("Could not parse rfl::Variant, could not match field named '");
-  msg.append(_disc_value);
-  msg.append("'.");
-  return Error(std::move(msg));
-}
-
-RFL_COLD inline Error make_field_variant_field_error(
-    const std::string_view _disc_value, Error _e) {
-  std::string prefix;
-  prefix.reserve(46 + _disc_value.size());
-  prefix.append("Could not parse rfl::Variant with field '");
-  prefix.append(_disc_value);
-  prefix.append("': ");
-  return wrap_error(prefix, std::string(_disc_value), std::move(_e));
-}
 
 /// Reads one field-variant alternative. Parameterized only by
 /// `(R, W, FieldType, ProcessorsType)` — never the enclosing `FieldTypes...`

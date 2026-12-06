@@ -1,9 +1,11 @@
 #ifndef RFL_PARSING_PARSER_DEFAULT_HPP_
 #define RFL_PARSING_PARSER_DEFAULT_HPP_
 
+#include <exception>
 #include <map>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #include "../Generic.hpp"
 #include "../Result.hpp"
@@ -641,24 +643,19 @@ struct Parser {
   template <class U>
   static schema::Type make_deprecated(
       std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
-    return Type{Type::Deprecated{
-        .deprecation_message_ = typename U::DeprecationMessage().str(),
-        .description_ = typename U::Content().str(),
-        .type_ =
-            Ref<Type>::make(Parser<R, W, std::remove_cvref_t<typename U::Type>,
-                                   ProcessorsType>::to_schema(_definitions))}};
+    return schema::wrap_deprecated(
+        Parser<R, W, std::remove_cvref_t<typename U::Type>,
+               ProcessorsType>::to_schema(_definitions),
+        U::deprecation_message_.string_view(), U::description_.string_view());
   }
 
   template <class U>
   static schema::Type make_description(
       std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
-    return Type{Type::Description{
-        .description_ = typename U::Content().str(),
-        .type_ =
-            Ref<Type>::make(Parser<R, W, std::remove_cvref_t<typename U::Type>,
-                                   ProcessorsType>::to_schema(_definitions))}};
+    return schema::wrap_description(
+        Parser<R, W, std::remove_cvref_t<typename U::Type>,
+               ProcessorsType>::to_schema(_definitions),
+        U::description_.string_view());
   }
 
   template <class U>

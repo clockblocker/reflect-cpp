@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../../Generic.hpp"
@@ -66,7 +67,7 @@ struct RFL_API Type {
   };
 
   struct FixedSizeTypedArray {
-    size_t size_;
+    std::size_t size_;
     Ref<Type> type_;
   };
 
@@ -179,6 +180,16 @@ struct RFL_API Type {
   /// A type can be determined to be any of the above.
   VariantType variant_;
 };
+
+/// Sets the default value of the DefaultVal node in `_schema`.
+RFL_API void set_default_value(Generic _default, Type* _schema);
+
+/// Wraps `_inner` in a `Type::Description` node.
+RFL_API Type wrap_description(Type _inner, std::string_view _description);
+
+/// Wraps `_inner` in a `Type::Deprecated` node.
+RFL_API Type wrap_deprecated(Type _inner, std::string_view _deprecation_message,
+                             std::string_view _description);
 
 }  // namespace rfl::parsing::schema
 

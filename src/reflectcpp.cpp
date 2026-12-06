@@ -39,5 +39,6 @@ SOFTWARE.
 #include "rfl/internal/strings/strings.cpp"
 #include "rfl/internal/strings/utf8_conversions.cpp"
 #include "rfl/io/io.cpp"
+#include "rfl/parsing/cold_errors.cpp"
 #include "rfl/parsing/schema/Type.cpp"
 #include "rfl/parsing/schemaful/tuple_to_object.cpp"

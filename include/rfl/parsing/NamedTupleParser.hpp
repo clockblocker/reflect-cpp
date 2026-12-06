@@ -6,8 +6,9 @@
 #include <cstdint>
 #include <exception>
 #include <map>
+#include <memory>
+#include <new>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -40,6 +41,7 @@
 #include "ViewReaderWithDefaultAndStrippedFieldNames.hpp"
 #include "ViewReaderWithStrippedFieldNames.hpp"
 #include "call_destructors_where_necessary.hpp"
+#include "cold_errors.hpp"
 #include "is_empty.hpp"
 #include "is_required.hpp"
 #include "peel_transparent_wrappers.hpp"
@@ -126,12 +128,7 @@ inline Generic to_default_generic(const U& _val) {
 
 /// Sets the default value of the DefaultVal node in `_schema`.
 inline void set_schema_default_value(Generic _default, schema::Type* _schema) {
-  _schema->variant_.visit([&](auto& _s) {
-    if constexpr (std::is_same_v<std::remove_cvref_t<decltype(_s)>,
-                                 schema::Type::DefaultVal>) {
-      _s.default_value_ = std::move(_default);
-    }
-  });
+  schema::set_default_value(std::move(_default), _schema);
 }
 
 /// Free per-field serialization helper parameterized only by ValueType (never
@@ -200,14 +197,10 @@ inline schema::Type wrap_schema_type(schema::Type _inner,
   for (std::size_t k = _count; k > 0; --k) {
     const auto& m = _metas[k - 1];
     if (m.kind == SchemaWrapperKind::description) {
-      _inner = schema::Type{schema::Type::Description{
-          .description_ = std::string(m.description),
-          .type_ = Ref<schema::Type>::make(std::move(_inner))}};
+      _inner = schema::wrap_description(std::move(_inner), m.description);
     } else {
-      _inner = schema::Type{schema::Type::Deprecated{
-          .deprecation_message_ = std::string(m.deprecation_message),
-          .description_ = std::string(m.description),
-          .type_ = Ref<schema::Type>::make(std::move(_inner))}};
+      _inner = schema::wrap_deprecated(std::move(_inner), m.deprecation_message,
+                                       m.description);
     }
   }
   return _inner;
@@ -336,19 +329,12 @@ RFL_ALWAYS_INLINE
             try {
               ::new (_field_slot) ValueType();
             } catch (const std::exception& e) {
-              _errors->emplace_back(make_nested_error(
-                  std::string(_name),
-                  "Field named '" + std::string(_name) +
-                      "' not found, and its default value could not be "
-                      "constructed: " +
-                      e.what()));
+              _errors->emplace_back(
+                  make_field_default_ctor_error(_name, e.what()));
               return;
             } catch (...) {
-              _errors->emplace_back(make_nested_error(
-                  std::string(_name),
-                  "Field named '" + std::string(_name) +
-                      "' not found, and its default value could not be "
-                      "constructed: unknown exception."));
+              _errors->emplace_back(
+                  make_field_default_ctor_error(_name, "unknown exception."));
               return;
             }
             *_is_set_ptr = true;
@@ -359,10 +345,7 @@ RFL_ALWAYS_INLINE
 
       if constexpr (is_required_field ||
                     (is_default_val_field && !_defaults_constructed)) {
-        std::stringstream stream;
-        stream << "Field named '" << std::string(_name) << "' not found.";
-        _errors->emplace_back(
-            make_nested_error(std::string(_name), stream.str()));
+        _errors->emplace_back(make_field_not_found_error(_name));
         return;
       }
 
@@ -378,19 +361,12 @@ RFL_ALWAYS_INLINE
           try {
             ::new (ptr) NonConstT();
           } catch (const std::exception& e) {
-            _errors->emplace_back(make_nested_error(
-                std::string(_name),
-                "Field named '" + std::string(_name) +
-                    "' not found, and its default value could not be "
-                    "constructed: " +
-                    e.what()));
+            _errors->emplace_back(
+                make_field_default_ctor_error(_name, e.what()));
             return;
           } catch (...) {
-            _errors->emplace_back(make_nested_error(
-                std::string(_name),
-                "Field named '" + std::string(_name) +
-                    "' not found, and its default value could not be "
-                    "constructed: unknown exception."));
+            _errors->emplace_back(
+                make_field_default_ctor_error(_name, "unknown exception."));
             return;
           }
         }
@@ -431,7 +407,7 @@ struct NamedTupleParser {
   using SchemaType = std::conditional_t<_no_field_names, schema::Type::Tuple,
                                         schema::Type::Object>;
 
-  static constexpr size_t size_ = NamedTupleType::size();
+  static constexpr std::size_t size_ = NamedTupleType::size();
 
   static_assert(NamedTupleType::pos_extra_fields() == -1 || !_no_field_names,
                 "You cannot use the rfl::NoFieldNames processor if you are "
@@ -542,11 +518,15 @@ struct NamedTupleParser {
                     const P& _parent) {
     if constexpr (_no_field_names) {
       auto arr = ParentType::add_array(_w, _tup.num_fields(), _parent);
-      build_object(_w, _tup, &arr, std::make_integer_sequence<int, size_>());
+      if constexpr (size_ > 0) {
+        build_object(_w, _tup, &arr, std::make_integer_sequence<int, size_>());
+      }
       _w.end_array(&arr);
     } else {
       auto obj = ParentType::add_object(_w, _tup.num_fields(), _parent);
-      build_object(_w, _tup, &obj, std::make_integer_sequence<int, size_>());
+      if constexpr (size_ > 0) {
+        build_object(_w, _tup, &obj, std::make_integer_sequence<int, size_>());
+      }
       _w.end_object(&obj);
     }
   }
@@ -562,13 +542,13 @@ struct NamedTupleParser {
       std::map<std::string, schema::Type>* _definitions,
       View* _view = nullptr) noexcept {
     SchemaType schema;
-    constexpr size_t num_schema_fields =
-        (static_cast<size_t>(
+    constexpr std::size_t num_schema_fields =
+        (static_cast<std::size_t>(
              !internal::is_skip_v<
                  std::remove_cvref_t<typename FieldTypes::Type>> &&
              !internal::is_extra_fields_v<
                  std::remove_cvref_t<typename FieldTypes::Type>>) +
-         ... + size_t{0});
+         ... + std::size_t{0});
     if constexpr (num_schema_fields > 0) {
       schema.types_.reserve(num_schema_fields);
     }
@@ -593,23 +573,29 @@ struct NamedTupleParser {
   static void build_schema(std::map<std::string, schema::Type>* _definitions,
                            SchemaType* _schema, View* _view,
                            std::integer_sequence<int, _is...>) noexcept {
-    if constexpr (!std::is_same_v<View, void>) {
-      (build_named_tuple_field_schema<
-           R, W, _no_field_names, ProcessorsType,
-           std::remove_cvref_t<
-               typename internal::nth_element_t<_is, FieldTypes...>::Type>>(
-           _definitions, _schema,
-           internal::nth_element_t<_is, FieldTypes...>::name(),
-           _view ? extract_schema_field_ptr(rfl::get<_is>(*_view)) : nullptr),
-       ...);
+    if constexpr (sizeof...(_is) > 0) {
+      if constexpr (!std::is_same_v<View, void>) {
+        (build_named_tuple_field_schema<
+             R, W, _no_field_names, ProcessorsType,
+             std::remove_cvref_t<
+                 typename internal::nth_element_t<_is, FieldTypes...>::Type>>(
+             _definitions, _schema,
+             internal::nth_element_t<_is, FieldTypes...>::name(),
+             _view ? extract_schema_field_ptr(rfl::get<_is>(*_view)) : nullptr),
+         ...);
+      } else {
+        (build_named_tuple_field_schema<
+             R, W, _no_field_names, ProcessorsType,
+             std::remove_cvref_t<
+                 typename internal::nth_element_t<_is, FieldTypes...>::Type>>(
+             _definitions, _schema,
+             internal::nth_element_t<_is, FieldTypes...>::name(), nullptr),
+         ...);
+      }
     } else {
-      (build_named_tuple_field_schema<
-           R, W, _no_field_names, ProcessorsType,
-           std::remove_cvref_t<
-               typename internal::nth_element_t<_is, FieldTypes...>::Type>>(
-           _definitions, _schema,
-           internal::nth_element_t<_is, FieldTypes...>::name(), nullptr),
-       ...);
+      static_cast<void>(_definitions);
+      static_cast<void>(_schema);
+      static_cast<void>(_view);
     }
 
     if constexpr (NamedTupleType::pos_extra_fields() != -1) {
@@ -664,10 +650,14 @@ struct NamedTupleParser {
         return std::make_pair(set, std::move(err));
       }
     }
-    if (!should_stop_on_field_error<ProcessorsType>(errors)) {
-      handle_missing_fields</*_defaults_constructed=*/false>(
-          found, *_view, &set, &errors, _value_initialize_default_vals,
-          std::make_integer_sequence<int, size_>());
+    if constexpr (size_ > 0) {
+      if (!should_stop_on_field_error<ProcessorsType>(errors)) {
+        handle_missing_fields</*_defaults_constructed=*/false>(
+            found, *_view, &set, &errors, _value_initialize_default_vals,
+            std::make_integer_sequence<int, size_>());
+      }
+    } else {
+      static_cast<void>(_value_initialize_default_vals);
     }
     if constexpr (internal::fail_fast_v<ProcessorsType>) {
       return std::make_pair(set, std::move(errors).error());
@@ -695,7 +685,7 @@ struct NamedTupleParser {
         return err;
       }
     }
-    if constexpr (internal::has_default_val_v<NamedTupleType> &&
+    if constexpr (size_ > 0 && internal::has_default_val_v<NamedTupleType> &&
                   !internal::default_if_missing_v<ProcessorsType>) {
       if (!should_stop_on_field_error<ProcessorsType>(errors)) {
         handle_missing_fields</*_defaults_constructed=*/true>(

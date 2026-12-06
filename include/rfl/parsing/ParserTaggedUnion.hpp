@@ -25,6 +25,7 @@
 #include "../visit.hpp"
 #include "Parser_base.hpp"
 #include "TaggedUnionWrapper.hpp"
+#include "cold_errors.hpp"
 #include "find_field_index.hpp"
 #include "is_tagged_union_wrapper.hpp"
 #include "schema/Type.hpp"
@@ -62,56 +63,6 @@ struct TagLiteralStrings<Literal<_names...>> {
       _names.string_view()...};
   static constexpr const std::string_view* data_ = names_.data();
 };
-
-RFL_COLD inline Error make_tagged_union_unknown_tag_error(
-    const std::string_view _discriminator_name,
-    const std::string_view _disc_value, const bool _no_field_names,
-    const std::string_view* _allowed_tags, const std::size_t _num_allowed) {
-  std::string msg;
-  msg.append("Could not parse tagged union, could not match ");
-  msg.append(_discriminator_name);
-  msg.append(" '");
-  msg.append(_disc_value);
-  msg.append("'. The following tags are allowed: ");
-  for (std::size_t i = 0; i < _num_allowed; ++i) {
-    if (i > 0) {
-      msg.append(", ");
-    }
-    msg.append(_allowed_tags[i]);
-  }
-  const ErrorDetail::PathSegment seg =
-      _no_field_names
-          ? ErrorDetail::PathSegment(size_t{0})
-          : ErrorDetail::PathSegment(std::string(_discriminator_name));
-  return make_nested_error(seg, std::move(msg));
-}
-
-RFL_COLD inline Error make_tagged_union_missing_discriminator_error(
-    const std::string_view _discriminator_name, const bool _no_field_names) {
-  std::string msg;
-  msg.reserve(96 + _discriminator_name.size());
-  msg.append("Could not parse tagged union: Could not find field '");
-  msg.append(_discriminator_name);
-  msg.append("' or type of field was not a string.");
-  const ErrorDetail::PathSegment seg =
-      _no_field_names
-          ? ErrorDetail::PathSegment(size_t{0})
-          : ErrorDetail::PathSegment(std::string(_discriminator_name));
-  return make_nested_error(seg, std::move(msg));
-}
-
-RFL_COLD inline Error make_tagged_union_alternative_error(
-    const std::string_view _discriminator_name,
-    const std::string_view _disc_value, Error _e) {
-  std::string prefix;
-  prefix.reserve(56 + _discriminator_name.size() + _disc_value.size());
-  prefix.append("Could not parse tagged union with discriminator ");
-  prefix.append(_discriminator_name);
-  prefix.append(" '");
-  prefix.append(_disc_value);
-  prefix.append("': ");
-  return wrap_error(prefix, std::move(_e));
-}
 
 /// Compile-time tag lookup table built directly from each alternative's
 /// `internal::tag_t<_discriminator, AlternativeType>` (supporting both single-

@@ -16,6 +16,7 @@
 #include "../internal/is_array.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 #include "is_required.hpp"
 #include "wrap_error.hpp"
 
@@ -34,25 +35,14 @@ void placement_move_tuple_element(Target* _t, Source* _s) {
                        !std::is_array_v<Target>) {
     ::new (_t) Target(std::move(*_s));
   } else if constexpr (internal::is_array_v<Source>) {
-    for (size_t i = 0; i < _s->arr_.size(); ++i) {
+    for (std::size_t i = 0; i < _s->arr_.size(); ++i) {
       placement_move_tuple_element(&((*_t)[i]), &(_s->arr_[i]));
     }
   } else {
-    for (size_t i = 0; i < _s->size(); ++i) {
+    for (std::size_t i = 0; i < _s->size(); ++i) {
       placement_move_tuple_element(&((*_t)[i]), &((*_s)[i]));
     }
   }
-}
-
-RFL_COLD inline Error make_tuple_element_parse_error(const size_t _index,
-                                                     Error&& _err) {
-  return wrap_error("Failed to parse field " + std::to_string(_index) + ": ",
-                    _index, std::move(_err));
-}
-
-RFL_COLD inline Error make_tuple_too_many_fields_error(const size_t _size) {
-  return Error("Expected " + std::to_string(_size) +
-               " fields, but got at least one more.");
 }
 
 /// Reads one element into an uninitialized tuple slot. Free function
@@ -61,7 +51,7 @@ RFL_COLD inline Error make_tuple_too_many_fields_error(const size_t _size) {
 /// names or DWARF debug info.
 template <class R, class W, class Target, class ProcessorsType>
 RFL_ALWAYS_INLINE void read_tuple_element_inline(
-    const R& _r, const typename R::InputVarType& _var, const size_t _index,
+    const R& _r, const typename R::InputVarType& _var, const std::size_t _index,
     Target* _slot, std::optional<Error>* _err) {
   using CurrentType = std::remove_cvref_t<Target>;
   auto res = Parser<R, W, CurrentType, ProcessorsType>::read(_r, _var);
@@ -75,7 +65,7 @@ RFL_ALWAYS_INLINE void read_tuple_element_inline(
 template <class R, class W, class Target, class ProcessorsType>
 inline void read_tuple_element(const R& _r,
                                const typename R::InputVarType& _var,
-                               const size_t _index, Target* _slot,
+                               const std::size_t _index, Target* _slot,
                                std::optional<Error>* _err) {
   read_tuple_element_inline<R, W, Target, ProcessorsType>(_r, _var, _index,
                                                           _slot, _err);
@@ -85,8 +75,8 @@ inline void read_tuple_element(const R& _r,
 /// optional or recording a missing-field error when required. Returns true if
 /// an error was recorded and iteration should stop.
 template <bool _ignore_empty_containers, bool _all_required, class Target>
-inline bool handle_missing_tuple_element(const size_t _index, Target* _slot,
-                                         size_t& _num_set,
+inline bool handle_missing_tuple_element(const std::size_t _index,
+                                         Target* _slot, std::size_t& _num_set,
                                          std::optional<Error>* _err) noexcept {
   if (_num_set != _index) {
     return false;
@@ -94,9 +84,7 @@ inline bool handle_missing_tuple_element(const size_t _index, Target* _slot,
   using CurrentType = std::remove_cvref_t<Target>;
   if constexpr (_all_required ||
                 is_required<CurrentType, _ignore_empty_containers>()) {
-    *_err = make_nested_error(
-        _index,
-        "Field " + std::to_string(_index) + " was required, but missing.");
+    *_err = make_tuple_missing_required_error(_index);
     return true;
   } else if constexpr (std::is_nothrow_default_constructible_v<CurrentType>) {
     ::new (const_cast<CurrentType*>(_slot)) CurrentType();
@@ -110,19 +98,10 @@ inline bool handle_missing_tuple_element(const size_t _index, Target* _slot,
       ++_num_set;
       return false;
     } catch (const std::exception& e) {
-      *_err = make_nested_error(
-          _index,
-          "Field " + std::to_string(_index) +
-              " was missing, and its default value could not be "
-              "constructed: " +
-              e.what());
+      *_err = make_tuple_default_ctor_error(_index, e.what());
       return true;
     } catch (...) {
-      *_err = make_nested_error(
-          _index,
-          "Field " + std::to_string(_index) +
-              " was missing, and its default value could not be "
-              "constructed: unknown exception.");
+      *_err = make_tuple_default_ctor_error(_index, "unknown exception.");
       return true;
     }
   }
@@ -133,7 +112,7 @@ template <class R, class W, class TupleType, bool _ignore_empty_containers,
 class TupleReader {
  private:
   using InputVarType = typename R::InputVarType;
-  static constexpr size_t size_ = rfl::tuple_size_v<TupleType>;
+  static constexpr std::size_t size_ = rfl::tuple_size_v<TupleType>;
 
  public:
   /**
@@ -167,7 +146,7 @@ class TupleReader {
    *
    * @return The number of fields set.
    */
-  size_t num_set() const { return num_set_; }
+  std::size_t num_set() const { return num_set_; }
 
   /**
    * @brief Reads a single variable from the input.
@@ -199,7 +178,7 @@ class TupleReader {
    *
    * @return The number of fields.
    */
-  static constexpr size_t size() { return size_; }
+  static constexpr std::size_t size() { return size_; }
 
  private:
   template <int... _is>
@@ -214,7 +193,7 @@ class TupleReader {
                        R, W,
                        std::remove_reference_t<
                            rfl::tuple_element_t<_is, TupleType>>,
-                       ProcessorsType>(_r, _var, static_cast<size_t>(_is),
+                       ProcessorsType>(_r, _var, static_cast<std::size_t>(_is),
                                        &(rfl::get<_is>(*_tuple)), _err),
                    true)
                 : false) ||
@@ -226,7 +205,7 @@ class TupleReader {
                        R, W,
                        std::remove_reference_t<
                            rfl::tuple_element_t<_is, TupleType>>,
-                       ProcessorsType>(_r, _var, static_cast<size_t>(_is),
+                       ProcessorsType>(_r, _var, static_cast<std::size_t>(_is),
                                        &(rfl::get<_is>(*_tuple)), _err),
                    true)
                 : false) ||
@@ -236,18 +215,18 @@ class TupleReader {
 
   template <int... _is>
   static RFL_COLD void handle_missing_fields_impl(
-      TupleType* _tuple, size_t& _num_set, std::optional<Error>* _err,
+      TupleType* _tuple, std::size_t& _num_set, std::optional<Error>* _err,
       std::integer_sequence<int, _is...>) noexcept {
     static_cast<void>(
         (handle_missing_tuple_element<_ignore_empty_containers, _all_required>(
-             static_cast<size_t>(_is), &(rfl::get<_is>(*_tuple)), _num_set,
+             static_cast<std::size_t>(_is), &(rfl::get<_is>(*_tuple)), _num_set,
              _err) ||
          ...));
   }
 
  private:
   /// Indicates the last field that was set.
-  mutable size_t num_set_;
+  mutable std::size_t num_set_;
 
   /// The underlying reader.
   const R* r_;
