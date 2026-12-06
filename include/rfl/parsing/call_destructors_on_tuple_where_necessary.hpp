@@ -1,37 +1,58 @@
 #ifndef RFL_PARSING_CALL_DESTRUCTORS_ON_TUPLE_WHERE_NECESSARY_HPP_
 #define RFL_PARSING_CALL_DESTRUCTORS_ON_TUPLE_WHERE_NECESSARY_HPP_
 
+#include <cstddef>
 #include <type_traits>
+#include <utility>
 
 #include "../Tuple.hpp"
 #include "call_destructors_where_necessary.hpp"
 
 namespace rfl::parsing {
 
+template <class ElemType>
+inline constexpr bool needs_tuple_element_destructor_v =
+    !std::is_trivially_destructible_v<
+        std::remove_all_extents_t<std::remove_cvref_t<ElemType>>>;
+
 /**
- * @brief Calls the destructor on a single element of a tuple, if necessary.
- *
- * @tparam TupleType The type of the tuple.
- * @tparam _size The size of the tuple.
- * @tparam _i The index of the element.
- * @param _num_set The number of elements that have been set.
- * @param _tup The tuple to call the destructor on.
+ * @brief Calls the destructor on a single tuple element if it was set.
+ * Free function parameterized only by ElemType (never TupleType or index)
+ * so instantiations do not carry the enclosing tuple in mangled symbol names
+ * or DWARF debug info.
  */
-template <class TupleType, unsigned long _size, int _i>
-void call_destructor_on_one_tuple_element_if_necessary(const size_t _num_set,
-                                                       TupleType* _tup) {
-  using FieldType = tuple_element_t<_i, TupleType>;
-  using ValueType = std::remove_cv_t<std::remove_pointer_t<FieldType>>;
-  if constexpr (!std::is_array_v<ValueType> &&
-                std::is_destructible_v<ValueType>) {
-    if (_i < _num_set) {
-      rfl::get<_i>(*_tup).~ValueType();
+template <class ElemType>
+inline void destroy_tuple_element_if_set(const bool _is_set,
+                                         ElemType& _elem) noexcept {
+  using ValueType = std::remove_cv_t<ElemType>;
+  if constexpr (std::is_array_v<ValueType>) {
+    if constexpr (!std::is_trivially_destructible_v<
+                      std::remove_all_extents_t<ValueType>>) {
+      if (_is_set) {
+        call_destructor_on_array(sizeof(_elem) / sizeof(_elem[0]), _elem);
+      }
     }
-  } else if constexpr (std::is_array_v<ValueType>) {
-    if (_i < _num_set) {
-      auto ptr = rfl::get<_i>(*_tup);
-      call_destructor_on_array(sizeof(*ptr) / sizeof(**ptr), *ptr);
+  } else if constexpr (std::is_destructible_v<ValueType> &&
+                       !std::is_trivially_destructible_v<ValueType>) {
+    if (_is_set) {
+      _elem.~ValueType();
     }
+  }
+}
+
+template <class TupleType, int... is>
+inline void call_destructors_on_tuple_impl(
+    const size_t _num_set, TupleType* _tup,
+    std::integer_sequence<int, is...>) noexcept {
+  if constexpr ((needs_tuple_element_destructor_v<
+                     rfl::tuple_element_t<is, TupleType>> ||
+                 ...)) {
+    (destroy_tuple_element_if_set(static_cast<size_t>(is) < _num_set,
+                                  rfl::get<is>(*_tup)),
+     ...);
+  } else {
+    static_cast<void>(_num_set);
+    static_cast<void>(_tup);
   }
 }
 
@@ -45,12 +66,15 @@ void call_destructor_on_one_tuple_element_if_necessary(const size_t _num_set,
 template <class TupleType>
 void call_destructors_on_tuple_where_necessary(const size_t _num_set,
                                                TupleType* _tup) {
-  [&]<int... is>(std::integer_sequence<int, is...>) {
-    (call_destructor_on_one_tuple_element_if_necessary<
-         TupleType, rfl::tuple_size_v<TupleType>, is>(_num_set, _tup),
-     ...);
+  constexpr size_t size = rfl::tuple_size_v<TupleType>;
+  if constexpr (size > 0) {
+    call_destructors_on_tuple_impl(
+        _num_set, _tup,
+        std::make_integer_sequence<int, static_cast<int>(size)>());
+  } else {
+    static_cast<void>(_num_set);
+    static_cast<void>(_tup);
   }
-  (std::make_integer_sequence<int, rfl::tuple_size_v<TupleType>>());
 }
 
 }  // namespace rfl::parsing
