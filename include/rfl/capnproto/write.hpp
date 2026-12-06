@@ -5,18 +5,15 @@
 #include <capnp/message.h>
 #include <capnp/schema-parser.h>
 #include <capnp/schema.h>
-#include <capnp/serialize-packed.h>
 #include <capnp/serialize.h>
 #include <kj/array.h>
-#include <kj/io.h>
 
-#include <cstddef>
 #include <ostream>
 #include <type_traits>
 #include <vector>
 
 #include "../SnakeCaseToCamelCase.hpp"
-#include "../internal/ptr_cast.hpp"
+#include "../common.hpp"
 #include "../parsing/Parent.hpp"
 #include "Parser.hpp"
 #include "Schema.hpp"
@@ -25,6 +22,9 @@
 #include "to_schema.hpp"
 
 namespace rfl::internal::capnproto {
+
+RFL_API std::vector<char> write_packed_to_vector(
+    capnp::MessageBuilder& _message_builder);
 
 template <class... Ps, class T, class U>
 void populate_message(const T& _obj, const rfl::capnproto::Schema<U>& _schema,
@@ -53,11 +53,7 @@ template <class... Ps, class T, class U>
 std::vector<char> write(const T& _obj, const Schema<U>& _schema) {
   capnp::MallocMessageBuilder message_builder;
   internal::capnproto::populate_message<Ps...>(_obj, _schema, &message_builder);
-  kj::VectorOutputStream output_stream;
-  capnp::writePackedMessage(output_stream, message_builder);
-  auto arr_ptr = output_stream.getArray();
-  return std::vector<char>(internal::ptr_cast<char*>(arr_ptr.begin()),
-                           internal::ptr_cast<char*>(arr_ptr.end()));
+  return internal::capnproto::write_packed_to_vector(message_builder);
 }
 
 /// Returns packed CAPNPROTO bytes.
@@ -88,7 +84,7 @@ kj::Array<capnp::word> write_unpacked(const T& _obj) {
 template <class... Ps, class T>
 std::ostream& write(const T& _obj, std::ostream& _stream) {
   auto buffer = write<Ps...>(_obj);
-  _stream.write(buffer.data(), buffer.size());
+  _stream.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
   return _stream;
 }
 
@@ -96,7 +92,7 @@ template <class... Ps, class T, class U>
 std::ostream& write(const T& _obj, const Schema<U>& _schema,
                     std::ostream& _stream) {
   auto buffer = write<Ps...>(_obj, _schema);
-  _stream.write(buffer.data(), buffer.size());
+  _stream.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
   return _stream;
 }
 
