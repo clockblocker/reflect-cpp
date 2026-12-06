@@ -6,10 +6,14 @@ add_executable(
     reflect-cpp-json-c-arrays-and-inheritance-tests 
     ${SOURCES}
 )
-target_precompile_headers(reflect-cpp-json-c-arrays-and-inheritance-tests PRIVATE [["rfl.hpp"]] <iostream> <string> <functional> <gtest/gtest.h>)
+target_precompile_headers(reflect-cpp-json-c-arrays-and-inheritance-tests PRIVATE <gtest/gtest.h> <functional> <iostream> <optional> <string> <vector> [["rfl/json.hpp"]])
 
-
-SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DREFLECT_CPP_C_ARRAYS_OR_INHERITANCE")
+target_compile_definitions(reflect-cpp-json-c-arrays-and-inheritance-tests PRIVATE REFLECT_CPP_C_ARRAYS_OR_INHERITANCE)
+if (NOT MSVC)
+    # C-array aggregate construction in move_from_tuple.hpp relies on brace elision,
+    # which triggers -Wmissing-braces under -Wall -Werror when PCH is disabled.
+    target_compile_options(reflect-cpp-json-c-arrays-and-inheritance-tests PRIVATE -Wno-missing-braces)
+endif ()
 
 target_include_directories(reflect-cpp-json-c-arrays-and-inheritance-tests SYSTEM PRIVATE "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include")
 

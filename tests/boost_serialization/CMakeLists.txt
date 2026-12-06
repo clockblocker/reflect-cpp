@@ -6,7 +6,7 @@ add_executable(
     reflect-cpp-boost-serialization-tests
     ${SOURCES}
 )
-target_precompile_headers(reflect-cpp-boost-serialization-tests PRIVATE [["rfl.hpp"]] <iostream> <string> <functional> <gtest/gtest.h>)
+target_precompile_headers(reflect-cpp-boost-serialization-tests PRIVATE <gtest/gtest.h> <functional> <iostream> <optional> <string> <vector> [["rfl/boost_serialization.hpp"]])
 
 
 target_link_libraries(reflect-cpp-boost-serialization-tests PRIVATE reflectcpp_tests_crt)
