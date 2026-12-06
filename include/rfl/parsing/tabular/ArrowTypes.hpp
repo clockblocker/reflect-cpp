@@ -688,7 +688,7 @@ struct ArrowTypes<std::string, _s> {
 };
 
 template <class T, SerializationType _s>
-  requires std::is_enum_v<T>
+  requires internal::enums::is_non_byte_enum<T>
 struct ArrowTypes<T, _s> {
   using ArrayType = arrow::StringArray;
   using BuilderType = arrow::StringBuilder;
