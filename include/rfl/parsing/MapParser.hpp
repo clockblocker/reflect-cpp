@@ -97,8 +97,9 @@ struct MapParser {
       return map;
     } else {
       std::vector<Error> errors;
-      const auto map_reader =
-          MapReader<R, W, MapType, ProcessorsType>(&_r, &map, &errors);
+      bool suppressed_failure = false;
+      const auto map_reader = MapReader<R, W, MapType, ProcessorsType>(
+          &_r, &map, &errors, &suppressed_failure);
       if constexpr (schemaful::IsSchemafulReader<R>) {
         auto err = _r.read_map(map_reader, _obj_or_map);
         if (err) {
@@ -109,6 +110,9 @@ struct MapParser {
         if (err) {
           return error(std::move(*err));
         }
+      }
+      if (suppressed_failure) [[unlikely]] {
+        return error(Error());
       }
       if (errors.size() != 0) {
         return error(to_single_error(std::move(errors)));

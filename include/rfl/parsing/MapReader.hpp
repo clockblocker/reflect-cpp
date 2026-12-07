@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../Result.hpp"
+#include "variant_probe_state.hpp"
 #include "../always_false.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/is_validator.hpp"
@@ -32,8 +33,12 @@ class MapReader {
    * @param _map The map to write to.
    * @param _errors The vector to collect errors in.
    */
-  MapReader(const R* _r, MapType* _map, std::vector<Error>* _errors)
-      : r_(_r), map_(_map), errors_(_errors) {}
+  MapReader(const R* _r, MapType* _map, std::vector<Error>* _errors,
+            bool* _suppressed_failure = nullptr)
+      : r_(_r),
+        map_(_map),
+        errors_(_errors),
+        suppressed_failure_(_suppressed_failure) {}
 
   ~MapReader() = default;
 
@@ -45,6 +50,9 @@ class MapReader {
    */
   void read(const std::string_view& _name,
             const InputVarType& _var) const noexcept {
+    if (suppressed_failure_ && *suppressed_failure_) [[unlikely]] {
+      return;
+    }
     auto res = get_pair(_name, _var);
     if (res) {
       if constexpr (requires(MapType& _map,
@@ -56,6 +64,9 @@ class MapReader {
       } else {
         map_->emplace(std::move(*res));
       }
+    } else if (suppressed_failure_ &&
+               variant_probe_suppress_errors()) [[unlikely]] {
+      *suppressed_failure_ = true;
     } else {
       errors_->emplace_back(wrap_field_error(_name, std::move(res).error()));
     }
@@ -150,6 +161,9 @@ class MapReader {
 
   /// Collects any errors we may have come across.
   std::vector<Error>* errors_;
+
+  /// Optional fast-probe failure flag avoiding vector allocations.
+  bool* suppressed_failure_;
 };
 
 }  // namespace rfl::parsing

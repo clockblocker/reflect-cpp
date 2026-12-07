@@ -16,6 +16,7 @@
 #include "../internal/add_tags_to_variants_v.hpp"
 #include "../internal/all_fields.hpp"
 #include "../internal/always_inline.hpp"
+#include "../internal/cold.hpp"
 #include "../internal/no_duplicate_field_names.hpp"
 #include "../internal/variants_as_one_of_v.hpp"
 #include "../visit.hpp"
@@ -29,6 +30,7 @@
 #include "schemaful/VariantReader.hpp"
 #include "to_single_error_message.hpp"
 #include "variant_alternative_helpers.hpp"
+#include "variant_probe_state.hpp"
 
 namespace rfl::parsing {
 
@@ -205,6 +207,47 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
       const R& _r, const InputVarType& _var,
       std::integer_sequence<int, _is...>) noexcept {
     using VariantType = rfl::Variant<AlternativeTypes...>;
+    if constexpr (sizeof...(AlternativeTypes) > 1) {
+      if (!variant_probe_is_diagnosing()) [[likely]] {
+        internal::variant::UninitializedVariant<VariantType> holder;
+        unsigned char* const storage =
+            internal::variant::Access::prepare(&holder.value);
+        bool matched = false;
+        {
+          const VariantProbeGuard probe_guard;
+          matched = ((holder.constructed = internal::variant::Access::commit(
+                          &holder.value, _is,
+                          construct_variant_from_optional(
+                              storage,
+                              try_read_variant_alternative_fast<
+                                  R, W, AlternativeTypes, ProcessorsType>(
+                                  _r, _var)))) ||
+                     ...);
+        }
+        if (matched && holder.constructed) [[likely]] {
+          return std::move(holder.value);
+        }
+        // When nested inside an outer variant probe, avoid diagnostic retries
+        // (preventing O(2^D) blowup on nested failing variants).
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          return error(Error());
+        }
+      }
+    }
+    return diagnose_untagged_variant(_r, _var,
+                                     std::integer_sequence<int, _is...>());
+  }
+
+  template <int... _is>
+  static RFL_COLD Result<rfl::Variant<AlternativeTypes...>>
+  diagnose_untagged_variant(const R& _r, const InputVarType& _var,
+                            std::integer_sequence<int, _is...>) noexcept {
+    using VariantType = rfl::Variant<AlternativeTypes...>;
+    const VariantDiagnosticGuard diagnostic_guard;
+    constexpr std::size_t max_stored = variant_error_limit + 1;
+    constexpr std::size_t reserve_count =
+        sizeof...(AlternativeTypes) < max_stored ? sizeof...(AlternativeTypes)
+                                                 : max_stored;
     internal::variant::UninitializedVariant<VariantType> holder;
     unsigned char* const storage =
         internal::variant::Access::prepare(&holder.value);
@@ -216,17 +259,17 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
                   storage,
                   try_read_variant_alternative<R, W, AlternativeTypes,
                                                ProcessorsType>(
-                      _r, _var, &errors, sizeof...(AlternativeTypes))))) ||
+                      _r, _var, &errors, reserve_count, max_stored)))) ||
          ...);
-    if (matched && holder.constructed) [[likely]] {
+    if (matched && holder.constructed) [[unlikely]] {
       return std::move(holder.value);
     }
-    return error(
-        to_single_error_message(errors,
-                                "Could not parse the variant. Each of the "
-                                "possible alternatives failed "
-                                "for the following reasons: ",
-                                100000));
+    return error(to_single_error_message(
+        std::move(errors),
+        "Could not parse the variant. Each of the "
+        "possible alternatives failed "
+        "for the following reasons: ",
+        variant_error_limit));
   }
 };
 

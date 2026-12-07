@@ -12,6 +12,7 @@
 
 #include "../Literal.hpp"
 #include "../Result.hpp"
+#include "variant_probe_state.hpp"
 #include "../Variant.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
@@ -38,8 +39,12 @@ read_field_variant_alternative(const R& _r,
   using ValueType = std::remove_cvref_t<typename CleanFieldType::Type>;
   auto res = Parser<R, W, ValueType, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
-    _err->emplace(
-        make_field_variant_field_error(_disc_value, std::move(res).error()));
+    if (variant_probe_suppress_errors()) [[unlikely]] {
+      _err->emplace();
+    } else {
+      _err->emplace(
+          make_field_variant_field_error(_disc_value, std::move(res).error()));
+    }
     return std::nullopt;
   }
   return std::optional<CleanFieldType>(std::in_place, std::move(*res));
@@ -57,8 +62,12 @@ read_tagged_variant_alternative(const R& _r,
   using CleanAltType = std::remove_cvref_t<AltType>;
   auto res = Parser<R, W, CleanAltType, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
-    _err->emplace(
-        make_field_variant_field_error(_disc_value, std::move(res).error()));
+    if (variant_probe_suppress_errors()) [[unlikely]] {
+      _err->emplace();
+    } else {
+      _err->emplace(
+          make_field_variant_field_error(_disc_value, std::move(res).error()));
+    }
     return std::nullopt;
   }
   return std::optional<CleanAltType>(std::in_place, std::move(*res));
@@ -111,8 +120,12 @@ class FieldVariantReader {
     }
     const int idx = NameLookup::find_direct(_disc_value);
     if (idx < 0) [[unlikely]] {
-      *field_variant_ =
-          error(make_field_variant_unknown_field_error(_disc_value));
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        *field_variant_ = error(Error());
+      } else {
+        *field_variant_ =
+            error(make_field_variant_unknown_field_error(_disc_value));
+      }
       return;
     }
     read_by_index(idx, _disc_value, _var,
@@ -183,7 +196,11 @@ class StdFieldVariantReader {
     }
     const int idx = NameLookup::find_direct(_disc_value);
     if (idx < 0) [[unlikely]] {
-      *variant_ = error(make_field_variant_unknown_field_error(_disc_value));
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        *variant_ = error(Error());
+      } else {
+        *variant_ = error(make_field_variant_unknown_field_error(_disc_value));
+      }
       return;
     }
     read_by_index(idx, _disc_value, _var,
@@ -248,7 +265,11 @@ class TaggedVariantReader {
     }
     const int idx = NameLookup::find_direct(_disc_value);
     if (idx < 0) [[unlikely]] {
-      *variant_ = error(make_field_variant_unknown_field_error(_disc_value));
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        *variant_ = error(Error());
+      } else {
+        *variant_ = error(make_field_variant_unknown_field_error(_disc_value));
+      }
       return;
     }
     read_by_index(idx, _disc_value, _var,

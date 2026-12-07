@@ -77,10 +77,10 @@ std::string to_single_error_message(std::vector<std::string> _errors,
                                     std::optional<std::string> _msg_prefix,
                                     const std::size_t _err_limit) {
   if (_errors.size() == 1) {
-    return _errors[0];
+    return std::move(_errors[0]);
   }
   std::string out = _msg_prefix
-                        ? *_msg_prefix
+                        ? std::move(*_msg_prefix)
                         : "Found " + std::to_string(_errors.size()) + " errors:";
   for (std::size_t i = 0; i < _errors.size() && i < _err_limit; ++i) {
     out += "\n";

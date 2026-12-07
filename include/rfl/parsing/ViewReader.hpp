@@ -21,6 +21,8 @@
 #include "schemaful/IsSchemafulReader.hpp"
 #include "wrap_error.hpp"
 
+#include "variant_probe_state.hpp"
+
 namespace rfl::parsing {
 
 /// Placement-moves a parsed field value into uninitialized struct storage.
@@ -50,6 +52,10 @@ template <class FieldErrorsType>
 RFL_COLD void record_uninitialized_field_error(
     const std::string_view _name, Error _err, FieldErrorsType* _errors,
     const std::size_t _reserve_errors) {
+  if (variant_probe_suppress_errors()) [[unlikely]] {
+    _errors->mark_suppressed_failure();
+    return;
+  }
   // Reserve lazily to avoid error-vector reallocations while keeping
   // successful reads allocation-free.
   _errors->reserve(_reserve_errors);
@@ -151,8 +157,12 @@ void assign_extra_uninitialized_field(
   }
   auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
-    _errors->emplace_back(
-        wrap_field_error(_current_name, std::move(res).error()));
+    if (variant_probe_suppress_errors()) [[unlikely]] {
+      _errors->mark_suppressed_failure();
+    } else {
+      _errors->emplace_back(
+          wrap_field_error(_current_name, std::move(res).error()));
+    }
     return;
   }
   _extra_fields->emplace(std::string(_current_name), std::move(*res));
@@ -435,6 +445,10 @@ class ViewReader {
         !schemaful::IsSchemafulReader<R>,
         "Passing rfl::NoExtraFields to a schemaful format does not make "
         "sense, because schemaful formats cannot have extra fields.");
+    if (variant_probe_suppress_errors()) [[unlikely]] {
+      _errors->mark_suppressed_failure();
+      return;
+    }
     _errors->emplace_back(make_unused_field_error(_current_name));
   }
 

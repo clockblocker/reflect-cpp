@@ -17,6 +17,7 @@
 #include "../internal/add_tags_to_variants_v.hpp"
 #include "../internal/all_fields.hpp"
 #include "../internal/always_inline.hpp"
+#include "../internal/cold.hpp"
 #include "../internal/no_duplicate_field_names.hpp"
 #include "../internal/variants_as_one_of_v.hpp"
 #include "FieldVariantParser.hpp"
@@ -29,6 +30,7 @@
 #include "schemaful/VariantReader.hpp"
 #include "to_single_error_message.hpp"
 #include "variant_alternative_helpers.hpp"
+#include "variant_probe_state.hpp"
 
 namespace rfl::parsing {
 
@@ -232,6 +234,44 @@ class ParserVariant<R, W, std::variant<AlternativeTypes...>, ProcessorsType> {
   static Result<std::variant<AlternativeTypes...>> read_untagged_variant(
       const R& _r, const InputVarType& _var,
       std::index_sequence<_is...>) noexcept {
+    if constexpr (sizeof...(AlternativeTypes) > 1) {
+      if (!variant_probe_is_diagnosing()) [[likely]] {
+        std::optional<std::variant<AlternativeTypes...>> result;
+        bool matched = false;
+        {
+          const VariantProbeGuard probe_guard;
+          matched = (emplace_std_variant_if_present<
+                         std::variant<AlternativeTypes...>, _is>(
+                         &result,
+                         try_read_variant_alternative_fast<R, W,
+                                                           AlternativeTypes,
+                                                           ProcessorsType>(
+                             _r, _var)) ||
+                     ...);
+        }
+        if (matched && result) [[likely]] {
+          return std::move(*result);
+        }
+        // When nested inside an outer variant probe, avoid diagnostic retries
+        // (preventing O(2^D) blowup on nested failing variants).
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          return error(Error());
+        }
+      }
+    }
+    return diagnose_untagged_variant(_r, _var,
+                                     std::index_sequence<_is...>());
+  }
+
+  template <std::size_t... _is>
+  static RFL_COLD Result<std::variant<AlternativeTypes...>>
+  diagnose_untagged_variant(const R& _r, const InputVarType& _var,
+                            std::index_sequence<_is...>) noexcept {
+    const VariantDiagnosticGuard diagnostic_guard;
+    constexpr std::size_t max_stored = variant_error_limit + 1;
+    constexpr std::size_t reserve_count =
+        sizeof...(AlternativeTypes) < max_stored ? sizeof...(AlternativeTypes)
+                                                 : max_stored;
     std::optional<std::variant<AlternativeTypes...>> result;
     std::vector<std::string> errors;
     const bool matched =
@@ -239,17 +279,17 @@ class ParserVariant<R, W, std::variant<AlternativeTypes...>, ProcessorsType> {
              &result,
              try_read_variant_alternative<R, W, AlternativeTypes,
                                           ProcessorsType>(
-                 _r, _var, &errors, sizeof...(AlternativeTypes))) ||
+                 _r, _var, &errors, reserve_count, max_stored)) ||
          ...);
-    if (matched && result) [[likely]] {
+    if (matched && result) [[unlikely]] {
       return std::move(*result);
     }
-    return error(
-        to_single_error_message(errors,
-                                "Could not parse the variant. Each of the "
-                                "possible alternatives failed "
-                                "for the following reasons: ",
-                                100000));
+    return error(to_single_error_message(
+        std::move(errors),
+        "Could not parse the variant. Each of the "
+        "possible alternatives failed "
+        "for the following reasons: ",
+        variant_error_limit));
   }
 };
 

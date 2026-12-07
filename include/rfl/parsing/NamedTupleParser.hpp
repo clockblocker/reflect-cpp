@@ -18,6 +18,7 @@
 #include "../Generic.hpp"
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
+#include "variant_probe_state.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/default_if_missing_v.hpp"
 #include "../internal/has_default_val_v.hpp"
@@ -329,12 +330,20 @@ RFL_ALWAYS_INLINE
             try {
               ::new (_field_slot) ValueType();
             } catch (const std::exception& e) {
-              _errors->emplace_back(
-                  make_field_default_ctor_error(_name, e.what()));
+              if (variant_probe_suppress_errors()) [[unlikely]] {
+                _errors->mark_suppressed_failure();
+              } else {
+                _errors->emplace_back(
+                    make_field_default_ctor_error(_name, e.what()));
+              }
               return;
             } catch (...) {
-              _errors->emplace_back(
-                  make_field_default_ctor_error(_name, "unknown exception."));
+              if (variant_probe_suppress_errors()) [[unlikely]] {
+                _errors->mark_suppressed_failure();
+              } else {
+                _errors->emplace_back(
+                    make_field_default_ctor_error(_name, "unknown exception."));
+              }
               return;
             }
             *_is_set_ptr = true;
@@ -345,7 +354,11 @@ RFL_ALWAYS_INLINE
 
       if constexpr (is_required_field ||
                     (is_default_val_field && !_defaults_constructed)) {
-        _errors->emplace_back(make_field_not_found_error(_name));
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          _errors->mark_suppressed_failure();
+        } else {
+          _errors->emplace_back(make_field_not_found_error(_name));
+        }
         return;
       }
 
@@ -361,12 +374,20 @@ RFL_ALWAYS_INLINE
           try {
             ::new (ptr) NonConstT();
           } catch (const std::exception& e) {
-            _errors->emplace_back(
-                make_field_default_ctor_error(_name, e.what()));
+            if (variant_probe_suppress_errors()) [[unlikely]] {
+              _errors->mark_suppressed_failure();
+            } else {
+              _errors->emplace_back(
+                  make_field_default_ctor_error(_name, e.what()));
+            }
             return;
           } catch (...) {
-            _errors->emplace_back(
-                make_field_default_ctor_error(_name, "unknown exception."));
+            if (variant_probe_suppress_errors()) [[unlikely]] {
+              _errors->mark_suppressed_failure();
+            } else {
+              _errors->emplace_back(
+                  make_field_default_ctor_error(_name, "unknown exception."));
+            }
             return;
           }
         }
@@ -695,10 +716,7 @@ struct NamedTupleParser {
     if constexpr (internal::fail_fast_v<ProcessorsType>) {
       return std::make_pair(set, std::move(errors).error());
     } else {
-      if (errors.size() != 0) [[unlikely]] {
-        return std::make_pair(set, to_single_error(std::move(errors)));
-      }
-      return std::make_pair(set, std::optional<Error>());
+      return std::make_pair(set, std::move(errors).to_optional_error());
     }
   }
 
@@ -730,10 +748,7 @@ struct NamedTupleParser {
     if constexpr (internal::fail_fast_v<ProcessorsType>) {
       return std::move(errors).error();
     } else {
-      if (errors.size() != 0) [[unlikely]] {
-        return to_single_error(std::move(errors));
-      }
-      return std::nullopt;
+      return std::move(errors).to_optional_error();
     }
   }
 };

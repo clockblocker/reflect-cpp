@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "../Result.hpp"
+#include "variant_probe_state.hpp"
 #include "../Tuple.hpp"
 #include "../internal/is_array.hpp"
 #include "FieldErrors.hpp"
@@ -57,6 +58,9 @@ class ViewReaderWithStrippedFieldNames {
   std::optional<Error> read(const InputVarType& _var) const {
     if (should_stop_on_field_error<ProcessorsType>(*errors_)) return std::nullopt;
     if (static_cast<std::size_t>(i_) == size_) {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return Error();
+      }
       return make_stripped_view_too_many_fields_error(size_);
     }
     assign_to_field_i(_var, std::make_integer_sequence<int, size_>());
@@ -86,7 +90,11 @@ class ViewReaderWithStrippedFieldNames {
       (*_found)[idx] = true;
       auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
       if (!res) {
-        _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          _errors->mark_suppressed_failure();
+        } else {
+          _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
+        }
         return;
       }
       using Values = typename ViewType::Values;

@@ -20,6 +20,7 @@
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/base64.hpp"
+#include "../parsing/variant_probe_state.hpp"
 
 namespace rfl {
 namespace json {
@@ -69,6 +70,9 @@ struct Reader {
       const size_t _idx, const InputArrayType _arr) const noexcept {
     const auto var = InputVarType(yyjson_arr_get(_arr.val_, _idx));
     if (!var.val_) {
+      if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
+      }
       return error("Index " + std::to_string(_idx) + " of of bounds.");
     }
     return var;
@@ -82,6 +86,9 @@ struct Reader {
       const std::string& _name, const InputObjectType _obj) const noexcept {
     const auto var = InputVarType(yyjson_obj_get(_obj.val_, _name.c_str()));
     if (!var.val_) {
+      if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
+      }
       return error("Object contains no field named '" + _name + "'.");
     }
     return var;
@@ -151,37 +158,38 @@ struct Reader {
     if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>()) {
       const auto r = yyjson_get_str(_var.val_);
       if (r == NULL) {
-        return error("Could not cast to string.");
+        return parsing::probe_error("Could not cast to string.");
       }
       return std::string(r, yyjson_get_len(_var.val_));
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, Bytestring>()) {
       const auto str = yyjson_get_str(_var.val_);
       if (str == nullptr) {
-        return error("Could not cast to a Base64 string.");
+        return parsing::probe_error("Could not cast to a Base64 string.");
       }
       return rfl::internal::decode_base64(
           std::string_view(str, yyjson_get_len(_var.val_)));
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, bool>()) {
       if (!yyjson_is_bool(_var.val_)) {
-        return error("Could not cast to boolean.");
+        return parsing::probe_error("Could not cast to boolean.");
       }
       return yyjson_get_bool(_var.val_);
 
     } else if constexpr (std::is_floating_point<std::remove_cvref_t<T>>()) {
       if (!yyjson_is_num(_var.val_)) {
-        return error("Could not cast to double.");
+        return parsing::probe_error("Could not cast to double.");
       }
       return static_cast<T>(yyjson_get_num(_var.val_));
 
     } else if constexpr (std::is_unsigned<std::remove_cvref_t<T>>()) {
       if (!yyjson_is_uint(_var.val_)) {
-        return error("Could not cast to uint.");
+        return parsing::probe_error("Could not cast to uint.");
       }
       const auto value = yyjson_get_uint(_var.val_);
       if (value > static_cast<uint64_t>(std::numeric_limits<std::remove_cvref_t<T>>::max())) {
-        return error("Integer is out of range for the target type.");
+        return parsing::probe_error(
+            "Integer is out of range for the target type.");
       }
       return static_cast<T>(value);
 
@@ -190,17 +198,19 @@ struct Reader {
       if (yyjson_is_uint(_var.val_)) {
         const auto value = yyjson_get_uint(_var.val_);
         if (value > static_cast<uint64_t>(std::numeric_limits<Target>::max())) {
-          return error("Integer is out of range for the target type.");
+          return parsing::probe_error(
+              "Integer is out of range for the target type.");
         }
         return static_cast<Target>(value);
       }
       if (!yyjson_is_sint(_var.val_)) {
-        return error("Could not cast to int.");
+        return parsing::probe_error("Could not cast to int.");
       }
       const auto value = yyjson_get_sint(_var.val_);
       if (value < std::numeric_limits<Target>::min() ||
           value > std::numeric_limits<Target>::max()) {
-        return error("Integer is out of range for the target type.");
+        return parsing::probe_error(
+            "Integer is out of range for the target type.");
       }
       return static_cast<Target>(value);
 
@@ -214,7 +224,7 @@ struct Reader {
   /// @return Result containing the array, or an error if value is not an array
   rfl::Result<InputArrayType> to_array(const InputVarType _var) const noexcept {
     if (!yyjson_is_arr(_var.val_)) {
-      return error("Could not cast to array!");
+      return parsing::probe_error("Could not cast to array!");
     }
     return InputArrayType(_var.val_);
   }
@@ -225,7 +235,7 @@ struct Reader {
   rfl::Result<InputObjectType> to_object(
       const InputVarType _var) const noexcept {
     if (!yyjson_is_obj(_var.val_)) {
-      return error("Could not cast to object!");
+      return parsing::probe_error("Could not cast to object!");
     }
     return InputObjectType(_var.val_);
   }

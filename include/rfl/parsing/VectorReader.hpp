@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "../Result.hpp"
+#include "variant_probe_state.hpp"
 #include "../internal/always_inline.hpp"
 #include "Parser_base.hpp"
 #include "is_inplace_vector.hpp"
@@ -69,6 +70,9 @@ class VectorReader {
   RFL_ALWAYS_INLINE std::optional<Error> read(const InputVarType& _var) const {
     auto res = Parser<R, W, ParsedType, ProcessorsType>::read(*r_, _var);
     if (!res) {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return Error();
+      }
       // The message stays as it is, but the index of the element becomes
       // part of the path.
       return wrap_error("", index(), std::move(res).error());
