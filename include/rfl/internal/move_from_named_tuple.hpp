@@ -42,20 +42,24 @@ auto make_ptr_fields(PtrNamedTupleType& _n) {
 
 template <class T, class Pointers>
 auto move_from_ptr_fields(Pointers& _ptrs) {
+  using CleanPointers = std::remove_cvref_t<Pointers>;
+  auto* const data = tuple::StorageAccess<CleanPointers>::data(_ptrs);
+  constexpr auto& pos = tuple::StorageAccess<CleanPointers>::positions;
   const auto get_one = [&]<int _i>(std::integral_constant<int, _i>) {
-    using FieldType = tuple_element_t<_i, std::remove_cvref_t<Pointers>>;
+    using FieldType = tuple_element_t<_i, CleanPointers>;
+    auto& elem =
+        tuple::element_at<FieldType>(data, pos[static_cast<std::size_t>(_i)]);
     if constexpr (is_field_v<FieldType>) {
-      return rfl::make_field<FieldType::name_>(
-          std::move(*rfl::get<_i>(_ptrs).value()));
+      return rfl::make_field<FieldType::name_>(std::move(*elem.value()));
     } else {
       using PtrFieldTupleType = std::remove_cvref_t<ptr_field_tuple_t<T>>;
       using U = std::remove_cvref_t<std::remove_pointer_t<
           typename tuple_element_t<_i, PtrFieldTupleType>::Type>>;
-      return move_from_ptr_fields<U>(rfl::get<_i>(_ptrs));
+      return move_from_ptr_fields<U>(elem);
     }
   };
 
-  constexpr auto size = rfl::tuple_size_v<std::remove_cvref_t<Pointers>>;
+  constexpr auto size = rfl::tuple_size_v<CleanPointers>;
 
   return [&]<int... _is>(std::integer_sequence<int, _is...>) {
     return T{std::move(get_one(std::integral_constant<int, _is>{}))...};

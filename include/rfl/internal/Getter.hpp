@@ -1,6 +1,8 @@
 #ifndef RFL_INTERNAL_GETTER_HPP_
 #define RFL_INTERNAL_GETTER_HPP_
 
+#include <cstddef>
+
 #include "../Tuple.hpp"
 #include "StringLiteral.hpp"
 #include "find_index.hpp"
@@ -21,7 +23,16 @@ struct Getter {
   /// Retrieves the indicated value from the tuple.
   template <int _index>
   static inline auto& get(NamedTupleType& _tup) {
-    return rfl::get<_index>(_tup.values());
+    using Values = typename NamedTupleType::Values;
+    static_assert(_index >= 0 &&
+                      static_cast<std::size_t>(_index) <
+                          rfl::tuple_size_v<Values>,
+                  "Tuple index out of bounds.");
+    using ElemType = tuple_element_t<_index, Values>;
+    return tuple::element_at<ElemType>(
+        tuple::StorageAccess<Values>::data(_tup.values()),
+        tuple::StorageAccess<Values>::positions[static_cast<std::size_t>(
+            _index)]);
   }
 
   /// Gets a field by name.
@@ -50,7 +61,16 @@ struct Getter {
   /// Retrieves the indicated value from the tuple.
   template <int _index>
   static inline const auto& get_const(const NamedTupleType& _tup) {
-    return rfl::get<_index>(_tup.values());
+    using Values = typename NamedTupleType::Values;
+    static_assert(_index >= 0 &&
+                      static_cast<std::size_t>(_index) <
+                          rfl::tuple_size_v<Values>,
+                  "Tuple index out of bounds.");
+    using ElemType = tuple_element_t<_index, Values>;
+    return tuple::element_at<ElemType>(
+        tuple::StorageAccess<Values>::data(_tup.values()),
+        tuple::StorageAccess<Values>::positions[static_cast<std::size_t>(
+            _index)]);
   }
 
   /// Gets a field by name.

@@ -92,10 +92,15 @@ class ViewReaderWithDefaultAndStrippedFieldNames {
         _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
         return;
       }
+      using Values = typename ViewType::Values;
+      auto& slot = internal::tuple::element_at<OriginalType>(
+          internal::tuple::StorageAccess<Values>::data(_view->values()),
+          internal::tuple::StorageAccess<Values>::positions
+              [static_cast<std::size_t>(i)]);
       if constexpr (std::is_pointer_v<OriginalType>) {
-        move_to(rfl::get<i>(*_view), &(*res));
+        move_to(slot, &(*res));
       } else {
-        rfl::get<i>(*_view) = std::move(*res);
+        slot = std::move(*res);
       }
     }
   }

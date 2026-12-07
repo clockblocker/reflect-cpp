@@ -562,11 +562,24 @@ struct NamedTupleParser {
   static void build_object(const W& _w, const NamedTuple<FieldTypes...>& _tup,
                            OutputObjectOrArrayType* _ptr,
                            std::integer_sequence<int, _is...>) {
-    (write_named_tuple_field<R, W, _ignore_empty_containers, _all_required,
-                             _no_field_names, ProcessorsType>(
-         _w, internal::nth_element_t<_is, FieldTypes...>::name_.string_view(),
-         peel_write_value(rfl::get<_is>(_tup)), _ptr),
-     ...);
+    if constexpr (sizeof...(_is) > 0) {
+      using Values = typename NamedTupleType::Values;
+      const auto* const data =
+          internal::tuple::StorageAccess<Values>::data(_tup.values());
+      constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
+      (write_named_tuple_field<R, W, _ignore_empty_containers, _all_required,
+                               _no_field_names, ProcessorsType>(
+           _w, FieldTypes::name_.string_view(),
+           peel_write_value(
+               internal::tuple::element_at<typename FieldTypes::Type>(
+                   data, pos[static_cast<std::size_t>(_is)])),
+           _ptr),
+       ...);
+    } else {
+      static_cast<void>(_w);
+      static_cast<void>(_tup);
+      static_cast<void>(_ptr);
+    }
   }
 
   template <typename View, int... _is>
@@ -575,21 +588,28 @@ struct NamedTupleParser {
                            std::integer_sequence<int, _is...>) noexcept {
     if constexpr (sizeof...(_is) > 0) {
       if constexpr (!std::is_same_v<View, void>) {
+        using ViewValues = typename std::remove_cvref_t<View>::Values;
+        const unsigned char* const data =
+            _view ? internal::tuple::StorageAccess<ViewValues>::data(
+                        _view->values())
+                  : nullptr;
+        constexpr auto& pos =
+            internal::tuple::StorageAccess<ViewValues>::positions;
         (build_named_tuple_field_schema<
              R, W, _no_field_names, ProcessorsType,
-             std::remove_cvref_t<
-                 typename internal::nth_element_t<_is, FieldTypes...>::Type>>(
-             _definitions, _schema,
-             internal::nth_element_t<_is, FieldTypes...>::name(),
-             _view ? extract_schema_field_ptr(rfl::get<_is>(*_view)) : nullptr),
+             std::remove_cvref_t<typename FieldTypes::Type>>(
+             _definitions, _schema, FieldTypes::name(),
+             data ? extract_schema_field_ptr(
+                        internal::tuple::element_at<
+                            rfl::tuple_element_t<_is, ViewValues>>(
+                            data, pos[static_cast<std::size_t>(_is)]))
+                  : nullptr),
          ...);
       } else {
         (build_named_tuple_field_schema<
              R, W, _no_field_names, ProcessorsType,
-             std::remove_cvref_t<
-                 typename internal::nth_element_t<_is, FieldTypes...>::Type>>(
-             _definitions, _schema,
-             internal::nth_element_t<_is, FieldTypes...>::name(), nullptr),
+             std::remove_cvref_t<typename FieldTypes::Type>>(
+             _definitions, _schema, FieldTypes::name(), nullptr),
          ...);
       }
     } else {
@@ -618,13 +638,26 @@ struct NamedTupleParser {
       std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors,
       const bool _value_initialize_default_vals,
       std::integer_sequence<int, _is...>) noexcept {
-    (handle_missing_named_tuple_field<_ignore_empty_containers, _all_required,
-                                       _defaults_constructed, ProcessorsType>(
-         internal::nth_element_t<_is, FieldTypes...>::name(),
-         std::get<_is>(_found), rfl::get<_is>(_view),
-         _set ? &std::get<_is>(*_set) : nullptr, _errors,
-         _value_initialize_default_vals),
-     ...);
+    if constexpr (sizeof...(_is) > 0) {
+      using Values = typename NamedTupleType::Values;
+      const auto* const data =
+          internal::tuple::StorageAccess<Values>::data(_view.values());
+      constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
+      (handle_missing_named_tuple_field<_ignore_empty_containers, _all_required,
+                                         _defaults_constructed, ProcessorsType>(
+           FieldTypes::name(), _found[static_cast<std::size_t>(_is)],
+           internal::tuple::element_at<typename FieldTypes::Type>(
+               data, pos[static_cast<std::size_t>(_is)]),
+           _set ? &(*_set)[static_cast<std::size_t>(_is)] : nullptr, _errors,
+           _value_initialize_default_vals),
+       ...);
+    } else {
+      static_cast<void>(_found);
+      static_cast<void>(_view);
+      static_cast<void>(_set);
+      static_cast<void>(_errors);
+      static_cast<void>(_value_initialize_default_vals);
+    }
   }
 
   static RFL_ALWAYS_INLINE

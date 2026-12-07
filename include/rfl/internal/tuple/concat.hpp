@@ -1,6 +1,7 @@
 #ifndef RFL_INTERNAL_TUPLE_CONCAT_HPP_
 #define RFL_INTERNAL_TUPLE_CONCAT_HPP_
 
+#include <cstddef>
 #include <utility>
 
 #include "../../Tuple.hpp"
@@ -26,8 +27,19 @@ template <class... Types1, class... Types2, int... _is, int... _js>
 auto concat_two(rfl::Tuple<Types1...>&& _t1, rfl::Tuple<Types2...>&& _t2,
                 std::integer_sequence<int, _is...>,
                 std::integer_sequence<int, _js...>) {
-  return rfl::Tuple<Types1..., Types2...>(std::move(rfl::get<_is>(_t1))...,
-                                          std::move(rfl::get<_js>(_t2))...);
+  auto* const data1 = StorageAccess<rfl::Tuple<Types1...>>::data(_t1);
+  auto* const data2 = StorageAccess<rfl::Tuple<Types2...>>::data(_t2);
+  constexpr auto& pos1 = StorageAccess<rfl::Tuple<Types1...>>::positions;
+  constexpr auto& pos2 = StorageAccess<rfl::Tuple<Types2...>>::positions;
+  static_cast<void>(data1);
+  static_cast<void>(data2);
+  static_cast<void>(pos1);
+  static_cast<void>(pos2);
+  return rfl::Tuple<Types1..., Types2...>(
+      std::move(
+          element_at<Types1>(data1, pos1[static_cast<std::size_t>(_is)]))...,
+      std::move(
+          element_at<Types2>(data2, pos2[static_cast<std::size_t>(_js)]))...);
 }
 
 template <class... Types1, class... Types2>

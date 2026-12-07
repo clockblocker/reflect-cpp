@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_SCHEMAFUL_TUPLETONAMEDTUPLE_HPP_
 #define RFL_PARSING_SCHEMAFUL_TUPLETONAMEDTUPLE_HPP_
 
+#include <cstddef>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -51,7 +52,18 @@ auto tuple_to_named_tuple(const Tuple<Ts...>& _tup) {
   static_assert(sizeof...(Ts) <= 1000,
                 "The tuple cannot contain more than 1000 elements.");
   return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-    return rfl::make_named_tuple(to_field<_is>(rfl::get<_is>(_tup))...);
+    const auto* const data =
+        internal::tuple::StorageAccess<Tuple<Ts...>>::data(_tup);
+    constexpr auto& pos =
+        internal::tuple::StorageAccess<Tuple<Ts...>>::positions;
+    static_cast<void>(data);
+    static_cast<void>(pos);
+    return NamedTuple<Field<to_field_name<_is>(),
+                            const std::remove_cvref_t<Ts>*>...>(
+        internal::from_values_tuple_t{},
+        rfl::Tuple<const std::remove_cvref_t<Ts>*...>(
+            &internal::tuple::element_at<Ts>(
+                data, pos[static_cast<std::size_t>(_is)])...));
   }(std::make_integer_sequence<int, sizeof...(Ts)>());
 }
 
