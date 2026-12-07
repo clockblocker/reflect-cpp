@@ -258,16 +258,23 @@ class ViewReaderWithDefault {
       FieldErrors<ProcessorsType>* _errors, std::array<bool, size_>* _found,
       std::integer_sequence<int, is...>) {
     using Fields = typename ViewType::Fields;
+    using Values = typename ViewType::Values;
+    auto* const data =
+        internal::tuple::StorageAccess<Values>::data(_view->values());
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
     const bool matched =
         (((is != ViewType::pos_extra_fields() &&
            _current_name == tuple_element_t<is, Fields>::name())
-              ? (!std::get<is>(*_found)
-                     ? (std::get<is>(*_found) = true,
+              ? (!(*_found)[static_cast<std::size_t>(is)]
+                     ? ((*_found)[static_cast<std::size_t>(is)] = true,
                         assign_default_view_field_inline<
                             R, W, typename tuple_element_t<is, Fields>::Type,
                             ProcessorsType>(
                             _r, _var, tuple_element_t<is, Fields>::name(),
-                            rfl::get<is>(*_view), _errors),
+                            internal::tuple::element_at<
+                                typename tuple_element_t<is, Fields>::Type>(
+                                data, pos[static_cast<std::size_t>(is)]),
+                            _errors),
                         true)
                      : false)
               : false) ||
@@ -292,16 +299,23 @@ class ViewReaderWithDefault {
       FieldErrors<ProcessorsType>* _errors, std::array<bool, size_>* _found,
       std::integer_sequence<int, is...>) {
     using Fields = typename ViewType::Fields;
+    using Values = typename ViewType::Values;
+    auto* const data =
+        internal::tuple::StorageAccess<Values>::data(_view->values());
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
     const bool matched =
         (((is != ViewType::pos_extra_fields() &&
            _current_name == tuple_element_t<is, Fields>::name())
-              ? (!std::get<is>(*_found)
-                     ? (std::get<is>(*_found) = true,
+              ? (!(*_found)[static_cast<std::size_t>(is)]
+                     ? ((*_found)[static_cast<std::size_t>(is)] = true,
                         assign_default_view_field<
                             R, W, typename tuple_element_t<is, Fields>::Type,
                             ProcessorsType>(
                             _r, _var, tuple_element_t<is, Fields>::name(),
-                            rfl::get<is>(*_view), _errors),
+                            internal::tuple::element_at<
+                                typename tuple_element_t<is, Fields>::Type>(
+                                data, pos[static_cast<std::size_t>(is)]),
+                            _errors),
                         true)
                      : false)
               : false) ||

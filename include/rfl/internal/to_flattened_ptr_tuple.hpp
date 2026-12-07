@@ -14,16 +14,21 @@ auto flatten_ptr_tuple(PtrTuple&& _t) {
   if constexpr (!has_flatten_fields<PtrTuple>()) {
     return std::forward<PtrTuple>(_t);
   } else {
+    using CleanPtrTuple = std::remove_cvref_t<PtrTuple>;
     const auto get_one = [&]<int _i>(std::integral_constant<int, _i>) {
-      using T = tuple_element_t<_i, std::remove_cvref_t<PtrTuple>>;
+      using T = tuple_element_t<_i, CleanPtrTuple>;
+      auto& elem = tuple::element_at<T>(
+          tuple::StorageAccess<CleanPtrTuple>::data(_t),
+          tuple::StorageAccess<CleanPtrTuple>::positions
+              [static_cast<std::size_t>(_i)]);
       if constexpr (is_flatten_field_v<T>) {
-        return flatten_ptr_tuple(to_ptr_tuple(rfl::get<_i>(_t)->get()));
+        return flatten_ptr_tuple(to_ptr_tuple(elem->get()));
       } else {
-        return rfl::make_tuple(rfl::get<_i>(_t));
+        return rfl::make_tuple(elem);
       }
     };
 
-    constexpr auto size = rfl::tuple_size_v<std::remove_cvref_t<PtrTuple>>;
+    constexpr auto size = rfl::tuple_size_v<CleanPtrTuple>;
 
     return [&]<int... _is>(std::integer_sequence<int, _is...>) {
       return rfl::tuple_cat(get_one(std::integral_constant<int, _is>{})...);

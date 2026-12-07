@@ -9,13 +9,38 @@
 #include <type_traits>
 #include <utility>
 
+#include "internal/always_inline.hpp"
 #include "internal/nth_element_t.hpp"
 #include "internal/ptr_cast.hpp"
 #include "internal/tuple/calculate_positions.hpp"
 
 namespace rfl {
 
+template <class... FieldTypes>
+class Tuple;
+
 namespace internal::tuple {
+
+template <class T>
+RFL_ALWAYS_INLINE constexpr T& element_at(
+    unsigned char* _data, const std::size_t _offset) noexcept {
+  return *internal::ptr_cast<T*>(_data + _offset);
+}
+
+template <class T>
+RFL_ALWAYS_INLINE constexpr const T& element_at(
+    const unsigned char* _data, const std::size_t _offset) noexcept {
+  return *internal::ptr_cast<const T*>(_data + _offset);
+}
+
+template <class T>
+inline constexpr bool is_rfl_tuple_v = false;
+
+template <class... Types>
+inline constexpr bool is_rfl_tuple_v<rfl::Tuple<Types...>> = true;
+
+template <class TupleType>
+struct StorageAccess;
 
 template <class T>
   requires(std::is_trivially_destructible_v<std::remove_cv_t<T>> ||
@@ -32,9 +57,6 @@ inline void destroy_element(unsigned char* _ptr) noexcept {
 
 }  // namespace internal::tuple
 
-template <class... FieldTypes>
-class Tuple;
-
 /// Specialization for empty Tuple.
 template <>
 class Tuple<> {
@@ -48,6 +70,9 @@ template <class... Types>
 class Tuple {
   template <class... OtherTypes>
   friend class Tuple;
+
+  template <class TupleType>
+  friend struct internal::tuple::StorageAccess;
 
   static constexpr size_t size_ = sizeof...(Types);
 
@@ -291,6 +316,40 @@ class Tuple {
   /// The underlying data, can be any of the underlying types.
   alignas(Types...) DataType data_;
 };
+
+namespace internal::tuple {
+
+template <>
+struct StorageAccess<rfl::Tuple<>> {
+  static constexpr std::array<std::size_t, 1> positions{0};
+
+  static RFL_ALWAYS_INLINE constexpr unsigned char* data(
+      rfl::Tuple<>&) noexcept {
+    return nullptr;
+  }
+
+  static RFL_ALWAYS_INLINE constexpr const unsigned char* data(
+      const rfl::Tuple<>&) noexcept {
+    return nullptr;
+  }
+};
+
+template <class... Types>
+struct StorageAccess<rfl::Tuple<Types...>> {
+  static constexpr auto positions = rfl::Tuple<Types...>::positions_;
+
+  static RFL_ALWAYS_INLINE constexpr unsigned char* data(
+      rfl::Tuple<Types...>& _tup) noexcept {
+    return _tup.data_;
+  }
+
+  static RFL_ALWAYS_INLINE constexpr const unsigned char* data(
+      const rfl::Tuple<Types...>& _tup) noexcept {
+    return _tup.data_;
+  }
+};
+
+}  // namespace internal::tuple
 
 /// Gets an element by index from an rfl::Tuple (mutable).
 /// @tparam _index The index of the element.

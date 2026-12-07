@@ -47,7 +47,20 @@ struct TupleParser {
       using NamedTupleType = schemaful::tuple_to_named_tuple_t<TupleType>;
       const auto to_tuple = [](auto&& _named_tuple) {
         return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-          return TupleType(std::move(rfl::get<_is>(_named_tuple))...);
+          if constexpr (sizeof...(_is) == 0) {
+            static_cast<void>(_named_tuple);
+            return TupleType{};
+          } else {
+            using Values = typename NamedTupleType::Values;
+            auto* const data = internal::tuple::StorageAccess<Values>::data(
+                _named_tuple.values());
+            constexpr auto& pos =
+                internal::tuple::StorageAccess<Values>::positions;
+            return TupleType(
+                std::move(internal::tuple::element_at<
+                          rfl::tuple_element_t<_is, Values>>(
+                    data, pos[static_cast<std::size_t>(_is)]))...);
+          }
         }(std::make_integer_sequence<int, NamedTupleType::size()>());
       };
       return Parser<R, W, NamedTupleType, ProcessorsType>::read(_r, _var)
@@ -163,9 +176,24 @@ struct TupleParser {
   template <int... _is, class P>
   static void to_array(const W& _w, const TupleType& _tup, const P& _parent,
                        std::integer_sequence<int, _is...>) {
-    (Parser<R, W, std::remove_cvref_t<rfl::tuple_element_t<_is, TupleType>>,
-            ProcessorsType>::write(_w, rfl::get<_is>(_tup), _parent),
-     ...);
+    if constexpr (internal::tuple::is_rfl_tuple_v<TupleType>) {
+      const auto* const data =
+          internal::tuple::StorageAccess<TupleType>::data(_tup);
+      constexpr auto& pos =
+          internal::tuple::StorageAccess<TupleType>::positions;
+      (Parser<R, W, std::remove_cvref_t<rfl::tuple_element_t<_is, TupleType>>,
+              ProcessorsType>::
+           write(_w,
+                 internal::tuple::element_at<
+                     rfl::tuple_element_t<_is, TupleType>>(
+                     data, pos[static_cast<std::size_t>(_is)]),
+                 _parent),
+       ...);
+    } else {
+      (Parser<R, W, std::remove_cvref_t<rfl::tuple_element_t<_is, TupleType>>,
+              ProcessorsType>::write(_w, rfl::get<_is>(_tup), _parent),
+       ...);
+    }
   }
 };
 

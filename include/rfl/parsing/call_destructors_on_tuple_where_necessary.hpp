@@ -47,9 +47,19 @@ inline void call_destructors_on_tuple_impl(
   if constexpr ((needs_tuple_element_destructor_v<
                      rfl::tuple_element_t<is, TupleType>> ||
                  ...)) {
-    (destroy_tuple_element_if_set(static_cast<size_t>(is) < _num_set,
-                                  rfl::get<is>(*_tup)),
-     ...);
+    if constexpr (internal::tuple::is_rfl_tuple_v<TupleType>) {
+      auto* const data = internal::tuple::StorageAccess<TupleType>::data(*_tup);
+      constexpr auto& pos = internal::tuple::StorageAccess<TupleType>::positions;
+      (destroy_tuple_element_if_set(
+           static_cast<size_t>(is) < _num_set,
+           internal::tuple::element_at<rfl::tuple_element_t<is, TupleType>>(
+               data, pos[static_cast<std::size_t>(is)])),
+       ...);
+    } else {
+      (destroy_tuple_element_if_set(static_cast<size_t>(is) < _num_set,
+                                    rfl::get<is>(*_tup)),
+       ...);
+    }
   } else {
     static_cast<void>(_num_set);
     static_cast<void>(_tup);

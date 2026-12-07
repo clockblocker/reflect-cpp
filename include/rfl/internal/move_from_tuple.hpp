@@ -92,6 +92,12 @@ auto unflatten_ptr_tuple(PtrTupleType& _t) {
 
           return unflatten_ptr_tuple<SubTargetTupleType, PtrTupleType, j>(_t);
 
+        } else if constexpr (tuple::is_rfl_tuple_v<
+                                 std::remove_cvref_t<PtrTupleType>>) {
+          using CleanPtrTuple = std::remove_cvref_t<PtrTupleType>;
+          return tuple::element_at<tuple_element_t<j, CleanPtrTuple>>(
+              tuple::StorageAccess<CleanPtrTuple>::data(_t),
+              tuple::StorageAccess<CleanPtrTuple>::positions[j]);
         } else {
           return std::get<j>(_t);
         }
@@ -111,10 +117,17 @@ auto unflatten_ptr_tuple(PtrTupleType& _t) {
 template <class T, class Pointers>
 auto move_from_pointers(Pointers&& _ptrs) {
   const auto move_one = [&]<size_t _i>(std::integral_constant<size_t, _i>) {
-    using FieldType = tuple_element_t<_i, std::remove_cvref_t<Pointers>>;
+    using CleanPointers = std::remove_cvref_t<Pointers>;
+    using FieldType = tuple_element_t<_i, CleanPointers>;
 
     if constexpr (std::is_pointer_v<FieldType>) {
-      return std::move(*std::get<_i>(_ptrs));
+      if constexpr (tuple::is_rfl_tuple_v<CleanPointers>) {
+        return std::move(*tuple::element_at<FieldType>(
+            tuple::StorageAccess<CleanPointers>::data(_ptrs),
+            tuple::StorageAccess<CleanPointers>::positions[_i]));
+      } else {
+        return std::move(*std::get<_i>(_ptrs));
+      }
 
     } else {
       using PtrTupleType = ptr_tuple_t<std::remove_cvref_t<T>>;
@@ -122,7 +135,13 @@ auto move_from_pointers(Pointers&& _ptrs) {
       using U = std::remove_cvref_t<typename std::remove_pointer_t<
           tuple_element_t<_i, PtrTupleType>>::Type>;
 
-      return move_from_pointers<U>(std::get<_i>(_ptrs));
+      if constexpr (tuple::is_rfl_tuple_v<CleanPointers>) {
+        return move_from_pointers<U>(tuple::element_at<FieldType>(
+            tuple::StorageAccess<CleanPointers>::data(_ptrs),
+            tuple::StorageAccess<CleanPointers>::positions[_i]));
+      } else {
+        return move_from_pointers<U>(std::get<_i>(_ptrs));
+      }
     }
   };
   return [&]<auto... _is>(std::integer_sequence<size_t, _is...>) {
