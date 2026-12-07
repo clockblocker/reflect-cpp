@@ -1,6 +1,9 @@
 #ifndef RFL_TAGGEDUNION_HPP_
 #define RFL_TAGGEDUNION_HPP_
 
+#include <type_traits>
+#include <utility>
+
 #include "Variant.hpp"
 #include "define_literal.hpp"
 #include "internal/Getter.hpp"
@@ -45,15 +48,24 @@ struct TaggedUnion {
   /// @tparam T The type to convert from
   /// @param _t The value to convert and wrap
   template <class T>
-    requires std::is_convertible_v<T, VariantType>
+    requires(!std::is_same_v<std::remove_cvref_t<T>, TaggedUnion> &&
+             !std::is_same_v<std::remove_cvref_t<T>, VariantType> &&
+             (internal::variant::is_alternative_type_v<T, Ts...> ||
+              std::is_convertible_v<const T&, VariantType>))
   TaggedUnion(const T& _t) : variant_(_t) {}
 
   /// Constructs from any type convertible to the underlying variant (move).
   /// @tparam T The type to convert from
   /// @param _t The value to convert and wrap (will be moved)
   template <class T>
-    requires std::is_convertible_v<T, VariantType>
-  TaggedUnion(T&& _t) noexcept : variant_(std::forward<T>(_t)) {}
+    requires(!std::is_lvalue_reference_v<T> && !std::is_const_v<T> &&
+             !std::is_same_v<std::remove_cvref_t<T>, TaggedUnion> &&
+             !std::is_same_v<std::remove_cvref_t<T>, VariantType> &&
+             (internal::variant::is_alternative_type_v<T, Ts...> ||
+              std::is_convertible_v<T&&, VariantType>))
+  TaggedUnion(T&& _t) noexcept(
+      std::is_nothrow_constructible_v<VariantType, T&&>)
+      : variant_(std::forward<T>(_t)) {}
 
   /// Destructor.
   ~TaggedUnion() = default;
@@ -72,7 +84,11 @@ struct TaggedUnion {
 
   /// Assigns the underlying object.
   template <class T>
-    requires std::is_convertible_v<T, VariantType>
+    requires(!std::is_lvalue_reference_v<T> && !std::is_const_v<T> &&
+             !std::is_same_v<std::remove_cvref_t<T>, TaggedUnion> &&
+             !std::is_same_v<std::remove_cvref_t<T>, VariantType> &&
+             (internal::variant::is_alternative_type_v<T, Ts...> ||
+              std::is_convertible_v<T&&, VariantType>))
   TaggedUnion<_discriminator, Ts...>& operator=(T&& _variant) {
     variant_ = std::forward<T>(_variant);
     return *this;
@@ -80,7 +96,10 @@ struct TaggedUnion {
 
   /// Assigns the underlying object.
   template <class T>
-    requires std::is_convertible_v<T, VariantType>
+    requires(!std::is_same_v<std::remove_cvref_t<T>, TaggedUnion> &&
+             !std::is_same_v<std::remove_cvref_t<T>, VariantType> &&
+             (internal::variant::is_alternative_type_v<T, Ts...> ||
+              std::is_convertible_v<const T&, VariantType>))
   TaggedUnion<_discriminator, Ts...>& operator=(const T& _variant) {
     variant_ = _variant;
     return *this;
