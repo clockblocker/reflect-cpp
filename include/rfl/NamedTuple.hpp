@@ -289,10 +289,7 @@ class NamedTuple {
   /// @param _f Function to apply to each field.
   template <typename F>
   void apply(F&& _f) const& {
-    const auto apply_to_field = [&_f](const auto&... fields) {
-      ((_f(fields)), ...);
-    };
-    rfl::apply(apply_to_field, fields());
+    apply_fields(std::forward<F>(_f), seq_);
   }
 
   /// @brief Returns a tuple containing the fields (rvalue overload).
@@ -589,6 +586,21 @@ class NamedTuple {
     }
   }
 
+  /// @brief Invokes a callable object on each field without materializing a
+  /// temporary Fields tuple or instantiating per-index get<I>().
+  template <typename F, int... _is>
+  void apply_fields(F&& _f, std::integer_sequence<int, _is...>) const& {
+    const auto* const data =
+        internal::tuple::StorageAccess<Values>::data(values_);
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
+    (_f(static_cast<const std::remove_cvref_t<FieldTypes>&>(
+         std::remove_cvref_t<FieldTypes>(
+             internal::tuple::element_at<
+                 typename std::remove_cvref_t<FieldTypes>::Type>(
+                 data, pos[static_cast<std::size_t>(_is)])))),
+     ...);
+  }
+
   /// @brief Generates the fields for the NamedTuple (rvalue overload).
   /// @tparam _is Indices of the fields.
   /// @tparam AdditionalArgs Additional arguments to append.
@@ -597,8 +609,13 @@ class NamedTuple {
   template <int... _is, class... AdditionalArgs>
   auto make_fields(std::integer_sequence<int, _is...>,
                    AdditionalArgs&&... _args) && {
+    auto* const data = internal::tuple::StorageAccess<Values>::data(values_);
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
     return rfl::make_tuple(
-        std::remove_cvref_t<FieldTypes>(std::move(rfl::get<_is>(values_)))...,
+        std::remove_cvref_t<FieldTypes>(std::move(
+            internal::tuple::element_at<
+                typename std::remove_cvref_t<FieldTypes>::Type>(
+                data, pos[static_cast<std::size_t>(_is)])))...,
         std::forward<AdditionalArgs>(_args)...);
   }
 
@@ -610,8 +627,15 @@ class NamedTuple {
   template <int... _is, class... AdditionalArgs>
   auto make_fields(std::integer_sequence<int, _is...>,
                    AdditionalArgs... _args) const& {
+    const auto* const data =
+        internal::tuple::StorageAccess<Values>::data(values_);
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
     return rfl::make_tuple(
-        std::remove_cvref_t<FieldTypes>(rfl::get<_is>(values_))..., _args...);
+        std::remove_cvref_t<FieldTypes>(
+            internal::tuple::element_at<
+                typename std::remove_cvref_t<FieldTypes>::Type>(
+                data, pos[static_cast<std::size_t>(_is)]))...,
+        _args...);
   }
 
   /// @brief Generates a new NamedTuple with one value replaced with a new
@@ -626,13 +650,17 @@ class NamedTuple {
   template <int _index, class V, class T, int... _is>
   auto make_replaced(V&& _values, T&& _val,
                      std::integer_sequence<int, _is...>) const {
+    using CleanV = std::remove_cvref_t<V>;
+    auto* const data = internal::tuple::StorageAccess<CleanV>::data(_values);
+    constexpr auto& pos = internal::tuple::StorageAccess<CleanV>::positions;
     const auto wrap = [&]<int _i>(Index<_i>) {
       if constexpr (_i == _index) {
         return std::forward<T>(_val);
       } else {
         using FieldType = internal::nth_element_t<_i, FieldTypes...>;
         using U = typename FieldType::Type;
-        return FieldType(std::forward<U>(rfl::get<_i>(_values)));
+        return FieldType(std::forward<U>(internal::tuple::element_at<U>(
+            data, pos[static_cast<std::size_t>(_i)])));
       }
     };
     return NamedTuple<FieldTypes...>(wrap(Index<_is>{})...);
@@ -698,14 +726,22 @@ class NamedTuple {
   constexpr static Fields retrieve_fields(
       rfl::Tuple<OtherFieldTypes...>&& _other_fields,
       std::integer_sequence<int, _is...>) {
+    using OtherTuple = rfl::Tuple<OtherFieldTypes...>;
+    auto* const data =
+        internal::tuple::StorageAccess<OtherTuple>::data(_other_fields);
+    constexpr auto& pos = internal::tuple::StorageAccess<OtherTuple>::positions;
     const auto get_field = [&]<int _i>(Index<_i>) {
       constexpr auto field_name =
           internal::nth_element_t<_i, FieldTypes...>::name_;
-      constexpr auto index =
-          internal::find_index<field_name, rfl::Tuple<OtherFieldTypes...>>();
+      constexpr auto index = internal::find_index<field_name, OtherTuple>();
       using FieldType = internal::nth_element_t<_i, FieldTypes...>;
+      using OtherFieldType =
+          internal::nth_element_t<index, OtherFieldTypes...>;
       using T = std::remove_cvref_t<typename FieldType::Type>;
-      return FieldType(std::forward<T>(rfl::get<index>(_other_fields).value_));
+      return FieldType(std::forward<T>(
+          internal::tuple::element_at<OtherFieldType>(
+              data, pos[static_cast<std::size_t>(index)])
+              .value_));
     };
     return rfl::make_tuple(get_field(Index<_is>{})...);
   }

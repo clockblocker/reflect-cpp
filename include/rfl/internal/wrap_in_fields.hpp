@@ -11,6 +11,20 @@
 
 namespace rfl::internal {
 
+template <std::size_t _i, class TupleType>
+auto move_wrap_tuple_element(TupleType&& _tuple) {
+  using CleanTuple = std::remove_cvref_t<TupleType>;
+  if constexpr (tuple::is_rfl_tuple_v<CleanTuple>) {
+    using ElemType =
+        rfl::tuple_element_t<static_cast<int>(_i), CleanTuple>;
+    return std::move(tuple::element_at<ElemType>(
+        tuple::StorageAccess<CleanTuple>::data(_tuple),
+        tuple::StorageAccess<CleanTuple>::positions[_i]));
+  } else {
+    return std::move(std::get<_i>(_tuple));
+  }
+}
+
 // TODO: Non-recursive implementation
 template <class FieldNames, int j = 0, class... Fields>
 auto wrap_in_fields(auto&& _tuple, Fields&&... _fields) {
@@ -20,7 +34,7 @@ auto wrap_in_fields(auto&& _tuple, Fields&&... _fields) {
   if constexpr (i == size) {
     return rfl::make_tuple(std::move(_fields)...);
   } else {
-    auto value = std::move(std::get<i>(_tuple));
+    auto value = move_wrap_tuple_element<i>(_tuple);
     using Type = std::remove_cvref_t<std::remove_pointer_t<decltype(value)>>;
     if constexpr (is_flatten_field_v<Type>) {
       // The problem here is that the FieldNames are already flattened, but this

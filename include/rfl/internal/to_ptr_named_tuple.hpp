@@ -20,17 +20,22 @@ namespace rfl::internal {
 
 template <class PtrFieldTuple>
 auto flatten_ptr_field_tuple(PtrFieldTuple& _t) {
+  using CleanTuple = std::remove_cvref_t<PtrFieldTuple>;
+  auto* const data = tuple::StorageAccess<CleanTuple>::data(_t);
+  constexpr auto& pos = tuple::StorageAccess<CleanTuple>::positions;
   const auto get_one = [&]<int _i>(std::integral_constant<int, _i>) {
-    using T = tuple_element_t<_i, std::remove_cvref_t<PtrFieldTuple>>;
+    using T = tuple_element_t<_i, CleanTuple>;
+    auto& elem =
+        tuple::element_at<T>(data, pos[static_cast<std::size_t>(_i)]);
     if constexpr (internal::is_flatten_field<T>::value) {
-      auto subtuple = to_ptr_field_tuple(*rfl::get<_i>(_t).get());
+      auto subtuple = to_ptr_field_tuple(*elem.get());
       return flatten_ptr_field_tuple(subtuple);
     } else {
-      return rfl::make_tuple(rfl::get<_i>(_t));
+      return rfl::make_tuple(elem);
     }
   };
 
-  constexpr auto size = rfl::tuple_size_v<std::remove_cvref_t<PtrFieldTuple>>;
+  constexpr auto size = rfl::tuple_size_v<CleanTuple>;
 
   return [&]<int... _is>(std::integer_sequence<int, _is...>) {
     return rfl::tuple_cat(get_one(std::integral_constant<int, _is>{})...);
@@ -81,13 +86,14 @@ auto to_ptr_named_tuple(T&& _t) {
     using PtrTuple = std::remove_cvref_t<decltype(ptr_tuple)>;
 
     if constexpr (!has_flatten_fields<PtrTuple>()) {
-      return copy_flattened_tuple_to_named_tuple<field_names_t<T>>(ptr_tuple);
+      return copy_flattened_tuple_to_named_tuple<field_names_t<T>>(
+          std::move(ptr_tuple));
 
     } else {
       using FieldNames = rfl::field_names_t<T>;
       auto flattened_ptr_tuple = to_flattened_ptr_tuple(_t);
-      auto named_tuple =
-          copy_flattened_tuple_to_named_tuple<FieldNames>(flattened_ptr_tuple);
+      auto named_tuple = copy_flattened_tuple_to_named_tuple<FieldNames>(
+          std::move(flattened_ptr_tuple));
       static_assert(
           no_duplicate_field_names<
               typename std::remove_cvref_t<decltype(named_tuple)>::Fields>(),
