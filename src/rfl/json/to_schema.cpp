@@ -272,6 +272,54 @@ bool supports_size_validation(const parsing::schema::Type& _type) {
   });
 }
 
+bool is_stringified_integer_type(const parsing::schema::Type& _type) {
+  using Type = parsing::schema::Type;
+  return _type.variant_.visit([](const auto& _t) -> bool {
+    using T = std::remove_cvref_t<decltype(_t)>;
+    if constexpr (std::is_same_v<T, Type::String>) {
+      return _t.format_.has_value() &&
+             (*_t.format_ == "int64" || *_t.format_ == "uint64");
+    } else if constexpr (std::is_same_v<T, Type::DefaultVal> ||
+                         std::is_same_v<T, Type::Deprecated> ||
+                         std::is_same_v<T, Type::Description> ||
+                         std::is_same_v<T, Type::Validated>) {
+      return is_stringified_integer_type(*_t.type_);
+    } else {
+      return false;
+    }
+  });
+}
+
+bool is_numeric_only_validation(
+    const parsing::schema::ValidationType& _validation) {
+  using ValidationType = parsing::schema::ValidationType;
+  return _validation.variant_.visit([](const auto& _v) -> bool {
+    using T = std::remove_cvref_t<decltype(_v)>;
+    if constexpr (std::is_same_v<T, ValidationType::ExclusiveMaximum> ||
+                  std::is_same_v<T, ValidationType::ExclusiveMinimum> ||
+                  std::is_same_v<T, ValidationType::Maximum> ||
+                  std::is_same_v<T, ValidationType::Minimum> ||
+                  std::is_same_v<T, ValidationType::EqualTo> ||
+                  std::is_same_v<T, ValidationType::NotEqualTo>) {
+      return true;
+    } else if constexpr (std::is_same_v<T, ValidationType::AllOf> ||
+                         std::is_same_v<T, ValidationType::AnyOf> ||
+                         std::is_same_v<T, ValidationType::OneOf>) {
+      if (_v.types_.empty()) {
+        return false;
+      }
+      for (const auto& child : _v.types_) {
+        if (!is_numeric_only_validation(child)) {
+          return false;
+        }
+      }
+      return true;
+    } else {
+      return false;
+    }
+  });
+}
+
 void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
                       const parsing::schema::Type& _type,
                       const bool _no_required, const Annotations& _ann,
@@ -414,6 +462,10 @@ void emit_validation_fields(
                        _bounds);
 
     } else if constexpr (std::is_same_v<T, ValidationType::ExclusiveMaximum>) {
+      if (is_stringified_integer_type(_type)) {
+        emit_type_fields(_doc, _obj, _type, _no_required, _ann, _bounds);
+        return;
+      }
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
       add_field(_doc, _obj, "exclusiveMaximum",
@@ -422,6 +474,10 @@ void emit_validation_fields(
                 yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
 
     } else if constexpr (std::is_same_v<T, ValidationType::ExclusiveMinimum>) {
+      if (is_stringified_integer_type(_type)) {
+        emit_type_fields(_doc, _obj, _type, _no_required, _ann, _bounds);
+        return;
+      }
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
       add_field(_doc, _obj, "exclusiveMinimum",
@@ -430,6 +486,10 @@ void emit_validation_fields(
                 yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
 
     } else if constexpr (std::is_same_v<T, ValidationType::Maximum>) {
+      if (is_stringified_integer_type(_type)) {
+        emit_type_fields(_doc, _obj, _type, _no_required, _ann, _bounds);
+        return;
+      }
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
       add_field(_doc, _obj, "maximum", make_num_limit(_doc, _v.value_));
@@ -437,6 +497,10 @@ void emit_validation_fields(
                 yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
 
     } else if constexpr (std::is_same_v<T, ValidationType::Minimum>) {
+      if (is_stringified_integer_type(_type)) {
+        emit_type_fields(_doc, _obj, _type, _no_required, _ann, _bounds);
+        return;
+      }
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
       add_field(_doc, _obj, "minimum", make_num_limit(_doc, _v.value_));
@@ -444,6 +508,10 @@ void emit_validation_fields(
                 yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
 
     } else if constexpr (std::is_same_v<T, ValidationType::EqualTo>) {
+      if (is_stringified_integer_type(_type)) {
+        emit_type_fields(_doc, _obj, _type, _no_required, _ann, _bounds);
+        return;
+      }
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
       yyjson_mut_val* arr = make_arr(_doc);
@@ -460,6 +528,10 @@ void emit_validation_fields(
       add_field(_doc, _obj, "allOf", arr);
 
     } else if constexpr (std::is_same_v<T, ValidationType::NotEqualTo>) {
+      if (is_stringified_integer_type(_type)) {
+        emit_type_fields(_doc, _obj, _type, _no_required, _ann, _bounds);
+        return;
+      }
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
       yyjson_mut_val* arr = make_arr(_doc);
@@ -517,6 +589,11 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
                          std::is_same_v<T, Type::Vectorstring>) {
       add_lit_field(_doc, _obj, "type", "string");
       emit_annotations(_doc, _obj, _ann);
+      if constexpr (std::is_same_v<T, Type::String>) {
+        if (_t.format_.has_value()) {
+          add_str_field(_doc, _obj, "format", *_t.format_);
+        }
+      }
       if (_bounds.min_size.has_value()) {
         add_field(_doc, _obj, "minLength",
                   yyjson_mut_uint(_doc,
@@ -708,7 +785,11 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       }
 
     } else if constexpr (std::is_same_v<T, Type::Validated>) {
-      if (rfl::holds_alternative<Type::BoundedInteger>(_t.type_->variant_)) {
+      if (is_stringified_integer_type(*_t.type_) &&
+          is_numeric_only_validation(_t.validation_)) {
+        emit_type_fields(_doc, _obj, *_t.type_, _no_required, _ann, _bounds);
+      } else if (rfl::holds_alternative<Type::BoundedInteger>(
+                     _t.type_->variant_)) {
         emit_annotations(_doc, _obj, _ann);
         yyjson_mut_val* arr = make_arr(_doc);
         add_arr_val(arr,
