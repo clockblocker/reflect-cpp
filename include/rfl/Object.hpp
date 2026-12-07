@@ -3,6 +3,8 @@
 
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -42,18 +44,17 @@ class Object {
   using const_reverse_iterator = typename DataType::const_reverse_iterator;
 
   /// Default constructor - creates an empty object.
-  Object() : data_(), i_(0) {}
+  Object() : data_(), index_() {}
 
   /// Copy constructor.
   /// @param _f The object to copy from
-  Object(const Object<T>& _f) = default;
+  Object(const Object<T>& _f)
+      : data_(_f.data_),
+        index_(_f.index_ ? std::make_unique<HashIndex>(*_f.index_) : nullptr) {}
 
   /// Move constructor.
   /// @param _f The object to move from
-  Object(Object<T>&& _f) noexcept
-      : data_(std::move(_f.data_)), i_(_f.i_) {
-    _f.i_ = 0;
-  }
+  Object(Object<T>&& _f) noexcept = default;
 
   /// Destructor.
   ~Object() = default;
@@ -109,19 +110,18 @@ class Object {
   /// Copy assignment operator.
   /// @param _f The object to copy from
   /// @return Reference to this object
-  Object<T>& operator=(const Object<T>& _f) = default;
+  Object<T>& operator=(const Object<T>& _f) {
+    if (this != &_f) {
+      data_ = _f.data_;
+      index_ = _f.index_ ? std::make_unique<HashIndex>(*_f.index_) : nullptr;
+    }
+    return *this;
+  }
 
   /// Move assignment operator.
   /// @param _f The object to move from
   /// @return Reference to this object
-  Object<T>& operator=(Object<T>&& _f) noexcept {
-    if (this != &_f) {
-      data_ = std::move(_f.data_);
-      i_ = _f.i_;
-      _f.i_ = 0;
-    }
-    return *this;
-  }
+  Object<T>& operator=(Object<T>&& _f) noexcept = default;
 
   /// Whether the object is empty.
   /// @return true if the object contains no elements
@@ -159,8 +159,9 @@ class Object {
   /// @param _values The key-value pairs to insert
   template <class... Args>
   void insert(const Args&... _values) {
+    const std::size_t old_size = data_.size();
     (data_.push_back(_values), ...);
-    i_ = 0;
+    on_appended(old_size);
   }
 
   /// Inserts new elements at the end (variadic move version).
@@ -168,8 +169,9 @@ class Object {
   /// @param _values The key-value pairs to insert (will be moved)
   template <class... Args>
   void insert(Args&&... _values) {
+    const std::size_t old_size = data_.size();
     (data_.emplace_back(std::move(_values)), ...);
-    i_ = 0;
+    on_appended(old_size);
   }
 
   /// Inserts a new key-value pair at the end (copy version).
@@ -263,8 +265,9 @@ class Object {
     if (i != size()) {
       return data_[i].second;
     }
+    const std::size_t old_size = data_.size();
     data_.emplace_back(std::move(_key), T());
-    i_ = 0;
+    on_appended(old_size);
     return data_.back().second;
   }
 
@@ -282,7 +285,7 @@ class Object {
   /// Deletes all elements from the object.
   void clear() {
     data_.clear();
-    i_ = 0;
+    index_.reset();
   }
 
   /// Returns the element signified by the key or throws an exception.
@@ -359,8 +362,9 @@ class Object {
     if (i != size()) {
       return data_[i].second;
     }
+    const std::size_t old_size = data_.size();
     data_.emplace_back(std::string(_key), T());
-    i_ = 0;
+    on_appended(old_size);
     return data_.back().second;
   }
 
@@ -390,34 +394,107 @@ class Object {
     return data_[i].second;
   }
 
+  struct HashIndex {
+    static constexpr std::size_t kEmpty = ~std::size_t{0};
+    std::vector<std::size_t> buckets;
+  };
+
+  static constexpr std::size_t kIndexThreshold = 32;
+
+  static std::size_t hash_sv(const std::string_view _sv) noexcept {
+    std::uint64_t h = 14695981039346656037ULL;
+    for (const char c : _sv) {
+      h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(c));
+      h *= 1099511628211ULL;
+    }
+    return static_cast<std::size_t>(h);
+  }
+
+  void insert_index_entry(HashIndex& _idx, const std::size_t _pos) const {
+    const std::size_t mask = _idx.buckets.size() - 1;
+    std::size_t slot = hash_sv(data_[_pos].first) & mask;
+    while (true) {
+      const std::size_t existing = _idx.buckets[slot];
+      if (existing == HashIndex::kEmpty) {
+        _idx.buckets[slot] = _pos;
+        return;
+      }
+      if (data_[existing].first == data_[_pos].first) {
+        // Keep the first occurrence for duplicate keys.
+        return;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  void rebuild_index(const std::size_t _min_entries) {
+    std::size_t cap = 32;
+    while (cap < _min_entries * 2) {
+      cap <<= 1U;
+    }
+    if (!index_) {
+      index_ = std::make_unique<HashIndex>();
+    }
+    index_->buckets.assign(cap, HashIndex::kEmpty);
+    for (std::size_t i = 0; i < data_.size(); ++i) {
+      insert_index_entry(*index_, i);
+    }
+  }
+
+  void on_appended(const std::size_t _old_size) {
+    if (data_.size() < kIndexThreshold) {
+      return;
+    }
+    if (!index_ || data_.size() * 2 >= index_->buckets.size()) {
+      rebuild_index(data_.size());
+      return;
+    }
+    for (std::size_t i = _old_size; i < data_.size(); ++i) {
+      insert_index_entry(*index_, i);
+    }
+  }
+
   /// Finds the index of a key in the data vector.
-  /// Uses a rotating search pattern starting from i_ for better cache locality.
+  /// Pure read-only const method (thread-safe for concurrent const reads):
+  /// uses linear scan for small objects (< kIndexThreshold) and an eagerly
+  /// maintained open-addressing hash index for objects with >= 32 keys.
+  /// NOTE: Mutating `it->first` directly via `begin()`/`end()` bypasses
+  /// mutators and can desynchronize the index (pre-1.0 API discussion item).
   /// @param _key The key to find
   /// @return The index of the key, or size() if not found
   std::size_t find(const std::string_view _key) const {
     const std::size_t n = data_.size();
-    const std::size_t start = i_ < n ? i_ : 0;
-    for (std::size_t i = start; i < n; ++i) {
-      if (data_[i].first == _key) {
-        i_ = (i + 1 < n) ? (i + 1) : 0;
-        return i;
+    if (!index_) {
+      for (std::size_t i = 0; i < n; ++i) {
+        if (data_[i].first == _key) {
+          return i;
+        }
       }
+      return n;
     }
-    for (std::size_t i = 0; i < start; ++i) {
-      if (data_[i].first == _key) {
-        i_ = (i + 1 < n) ? (i + 1) : 0;
-        return i;
+    const std::size_t mask = index_->buckets.size() - 1;
+    std::size_t slot = hash_sv(_key) & mask;
+    while (true) {
+      const std::size_t existing = index_->buckets[slot];
+      if (existing == HashIndex::kEmpty) {
+        return n;
       }
+      if (data_[existing].first == _key) {
+        return existing;
+      }
+      slot = (slot + 1) & mask;
     }
-    return n;
   }
 
  private:
   /// The underlying data storage - vector of key-value pairs
   DataType data_;
 
-  /// Allows faster access by remembering the last accessed position
-  mutable std::size_t i_;
+  /// Eagerly maintained open-addressing hash index built once size() >= 32.
+  /// Non-mutable so concurrent const reads are 100% data-race-free.
+  /// NOTE: Replaces `mutable std::size_t i_` (changes binary layout/ownership
+  /// inside RFL_API Generic, hence staged on the Discussion Queue).
+  std::unique_ptr<HashIndex> index_;
 };
 
 }  // namespace rfl
