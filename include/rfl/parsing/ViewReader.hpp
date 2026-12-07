@@ -226,13 +226,19 @@ class ViewReader {
     if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
     bool already_assigned = false;
     using FieldType = tuple_element_t<i, typename ViewType::Fields>;
-    if (!std::get<i>(*found_)) {
-      std::get<i>(*found_) = true;
+    using Values = typename ViewType::Values;
+    constexpr auto idx = static_cast<std::size_t>(i);
+    if (!(*found_)[idx]) {
+      (*found_)[idx] = true;
       already_assigned = true;
+      auto* const data =
+          internal::tuple::StorageAccess<Values>::data(view_->values());
+      constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
       assign_uninitialized_view_field_inline<R, W, typename FieldType::Type,
                                              ProcessorsType>(
-          *r_, _var, FieldType::name(), rfl::get<i>(*view_), std::get<i>(*set_),
-          errors_, size_);
+          *r_, _var, FieldType::name(),
+          internal::tuple::element_at<typename FieldType::Type>(data, pos[idx]),
+          (*set_)[idx], errors_, size_);
     }
 
     if constexpr (ViewType::pos_extra_fields() != -1) {
@@ -269,14 +275,20 @@ class ViewReader {
       FieldErrors<ProcessorsType>* _errors, std::array<bool, size_>* _set,
       std::integer_sequence<int, is...>) {
     using Fields = typename ViewType::Fields;
+    using Values = typename ViewType::Values;
+    auto* const data =
+        internal::tuple::StorageAccess<Values>::data(_view->values());
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
     static_cast<void>(
         ((_idx == is
               ? (assign_uninitialized_view_field_inline<
                      R, W, typename tuple_element_t<is, Fields>::Type,
-                     ProcessorsType>(_r, _var,
-                                     tuple_element_t<is, Fields>::name(),
-                                     rfl::get<is>(*_view), std::get<is>(*_set),
-                                     _errors, size_),
+                     ProcessorsType>(
+                     _r, _var, tuple_element_t<is, Fields>::name(),
+                     internal::tuple::element_at<
+                         typename tuple_element_t<is, Fields>::Type>(
+                         data, pos[static_cast<std::size_t>(is)]),
+                     (*_set)[static_cast<std::size_t>(is)], _errors, size_),
                  true)
               : false) ||
          ...));
@@ -293,13 +305,20 @@ class ViewReader {
       assign_by_index_small(_r, _idx, _var, _view, _errors, _set,
                             std::integer_sequence<int, is...>());
     } else {
+      using Values = typename ViewType::Values;
+      auto* const data =
+          internal::tuple::StorageAccess<Values>::data(_view->values());
+      constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
       static_cast<void>(
           ((_idx == is ? (assign_uninitialized_view_field<
                               R, W, typename tuple_element_t<is, Fields>::Type,
                               ProcessorsType>(
                               _r, _var, tuple_element_t<is, Fields>::name(),
-                              rfl::get<is>(*_view), std::get<is>(*_set),
-                              _errors, size_),
+                              internal::tuple::element_at<
+                                  typename tuple_element_t<is, Fields>::Type>(
+                                  data, pos[static_cast<std::size_t>(is)]),
+                              (*_set)[static_cast<std::size_t>(is)], _errors,
+                              size_),
                           true)
                        : false) ||
            ...));
@@ -313,16 +332,23 @@ class ViewReader {
       FieldErrors<ProcessorsType>* _errors, std::array<bool, size_>* _found,
       std::array<bool, size_>* _set, std::integer_sequence<int, is...>) {
     using Fields = typename ViewType::Fields;
+    using Values = typename ViewType::Values;
+    auto* const data =
+        internal::tuple::StorageAccess<Values>::data(_view->values());
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
     const bool matched =
         (((is != ViewType::pos_extra_fields() &&
            _current_name == tuple_element_t<is, Fields>::name())
-              ? (!std::get<is>(*_found)
-                     ? (std::get<is>(*_found) = true,
+              ? (!(*_found)[static_cast<std::size_t>(is)]
+                     ? ((*_found)[static_cast<std::size_t>(is)] = true,
                         assign_uninitialized_view_field_inline<
                             R, W, typename tuple_element_t<is, Fields>::Type,
                             ProcessorsType>(
                             _r, _var, tuple_element_t<is, Fields>::name(),
-                            rfl::get<is>(*_view), std::get<is>(*_set), _errors,
+                            internal::tuple::element_at<
+                                typename tuple_element_t<is, Fields>::Type>(
+                                data, pos[static_cast<std::size_t>(is)]),
+                            (*_set)[static_cast<std::size_t>(is)], _errors,
                             size_),
                         true)
                      : false)
@@ -349,16 +375,23 @@ class ViewReader {
       FieldErrors<ProcessorsType>* _errors, std::array<bool, size_>* _found,
       std::array<bool, size_>* _set, std::integer_sequence<int, is...>) {
     using Fields = typename ViewType::Fields;
+    using Values = typename ViewType::Values;
+    auto* const data =
+        internal::tuple::StorageAccess<Values>::data(_view->values());
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
     const bool matched =
         (((is != ViewType::pos_extra_fields() &&
            _current_name == tuple_element_t<is, Fields>::name())
-              ? (!std::get<is>(*_found)
-                     ? (std::get<is>(*_found) = true,
+              ? (!(*_found)[static_cast<std::size_t>(is)]
+                     ? ((*_found)[static_cast<std::size_t>(is)] = true,
                         assign_uninitialized_view_field<
                             R, W, typename tuple_element_t<is, Fields>::Type,
                             ProcessorsType>(
                             _r, _var, tuple_element_t<is, Fields>::name(),
-                            rfl::get<is>(*_view), std::get<is>(*_set), _errors,
+                            internal::tuple::element_at<
+                                typename tuple_element_t<is, Fields>::Type>(
+                                data, pos[static_cast<std::size_t>(is)]),
+                            (*_set)[static_cast<std::size_t>(is)], _errors,
                             size_),
                         true)
                      : false)
@@ -392,8 +425,9 @@ class ViewReader {
     using ExtraFieldsType =
         std::remove_cvref_t<std::remove_pointer_t<decltype(extra_fields)>>;
     assign_extra_uninitialized_field<R, W, ExtraFieldsType, ProcessorsType>(
-        _r, _current_name, _var, extra_fields, std::get<pos>(*_found),
-        std::get<pos>(*_set), _errors);
+        _r, _current_name, _var, extra_fields,
+        (*_found)[static_cast<std::size_t>(pos)],
+        (*_set)[static_cast<std::size_t>(pos)], _errors);
   }
 
   static RFL_COLD void handle_no_extra_fields_error(

@@ -207,7 +207,45 @@ class TupleReader {
                               const InputVarType& _var, TupleType* _tuple,
                               std::optional<Error>* _err,
                               std::integer_sequence<int, _is...>) {
-    if constexpr (size_ <= 4) {
+    if constexpr (internal::tuple::is_rfl_tuple_v<TupleType>) {
+      auto* const data =
+          internal::tuple::StorageAccess<TupleType>::data(*_tuple);
+      constexpr auto& pos =
+          internal::tuple::StorageAccess<TupleType>::positions;
+      if constexpr (size_ <= 4) {
+        static_cast<void>(
+            ((_idx == _is
+                  ? (read_tuple_element_inline<
+                         R, W,
+                         std::remove_reference_t<
+                             rfl::tuple_element_t<_is, TupleType>>,
+                         ProcessorsType>(
+                         _r, _var, static_cast<std::size_t>(_is),
+                         &internal::tuple::element_at<
+                             rfl::tuple_element_t<_is, TupleType>>(
+                             data, pos[static_cast<std::size_t>(_is)]),
+                         _err),
+                     true)
+                  : false) ||
+             ...));
+      } else {
+        static_cast<void>(
+            ((_idx == _is
+                  ? (read_tuple_element<
+                         R, W,
+                         std::remove_reference_t<
+                             rfl::tuple_element_t<_is, TupleType>>,
+                         ProcessorsType>(
+                         _r, _var, static_cast<std::size_t>(_is),
+                         &internal::tuple::element_at<
+                             rfl::tuple_element_t<_is, TupleType>>(
+                             data, pos[static_cast<std::size_t>(_is)]),
+                         _err),
+                     true)
+                  : false) ||
+             ...));
+      }
+    } else if constexpr (size_ <= 4) {
       static_cast<void>(
           ((_idx == _is
                 ? (read_tuple_element_inline<
@@ -238,11 +276,28 @@ class TupleReader {
   static RFL_COLD void handle_missing_fields_impl(
       TupleType* _tuple, size_t& _num_set, std::optional<Error>* _err,
       std::integer_sequence<int, _is...>) noexcept {
-    static_cast<void>(
-        (handle_missing_tuple_element<_ignore_empty_containers, _all_required>(
-             static_cast<size_t>(_is), &(rfl::get<_is>(*_tuple)), _num_set,
-             _err) ||
-         ...));
+    if constexpr (internal::tuple::is_rfl_tuple_v<TupleType>) {
+      auto* const data =
+          internal::tuple::StorageAccess<TupleType>::data(*_tuple);
+      constexpr auto& pos =
+          internal::tuple::StorageAccess<TupleType>::positions;
+      static_cast<void>(
+          (handle_missing_tuple_element<_ignore_empty_containers,
+                                        _all_required>(
+               static_cast<std::size_t>(_is),
+               &internal::tuple::element_at<
+                   rfl::tuple_element_t<_is, TupleType>>(
+                   data, pos[static_cast<std::size_t>(_is)]),
+               _num_set, _err) ||
+           ...));
+    } else {
+      static_cast<void>(
+          (handle_missing_tuple_element<_ignore_empty_containers,
+                                        _all_required>(
+               static_cast<std::size_t>(_is), &(rfl::get<_is>(*_tuple)),
+               _num_set, _err) ||
+           ...));
+    }
   }
 
  private:

@@ -84,18 +84,23 @@ class ViewReaderWithStrippedFieldNames {
         std::remove_cvref_t<std::remove_pointer_t<typename FieldType::Type>>;
     constexpr auto name = FieldType::name();
     if (_i == i) {
-      std::get<i>(*_found) = true;
+      constexpr auto idx = static_cast<std::size_t>(i);
+      (*_found)[idx] = true;
       auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
       if (!res) {
         _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
         return;
       }
+      using Values = typename ViewType::Values;
+      auto& slot = internal::tuple::element_at<OriginalType>(
+          internal::tuple::StorageAccess<Values>::data(_view->values()),
+          internal::tuple::StorageAccess<Values>::positions[idx]);
       if constexpr (std::is_pointer_v<OriginalType>) {
-        move_to(rfl::get<i>(*_view), &(*res));
+        move_to(slot, &(*res));
       } else {
-        rfl::get<i>(*_view) = std::move(*res);
+        slot = std::move(*res);
       }
-      std::get<i>(*_set) = true;
+      (*_set)[idx] = true;
     }
   }
 

@@ -67,13 +67,20 @@ inline void destroy_field_if_set(const bool _is_set,
   }
 }
 
-template <class ValuesTuple, size_t _size, int... is>
+template <class... Types, size_t _size, int... is>
 inline void destroy_view_values_where_necessary(
-    const std::array<bool, _size>& _set, ValuesTuple& _values,
+    const std::array<bool, _size>& _set, rfl::Tuple<Types...>& _values,
     std::integer_sequence<int, is...>) noexcept {
-  if constexpr ((needs_field_destructor_v<decltype(rfl::get<is>(_values))> ||
-                 ...)) {
-    (destroy_field_if_set(std::get<is>(_set), rfl::get<is>(_values)), ...);
+  if constexpr ((needs_field_destructor_v<Types> || ...)) {
+    auto* const data =
+        internal::tuple::StorageAccess<rfl::Tuple<Types...>>::data(_values);
+    constexpr auto& pos =
+        internal::tuple::StorageAccess<rfl::Tuple<Types...>>::positions;
+    (destroy_field_if_set(
+         _set[static_cast<std::size_t>(is)],
+         internal::tuple::element_at<Types>(
+             data, pos[static_cast<std::size_t>(is)])),
+     ...);
   } else {
     static_cast<void>(_set);
     static_cast<void>(_values);

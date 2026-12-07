@@ -1,6 +1,7 @@
 #ifndef RFL_INTERNAL_BIND_TO_TUPLE_HPP_
 #define RFL_INTERNAL_BIND_TO_TUPLE_HPP_
 
+#include <type_traits>
 #include <utility>
 
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
@@ -32,9 +33,21 @@ auto bind_to_tuple(T& _t) {
 template <class T, typename F>
 auto bind_to_tuple(T& _t, const F& _f) {
   auto view = bind_to_tuple(_t);
+  using ViewTuple = std::remove_cvref_t<decltype(view)>;
   return [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-    return rfl::make_tuple(_f(rfl::get<_is>(view))...);
-  }(std::make_index_sequence<rfl::tuple_size_v<decltype(view)>>());
+    if constexpr (sizeof...(_is) == 0) {
+      static_cast<void>(_f);
+      return rfl::Tuple<>();
+    } else if constexpr (tuple::is_rfl_tuple_v<ViewTuple>) {
+      auto* const data = tuple::StorageAccess<ViewTuple>::data(view);
+      constexpr auto& pos = tuple::StorageAccess<ViewTuple>::positions;
+      return rfl::make_tuple(
+          _f(tuple::element_at<rfl::tuple_element_t<_is, ViewTuple>>(
+              data, pos[_is]))...);
+    } else {
+      return rfl::make_tuple(_f(rfl::get<_is>(view))...);
+    }
+  }(std::make_index_sequence<rfl::tuple_size_v<ViewTuple>>());
 }
 
 }  // namespace rfl::internal
