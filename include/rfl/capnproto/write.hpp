@@ -15,6 +15,7 @@
 #include "../SnakeCaseToCamelCase.hpp"
 #include "../common.hpp"
 #include "../parsing/Parent.hpp"
+#include "DirectCodec.hpp"
 #include "Parser.hpp"
 #include "Schema.hpp"
 #include "Writer.hpp"
@@ -34,6 +35,13 @@ void populate_message(const T& _obj, const rfl::capnproto::Schema<U>& _schema,
   using ParentType = rfl::parsing::Parent<rfl::capnproto::Writer>;
   static_assert(std::is_same<ObjType, SchemaType>(),
                 "The schema must be compatible with the type to write.");
+  if constexpr (can_use_direct_codec_v<ObjType, Ps...>) {
+    if (const auto* plan = DirectPlanAccess::get<ObjType, Ps...>(_schema))
+        [[likely]] {
+      populate_message_direct<ObjType>(_obj, _message_builder, *plan);
+      return;
+    }
+  }
   const auto root_name = rfl::capnproto::get_root_name<ObjType, Ps...>();
   const auto root_schema = _schema.value().getNested(root_name.c_str());
   auto root = _message_builder->initRoot<capnp::DynamicStruct>(
