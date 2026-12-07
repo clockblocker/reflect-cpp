@@ -79,10 +79,11 @@ Result<internal::wrap_in_rfl_array_t<std::remove_cv_t<T>>> read(
         internal::ptr_cast<const kj::byte*>(_bytes), _size);
     auto input_stream = kj::ArrayInputStream(array_ptr);
     auto message_reader = capnp::PackedMessageReader(input_stream, _options);
-    const auto root_name = get_root_name<std::remove_cv_t<T>, Ps...>();
-    const auto root_schema = _schema.value().getNested(root_name.c_str());
-    const auto input_var = InputVarType{
-        message_reader.getRoot<capnp::DynamicStruct>(root_schema.asStruct())};
+    const auto& root_name =
+        internal::capnproto::cached_root_name<std::remove_cv_t<T>, Ps...>();
+    const auto root_struct = _schema.resolve_root_struct(root_name);
+    const auto input_var =
+        InputVarType{message_reader.getRoot<capnp::DynamicStruct>(root_struct)};
     return read<T, Ps...>(input_var);
   } catch (const kj::Exception& e) {
     return error(e.getDescription().cStr());
@@ -99,7 +100,7 @@ Result<internal::wrap_in_rfl_array_t<std::remove_cv_t<T>>> read(
     const concepts::ByteLike auto* _bytes, const size_t _size,
     const capnp::ReaderOptions& _options = capnp::ReaderOptions{}) {
   const auto& schema_res =
-      schema_holder<std::remove_cvref_t<T>, Ps...>.schema_;
+      get_schema_holder<std::remove_cvref_t<T>, Ps...>().schema_;
   if (!schema_res) [[unlikely]] {
     return error(schema_res.error());
   }
@@ -148,10 +149,11 @@ Result<internal::wrap_in_rfl_array_t<std::remove_cv_t<T>>> read_unpacked(
     const capnp::ReaderOptions& _options = capnp::ReaderOptions{}) {
   try {
     auto message_reader = capnp::FlatArrayMessageReader(_words, _options);
-    const auto root_name = get_root_name<std::remove_cv_t<T>, Ps...>();
-    const auto root_schema = _schema.value().getNested(root_name.c_str());
-    const auto input_var = InputVarType{
-        message_reader.getRoot<capnp::DynamicStruct>(root_schema.asStruct())};
+    const auto& root_name =
+        internal::capnproto::cached_root_name<std::remove_cv_t<T>, Ps...>();
+    const auto root_struct = _schema.resolve_root_struct(root_name);
+    const auto input_var =
+        InputVarType{message_reader.getRoot<capnp::DynamicStruct>(root_struct)};
     return read<T, Ps...>(input_var);
   } catch (const kj::Exception& e) {
     return error(e.getDescription().cStr());
@@ -168,7 +170,7 @@ Result<internal::wrap_in_rfl_array_t<std::remove_cv_t<T>>> read_unpacked(
     const kj::ArrayPtr<const capnp::word> _words,
     const capnp::ReaderOptions& _options = capnp::ReaderOptions{}) {
   const auto& schema_res =
-      schema_holder<std::remove_cvref_t<T>, Ps...>.schema_;
+      get_schema_holder<std::remove_cvref_t<T>, Ps...>().schema_;
   if (!schema_res) [[unlikely]] {
     return error(schema_res.error());
   }

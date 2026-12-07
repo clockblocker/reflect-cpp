@@ -3,6 +3,7 @@
 
 #include <iosfwd>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -80,7 +81,10 @@ struct RFL_API Type {
   ReflectionType value;
 };
 
-std::ostream& operator<<(std::ostream& os, const Type& _t);
+RFL_API std::ostream& operator<<(std::ostream& os, const Type& _t);
+
+RFL_API void write_with_name(std::ostream& _os, const Type& _t,
+                             std::string_view _name);
 
 }  // namespace rfl::capnproto::schema
 #endif

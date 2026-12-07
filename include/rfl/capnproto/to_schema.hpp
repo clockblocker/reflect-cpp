@@ -13,6 +13,8 @@
 #include "Reader.hpp"
 #include "Schema.hpp"
 #include "Writer.hpp"
+#include "get_root_name.hpp"
+#include "schema/Type.hpp"
 
 namespace rfl::capnproto {
 
@@ -27,20 +29,29 @@ struct SchemaHolder {
         parsing::schema::make<Reader, Writer, T,
                               Processors<SnakeCaseToCamelCase, Ps...>>();
     const auto str = to_string_representation(internal_schema);
-    return SchemaHolder<T, Ps...>{Schema<T>::from_string(str)};
+    const auto& root_name = internal::capnproto::cached_root_name<T, Ps...>();
+    return SchemaHolder<T, Ps...>{
+        Schema<T>::from_string_with_root(str, root_name)};
   }
 
   rfl::Result<Schema<T>> schema_;
 };
 
+/// Lazily initializes and deduplicates the schema across translation units.
 template <class T, class... Ps>
-static const SchemaHolder<T, Ps...> schema_holder =
-    SchemaHolder<T, Ps...>::make();
+inline const SchemaHolder<T, Ps...>& get_schema_holder() noexcept {
+  static const SchemaHolder<T, Ps...> holder = SchemaHolder<T, Ps...>::make();
+  return holder;
+}
+
+template <class T, class... Ps>
+inline const SchemaHolder<T, Ps...>& schema_holder =
+    get_schema_holder<T, Ps...>();
 
 /// Returns the Cap'n Proto schema for a class.
 template <class T, class... Ps>
 Schema<T> to_schema() {
-  return schema_holder<T, Ps...>.schema_.value();
+  return get_schema_holder<T, Ps...>().schema_.value();
 }
 }  // namespace rfl::capnproto
 

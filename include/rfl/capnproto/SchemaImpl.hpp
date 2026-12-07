@@ -20,7 +20,7 @@ class RFL_API SchemaImpl {
   const std::string& str() const { return str_; }
 
   /// The interface used to create new values.
-  const capnp::ParsedSchema& value() const { return *schema_; };
+  const capnp::ParsedSchema& value() const { return *schema_; }
 
  private:
   static capnp::ParsedSchema make_schema(const std::string& _str,
