@@ -1,6 +1,7 @@
 #ifndef RFL_ALLOF_HPP_
 #define RFL_ALLOF_HPP_
 
+#include <exception>
 #include <utility>
 #include <vector>
 
@@ -33,14 +34,20 @@ struct AllOf {
  private:
   template <class T, class Head, class... Tail>
   static rfl::Result<T> validate_impl(T _value) noexcept {
-    if constexpr (sizeof...(Tail) == 0) {
-      return Head::validate(std::move(_value));
-    } else {
+    try {
       auto res = Head::validate(std::move(_value));
       if (!res) {
         return res;
       }
-      return validate_impl<T, Tail...>(std::move(*res));
+      if constexpr (sizeof...(Tail) == 0) {
+        return res;
+      } else {
+        return validate_impl<T, Tail...>(std::move(*res));
+      }
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown exception during validation.");
     }
   }
 };
