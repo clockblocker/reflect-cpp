@@ -3,7 +3,7 @@
 
 #include <cstddef>
 #include <exception>
-#include <functional>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -249,7 +249,7 @@ struct hash<rfl::Validator<T, V, Vs...>> {
   /// Computes hash of the validator by hashing its underlying value.
   /// @param _v The validator to hash
   /// @return The hash value
-  size_t operator()(const rfl::Validator<T, V, Vs...>& _v) const {
+  std::size_t operator()(const rfl::Validator<T, V, Vs...>& _v) const {
     return hash<T>()(_v.value());
   }
 };
