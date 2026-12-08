@@ -74,7 +74,7 @@ struct RFL_API Writer {
   /// @return An output variable representing the serialized value
   template <class T>
   OutputVarType value_as_root(const T& _var) const {
-    const auto str = to_string(_var);
+    const auto& str = to_string(_var);
     return value_as_root_impl(str);
   }
 
@@ -134,7 +134,7 @@ struct RFL_API Writer {
   template <class T>
   OutputVarType add_value_to_array(const T& _var,
                                    OutputArrayType* _parent) const {
-    const auto str = to_string(_var);
+    const auto& str = to_string(_var);
     return add_value_to_array_impl(str, _parent);
   }
 
@@ -151,7 +151,7 @@ struct RFL_API Writer {
   OutputVarType add_value_to_object(const std::string_view& _name,
                                     const T& _var, OutputObjectType* _parent,
                                     const bool _is_attribute = false) const {
-    const auto str = to_string(_var);
+    const auto& str = to_string(_var);
     return add_value_to_object_impl(_name, str, _parent, _is_attribute);
   }
 
@@ -186,7 +186,9 @@ struct RFL_API Writer {
     if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>()) {
       return _val;  // Return reference to avoid expensive string copy.
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, bool>()) {
-      return _val ? "true" : "false";
+      static const std::string kTrue("true");
+      static const std::string kFalse("false");
+      return _val ? kTrue : kFalse;
     } else if constexpr (std::is_floating_point<std::remove_cvref_t<T>>() ||
                          std::is_integral<std::remove_cvref_t<T>>()) {
       return std::to_string(_val);
