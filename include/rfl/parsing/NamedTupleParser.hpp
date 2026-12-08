@@ -5,6 +5,8 @@
 #include <exception>
 #include <map>
 #include <sstream>
+#include <new>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -34,6 +36,7 @@
 #include "ViewReaderWithDefaultAndStrippedFieldNames.hpp"
 #include "ViewReaderWithStrippedFieldNames.hpp"
 #include "call_destructors_where_necessary.hpp"
+#include "cold_errors.hpp"
 #include "is_empty.hpp"
 #include "is_required.hpp"
 #include "schema/Type.hpp"
@@ -306,13 +309,8 @@ struct NamedTupleParser {
       // Add default value here
       auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
       if constexpr (!std::is_same_v<View, void> && internal::CanEmitDefault<U>) {
-        s.variant_.visit([&](auto& value) {
-          if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>,
-                                       schema::Type::DefaultVal>) {
-            value.default_value_ =
-                rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get());
-          }
-        });
+        schema::set_default_value(
+            rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get()), &s);
       }
       if constexpr (_no_field_names) {
         _schema->types_.emplace_back(std::move(s));
