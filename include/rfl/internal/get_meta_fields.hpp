@@ -2,32 +2,34 @@
 #define RFL_INTERNAL_GETMETAFIELDS_HPP_
 
 #include <array>
+#include <string>
 #include <type_traits>
-#include <utility>
 
 #include "../MetaField.hpp"
-#include "../Tuple.hpp"
-#include "../type_name_t.hpp"
+#include "get_type_name.hpp"
 
-namespace rfl::internal {
+namespace rfl {
+
+template <class... FieldTypes>
+class NamedTuple;
+
+namespace internal {
+
+template <class... FieldTypes>
+auto get_meta_fields_impl(NamedTuple<FieldTypes...>*) {
+  return std::array<MetaField, sizeof...(FieldTypes)>{
+      MetaField(std::string(std::remove_cvref_t<FieldTypes>::name()),
+                std::string(rfl::internal::get_type_name_str_view<
+                            typename std::remove_cvref_t<FieldTypes>::Type>()))...};
+}
 
 template <class NamedTupleType>
 auto get_meta_fields() {
-  const auto get_one = [&]<size_t _i>(std::integral_constant<size_t, _i>) {
-    using FieldType = tuple_element_t<_i, typename NamedTupleType::Fields>;
-    auto name = typename FieldType::Name().str();
-    auto type = type_name_t<typename FieldType::Type>().str();
-    return MetaField(std::move(name), std::move(type));
-  };
-
-  constexpr size_t size = NamedTupleType::size();
-
-  return [&]<size_t... _i>(std::index_sequence<_i...>) {
-    return std::array<MetaField, size>{
-        get_one(std::integral_constant<size_t, _i>{})...};
-  }(std::make_index_sequence<size>{});
+  return rfl::internal::get_meta_fields_impl(
+      static_cast<std::remove_cvref_t<NamedTupleType>*>(nullptr));
 }
 
-}  // namespace rfl::internal
+}  // namespace internal
+}  // namespace rfl
 
 #endif
