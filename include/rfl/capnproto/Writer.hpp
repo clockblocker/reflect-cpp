@@ -15,6 +15,7 @@
 #include "../always_false.hpp"
 #include "../common.hpp"
 #include "../internal/is_literal.hpp"
+#include "../internal/ptr_cast.hpp"
 
 namespace rfl::capnproto {
 
