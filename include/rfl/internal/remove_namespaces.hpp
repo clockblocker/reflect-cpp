@@ -1,8 +1,8 @@
 #ifndef RFL_INTERNAL_REMOVE_NAMESPACES_HPP_
 #define RFL_INTERNAL_REMOVE_NAMESPACES_HPP_
 
+#include <cstddef>
 #include <string_view>
-#include <utility>
 
 #include "StringLiteral.hpp"
 
@@ -15,12 +15,10 @@ consteval auto remove_namespaces() {
   constexpr size_t pos = name.find_last_of(":");
   if constexpr (pos == std::string_view::npos) {
     return _name;
+  } else {
+    constexpr auto substr = name.substr(pos + 1);
+    return StringLiteral<substr.size() + 1>(substr);
   }
-  constexpr auto substr = name.substr(pos + 1);
-  const auto to_str_lit = [&]<auto... Ns>(std::index_sequence<Ns...>) {
-    return StringLiteral<sizeof...(Ns) + 1>{substr[Ns]...};
-  };
-  return to_str_lit(std::make_index_sequence<substr.size()>{});
 }
 
 }  // namespace internal
