@@ -41,6 +41,7 @@
 #include "ParserEnum.hpp"
 #include "ParserExpected.hpp"
 #include "ParserFilepath.hpp"
+#include "ParserGeneric.hpp"
 #include "ParserOptional.hpp"
 #include "ParserPair.hpp"
 #include "ParserPositional.hpp"
@@ -443,6 +444,9 @@ struct Parser {
     } else if constexpr (schemaful::IsSchemafulWriter<W> &&
                          internal::is_literal_v<T>) {
       ParentType::add_value(_w, _var, _parent);
+
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, Generic>) {
+      ParserGeneric<R, W, ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (internal::has_reflection_type_v<T>) {
       using ReflectionType = std::remove_cvref_t<typename T::ReflectionType>;
