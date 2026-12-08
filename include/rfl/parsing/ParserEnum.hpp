@@ -2,7 +2,9 @@
 #define RFL_PARSING_PARSER_ENUM_HPP_
 
 #include <map>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 #include "../Result.hpp"
 #include "../config.hpp"
@@ -110,14 +112,13 @@ struct ParserEnum {
                   internal::has_write_reflector<U>) {
       return make_reference<U>(_definitions);
     } else {
-      return make_enum<U>(_definitions);
+      return make_enum<U>();
     }
   }
 
  private:
   template <class U>
-  static schema::Type make_enum(
-      std::map<std::string, schema::Type>* _definitions) {
+  static schema::Type make_enum() {
     using Type = schema::Type;
     if constexpr (internal::underlying_enums_v<ProcessorsType> ||
                   schemaful::IsSchemafulReader<R>) {
@@ -139,7 +140,7 @@ struct ParserEnum {
                   .value_ = wire, .description_ = std::string(desc)});
         }
       } else {
-        constexpr auto enumerators = get_enumerator_array<U>();
+        constexpr auto& enumerators = internal::enums::kEnumeratorArray<U>;
         for (const auto& [name, value] : enumerators) {
           auto desc = config::enum_descriptions<U>::get(value);
           described.values_.push_back(
@@ -162,10 +163,13 @@ struct ParserEnum {
       }
       return Type{Type::Literal{.values_ = std::move(vals)}};
     } else {
-      return Parser<
-          R, W,
-          typename decltype(internal::enums::get_enum_names<U>())::Literal,
-          ProcessorsType>::to_schema(_definitions);
+      constexpr auto& enumerators = internal::enums::kEnumeratorArray<U>;
+      std::vector<std::string> vals;
+      vals.reserve(enumerators.size());
+      for (const auto& entry : enumerators) {
+        vals.emplace_back(entry.first);
+      }
+      return Type{Type::Literal{.values_ = std::move(vals)}};
     }
   }
 
