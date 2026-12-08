@@ -1,6 +1,8 @@
 #ifndef RFL_ADDTAGSTOVARIANTS_HPP_
 #define RFL_ADDTAGSTOVARIANTS_HPP_
 
+#include <utility>
+
 namespace rfl {
 
 /// This is a "fake" processor - it doesn't do much in itself, but its
@@ -8,6 +10,8 @@ namespace rfl {
 /// they might encounter.
 struct AddTagsToVariants {
  public:
+  static constexpr bool is_marker_processor = true;
+
   /// Processes a named tuple (a tuple-like structure with named fields) without modification.
   /// This method exists to satisfy the processor interface but doesn't transform the data.
   /// @tparam StructType The type of the struct being processed
@@ -15,7 +19,7 @@ struct AddTagsToVariants {
   /// @return The unmodified named tuple
   template <class StructType>
   static auto process(auto&& _named_tuple) {
-    return _named_tuple;
+    return std::forward<decltype(_named_tuple)>(_named_tuple);
   }
 };
 
@@ -24,6 +28,8 @@ struct AddTagsToVariants {
 /// they might encounter.
 struct AddNamespacedTagsToVariants {
  public:
+  static constexpr bool is_marker_processor = true;
+
   /// Processes a named tuple (a tuple-like structure with named fields) without modification.
   /// This method exists to satisfy the processor interface but doesn't transform the data.
   /// @tparam StructType The type of the struct being processed
@@ -31,7 +37,7 @@ struct AddNamespacedTagsToVariants {
   /// @return The unmodified named tuple
   template <class StructType>
   static auto process(auto&& _named_tuple) {
-    return _named_tuple;
+    return std::forward<decltype(_named_tuple)>(_named_tuple);
   }
 };
 
