@@ -48,7 +48,15 @@ class MapReader {
             const InputVarType& _var) const noexcept {
     auto res = get_pair(_name, _var);
     if (res) {
-      map_->emplace(std::move(*res));
+      if constexpr (requires(MapType& _map,
+                             std::pair<KeyType, ValueType>&& _pair) {
+                      typename MapType::key_compare;
+                      _map.emplace_hint(_map.end(), std::move(_pair));
+                    }) {
+        map_->emplace_hint(map_->end(), std::move(*res));
+      } else {
+        map_->emplace(std::move(*res));
+      }
     } else {
       errors_->emplace_back(wrap_field_error(_name, std::move(res).error()));
     }
