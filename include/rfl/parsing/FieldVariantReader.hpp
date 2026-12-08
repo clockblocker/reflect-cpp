@@ -12,6 +12,7 @@
 #include "../internal/is_array.hpp"
 #include "../internal/nth_element_t.hpp"
 #include "Parser_base.hpp"
+#include "wrap_error.hpp"
 
 namespace rfl::parsing {
 
@@ -80,11 +81,12 @@ class FieldVariantReader {
       const auto to_variant = [](ValueType&& _val) {
         return rfl::Variant<FieldTypes...>(FieldType(std::move(_val)));
       };
-      const auto embellish_error = [&](const Error& _e) {
+      const auto embellish_error = [&](Error _e) {
         std::stringstream stream;
         stream << "Could not parse rfl::Variant with field '"
-               << std::string(_disc_value) << "': " << _e.what();
-        return Error(stream.str());
+               << std::string(_disc_value) << "': ";
+        return wrap_error(stream.str(), std::string(_disc_value),
+                          std::move(_e));
       };
       *field_variant_ = Parser<R, W, ValueType, ProcessorsType>::read(*r_, _var)
                             .transform(to_variant)
