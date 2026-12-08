@@ -269,6 +269,21 @@ struct Reader {
     return std::nullopt;
   }
 
+  struct PositionalFieldGetter {
+    const avro_value_t* obj_val_;
+    avro_value_t element_{};
+
+    rfl::Result<InputVarType> operator()(const std::size_t _i) noexcept {
+      const int result =
+          avro_value_get_by_index(obj_val_, _i, &element_, nullptr);
+      if (result != 0) {
+        return error(std::string("read_object error(") +
+                     std::to_string(result) + "): " + avro_strerror());
+      }
+      return InputVarType{&element_};
+    }
+  };
+
   /// Reads all fields from an Avro record (object) using the provided object reader.
   /// Fields are accessed by their index in the schema definition.
   /// @tparam ObjectReader The type of reader that processes individual object fields
@@ -284,9 +299,18 @@ struct Reader {
       return Error(std::string(__FUNCTION__) + " error(" + std::to_string(res) +
                    "): " + avro_strerror());
     }
-    if constexpr (requires {
-                    std::make_integer_sequence<int, ObjectReader::size()>{};
+    if constexpr (requires(PositionalFieldGetter& _getter) {
+                    ObjectReader::size();
+                    _object_reader.read_positional(_getter);
                   }) {
+      if (size == ObjectReader::size()) {
+        PositionalFieldGetter getter{_obj.val_, {}};
+        return _object_reader.read_positional(getter);
+      }
+    } else if constexpr (requires {
+                           std::make_integer_sequence<int,
+                                                      ObjectReader::size()>{};
+                         }) {
       if (size == ObjectReader::size()) {
         std::optional<Error> err;
         const auto read_field =

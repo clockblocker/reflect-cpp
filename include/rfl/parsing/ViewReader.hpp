@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <new>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -163,6 +164,102 @@ void assign_extra_uninitialized_field(
   _extra_fields->emplace(std::string(_current_name), std::move(*res));
 }
 
+/// Reads one positional field from a shared streaming InputVarType into
+/// uninitialized view storage. Parameterized only by field types (never
+/// ViewType or an index NTTP) so schemaful streaming readers avoid O(N)
+/// ViewReader::read<I> template instantiations. Returns true when positional
+/// reading should stop early due to FailFast.
+template <bool _inline_field, class R, class W, class OriginalType,
+          class ProcessorsType>
+RFL_PEEL_ALWAYS_INLINE bool read_positional_same_var_field(
+    const R& _r, const typename R::InputVarType& _var, const std::size_t _idx,
+    const std::string_view _name, unsigned char* _data,
+    const std::size_t _offset, bool& _is_found, bool& _is_set,
+    FieldErrors<ProcessorsType>* _errors, const std::size_t _reserve_errors) {
+  if (should_stop_on_field_error<ProcessorsType>(*_errors)) {
+    return true;
+  }
+  if (!_is_found) {
+    _is_found = true;
+    if constexpr (_inline_field) {
+      assign_uninitialized_view_field_inline<R, W, OriginalType,
+                                             ProcessorsType>(
+          _r, _var, _name,
+          internal::tuple::element_at<OriginalType>(_data, _offset), _is_set,
+          _errors, _reserve_errors);
+    } else {
+      assign_uninitialized_view_field<R, W, OriginalType, ProcessorsType>(
+          _r, _var, _name,
+          internal::tuple::element_at<OriginalType>(_data, _offset), _is_set,
+          _errors, _reserve_errors);
+    }
+  } else if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
+    _errors->emplace_back(make_unused_index_error(static_cast<int>(_idx)));
+  } else {
+    static_cast<void>(_idx);
+  }
+  return false;
+}
+
+/// Reads one positional field by invoking `_get_var(_idx)` and assigning into
+/// uninitialized view storage. Parameterized only by field and getter types
+/// (never ViewType or an index NTTP) so schemaful readers avoid O(N)
+/// ViewReader::read<I> template instantiations. Returns true when positional
+/// reading should stop early (either due to a fatal getter error or FailFast).
+template <bool _inline_field, class R, class W, class OriginalType,
+          class ProcessorsType, class GetVar>
+RFL_PEEL_ALWAYS_INLINE bool read_positional_view_field(
+    const R& _r, GetVar& _get_var, const std::size_t _idx,
+    const std::string_view _name, unsigned char* _data,
+    const std::size_t _offset, bool& _is_found, bool& _is_set,
+    FieldErrors<ProcessorsType>* _errors, const std::size_t _reserve_errors,
+    std::optional<Error>* _fatal_err) {
+  if (should_stop_on_field_error<ProcessorsType>(*_errors)) {
+    return true;
+  }
+  if (!_is_found) {
+    auto var = _get_var(_idx);
+    using VarRes = std::remove_cvref_t<decltype(var)>;
+    if constexpr (std::is_same_v<VarRes, typename R::InputVarType>) {
+      static_cast<void>(_fatal_err);
+      _is_found = true;
+      if constexpr (_inline_field) {
+        assign_uninitialized_view_field_inline<R, W, OriginalType,
+                                               ProcessorsType>(
+            _r, var, _name,
+            internal::tuple::element_at<OriginalType>(_data, _offset), _is_set,
+            _errors, _reserve_errors);
+      } else {
+        assign_uninitialized_view_field<R, W, OriginalType, ProcessorsType>(
+            _r, var, _name,
+            internal::tuple::element_at<OriginalType>(_data, _offset), _is_set,
+            _errors, _reserve_errors);
+      }
+    } else {
+      if (!var) [[unlikely]] {
+        *_fatal_err = std::move(var).error();
+        return true;
+      }
+      _is_found = true;
+      if constexpr (_inline_field) {
+        assign_uninitialized_view_field_inline<R, W, OriginalType,
+                                               ProcessorsType>(
+            _r, *var, _name,
+            internal::tuple::element_at<OriginalType>(_data, _offset), _is_set,
+            _errors, _reserve_errors);
+      } else {
+        assign_uninitialized_view_field<R, W, OriginalType, ProcessorsType>(
+            _r, *var, _name,
+            internal::tuple::element_at<OriginalType>(_data, _offset), _is_set,
+            _errors, _reserve_errors);
+      }
+    }
+  } else if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
+    _errors->emplace_back(make_unused_index_error(static_cast<int>(_idx)));
+  }
+  return false;
+}
+
 template <class R, class W, class _ViewType, class ProcessorsType>
 class ViewReader;
 
@@ -268,6 +365,41 @@ class ViewReader<R, W, NamedTuple<FieldTypes...>, ProcessorsType> {
   }
 
   /**
+   * @brief Reads all fields in positional order 0..size_-1 from a shared
+   *        streaming InputVarType (e.g. Boost.Serialization, Cereal, YAS)
+   *        without instantiating per-field ViewReader::read<I> templates.
+   */
+  void read_positional(const InputVarType& _var) const {
+    check_positional_constraints();
+    if constexpr (size_ > 0) {
+      read_positional_same_var(_var, std::make_integer_sequence<int, size_>());
+    } else {
+      static_cast<void>(_var);
+    }
+  }
+
+  /**
+   * @brief Reads all fields in positional order 0..size_-1 by invoking
+   *        `_get_var(idx)` for each field index `std::size_t idx` (e.g. Avro,
+   *        Cap'n Proto) without instantiating per-field ViewReader::read<I>.
+   *
+   * `_get_var(idx)` may return `InputVarType` or `Result<InputVarType>`.
+   */
+  template <class GetVar>
+    requires(!std::is_same_v<std::remove_cvref_t<GetVar>, InputVarType> &&
+             requires(GetVar& _g) { _g(std::size_t{0}); })
+  std::optional<Error> read_positional(GetVar&& _get_var) const {
+    check_positional_constraints();
+    if constexpr (size_ == 0) {
+      static_cast<void>(_get_var);
+      return std::nullopt;
+    } else {
+      return read_positional_with_getter(
+          _get_var, std::make_integer_sequence<int, size_>());
+    }
+  }
+
+  /**
    * @brief Returns the size of the view.
    *
    * @return The size of the view.
@@ -275,6 +407,61 @@ class ViewReader<R, W, NamedTuple<FieldTypes...>, ProcessorsType> {
   static constexpr std::size_t size() { return size_; }
 
  private:
+  static constexpr void check_positional_constraints() noexcept {
+    if constexpr (ViewType::pos_extra_fields() != -1) {
+      static_assert(!schemaful::IsSchemafulReader<R>,
+                    "rfl::ExtraFields are not supported for schemaful formats, "
+                    "because schemaful formats cannot have extra fields.");
+      static_assert(ViewType::pos_extra_fields() == -1,
+                    "rfl::ExtraFields are not supported for positional reads.");
+    } else if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
+      static_assert(
+          !schemaful::IsSchemafulReader<R>,
+          "Passing rfl::NoExtraFields to a schemaful format does not make "
+          "sense, because schemaful formats cannot have extra fields.");
+    }
+  }
+
+  template <int... is>
+  void read_positional_same_var(const InputVarType& _var,
+                                std::integer_sequence<int, is...>) const {
+    using Values = typename ViewType::Values;
+    auto* const data =
+        internal::tuple::StorageAccess<Values>::data(view_->values());
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
+    static_cast<void>(
+        (read_positional_same_var_field<
+             (size_ <= 4), R, W, typename std::remove_cvref_t<FieldTypes>::Type,
+             ProcessorsType>(
+             *r_, _var, static_cast<std::size_t>(is),
+             std::remove_cvref_t<FieldTypes>::name(), data,
+             pos[static_cast<std::size_t>(is)],
+             (*found_)[static_cast<std::size_t>(is)],
+             (*set_)[static_cast<std::size_t>(is)], errors_, size_) ||
+         ...));
+  }
+
+  template <class GetVar, int... is>
+  std::optional<Error> read_positional_with_getter(
+      GetVar& _get_var, std::integer_sequence<int, is...>) const {
+    using Values = typename ViewType::Values;
+    auto* const data =
+        internal::tuple::StorageAccess<Values>::data(view_->values());
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
+    std::optional<Error> fatal_err;
+    static_cast<void>(
+        (read_positional_view_field<
+             (size_ <= 4), R, W, typename std::remove_cvref_t<FieldTypes>::Type,
+             ProcessorsType>(
+             *r_, _get_var, static_cast<std::size_t>(is),
+             std::remove_cvref_t<FieldTypes>::name(), data,
+             pos[static_cast<std::size_t>(is)],
+             (*found_)[static_cast<std::size_t>(is)],
+             (*set_)[static_cast<std::size_t>(is)], errors_, size_,
+             &fatal_err) ||
+         ...));
+    return fatal_err;
+  }
   template <int... is>
   static RFL_ALWAYS_INLINE void assign_by_index_small(
       const R& _r, const int _idx, const InputVarType& _var, ViewType* _view,
