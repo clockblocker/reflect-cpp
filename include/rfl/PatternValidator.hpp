@@ -1,6 +1,7 @@
 #ifndef RFL_PATTERNVALIDATOR_HPP_
 #define RFL_PATTERNVALIDATOR_HPP_
 
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -26,17 +27,24 @@ struct PatternValidator {
   using Name = Literal<_name>;
   using Regex = Literal<_regex>;
 
+  /// Checks whether a string matches the regex pattern without copying it.
+  static std::optional<Error> rfl_check(const std::string& _str) noexcept {
+    if (ctre::match<ctll::fixed_string<_regex.length>{
+            ctll::construct_from_pointer, _regex.arr_.data()}>(_str)) {
+      return std::nullopt;
+    }
+    return Error("String '" + _str + "' did not match format '" + _name.str() +
+                 "': '" + _regex.str() + "'.");
+  }
+
   /// Validates that a string matches the regex pattern.
   /// @param _str The string to validate
   /// @return Result containing the string if it matches, or an error if it doesn't
   static Result<std::string> validate(std::string _str) noexcept {
-    if (ctre::match<ctll::fixed_string<_regex.length>{
-            ctll::construct_from_pointer, _regex.arr_.data()}>(_str)) {
-      return std::move(_str);
-    } else {
-      return error("String '" + _str + "' did not match format '" +
-                   _name.str() + "': '" + _regex.str() + "'.");
+    if (auto err = rfl_check(_str)) {
+      return error(std::move(*err));
     }
+    return std::move(_str);
   }
 
   /// Converts the pattern validator to a JSON schema type.
