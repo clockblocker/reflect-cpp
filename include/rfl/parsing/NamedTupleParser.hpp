@@ -552,8 +552,7 @@ struct NamedTupleParser {
     if constexpr (num_schema_fields > 0) {
       schema.types_.reserve(num_schema_fields);
     }
-    build_schema(_definitions, &schema, _view,
-                 std::make_integer_sequence<int, size_>());
+    build_schema(_definitions, &schema, _view);
     return schema::Type{std::move(schema)};
   }
 
@@ -582,29 +581,37 @@ struct NamedTupleParser {
     }
   }
 
-  template <typename View, int... _is>
+  template <class... ViewFieldTypes, int... _is>
+  static void build_schema_from_view(
+      std::map<std::string, schema::Type>* _definitions, SchemaType* _schema,
+      const NamedTuple<ViewFieldTypes...>* _view,
+      std::integer_sequence<int, _is...>) noexcept {
+    using ViewValues = typename NamedTuple<ViewFieldTypes...>::Values;
+    const unsigned char* const data =
+        _view ? internal::tuple::StorageAccess<ViewValues>::data(
+                    _view->values())
+              : nullptr;
+    constexpr auto& pos =
+        internal::tuple::StorageAccess<ViewValues>::positions;
+    (build_named_tuple_field_schema<
+         R, W, _no_field_names, ProcessorsType,
+         std::remove_cvref_t<typename FieldTypes::Type>>(
+         _definitions, _schema, FieldTypes::name(),
+         data ? extract_schema_field_ptr(
+                    internal::tuple::element_at<
+                        typename std::remove_cvref_t<ViewFieldTypes>::Type>(
+                        data, pos[static_cast<std::size_t>(_is)]))
+              : nullptr),
+     ...);
+  }
+
+  template <typename View>
   static void build_schema(std::map<std::string, schema::Type>* _definitions,
-                           SchemaType* _schema, View* _view,
-                           std::integer_sequence<int, _is...>) noexcept {
-    if constexpr (sizeof...(_is) > 0) {
+                           SchemaType* _schema, View* _view) noexcept {
+    if constexpr (size_ > 0) {
       if constexpr (!std::is_same_v<View, void>) {
-        using ViewValues = typename std::remove_cvref_t<View>::Values;
-        const unsigned char* const data =
-            _view ? internal::tuple::StorageAccess<ViewValues>::data(
-                        _view->values())
-                  : nullptr;
-        constexpr auto& pos =
-            internal::tuple::StorageAccess<ViewValues>::positions;
-        (build_named_tuple_field_schema<
-             R, W, _no_field_names, ProcessorsType,
-             std::remove_cvref_t<typename FieldTypes::Type>>(
-             _definitions, _schema, FieldTypes::name(),
-             data ? extract_schema_field_ptr(
-                        internal::tuple::element_at<
-                            rfl::tuple_element_t<_is, ViewValues>>(
-                            data, pos[static_cast<std::size_t>(_is)]))
-                  : nullptr),
-         ...);
+        build_schema_from_view(_definitions, _schema, _view,
+                               std::make_integer_sequence<int, size_>());
       } else {
         (build_named_tuple_field_schema<
              R, W, _no_field_names, ProcessorsType,
