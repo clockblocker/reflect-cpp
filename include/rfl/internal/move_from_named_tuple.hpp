@@ -1,70 +1,138 @@
 #ifndef RFL_MOVE_FROM_NAMED_TUPLE_HPP_
 #define RFL_MOVE_FROM_NAMED_TUPLE_HPP_
 
+#include <cstddef>
 #include <type_traits>
 #include <utility>
 
+#include "../Field.hpp"
+#include "../NamedTuple.hpp"
 #include "../Tuple.hpp"
 #include "../named_tuple_t.hpp"
-#include "is_field.hpp"
+#include "always_inline.hpp"
+#include "calc_flattened_size.hpp"
+#include "has_flatten_fields.hpp"
+#include "is_flatten_field.hpp"
 #include "is_named_tuple.hpp"
-#include "nt_to_ptr_named_tuple.hpp"
 #include "ptr_field_tuple_t.hpp"
+#include "wrap_in_rfl_array_t.hpp"
 
-namespace rfl {
-namespace internal {
+namespace rfl::internal {
 
-template <class PtrFieldTupleType, class PtrNamedTupleType>
-auto make_ptr_fields(PtrNamedTupleType& _n) {
-  const auto get_one = [&]<int _i>(std::integral_constant<int, _i>) {
-    using Field = std::remove_cvref_t<tuple_element_t<_i, PtrFieldTupleType>>;
-    using T = std::remove_cvref_t<std::remove_pointer_t<typename Field::Type>>;
-    if constexpr (is_named_tuple_v<T>) {
-      using SubPtrNamedTupleType =
-          decltype(nt_to_ptr_named_tuple<T>(std::declval<T&>()));
-      return SubPtrNamedTupleType(_n).fields();
-    } else if constexpr (is_flatten_field<Field>::value) {
-      using SubPtrFieldTupleType = std::remove_cvref_t<ptr_field_tuple_t<T>>;
-      return make_ptr_fields<SubPtrFieldTupleType>(_n);
-    } else {
-      return _n.template get_field<Field::name_>();
-    }
-  };
-
-  constexpr auto size =
-      rfl::tuple_size_v<std::remove_cvref_t<PtrFieldTupleType>>;
-
-  return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-    return rfl::make_tuple(get_one(std::integral_constant<int, _is>{})...);
-  }
-  (std::make_integer_sequence<int, size>());
+template <class T>
+auto move_from_named_tuple_direct(NamedTuple<>&, std::index_sequence<>) {
+  return T{};
 }
 
-template <class T, class Pointers>
-auto move_from_ptr_fields(Pointers& _ptrs) {
-  using CleanPointers = std::remove_cvref_t<Pointers>;
-  auto* const data = tuple::StorageAccess<CleanPointers>::data(_ptrs);
-  constexpr auto& pos = tuple::StorageAccess<CleanPointers>::positions;
-  const auto get_one = [&]<int _i>(std::integral_constant<int, _i>) {
-    using FieldType = tuple_element_t<_i, CleanPointers>;
-    auto& elem =
-        tuple::element_at<FieldType>(data, pos[static_cast<std::size_t>(_i)]);
-    if constexpr (is_field_v<FieldType>) {
-      return rfl::make_field<FieldType::name_>(std::move(*elem.value()));
-    } else {
-      using PtrFieldTupleType = std::remove_cvref_t<ptr_field_tuple_t<T>>;
-      using U = std::remove_cvref_t<std::remove_pointer_t<
-          typename tuple_element_t<_i, PtrFieldTupleType>::Type>>;
-      return move_from_ptr_fields<U>(elem);
-    }
-  };
+template <class T>
+auto move_from_named_tuple_direct(const NamedTuple<>&, std::index_sequence<>) {
+  return T{};
+}
 
-  constexpr auto size = rfl::tuple_size_v<CleanPointers>;
+template <class T, class... FieldTypes, std::size_t... _is>
+auto move_from_named_tuple_direct(NamedTuple<FieldTypes...>& _n,
+                                  std::index_sequence<_is...>) {
+  using Values = typename NamedTuple<FieldTypes...>::Values;
+  auto* const data =
+      rfl::internal::tuple::StorageAccess<Values>::data(_n.values());
+  constexpr auto& pos = rfl::internal::tuple::StorageAccess<Values>::positions;
+  return T{FieldTypes(
+      std::move(rfl::internal::tuple::element_at<typename FieldTypes::Type>(
+          data, pos[_is])))...};
+}
 
-  return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-    return T{std::move(get_one(std::integral_constant<int, _is>{}))...};
+template <class T, class... FieldTypes, std::size_t... _is>
+auto move_from_named_tuple_direct(const NamedTuple<FieldTypes...>& _n,
+                                  std::index_sequence<_is...>) {
+  using Values = typename NamedTuple<FieldTypes...>::Values;
+  const auto* const data =
+      rfl::internal::tuple::StorageAccess<Values>::data(_n.values());
+  constexpr auto& pos = rfl::internal::tuple::StorageAccess<Values>::positions;
+  return T{FieldTypes(
+      rfl::internal::tuple::element_at<typename FieldTypes::Type>(
+          data, pos[_is]))...};
+}
+
+template <class T, class BytePtr>
+T move_from_named_tuple_unflatten(BytePtr _data, const std::size_t* _pos);
+
+template <class BytePtr>
+inline auto move_sub_named_tuple(BytePtr, const std::size_t*, NamedTuple<>*,
+                                 std::index_sequence<>) {
+  return NamedTuple<>();
+}
+
+template <class BytePtr, class... SubFields, std::size_t... _is>
+auto move_sub_named_tuple(BytePtr _data, const std::size_t* _pos,
+                          NamedTuple<SubFields...>*,
+                          std::index_sequence<_is...>) {
+  if constexpr (std::is_const_v<std::remove_pointer_t<BytePtr>>) {
+    return NamedTuple<SubFields...>(
+        from_values_tuple_t{},
+        rfl::Tuple<typename SubFields::Type...>(
+            rfl::internal::tuple::element_at<wrap_in_rfl_array_t<
+                std::remove_cvref_t<typename SubFields::Type>>>(
+                _data, _pos[_is])...));
+  } else {
+    return NamedTuple<SubFields...>(
+        from_values_tuple_t{},
+        rfl::Tuple<typename SubFields::Type...>(std::move(
+            rfl::internal::tuple::element_at<wrap_in_rfl_array_t<
+                std::remove_cvref_t<typename SubFields::Type>>>(
+                _data, _pos[_is]))...));
   }
-  (std::make_integer_sequence<int, size>());
+}
+
+template <class PtrField, class BytePtr>
+RFL_ALWAYS_INLINE auto move_named_tuple_unflat_elem(BytePtr _data,
+                                                    const std::size_t* _pos) {
+  using CleanField = std::remove_cvref_t<PtrField>;
+  if constexpr (is_flatten_field_v<CleanField>) {
+    using Inner =
+        std::remove_cvref_t<std::remove_pointer_t<typename CleanField::Type>>;
+    if constexpr (is_named_tuple_v<Inner>) {
+      return rfl::internal::move_sub_named_tuple(
+          _data, _pos, static_cast<Inner*>(nullptr),
+          std::make_index_sequence<
+              rfl::tuple_size_v<typename Inner::Fields>>{});
+    } else {
+      return rfl::internal::move_from_named_tuple_unflatten<Inner>(_data, _pos);
+    }
+  } else {
+    using ValType = wrap_in_rfl_array_t<
+        std::remove_cvref_t<std::remove_pointer_t<typename CleanField::Type>>>;
+    if constexpr (std::is_const_v<std::remove_pointer_t<BytePtr>>) {
+      return rfl::Field<CleanField::name_, ValType>(
+          rfl::internal::tuple::element_at<ValType>(_data, *_pos));
+    } else {
+      return rfl::Field<CleanField::name_, ValType>(
+          std::move(rfl::internal::tuple::element_at<ValType>(_data, *_pos)));
+    }
+  }
+}
+
+template <class T, class BytePtr>
+T move_from_named_tuple_unflatten_impl(BytePtr, const std::size_t*,
+                                       rfl::Tuple<>*, std::index_sequence<>) {
+  return T{};
+}
+
+template <class T, class BytePtr, class... PtrFields, std::size_t... _is>
+T move_from_named_tuple_unflatten_impl(BytePtr _data, const std::size_t* _pos,
+                                       rfl::Tuple<PtrFields...>*,
+                                       std::index_sequence<_is...>) {
+  constexpr auto kIndptr = rfl::internal::calc_indptr_from_sizes<
+      0, rfl::internal::calc_flattened_size<PtrFields>()...>();
+  return T{rfl::internal::move_named_tuple_unflat_elem<PtrFields>(
+      _data, _pos + kIndptr[_is])...};
+}
+
+template <class T, class BytePtr>
+T move_from_named_tuple_unflatten(BytePtr _data, const std::size_t* _pos) {
+  using PtrFieldTupleType = std::remove_cvref_t<ptr_field_tuple_t<T>>;
+  return rfl::internal::move_from_named_tuple_unflatten_impl<T>(
+      _data, _pos, static_cast<PtrFieldTupleType*>(nullptr),
+      std::make_index_sequence<rfl::tuple_size_v<PtrFieldTupleType>>{});
 }
 
 /// Creates a struct of type T from a named tuple by moving the underlying
@@ -74,24 +142,39 @@ T move_from_named_tuple(NamedTupleType&& _n) {
   using RequiredType = std::remove_cvref_t<named_tuple_t<T>>;
 
   if constexpr (is_named_tuple_v<std::remove_cvref_t<T>>) {
-    return std::move(_n);
+    if constexpr (std::is_const_v<std::remove_reference_t<NamedTupleType>>) {
+      return _n;
+    } else {
+      return std::move(_n);
+    }
 
-  } else if constexpr (std::is_same<std::remove_cvref_t<NamedTupleType>,
-                                    RequiredType>()) {
-    auto ptr_named_tuple = nt_to_ptr_named_tuple(_n);
-
+  } else if constexpr (std::is_same_v<std::remove_cvref_t<NamedTupleType>,
+                                      RequiredType>) {
     using PtrFieldTupleType = std::remove_cvref_t<ptr_field_tuple_t<T>>;
+    if constexpr (!rfl::internal::has_flatten_fields<PtrFieldTupleType>()) {
+      return rfl::internal::move_from_named_tuple_direct<T>(
+          _n, std::make_index_sequence<
+                  rfl::tuple_size_v<typename RequiredType::Fields>>{});
+    } else {
+      using Values = typename RequiredType::Values;
+      auto* const data =
+          rfl::internal::tuple::StorageAccess<Values>::data(_n.values());
+      constexpr auto& pos =
+          rfl::internal::tuple::StorageAccess<Values>::positions;
+      return rfl::internal::move_from_named_tuple_unflatten<T>(data,
+                                                               pos.data());
+    }
 
-    auto pointers = make_ptr_fields<PtrFieldTupleType>(ptr_named_tuple);
-
-    return move_from_ptr_fields<T>(pointers);
-
+  } else if constexpr (std::is_const_v<
+                           std::remove_reference_t<NamedTupleType>>) {
+    return rfl::internal::move_from_named_tuple<T, RequiredType>(
+        RequiredType(_n));
   } else {
-    return move_from_named_tuple<T, RequiredType>(RequiredType(std::move(_n)));
+    return rfl::internal::move_from_named_tuple<T, RequiredType>(
+        RequiredType(std::move(_n)));
   }
 }
 
-}  // namespace internal
-}  // namespace rfl
+}  // namespace rfl::internal
 
 #endif
