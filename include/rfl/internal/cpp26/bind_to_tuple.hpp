@@ -17,7 +17,7 @@
 namespace rfl::internal::cpp26 {
 
 template <class T, class F>
-decltype(auto) apply_to_fields(T& _t, F&& _f) {
+constexpr decltype(auto) apply_to_fields(T& _t, F&& _f) {
   using Type = std::remove_cvref_t<T>;
   constexpr auto members = std::define_static_array(get_members<Type>());
   constexpr auto [... indices] = std::make_index_sequence<members.size()>();
