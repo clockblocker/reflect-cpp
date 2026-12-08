@@ -2,6 +2,8 @@
 #define RFL_CAPNPROTO_SCHEMA_CAPNPROTOTYPES_HPP_
 
 #include <map>
+#include <ostream>
+#include <string>
 
 #include "../../internal/strings/strings.hpp"
 #include "Type.hpp"
