@@ -5,11 +5,13 @@
 #include <boost/archive/binary_oarchive.hpp>
 #include <boost/serialization/string.hpp>
 #include <ostream>
-#include <sstream>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "../Processors.hpp"
+#include "../internal/VectorOutputStreamBuf.hpp"
 #include "../parsing/Parent.hpp"
 #include "Parser.hpp"
 #include "Writer.hpp"
@@ -40,15 +42,15 @@ void write(OArchive& _ar, const auto& _obj) {
 /// @return A vector of bytes containing the serialized data
 template <class... Ps>
 std::vector<char> write(const auto& _obj) {
-  std::ostringstream stream;
+  internal::VectorOutputStreamBuf buf;
+  std::ostream stream(&buf);
   {
     boost::archive::binary_oarchive ar(
         stream, boost::archive::no_header | boost::archive::no_tracking);
     write<boost::archive::binary_iarchive, boost::archive::binary_oarchive,
           Ps...>(ar, _obj);
   }
-  const auto str = stream.str();
-  return std::vector<char>(str.begin(), str.end());
+  return std::move(buf).take();
 }
 
 /// Writes an object to an output stream using Boost binary archive format.
