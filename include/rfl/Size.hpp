@@ -1,7 +1,7 @@
 #ifndef RFL_SIZE_HPP_
 #define RFL_SIZE_HPP_
 
-#include <map>
+#include <cstddef>
 #include <utility>
 
 #include "Ref.hpp"
