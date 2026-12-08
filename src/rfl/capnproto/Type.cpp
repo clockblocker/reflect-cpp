@@ -27,6 +27,7 @@ SOFTWARE.
 #include "rfl/capnproto/schema/Type.hpp"
 
 #include <functional>
+#include <ostream>
 #include <type_traits>
 #include <unordered_set>
 
