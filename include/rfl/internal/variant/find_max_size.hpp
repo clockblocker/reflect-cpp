@@ -1,27 +1,25 @@
 #ifndef RFL_INTERNAL_VARIANT_FIND_MAX_SIZE_HPP_
 #define RFL_INTERNAL_VARIANT_FIND_MAX_SIZE_HPP_
 
+#include <array>
+#include <cstddef>
+
 namespace rfl::internal::variant {
 
-template <class T>
-struct SizeWrapper {
-  using Type = T;
-  static constexpr unsigned long size_ = sizeof(T);
-};
-
-template <class T1, class T2>
-consteval auto operator|(const SizeWrapper<T1>& _s1,
-                         const SizeWrapper<T2>& _s2) {
-  if constexpr (sizeof(T2) > sizeof(T1)) {
-    return _s2;
+template <class... Types>
+consteval std::size_t find_max_size() {
+  if constexpr (sizeof...(Types) == 0) {
+    return 0;
   } else {
-    return _s1;
+    constexpr std::array<std::size_t, sizeof...(Types)> sizes{sizeof(Types)...};
+    std::size_t max_size = 0;
+    for (const std::size_t s : sizes) {
+      if (s > max_size) {
+        max_size = s;
+      }
+    }
+    return max_size;
   }
-}
-
-template <class Head, class... Tail>
-consteval auto find_max_size() {
-  return (SizeWrapper<Head>{} | ... | SizeWrapper<Tail>{});
 }
 
 }  // namespace rfl::internal::variant
