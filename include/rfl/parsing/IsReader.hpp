@@ -2,14 +2,11 @@
 #define RFL_PARSING_ISREADER_HPP_
 
 #include <concepts>
-#include <cstdint>
-#include <functional>
 #include <optional>
-#include <string>
 #include <string_view>
+#include <type_traits>
 
 #include "../Result.hpp"
-#include "../internal/is_basic_type.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
 #include "SupportsTaggedUnions.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
@@ -39,20 +36,20 @@ struct MockObjectReader {
   void read(const std::string_view&, typename R::InputVarType&) const {}
 };
 
-/**
- * @brief A reader for a specific format.
- *
- * @tparam R The reader type.
- * @tparam T The type to be read.
- */
-template <class R, class T>
-concept IsReader =
-    (SupportsTaggedUnions<R> || schemaful::IsSchemafulReader<R>) &&
-    requires(R r, std::string name,
-             std::function<std::int16_t(std::string_view)> fct,
-             MockArrayReader<R> array_reader, MockObjectReader<R> object_reader,
+}  // namespace parsing
+
+namespace internal {
+
+/// Reader-only requirements independent of the target type T so compilers
+/// cache satisfaction once per Reader type R rather than per (R, T) pair.
+template <class R>
+concept IsReaderBase =
+    (parsing::SupportsTaggedUnions<R> ||
+     parsing::schemaful::IsSchemafulReader<R>) &&
+    requires(R r, parsing::MockArrayReader<R> array_reader,
+             parsing::MockObjectReader<R> object_reader,
              typename R::InputArrayType arr, typename R::InputObjectType obj,
-             typename R::InputVarType var, size_t idx) {
+             typename R::InputVarType var) {
       /// Any Reader needs to define the following:
       ///
       /// 1) An InputArrayType, which must be an array-like data structure.
@@ -80,12 +77,6 @@ concept IsReader =
         r.read_object(object_reader, obj)
       } -> std::same_as<std::optional<Error>>;
 
-      /// Transforms var to a basic type (bool, integral,
-      /// floating point, std::string)
-      {
-        r.template to_basic_type<internal::wrap_in_rfl_array_t<T>>(var)
-      } -> std::same_as<rfl::Result<internal::wrap_in_rfl_array_t<T>>>;
-
       /// Casts var as an InputArrayType.
       {
         r.to_array(var)
@@ -95,6 +86,27 @@ concept IsReader =
       {
         r.to_object(var)
       } -> std::same_as<rfl::Result<typename R::InputObjectType>>;
+    };
+
+}  // namespace internal
+
+namespace parsing {
+
+/**
+ * @brief A reader for a specific format.
+ *
+ * @tparam R The reader type.
+ * @tparam T The type to be read.
+ */
+template <class R, class T>
+concept IsReader =
+    !std::is_void_v<T> && internal::IsReaderBase<R> &&
+    requires(R r, typename R::InputVarType var) {
+      /// Transforms var to a basic type (bool, integral,
+      /// floating point, std::string)
+      {
+        r.template to_basic_type<internal::wrap_in_rfl_array_t<T>>(var)
+      } -> std::same_as<rfl::Result<internal::wrap_in_rfl_array_t<T>>>;
 
       /// Uses the custom constructor, if it has been determined that T has one
       /// (see above).
