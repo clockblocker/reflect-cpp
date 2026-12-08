@@ -22,6 +22,7 @@
 #include "../../Processors.hpp"
 #include "../../Result.hpp"
 #include "../../always_false.hpp"
+#include "../../internal/StringLiteral.hpp"
 #include "../../internal/DirectFieldNames.hpp"
 #include "../../internal/always_inline.hpp"
 #include "../../internal/bind_to_tuple.hpp"
@@ -62,6 +63,8 @@
 #include "table_vm.hpp"
 
 namespace rfl {
+template <internal::StringLiteral... fields_>
+class Literal;
 struct DefaultIfMissing;
 struct NoExtraFields;
 struct NoFieldNames;
@@ -384,6 +387,23 @@ consteval bool is_simple_json_key(const std::string_view _name) noexcept {
   return true;
 }
 
+template <class T>
+struct single_literal_info {
+  static constexpr bool is_single_literal = false;
+};
+
+template <rfl::internal::StringLiteral _name>
+struct single_literal_info<rfl::Literal<_name>> {
+  static constexpr bool is_single_literal =
+      sizeof(rfl::Literal<_name>) == 1 &&
+      std::is_trivially_copyable_v<rfl::Literal<_name>> &&
+      std::is_trivially_destructible_v<rfl::Literal<_name>>;
+  static constexpr auto kName = _name;
+  static constexpr JsonSingleLiteralDesc kDesc{
+      kName.arr_.data(), kName.string_view().size(),
+      is_simple_json_key(kName.string_view())};
+};
+
 /// True when a transparent wrapper (`Rename`, `Description`, `Deprecated`,
 /// `Short`) wrapping a fundamental scalar is trivially-copyable and
 /// standard-layout with matching size/align, so `std::memcpy` into raw storage
@@ -450,8 +470,13 @@ consteval FieldKind classify_field_kind() noexcept {
   if constexpr (rfl::internal::is_extra_fields_v<CleanF> ||
                 (_mode == VmDescMode::ReadDefault && std::is_const_v<RawT>) ||
                 (_mode == VmDescMode::ReadUninit && is_peeled_read &&
-                 !is_implicit_lifetime_peeled_scalar_v<CleanF, U>) ||
-                !has_primary_json_parser_v<U, ProcessorsType>) {
+                 !is_implicit_lifetime_peeled_scalar_v<CleanF, U>)) {
+    return FieldKind::Fallback;
+  } else if constexpr (single_literal_info<U>::is_single_literal &&
+                       !rfl::internal::has_read_reflector<U> &&
+                       !rfl::internal::has_write_reflector<U>) {
+    return FieldKind::SingleLiteral;
+  } else if constexpr (!has_primary_json_parser_v<U, ProcessorsType>) {
     return FieldKind::Fallback;
   } else if constexpr (std::is_same_v<U, bool>) {
     return FieldKind::Bool;
@@ -484,7 +509,11 @@ consteval FieldKind classify_field_kind() noexcept {
     }
   } else if constexpr (std_vector_elem<U>::is_std_vector) {
     using E = typename std_vector_elem<U>::elem_type;
-    if constexpr (!has_primary_json_parser_v<E, ProcessorsType>) {
+    if constexpr (std::is_same_v<
+                      U, std::vector<std::vector<std::tuple<double, double>>>> &&
+                  has_primary_json_parser_v<double, ProcessorsType>) {
+      return FieldKind::VecVecTupleF64F64;
+    } else if constexpr (!has_primary_json_parser_v<E, ProcessorsType>) {
       return FieldKind::Fallback;
     } else if constexpr (exact_vec_kind<E>() != FieldKind::Fallback) {
       return exact_vec_kind<E>();
@@ -737,6 +766,10 @@ struct VecStructOpsStorage {
     v->resize(_n);
     return static_cast<void*>(v->data());
   }
+  static void* emplace_default(void* _d) {
+    return static_cast<void*>(
+        &std::launder(reinterpret_cast<Vec*>(_d))->emplace_back());
+  }
   static void push_move(void* _d, void* _src) {
     std::launder(reinterpret_cast<Vec*>(_d))
         ->emplace_back(std::move(*std::launder(reinterpret_cast<Sub*>(_src))));
@@ -750,17 +783,17 @@ struct VecStructOpsStorage {
   static constexpr JsonVecStructOps kOps = []() consteval {
     if constexpr (_mode == VmDescMode::Write) {
       return JsonVecStructOps{&get_desc, nullptr, nullptr, nullptr,
-                              nullptr,   nullptr, &data_and_size};
+                              nullptr,   nullptr, nullptr, &data_and_size};
     } else if constexpr (_can_inplace) {
       return JsonVecStructOps{&get_desc,        &construct_empty,
                               &destroy,         &clear_and_reserve,
-                              &resize_default,  nullptr,
-                              &data_and_size};
+                              &resize_default,  &emplace_default,
+                              nullptr,          &data_and_size};
     } else {
       return JsonVecStructOps{&get_desc,        &construct_empty,
                               &destroy,         &clear_and_reserve,
-                              nullptr,          &push_move,
-                              &data_and_size};
+                              nullptr,          nullptr,
+                              &push_move,       &data_and_size};
     }
   }();
 };
@@ -1041,7 +1074,7 @@ struct JsonStructDescBuilder {
   static consteval bool compute_can_inplace_read(
       rfl::internal::MemberTypeList<Fields...>) noexcept {
     return pos_extra_fields_ < 0 &&
-           std::is_nothrow_default_constructible_v<CleanT> &&
+           std::is_default_constructible_v<CleanT> &&
            (true && ... && field_can_inplace_read<Fields>());
   }
 
@@ -1100,6 +1133,8 @@ struct JsonStructDescBuilder {
           (_mode != VmDescMode::Write) &&
           JsonStructDescBuilder<ValT, ProcessorsType, _mode>::kCanInplaceRead;
       return &MapStructOpsStorage<ValT, ProcessorsType, _mode, ci>::kOps;
+    } else if constexpr (k == FieldKind::SingleLiteral) {
+      return &single_literal_info<CoreT>::kDesc;
     } else if constexpr (k == FieldKind::Fallback) {
       if constexpr (_mode == VmDescMode::Write &&
                     !rfl::internal::is_extra_fields_v<CleanF>) {
@@ -1278,10 +1313,10 @@ struct JsonVmStructParser {
                         nullptr);
     } else if constexpr (std::is_same_v<CleanP, typename ParentType::Object>) {
       write_vm_json_dom(&_w, &_val, desc, kProcFlags, VmDomParentKind::Object,
-                        _parent.name_, _parent.obj_->val_);
+                        _parent.name_, _parent.obj_);
     } else if constexpr (std::is_same_v<CleanP, typename ParentType::Array>) {
       write_vm_json_dom(&_w, &_val, desc, kProcFlags, VmDomParentKind::Array,
-                        {}, _parent.arr_->val_);
+                        {}, _parent.arr_);
     } else {
       static_assert(rfl::always_false_v<CleanP>, "Unsupported parent type.");
     }

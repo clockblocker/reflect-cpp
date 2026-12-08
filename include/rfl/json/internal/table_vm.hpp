@@ -54,6 +54,8 @@ enum class FieldKind : std::uint8_t {
   NestedStruct,
   VecNestedStruct,
   MapStrNestedStruct,
+  SingleLiteral,
+  VecVecTupleF64F64,
   Fallback,
 };
 
@@ -132,12 +134,19 @@ struct JsonFallbackOps {
   FallbackWriteArrFn write_arr;
 };
 
+struct JsonSingleLiteralDesc {
+  const char* str;
+  std::size_t len;
+  bool simple;
+};
+
 struct JsonVecStructOps {
   const JsonStructDesc* (*get_desc)() noexcept;
   void (*construct_empty)(void* _vec_dst) noexcept;
   void (*destroy)(void* _vec_dst) noexcept;
   void (*clear_and_reserve)(void* _vec_dst, std::size_t _n);
   void* (*resize_default)(void* _vec_dst, std::size_t _n);
+  void* (*emplace_default)(void* _vec_dst);
   void (*push_move)(void* _vec_dst, void* _elem_src);
   const void* (*data_and_size)(const void* _vec_src,
                                std::size_t* _out_size) noexcept;

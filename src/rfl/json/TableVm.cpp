@@ -33,6 +33,7 @@ SOFTWARE.
 #endif
 
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -499,6 +500,12 @@ void destroy_field(void* _fdst, const JsonFieldDesc& _fld) noexcept {
       return;
     case FieldKind::MapStrNestedStruct:
       static_cast<const JsonMapStructOps*>(_fld.extra)->destroy(_fdst);
+      return;
+    case FieldKind::VecVecTupleF64F64:
+      destroy_at_ptr<std::vector<std::vector<std::tuple<double, double>>>>(
+          _fdst);
+      return;
+    case FieldKind::SingleLiteral:
       return;
     case FieldKind::Fallback:
       if (const auto* ops = static_cast<const JsonFallbackOps*>(_fld.extra);
@@ -1026,6 +1033,70 @@ RFL_NOINLINE bool read_complex_field_value(
       return read_map_nested_struct<_uninit>(
           _val, _fdst, static_cast<const JsonMapStructOps*>(_fld.extra),
           _proc_flags, _depth, _is_set, _err_out);
+    case FieldKind::SingleLiteral: {
+      const auto* lit = static_cast<const JsonSingleLiteralDesc*>(_fld.extra);
+      const char* s = yyjson_get_str(_val);
+      if (!s) [[unlikely]] {
+        return fail_msg(_err_out, "Could not cast to string.");
+      }
+      const std::size_t len = yyjson_get_len(_val);
+      if (len != lit->len ||
+          (len > 0 && std::memcmp(s, lit->str, len) != 0)) [[unlikely]] {
+        std::string msg = "String '";
+        msg.append(s, len);
+        msg += "' did not match expected literal '";
+        msg.append(lit->str, lit->len);
+        msg += "'.";
+        return fail_err(_err_out, Error(std::move(msg)));
+      }
+      std::uint8_t zero = 0;
+      std::memcpy(_fdst, &zero, 1);
+      _is_set = true;
+      return true;
+    }
+    case FieldKind::VecVecTupleF64F64: {
+      using Outer = std::vector<std::vector<std::tuple<double, double>>>;
+      if (!yyjson_is_arr(_val)) [[unlikely]] {
+        return fail_msg(_err_out, "Could not cast to array!");
+      }
+      return read_container_inplace<Outer, _uninit>(
+          _fdst, _is_set, [_val, &_err_out](Outer& _outer) -> bool {
+            const std::size_t n0 = yyjson_arr_size(_val);
+            _outer.reserve(n0);
+            std::size_t i0 = 0, m0 = 0;
+            yyjson_val* v0 = nullptr;
+            yyjson_arr_foreach(_val, i0, m0, v0) {
+              if (!yyjson_is_arr(v0)) [[unlikely]] {
+                return fail_err(
+                    _err_out,
+                    parsing::wrap_error("", i0, Error("Could not cast to array!")));
+              }
+              auto& ring = _outer.emplace_back();
+              const std::size_t n1 = yyjson_arr_size(v0);
+              ring.reserve(n1);
+              std::size_t i1 = 0, m1 = 0;
+              yyjson_val* v1 = nullptr;
+              yyjson_arr_foreach(v0, i1, m1, v1) {
+                if (!yyjson_is_arr(v1) || yyjson_arr_size(v1) != 2) [[unlikely]] {
+                  return fail_err(
+                      _err_out,
+                      parsing::wrap_error("", i0, Error("Could not cast to tuple!")));
+                }
+                yyjson_val* e0 = yyjson_arr_get_first(v1);
+                yyjson_val* e1 = unsafe_yyjson_get_next(e0);
+                double d0 = 0.0, d1 = 0.0;
+                if (const char* em = parse_scalar(e0, d0)) [[unlikely]] {
+                  return fail_err(_err_out, parsing::wrap_error("", i0, Error(em)));
+                }
+                if (const char* em = parse_scalar(e1, d1)) [[unlikely]] {
+                  return fail_err(_err_out, parsing::wrap_error("", i0, Error(em)));
+                }
+                ring.emplace_back(d0, d1);
+              }
+            }
+            return true;
+          });
+    }
     case FieldKind::Fallback: {
       const auto* ops = static_cast<const JsonFallbackOps*>(_fld.extra);
       std::optional<Error> err;
@@ -1556,115 +1627,14 @@ bool read_struct_impl(yyjson_val* _root, void* _dst,
 }
 
 // ---------------------------------------------------------------------------
-// Direct-to-Buffer Fast JSON Writer (`VmFastBuf`, zero yyjson_mut_doc DOM)
+// Direct-to-Buffer Fast JSON Writer (unified with rfl::json::Writer::DirectJsonBuf)
 // Requires yyjson_write_number (yyjson >= 0.10.0).
 // ---------------------------------------------------------------------------
 
 #if defined(YYJSON_VERSION_HEX) && YYJSON_VERSION_HEX >= 0x000A00
 
-struct VmFastBuf {
-  char stack_[4096];
-  char* data = stack_;
-  char* ptr = stack_;
-  char* end = stack_ + sizeof(stack_);
-  bool on_heap = false;
-
-  VmFastBuf() noexcept = default;
-  ~VmFastBuf() noexcept {
-    if (on_heap) std::free(data);
-  }
-
-  VmFastBuf(const VmFastBuf&) = delete;
-  VmFastBuf& operator=(const VmFastBuf&) = delete;
-
-  RFL_COLD void grow(const std::size_t _need) {
-    const std::size_t cur_len = static_cast<std::size_t>(ptr - data);
-    const std::size_t cur_cap = static_cast<std::size_t>(end - data);
-    constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
-    if (_need > kMax - cur_len) [[unlikely]] throw std::bad_alloc();
-    const std::size_t min_cap = cur_len + _need;
-    std::size_t new_cap = (cur_cap <= kMax / 2) ? (cur_cap * 2) : kMax;
-    if (new_cap < min_cap) {
-      new_cap = (min_cap <= kMax - 256) ? (min_cap + 256) : min_cap;
-    }
-    char* next = static_cast<char*>(on_heap ? std::realloc(data, new_cap)
-                                            : std::malloc(new_cap));
-    if (!next) throw std::bad_alloc();
-    if (!on_heap) {
-      std::memcpy(next, data, cur_len);
-      on_heap = true;
-    }
-    data = next;
-    ptr = next + cur_len;
-    end = next + new_cap;
-  }
-
-  RFL_ALWAYS_INLINE void ensure(const std::size_t _n) {
-    if (static_cast<std::size_t>(end - ptr) < _n) [[unlikely]] grow(_n);
-  }
-
-  RFL_ALWAYS_INLINE void put(const char _c) {
-    ensure(1);
-    *ptr++ = _c;
-  }
-
-  RFL_ALWAYS_INLINE void append(const char* _s, const std::size_t _n) {
-    ensure(_n);
-    std::memcpy(ptr, _s, _n);
-    ptr += _n;
-  }
-
-  RFL_ALWAYS_INLINE std::size_t size() const noexcept {
-    return static_cast<std::size_t>(ptr - data);
-  }
-};
-
-constexpr char kDigits200[201] =
-    "0001020304050607080910111213141516171819"
-    "2021222324252627282930313233343536373839"
-    "4041424344454647484950515253545556575859"
-    "6061626364656667686970717273747576777879"
-    "8081828384858687888990919293949596979899";
-
-RFL_ALWAYS_INLINE void fastbuf_write_u64(VmFastBuf& _out, std::uint64_t _v) {
-  _out.ensure(24);
-  if (_v < 10) {
-    *_out.ptr++ = static_cast<char>('0' + _v);
-    return;
-  }
-  char tmp[24];
-  char* p = tmp + sizeof(tmp);
-  while (_v >= 100) {
-    const std::uint64_t q = _v / 100;
-    const std::size_t r = static_cast<std::size_t>((_v - q * 100) * 2);
-    _v = q;
-    *--p = kDigits200[r + 1];
-    *--p = kDigits200[r];
-  }
-  if (_v < 10) {
-    *--p = static_cast<char>('0' + _v);
-  } else {
-    const std::size_t r = static_cast<std::size_t>(_v * 2);
-    *--p = kDigits200[r + 1];
-    *--p = kDigits200[r];
-  }
-  const std::size_t len = static_cast<std::size_t>((tmp + sizeof(tmp)) - p);
-  std::memcpy(_out.ptr, p, len);
-  _out.ptr += len;
-}
-
-RFL_ALWAYS_INLINE void fastbuf_write_i64(VmFastBuf& _out,
-                                         const std::int64_t _v) {
-  if (_v < 0) {
-    _out.ensure(24);
-    *_out.ptr++ = '-';
-    fastbuf_write_u64(_out, static_cast<std::uint64_t>(-(_v + 1)) + 1u);
-  } else {
-    fastbuf_write_u64(_out, static_cast<std::uint64_t>(_v));
-  }
-}
-
-RFL_ALWAYS_INLINE void fastbuf_write_double(VmFastBuf& _out, const double _v) {
+RFL_ALWAYS_INLINE void fastbuf_write_double_inline(DirectJsonBuf& _out,
+                                                   const double _v) {
   if (!std::isfinite(_v)) [[unlikely]] {
     throw std::runtime_error(
         "An error occured while writing to JSON: nan or inf number is not "
@@ -1683,99 +1653,7 @@ RFL_ALWAYS_INLINE void fastbuf_write_double(VmFastBuf& _out, const double _v) {
   _out.ptr = next;
 }
 
-[[noreturn]] RFL_COLD void throw_invalid_utf8() {
-  throw std::runtime_error(
-      "An error occured while writing to JSON: invalid UTF-8 encoding in "
-      "string");
-}
-
-RFL_COLD std::size_t validate_utf8_sequence(const char* _s,
-                                            const std::size_t _i,
-                                            const std::size_t _len) {
-  const auto byte = [_s](const std::size_t _idx) noexcept {
-    return static_cast<unsigned char>(_s[_idx]);
-  };
-  const unsigned char b0 = byte(_i);
-  if (b0 >= 0xC2 && b0 <= 0xDF) {
-    if (_i + 1 < _len && (byte(_i + 1) & 0xC0) == 0x80) return 2;
-  } else if (b0 >= 0xE0 && b0 <= 0xEF) {
-    if (_i + 2 < _len) {
-      const unsigned char b1 = byte(_i + 1), b2 = byte(_i + 2);
-      if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 &&
-          !(b0 == 0xE0 && b1 < 0xA0) && !(b0 == 0xED && b1 >= 0xA0)) {
-        return 3;
-      }
-    }
-  } else if (b0 >= 0xF0 && b0 <= 0xF4) {
-    if (_i + 3 < _len) {
-      const unsigned char b1 = byte(_i + 1), b2 = byte(_i + 2),
-                          b3 = byte(_i + 3);
-      if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 &&
-          !(b0 == 0xF0 && b1 < 0x90) && !(b0 == 0xF4 && b1 >= 0x90)) {
-        return 4;
-      }
-    }
-  }
-  throw_invalid_utf8();
-}
-
-RFL_ALWAYS_INLINE void fastbuf_write_json_string(VmFastBuf& _out,
-                                                 const char* _s,
-                                                 const std::size_t _len) {
-  if (_len > std::numeric_limits<std::size_t>::max() - 8) [[unlikely]] {
-    throw std::bad_alloc();
-  }
-  _out.ensure(_len + 2);
-  *_out.ptr++ = '"';
-  std::size_t chunk_start = 0;
-  for (std::size_t i = 0; i < _len; ++i) {
-    const unsigned char c = static_cast<unsigned char>(_s[i]);
-    if (c >= 0x20 && c < 0x80 && c != '"' && c != '\\') [[likely]] continue;
-    if (c >= 0x80) [[unlikely]] {
-      i += validate_utf8_sequence(_s, i, _len) - 1;
-      continue;
-    }
-    const std::size_t n = i - chunk_start;
-    _out.ensure(n + 8);
-    if (n > 0) {
-      std::memcpy(_out.ptr, _s + chunk_start, n);
-      _out.ptr += n;
-    }
-    char esc = 0;
-    switch (c) {
-      case '"': esc = '"'; break;
-      case '\\': esc = '\\'; break;
-      case '\b': esc = 'b'; break;
-      case '\f': esc = 'f'; break;
-      case '\n': esc = 'n'; break;
-      case '\r': esc = 'r'; break;
-      case '\t': esc = 't'; break;
-      default: break;
-    }
-    if (esc) {
-      *_out.ptr++ = '\\';
-      *_out.ptr++ = esc;
-    } else {
-      static constexpr char kHex[] = "0123456789ABCDEF";
-      *_out.ptr++ = '\\';
-      *_out.ptr++ = 'u';
-      *_out.ptr++ = '0';
-      *_out.ptr++ = '0';
-      *_out.ptr++ = kHex[c >> 4];
-      *_out.ptr++ = kHex[c & 0x0F];
-    }
-    chunk_start = i + 1;
-  }
-  const std::size_t tail = _len - chunk_start;
-  _out.ensure(tail + 1);
-  if (tail > 0) {
-    std::memcpy(_out.ptr, _s + chunk_start, tail);
-    _out.ptr += tail;
-  }
-  *_out.ptr++ = '"';
-}
-
-RFL_ALWAYS_INLINE void fastbuf_write_key(VmFastBuf& _out,
+RFL_ALWAYS_INLINE void fastbuf_write_key(DirectJsonBuf& _out,
                                          const JsonFieldDesc& _fld,
                                          const bool _first) {
   if ((_fld.flags & VmFieldFlag::kNameSimple) != 0) [[likely]] {
@@ -1784,59 +1662,130 @@ RFL_ALWAYS_INLINE void fastbuf_write_key(VmFastBuf& _out,
       throw std::bad_alloc();
     }
     _out.ensure(n + 4);
-    if (!_first) *_out.ptr++ = ',';
-    *_out.ptr++ = '"';
-    std::memcpy(_out.ptr, _fld.name_data, n);
-    _out.ptr += n;
-    *_out.ptr++ = '"';
-    *_out.ptr++ = ':';
+    char* p = _out.ptr;
+    if (!_first) *p++ = ',';
+    *p++ = '"';
+    if (n > 0) {
+      std::memcpy(p, _fld.name_data, n);
+      p += n;
+    }
+    *p++ = '"';
+    *p++ = ':';
+    _out.ptr = p;
   } else {
-    if (!_first) _out.put(',');
-    fastbuf_write_json_string(_out, _fld.name_data, _fld.name_len);
-    _out.put(':');
+    _out.write_key(std::string_view(_fld.name_data, _fld.name_len), !_first);
   }
 }
 
 template <class ElemT>
-void fastbuf_write_vec_ref(VmFastBuf& _out, const std::vector<ElemT>& _vec);
+void fastbuf_write_vec_ref(DirectJsonBuf& _out, const std::vector<ElemT>& _vec);
 
 template <class T>
-RFL_ALWAYS_INLINE void fastbuf_write_value(VmFastBuf& _out, const T& _v) {
+RFL_ALWAYS_INLINE void fastbuf_write_value(DirectJsonBuf& _out, const T& _v) {
   if constexpr (std::is_same_v<T, bool>) {
-    _out.append(_v ? "true" : "false", _v ? 4 : 5);
+    _out.write_bool(_v);
   } else if constexpr (std::is_same_v<T, std::string>) {
-    fastbuf_write_json_string(_out, _v.data(), _v.size());
+    _out.write_string(_v.data(), _v.size());
   } else if constexpr (std::is_same_v<T, std::vector<std::int64_t>>) {
     fastbuf_write_vec_ref(_out, _v);
   } else if constexpr (std::is_floating_point_v<T>) {
-    fastbuf_write_double(_out, static_cast<double>(_v));
+    fastbuf_write_double_inline(_out, static_cast<double>(_v));
   } else if constexpr (std::is_unsigned_v<T>) {
-    fastbuf_write_u64(_out, static_cast<std::uint64_t>(_v));
+    _out.write_u64(static_cast<std::uint64_t>(_v));
   } else {
-    fastbuf_write_i64(_out, static_cast<std::int64_t>(_v));
+    _out.write_i64(static_cast<std::int64_t>(_v));
   }
 }
 
 template <class ElemT>
-void fastbuf_write_vec_ref(VmFastBuf& _out, const std::vector<ElemT>& _vec) {
-  _out.put('[');
+void fastbuf_write_vec_ref(DirectJsonBuf& _out, const std::vector<ElemT>& _vec) {
+  const std::size_t n = _vec.size();
+  if (n == 0) {
+    _out.append("[]", 2);
+    return;
+  }
   if constexpr (std::is_same_v<ElemT, bool>) {
-    for (std::size_t j = 0, n = _vec.size(); j < n; ++j) {
-      if (j != 0) _out.put(',');
-      fastbuf_write_value(_out, static_cast<bool>(_vec[j]));
+    _out.ensure(n * 6 + 2);
+    char* p = _out.ptr;
+    *p++ = '[';
+    for (std::size_t j = 0; j < n; ++j) {
+      if (j != 0) *p++ = ',';
+      if (_vec[j]) {
+        std::memcpy(p, "true", 4);
+        p += 4;
+      } else {
+        std::memcpy(p, "false", 5);
+        p += 5;
+      }
     }
+    *p++ = ']';
+    _out.ptr = p;
+  } else if constexpr (std::is_integral_v<ElemT>) {
+    _out.put('[');
+    const ElemT* src = _vec.data();
+    std::size_t j = 0;
+    while (j < n) {
+      const std::size_t chunk = (n - j > 128) ? 128 : (n - j);
+      _out.ensure(chunk * 22 + 2);
+      char* p = _out.ptr;
+      for (std::size_t k = 0; k < chunk; ++k, ++j) {
+        if (j != 0) *p++ = ',';
+        if constexpr (std::is_signed_v<ElemT>) {
+          const std::int64_t v = static_cast<std::int64_t>(src[j]);
+          std::uint64_t u;
+          if (v < 0) {
+            *p++ = '-';
+            u = static_cast<std::uint64_t>(-(v + 1)) + 1u;
+          } else {
+            u = static_cast<std::uint64_t>(v);
+          }
+          p = DirectJsonBuf::write_u64_raw(p, u);
+        } else {
+          p = DirectJsonBuf::write_u64_raw(p, static_cast<std::uint64_t>(src[j]));
+        }
+      }
+      _out.ptr = p;
+    }
+    _out.put(']');
+  } else if constexpr (std::is_floating_point_v<ElemT>) {
+    _out.put('[');
+    const ElemT* src = _vec.data();
+    std::size_t j = 0;
+    while (j < n) {
+      const std::size_t chunk = (n - j > 64) ? 64 : (n - j);
+      _out.ensure(chunk * 36 + 2);
+      char* p = _out.ptr;
+      for (std::size_t k = 0; k < chunk; ++k, ++j) {
+        if (j != 0) *p++ = ',';
+        const double v = static_cast<double>(src[j]);
+        if (!std::isfinite(v)) [[unlikely]] {
+          _out.ptr = p;
+          throw std::runtime_error(
+              "An error occured while writing to JSON: nan or inf number is "
+              "not allowed");
+        }
+        yyjson_val jv;
+        jv.tag = static_cast<std::uint64_t>(YYJSON_TYPE_NUM) |
+                 static_cast<std::uint64_t>(YYJSON_SUBTYPE_REAL);
+        jv.uni.f64 = v;
+        p = yyjson_write_number(&jv, p);
+      }
+      _out.ptr = p;
+    }
+    _out.put(']');
   } else {
+    _out.put('[');
     const ElemT* p = _vec.data();
-    for (std::size_t j = 0, n = _vec.size(); j < n; ++j) {
+    for (std::size_t j = 0; j < n; ++j) {
       if (j != 0) _out.put(',');
       fastbuf_write_value(_out, p[j]);
     }
+    _out.put(']');
   }
-  _out.put(']');
 }
 
 template <class T>
-RFL_ALWAYS_INLINE void fastbuf_write_scalar_slot(VmFastBuf& _out,
+RFL_ALWAYS_INLINE void fastbuf_write_scalar_slot(DirectJsonBuf& _out,
                                                  const char* _fsrc) {
   if constexpr (std::is_same_v<T, std::string>) {
     fastbuf_write_value(_out, *reinterpret_cast<const std::string*>(_fsrc));
@@ -1848,7 +1797,7 @@ RFL_ALWAYS_INLINE void fastbuf_write_scalar_slot(VmFastBuf& _out,
 }
 
 template <class T, class EmitPrefixFn>
-RFL_ALWAYS_INLINE void fastbuf_write_opt(VmFastBuf& _out, const char* _fsrc,
+RFL_ALWAYS_INLINE void fastbuf_write_opt(DirectJsonBuf& _out, const char* _fsrc,
                                          const JsonFieldDesc& _fld,
                                          const bool _omit_null,
                                          EmitPrefixFn&& _emit_prefix) {
@@ -1856,7 +1805,7 @@ RFL_ALWAYS_INLINE void fastbuf_write_opt(VmFastBuf& _out, const char* _fsrc,
   if (!opt.has_value()) {
     if (_omit_null) return;
     _emit_prefix(_fld);
-    _out.append("null", 4);
+    _out.write_null();
   } else {
     _emit_prefix(_fld);
     fastbuf_write_value(_out, *opt);
@@ -1864,63 +1813,25 @@ RFL_ALWAYS_INLINE void fastbuf_write_opt(VmFastBuf& _out, const char* _fsrc,
 }
 
 template <class ValT>
-void fastbuf_write_map(VmFastBuf& _out, const char* _fsrc) {
+void fastbuf_write_map(DirectJsonBuf& _out, const char* _fsrc) {
   _out.put('{');
   bool mfirst = true;
   for (const auto& [k, v] :
        *reinterpret_cast<const std::map<std::string, ValT>*>(_fsrc)) {
-    if (!mfirst) _out.put(',');
+    _out.write_key(k, !mfirst);
     mfirst = false;
-    fastbuf_write_json_string(_out, k.data(), k.size());
-    _out.put(':');
     fastbuf_write_value(_out, v);
   }
   _out.put('}');
 }
 
-bool can_fastbuf_recursive_impl(const JsonStructDesc* _desc,
-                                const JsonStructDesc** _visited,
-                                std::size_t& _visited_count) noexcept {
-  if (_desc->fastbuf_mode == FastBufMode::Direct) return true;
-  if (_desc->fastbuf_mode == FastBufMode::Disabled) return false;
-  for (std::size_t i = 0; i < _visited_count; ++i) {
-    if (_visited[i] == _desc) return true;
-  }
-  if (_visited_count >= 32) return false;
-  _visited[_visited_count++] = _desc;
-  for (std::uint32_t i = 0; i < _desc->num_fields; ++i) {
-    const JsonFieldDesc& fld = _desc->fields[i];
-    const JsonStructDesc* sub = nullptr;
-    if (fld.kind == FieldKind::NestedStruct) {
-      sub = static_cast<const JsonStructDesc*>(fld.extra);
-    } else if (fld.kind == FieldKind::VecNestedStruct) {
-      sub = static_cast<const JsonVecStructOps*>(fld.extra)->get_desc();
-    } else if (fld.kind == FieldKind::MapStrNestedStruct) {
-      sub = static_cast<const JsonMapStructOps*>(fld.extra)->get_desc();
-    } else if (fld.kind == FieldKind::Fallback) {
-      return false;
-    }
-    if (sub && !can_fastbuf_recursive_impl(sub, _visited, _visited_count)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-RFL_ALWAYS_INLINE bool can_use_fastbuf(const JsonStructDesc* _desc) noexcept {
-  if (_desc->fastbuf_mode == FastBufMode::Direct) [[likely]] return true;
-  if (_desc->fastbuf_mode == FastBufMode::Disabled) return false;
-  const JsonStructDesc* visited[32];
-  std::size_t visited_count = 0;
-  return can_fastbuf_recursive_impl(_desc, visited, visited_count);
-}
-
-void write_struct_fastbuf(VmFastBuf& _out, const void* _src,
-                          const JsonStructDesc* _desc,
+void write_struct_fastbuf(DirectJsonBuf& _out, const Writer* _w,
+                          const void* _src, const JsonStructDesc* _desc,
                           std::uint32_t _proc_flags);
 
 struct FastBufMapEmitCtx {
-  VmFastBuf* out;
+  DirectJsonBuf* out;
+  const Writer* w;
   const JsonStructDesc* sub_desc;
   std::uint32_t proc_flags;
   bool first;
@@ -1930,15 +1841,13 @@ void fastbuf_emit_map_struct_entry(void* _ctx_void, const char* _key,
                                    const std::size_t _key_len,
                                    const void* _val) {
   auto* ctx = static_cast<FastBufMapEmitCtx*>(_ctx_void);
-  if (!ctx->first) ctx->out->put(',');
+  ctx->out->write_key(std::string_view(_key, _key_len), !ctx->first);
   ctx->first = false;
-  fastbuf_write_json_string(*ctx->out, _key, _key_len);
-  ctx->out->put(':');
-  write_struct_fastbuf(*ctx->out, _val, ctx->sub_desc, ctx->proc_flags);
+  write_struct_fastbuf(*ctx->out, ctx->w, _val, ctx->sub_desc, ctx->proc_flags);
 }
 
-void write_struct_fastbuf(VmFastBuf& _out, const void* _src,
-                          const JsonStructDesc* _desc,
+void write_struct_fastbuf(DirectJsonBuf& _out, const Writer* _w,
+                          const void* _src, const JsonStructDesc* _desc,
                           const std::uint32_t _proc_flags) {
   const bool no_field_names = (_proc_flags & VmProcFlag::kNoFieldNames) != 0;
   const bool omit_null_opt =
@@ -1984,7 +1893,7 @@ void write_struct_fastbuf(VmFastBuf& _out, const void* _src,
       });
     } else if (fld.kind == FieldKind::NestedStruct) {
       emit_prefix(fld);
-      write_struct_fastbuf(_out, fsrc,
+      write_struct_fastbuf(_out, _w, fsrc,
                            static_cast<const JsonStructDesc*>(fld.extra),
                            _proc_flags);
     } else if (fld.kind == FieldKind::VecNestedStruct) {
@@ -1998,16 +1907,98 @@ void write_struct_fastbuf(VmFastBuf& _out, const void* _src,
       const std::size_t stride = static_cast<std::size_t>(sub->struct_size);
       for (std::size_t j = 0; j < n; ++j) {
         if (j != 0) _out.put(',');
-        write_struct_fastbuf(_out, elem_base + j * stride, sub, _proc_flags);
+        write_struct_fastbuf(_out, _w, elem_base + j * stride, sub,
+                             _proc_flags);
       }
       _out.put(']');
     } else if (fld.kind == FieldKind::MapStrNestedStruct) {
       emit_prefix(fld);
       _out.put('{');
       const auto* ops = static_cast<const JsonMapStructOps*>(fld.extra);
-      FastBufMapEmitCtx ctx{&_out, ops->get_desc(), _proc_flags, true};
+      FastBufMapEmitCtx ctx{&_out, _w, ops->get_desc(), _proc_flags, true};
       ops->for_each(fsrc, &ctx, &fastbuf_emit_map_struct_entry);
       _out.put('}');
+    } else if (fld.kind == FieldKind::SingleLiteral) {
+      emit_prefix(fld);
+      const auto* lit = static_cast<const JsonSingleLiteralDesc*>(fld.extra);
+      if (lit->simple) [[likely]] {
+        _out.ensure(lit->len + 2);
+        char* p = _out.ptr;
+        *p++ = '"';
+        if (lit->len > 0) {
+          std::memcpy(p, lit->str, lit->len);
+          p += lit->len;
+        }
+        *p++ = '"';
+        _out.ptr = p;
+      } else {
+        _out.write_string(lit->str, lit->len);
+      }
+    } else if (fld.kind == FieldKind::VecVecTupleF64F64) {
+      emit_prefix(fld);
+      const auto& outer =
+          *reinterpret_cast<const std::vector<
+              std::vector<std::tuple<double, double>>>*>(fsrc);
+      _out.put('[');
+      for (std::size_t r = 0; r < outer.size(); ++r) {
+        if (r != 0) _out.put(',');
+        const auto& ring = outer[r];
+        const std::size_t rn = ring.size();
+        _out.put('[');
+        std::size_t k = 0;
+        while (k < rn) {
+          const std::size_t chunk = (rn - k > 32) ? 32 : (rn - k);
+          _out.ensure(chunk * 68 + 2);
+          char* p = _out.ptr;
+          for (std::size_t c = 0; c < chunk; ++c, ++k) {
+            if (k != 0) *p++ = ',';
+            const double d0 = std::get<0>(ring[k]);
+            const double d1 = std::get<1>(ring[k]);
+            if (!std::isfinite(d0) || !std::isfinite(d1)) [[unlikely]] {
+              _out.ptr = p;
+              throw std::runtime_error(
+                  "An error occured while writing to JSON: nan or inf number "
+                  "is not allowed");
+            }
+            *p++ = '[';
+            yyjson_val jv;
+            jv.tag = static_cast<std::uint64_t>(YYJSON_TYPE_NUM) |
+                     static_cast<std::uint64_t>(YYJSON_SUBTYPE_REAL);
+            jv.uni.f64 = d0;
+            p = yyjson_write_number(&jv, p);
+            *p++ = ',';
+            jv.uni.f64 = d1;
+            p = yyjson_write_number(&jv, p);
+            *p++ = ']';
+          }
+          _out.ptr = p;
+        }
+        _out.put(']');
+      }
+      _out.put(']');
+    } else if (fld.kind == FieldKind::Fallback) {
+      if ((fld.flags & VmFieldFlag::kExtraFields) != 0) {
+        Writer::OutputObjectType out_obj(nullptr);
+        out_obj.has_elem_ = !first;
+        _desc->extra_ops->write_obj(static_cast<const void*>(_w), fsrc,
+                                    &out_obj);
+        first = !out_obj.has_elem_;
+      } else {
+        const auto* ops = static_cast<const JsonFallbackOps*>(fld.extra);
+        if (no_field_names) {
+          Writer::OutputArrayType out_arr(nullptr);
+          out_arr.has_elem_ = !first;
+          ops->write_arr(static_cast<const void*>(_w), fsrc, &out_arr);
+          first = !out_arr.has_elem_;
+        } else {
+          Writer::OutputObjectType out_obj(nullptr);
+          out_obj.has_elem_ = !first;
+          ops->write_obj(static_cast<const void*>(_w),
+                         std::string_view(fld.name_data, fld.name_len), fsrc,
+                         &out_obj);
+          first = !out_obj.has_elem_;
+        }
+      }
     }
   }
   _out.put(no_field_names ? ']' : '}');
@@ -2209,6 +2200,26 @@ void write_struct_dom_into(const Writer* _w, yyjson_mut_doc* _doc,
       const auto* ops = static_cast<const JsonMapStructOps*>(fld.extra);
       DomMapEmitCtx ctx{_w, _doc, obj, ops->get_desc(), _proc_flags};
       ops->for_each(fsrc, &ctx, &dom_emit_map_struct_entry);
+    } else if (fld.kind == FieldKind::SingleLiteral) {
+      const auto* lit = static_cast<const JsonSingleLiteralDesc*>(fld.extra);
+      dom_add_val(_doc, _container, no_field_names, fld,
+                  yyjson_mut_strncpy(_doc, lit->str, lit->len));
+    } else if (fld.kind == FieldKind::VecVecTupleF64F64) {
+      const auto& outer =
+          *reinterpret_cast<const std::vector<
+              std::vector<std::tuple<double, double>>>*>(fsrc);
+      yyjson_mut_val* a0 = yyjson_mut_arr(_doc);
+      dom_add_val(_doc, _container, no_field_names, fld, a0);
+      for (const auto& ring : outer) {
+        yyjson_mut_val* a1 = yyjson_mut_arr(_doc);
+        yyjson_mut_arr_add_val(a0, a1);
+        for (const auto& pt : ring) {
+          yyjson_mut_val* a2 = yyjson_mut_arr(_doc);
+          yyjson_mut_arr_add_real(_doc, a2, std::get<0>(pt));
+          yyjson_mut_arr_add_real(_doc, a2, std::get<1>(pt));
+          yyjson_mut_arr_add_val(a1, a2);
+        }
+      }
     } else if (fld.kind == FieldKind::Fallback) {
       if ((fld.flags & VmFieldFlag::kExtraFields) != 0) {
         Writer::OutputObjectType out_obj(_container);
@@ -2228,6 +2239,1484 @@ void write_struct_dom_into(const Writer* _w, yyjson_mut_doc* _doc,
       }
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Direct Zero-DOM Streaming JSON Reader (`DirectJsonScanner`)
+// Speculative strict RFC 8259 single-pass reader bypassing yyjson_doc.
+// Compact L1i-resident inner loop, register-local cursor, predicted
+// declaration-order key match, and transparent fallback to yyjson + TableVm.
+// ---------------------------------------------------------------------------
+
+alignas(64) constexpr std::uint8_t kStreamWsLut[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0,  // 0x09 \t, 0x0A \n, 0x0D \r
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // 0x20 ' '
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
+RFL_ALWAYS_INLINE const char* stream_skip_ws(const char* p,
+                                             const char* const _end) noexcept {
+  if (p < _end && kStreamWsLut[static_cast<unsigned char>(*p)]) {
+    ++p;
+    // Skip 8-space indentation chunks right after '\n' in pretty-printed JSON.
+    while (static_cast<std::size_t>(_end - p) >= 8) {
+      std::uint64_t w;
+      std::memcpy(&w, p, 8);
+      if (w != 0x2020202020202020ULL) break;
+      p += 8;
+    }
+    while (p < _end && kStreamWsLut[static_cast<unsigned char>(*p)]) {
+      ++p;
+    }
+  }
+  return p;
+}
+
+RFL_COLD std::size_t stream_validate_utf8(const char* _s, const std::size_t _i,
+                                          const std::size_t _len) noexcept {
+  const auto byte = [_s](const std::size_t _idx) noexcept {
+    return static_cast<unsigned char>(_s[_idx]);
+  };
+  const unsigned char b0 = byte(_i);
+  if (b0 >= 0xC2 && b0 <= 0xDF) {
+    if (_i + 1 < _len && (byte(_i + 1) & 0xC0) == 0x80) return 2;
+  } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+    if (_i + 2 < _len) {
+      const unsigned char b1 = byte(_i + 1);
+      const unsigned char b2 = byte(_i + 2);
+      if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 &&
+          !(b0 == 0xE0 && b1 < 0xA0) && !(b0 == 0xED && b1 >= 0xA0)) {
+        return 3;
+      }
+    }
+  } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+    if (_i + 3 < _len) {
+      const unsigned char b1 = byte(_i + 1);
+      const unsigned char b2 = byte(_i + 2);
+      const unsigned char b3 = byte(_i + 3);
+      if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 &&
+          !(b0 == 0xF0 && b1 < 0x90) && !(b0 == 0xF4 && b1 >= 0x90)) {
+        return 4;
+      }
+    }
+  }
+  return 0;
+}
+
+/// Scans a clean printable-ASCII JSON string `"..."` without escapes.
+/// Returns pointer right after closing `"` or `nullptr` on escapes/UTF-8/error.
+RFL_ALWAYS_INLINE const char* stream_scan_simple_str(
+    const char* p, const char* const _end, const char*& _out_ptr,
+    std::size_t& _out_len) noexcept {
+  if (p >= _end || *p != '"') [[unlikely]] return nullptr;
+  ++p;
+  const char* const start = p;
+  if constexpr (std::endian::native == std::endian::little) {
+    while (static_cast<std::size_t>(_end - p) >= 8) {
+      std::uint64_t w;
+      std::memcpy(&w, p, 8);
+      const std::uint64_t m = DirectJsonBuf::swar_has_unsafe(w);
+      if (m != 0) {
+        p += static_cast<std::size_t>(std::countr_zero(m)) >> 3;
+        if (*p == '"') [[likely]] {
+          _out_ptr = start;
+          _out_len = static_cast<std::size_t>(p - start);
+          return p + 1;
+        }
+        return nullptr;
+      }
+      p += 8;
+    }
+  }
+  while (p < _end) {
+    const unsigned char c = static_cast<unsigned char>(*p);
+    if (c == '"') {
+      _out_ptr = start;
+      _out_len = static_cast<std::size_t>(p - start);
+      return p + 1;
+    }
+    if (c < 0x20 || c >= 0x80 || c == '\\') [[unlikely]] return nullptr;
+    ++p;
+  }
+  return nullptr;
+}
+
+RFL_COLD RFL_NOINLINE const char* stream_scan_string_slow(
+    const char* p, const char* const _end, const char* const _start,
+    std::string& _out) {
+  _out.assign(_start, static_cast<std::size_t>(p - _start));
+  const char* chunk = p;
+  while (p < _end) {
+    const unsigned char c = static_cast<unsigned char>(*p);
+    if (c == '"') {
+      if (p > chunk) _out.append(chunk, static_cast<std::size_t>(p - chunk));
+      return p + 1;
+    }
+    if (c >= 0x20 && c < 0x80 && c != '\\') [[likely]] {
+      ++p;
+      continue;
+    }
+    if (c >= 0x80) {
+      const std::size_t rem = static_cast<std::size_t>(_end - p);
+      const std::size_t step = stream_validate_utf8(p, 0, rem);
+      if (step == 0) return nullptr;
+      p += step;
+      continue;
+    }
+    if (c == '\\') {
+      if (p > chunk) _out.append(chunk, static_cast<std::size_t>(p - chunk));
+      ++p;
+      if (p >= _end) return nullptr;
+      char unesc = 0;
+      switch (*p) {
+        case '"': unesc = '"'; break;
+        case '\\': unesc = '\\'; break;
+        case '/': unesc = '/'; break;
+        case 'b': unesc = '\b'; break;
+        case 'f': unesc = '\f'; break;
+        case 'n': unesc = '\n'; break;
+        case 'r': unesc = '\r'; break;
+        case 't': unesc = '\t'; break;
+        default: return nullptr;  // \uXXXX -> bail cleanly to yyjson
+      }
+      _out.push_back(unesc);
+      ++p;
+      chunk = p;
+      continue;
+    }
+    return nullptr;
+  }
+  return nullptr;
+}
+
+template <bool _uninit>
+RFL_ALWAYS_INLINE const char* stream_scan_string_into(const char* p,
+                                                      const char* const _end,
+                                                      void* _fdst) {
+  if (p >= _end || *p != '"') [[unlikely]] return nullptr;
+  ++p;
+  const char* const start = p;
+  if constexpr (std::endian::native == std::endian::little) {
+    while (static_cast<std::size_t>(_end - p) >= 8) {
+      std::uint64_t w;
+      std::memcpy(&w, p, 8);
+      const std::uint64_t m = DirectJsonBuf::swar_has_unsafe(w);
+      if (m != 0) {
+        p += static_cast<std::size_t>(std::countr_zero(m)) >> 3;
+        if (*p == '"') [[likely]] {
+          const std::size_t len = static_cast<std::size_t>(p - start);
+          if constexpr (_uninit) {
+            ::new (_fdst) std::string(start, len);
+          } else {
+            std::launder(reinterpret_cast<std::string*>(_fdst))
+                ->assign(start, len);
+          }
+          return p + 1;
+        }
+        goto slow;
+      }
+      p += 8;
+    }
+  }
+  while (p < _end) {
+    const unsigned char c = static_cast<unsigned char>(*p);
+    if (c == '"') {
+      const std::size_t len = static_cast<std::size_t>(p - start);
+      if constexpr (_uninit) {
+        ::new (_fdst) std::string(start, len);
+      } else {
+        std::launder(reinterpret_cast<std::string*>(_fdst))->assign(start, len);
+      }
+      return p + 1;
+    }
+    if (c < 0x20 || c >= 0x80 || c == '\\') [[unlikely]] goto slow;
+    ++p;
+  }
+  return nullptr;
+slow:
+  if constexpr (_uninit) {
+    auto* sp = ::new (_fdst) std::string();
+    const char* next = stream_scan_string_slow(p, _end, start, *sp);
+    if (!next) {
+      std::destroy_at(sp);
+      return nullptr;
+    }
+    return next;
+  } else {
+    auto* sp = std::launder(reinterpret_cast<std::string*>(_fdst));
+    return stream_scan_string_slow(p, _end, start, *sp);
+  }
+}
+
+RFL_ALWAYS_INLINE const char* stream_scan_bool(const char* p,
+                                               const char* const _end,
+                                               bool& _out) noexcept {
+  const std::size_t rem = static_cast<std::size_t>(_end - p);
+  if (rem >= 4 && std::memcmp(p, "true", 4) == 0) {
+    _out = true;
+    return p + 4;
+  }
+  if (rem >= 5 && std::memcmp(p, "false", 5) == 0) {
+    _out = false;
+    return p + 5;
+  }
+  return nullptr;
+}
+
+/// Single shared strict RFC 8259 signed 64-bit integer scanner.
+RFL_ALWAYS_INLINE const char* stream_scan_i64(const char* p,
+                                              const char* const _end,
+                                              std::int64_t& _out) noexcept {
+  if (p >= _end) [[unlikely]] return nullptr;
+  bool neg = false;
+  if (*p == '-') {
+    neg = true;
+    ++p;
+    if (p >= _end) [[unlikely]] return nullptr;
+  }
+  const unsigned char d0 = static_cast<unsigned char>(*p - '0');
+  if (d0 > 9) [[unlikely]] return nullptr;
+  ++p;
+  std::uint64_t val = d0;
+  if (d0 == 0) {
+    if (p < _end && static_cast<unsigned char>(*p - '0') <= 9) [[unlikely]] {
+      return nullptr;
+    }
+  } else {
+    const char* const limit = (p + 17 < _end) ? (p + 17) : _end;
+    while (p < limit) {
+      const unsigned char d = static_cast<unsigned char>(*p - '0');
+      if (d > 9) break;
+      val = val * 10u + d;
+      ++p;
+    }
+    if (p < _end && static_cast<unsigned char>(*p - '0') <= 9) [[unlikely]] {
+      return nullptr;  // 19+ digits -> bail to yyjson
+    }
+  }
+  if (p < _end && (*p == '.' || *p == 'e' || *p == 'E')) [[unlikely]] {
+    return nullptr;
+  }
+  _out = neg ? -static_cast<std::int64_t>(val)
+             : static_cast<std::int64_t>(val);
+  return p;
+}
+
+/// Single shared strict RFC 8259 unsigned 64-bit integer scanner.
+RFL_ALWAYS_INLINE const char* stream_scan_u64(const char* p,
+                                              const char* const _end,
+                                              std::uint64_t& _out) noexcept {
+  if (p >= _end) [[unlikely]] return nullptr;
+  const unsigned char d0 = static_cast<unsigned char>(*p - '0');
+  if (d0 > 9) [[unlikely]] return nullptr;
+  ++p;
+  std::uint64_t val = d0;
+  if (d0 == 0) {
+    if (p < _end && static_cast<unsigned char>(*p - '0') <= 9) [[unlikely]] {
+      return nullptr;
+    }
+  } else {
+    const char* const limit = (p + 17 < _end) ? (p + 17) : _end;
+    while (p < limit) {
+      const unsigned char d = static_cast<unsigned char>(*p - '0');
+      if (d > 9) break;
+      val = val * 10u + d;
+      ++p;
+    }
+    if (p < _end && static_cast<unsigned char>(*p - '0') <= 9) [[unlikely]] {
+      return nullptr;  // 19+ digits -> bail to yyjson
+    }
+  }
+  if (p < _end && (*p == '.' || *p == 'e' || *p == 'E')) [[unlikely]] {
+    return nullptr;
+  }
+  _out = val;
+  return p;
+}
+
+#if defined(__SIZEOF_INT128__)
+struct EiselLemirePow10 {
+  std::uint64_t hi;
+  std::uint64_t lo;
+  std::int16_t e2;
+};
+
+constexpr EiselLemirePow10 kEiselLemirePow10[65] = {
+    {0xcfb11ead453994baULL, 0x67de18eda5814af3ULL, -107},
+    {0x81ceb32c4b43fcf4ULL, 0x80eacf948770ced8ULL, -103},
+    {0xa2425ff75e14fc31ULL, 0xa1258379a94d028eULL, -100},
+    {0xcad2f7f5359a3b3eULL, 0x096ee45813a04331ULL, -97},
+    {0xfd87b5f28300ca0dULL, 0x8bca9d6e188853fdULL, -94},
+    {0x9e74d1b791e07e48ULL, 0x775ea264cf55347eULL, -90},
+    {0xc612062576589ddaULL, 0x95364afe032a819eULL, -87},
+    {0xf79687aed3eec551ULL, 0x3a83ddbd83f52205ULL, -84},
+    {0x9abe14cd44753b52ULL, 0xc4926a9672793543ULL, -80},
+    {0xc16d9a0095928a27ULL, 0x75b7053c0f178294ULL, -77},
+    {0xf1c90080baf72cb1ULL, 0x5324c68b12dd6339ULL, -74},
+    {0x971da05074da7beeULL, 0xd3f6fc16ebca5e04ULL, -70},
+    {0xbce5086492111aeaULL, 0x88f4bb1ca6bcf585ULL, -67},
+    {0xec1e4a7db69561a5ULL, 0x2b31e9e3d06c32e6ULL, -64},
+    {0x9392ee8e921d5d07ULL, 0x3aff322e62439fd0ULL, -60},
+    {0xb877aa3236a4b449ULL, 0x09befeb9fad487c3ULL, -57},
+    {0xe69594bec44de15bULL, 0x4c2ebe687989a9b4ULL, -54},
+    {0x901d7cf73ab0acd9ULL, 0x0f9d37014bf60a11ULL, -50},
+    {0xb424dc35095cd80fULL, 0x538484c19ef38c95ULL, -47},
+    {0xe12e13424bb40e13ULL, 0x2865a5f206b06fbaULL, -44},
+    {0x8cbccc096f5088cbULL, 0xf93f87b7442e45d4ULL, -40},
+    {0xafebff0bcb24aafeULL, 0xf78f69a51539d749ULL, -37},
+    {0xdbe6fecebdedd5beULL, 0xb573440e5a884d1cULL, -34},
+    {0x89705f4136b4a597ULL, 0x31680a88f8953031ULL, -30},
+    {0xabcc77118461cefcULL, 0xfdc20d2b36ba7c3eULL, -27},
+    {0xd6bf94d5e57a42bcULL, 0x3d32907604691b4dULL, -24},
+    {0x8637bd05af6c69b5ULL, 0xa63f9a49c2c1b110ULL, -20},
+    {0xa7c5ac471b478423ULL, 0x0fcf80dc33721d54ULL, -17},
+    {0xd1b71758e219652bULL, 0xd3c36113404ea4a9ULL, -14},
+    {0x83126e978d4fdf3bULL, 0x645a1cac083126eaULL, -10},
+    {0xa3d70a3d70a3d70aULL, 0x3d70a3d70a3d70a4ULL, -7},
+    {0xccccccccccccccccULL, 0xcccccccccccccccdULL, -4},
+    {0x8000000000000000ULL, 0x0000000000000000ULL, 0},
+    {0xa000000000000000ULL, 0x0000000000000000ULL, 3},
+    {0xc800000000000000ULL, 0x0000000000000000ULL, 6},
+    {0xfa00000000000000ULL, 0x0000000000000000ULL, 9},
+    {0x9c40000000000000ULL, 0x0000000000000000ULL, 13},
+    {0xc350000000000000ULL, 0x0000000000000000ULL, 16},
+    {0xf424000000000000ULL, 0x0000000000000000ULL, 19},
+    {0x9896800000000000ULL, 0x0000000000000000ULL, 23},
+    {0xbebc200000000000ULL, 0x0000000000000000ULL, 26},
+    {0xee6b280000000000ULL, 0x0000000000000000ULL, 29},
+    {0x9502f90000000000ULL, 0x0000000000000000ULL, 33},
+    {0xba43b74000000000ULL, 0x0000000000000000ULL, 36},
+    {0xe8d4a51000000000ULL, 0x0000000000000000ULL, 39},
+    {0x9184e72a00000000ULL, 0x0000000000000000ULL, 43},
+    {0xb5e620f480000000ULL, 0x0000000000000000ULL, 46},
+    {0xe35fa931a0000000ULL, 0x0000000000000000ULL, 49},
+    {0x8e1bc9bf04000000ULL, 0x0000000000000000ULL, 53},
+    {0xb1a2bc2ec5000000ULL, 0x0000000000000000ULL, 56},
+    {0xde0b6b3a76400000ULL, 0x0000000000000000ULL, 59},
+    {0x8ac7230489e80000ULL, 0x0000000000000000ULL, 63},
+    {0xad78ebc5ac620000ULL, 0x0000000000000000ULL, 66},
+    {0xd8d726b7177a8000ULL, 0x0000000000000000ULL, 69},
+    {0x878678326eac9000ULL, 0x0000000000000000ULL, 73},
+    {0xa968163f0a57b400ULL, 0x0000000000000000ULL, 76},
+    {0xd3c21bcecceda100ULL, 0x0000000000000000ULL, 79},
+    {0x84595161401484a0ULL, 0x0000000000000000ULL, 83},
+    {0xa56fa5b99019a5c8ULL, 0x0000000000000000ULL, 86},
+    {0xcecb8f27f4200f3aULL, 0x0000000000000000ULL, 89},
+    {0x813f3978f8940984ULL, 0x4000000000000000ULL, 93},
+    {0xa18f07d736b90be5ULL, 0x5000000000000000ULL, 96},
+    {0xc9f2c9cd04674edeULL, 0xa400000000000000ULL, 99},
+    {0xfc6f7c4045812296ULL, 0x4d00000000000000ULL, 102},
+    {0x9dc5ada82b70b59dULL, 0xf020000000000000ULL, 106},
+};
+
+RFL_ALWAYS_INLINE bool stream_eisel_lemire_f64(const std::uint64_t _mant,
+                                               const int _exp10,
+                                               const bool _neg,
+                                               double& _out) noexcept {
+  if (_mant == 0) {
+    _out = _neg ? -0.0 : 0.0;
+    return true;
+  }
+  if (_exp10 < -32 || _exp10 > 32) [[unlikely]] return false;
+  const int lz = std::countl_zero(_mant);
+  const std::uint64_t sig = _mant << lz;
+  const auto& pw = kEiselLemirePow10[_exp10 + 32];
+  const unsigned __int128 p1 = static_cast<unsigned __int128>(sig) * pw.hi;
+  std::uint64_t upper = static_cast<std::uint64_t>(p1 >> 64);
+  std::uint64_t lower = static_cast<std::uint64_t>(p1);
+  if ((upper & 0x1FFULL) == 0x1FFULL) [[unlikely]] {
+    const unsigned __int128 p2 = static_cast<unsigned __int128>(sig) * pw.lo;
+    const std::uint64_t p2_hi = static_cast<std::uint64_t>(p2 >> 64);
+    const std::uint64_t sum = lower + p2_hi;
+    if (sum < lower) ++upper;
+    lower = sum;
+    if (lower + 2u < 2u && (upper & 0x1FFULL) == 0x1FFULL) return false;
+  }
+  const int upperbit = static_cast<int>(upper >> 63);
+  const int shift = 10 + upperbit;
+  const std::uint64_t round_mask = (std::uint64_t{1} << shift) - 1u;
+  const std::uint64_t half = std::uint64_t{1} << (shift - 1);
+  const std::uint64_t rem = upper & round_mask;
+  if (rem == half) [[unlikely]] return false;
+  std::uint64_t mant53 = upper >> shift;
+  int carry = 0;
+  if (rem > half) {
+    ++mant53;
+    if (mant53 == (std::uint64_t{1} << 53)) [[unlikely]] {
+      mant53 >>= 1;
+      carry = 1;
+    }
+  }
+  const int biased = (63 - lz) + pw.e2 + upperbit + carry + 1023;
+  if (biased <= 0 || biased >= 2047) [[unlikely]] return false;
+  const std::uint64_t bits =
+      (static_cast<std::uint64_t>(_neg) << 63) |
+      (static_cast<std::uint64_t>(biased) << 52) |
+      (mant53 & ((std::uint64_t{1} << 52) - 1u));
+  _out = std::bit_cast<double>(bits);
+  return true;
+}
+#endif
+
+template <class FloatT>
+RFL_COLD RFL_NOINLINE bool stream_scan_float_fallback(const char* _start,
+                                                      const char* _end_num,
+                                                      FloatT& _out) noexcept {
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+  FloatT v{};
+  const auto res = std::from_chars(_start, _end_num, v);
+  if (res.ec == std::errc{} && res.ptr == _end_num && std::isfinite(v))
+      [[likely]] {
+    _out = v;
+    return true;
+  }
+#endif
+  return false;
+}
+
+template <class FloatT>
+RFL_ALWAYS_INLINE const char* stream_scan_float(const char* p,
+                                                const char* const _end,
+                                                FloatT& _out) noexcept {
+  const char* const num_start = p;
+  if (p >= _end) [[unlikely]] return nullptr;
+  bool neg = false;
+  if (*p == '-') {
+    neg = true;
+    ++p;
+    if (p >= _end) [[unlikely]] return nullptr;
+  }
+  const unsigned char d0 = static_cast<unsigned char>(*p - '0');
+  if (d0 > 9) [[unlikely]] return nullptr;
+  ++p;
+  std::uint64_t mant = d0;
+  int sig_digits = (d0 != 0) ? 1 : 0;
+  int exp10 = 0;
+  bool exact_ok = true;
+  if (d0 == 0) {
+    if (p < _end && static_cast<unsigned char>(*p - '0') <= 9) [[unlikely]] {
+      return nullptr;
+    }
+  } else {
+    while (p < _end) {
+      const unsigned char d = static_cast<unsigned char>(*p - '0');
+      if (d > 9) break;
+      if (sig_digits < 19) [[likely]] {
+        mant = mant * 10u + d;
+        ++sig_digits;
+      } else {
+        exact_ok = false;
+        ++exp10;
+      }
+      ++p;
+    }
+  }
+  if (p < _end && *p == '.') {
+    ++p;
+    if (p >= _end || static_cast<unsigned char>(*p - '0') > 9) [[unlikely]] {
+      return nullptr;
+    }
+    while (p < _end) {
+      const unsigned char d = static_cast<unsigned char>(*p - '0');
+      if (d > 9) break;
+      if (sig_digits == 0 && d == 0) {
+        --exp10;
+      } else if (sig_digits < 19) [[likely]] {
+        mant = mant * 10u + d;
+        ++sig_digits;
+        --exp10;
+      } else {
+        exact_ok = false;
+      }
+      ++p;
+    }
+  }
+  if (p < _end && (*p == 'e' || *p == 'E')) [[unlikely]] {
+    ++p;
+    bool exp_neg = false;
+    if (p < _end && (*p == '+' || *p == '-')) {
+      exp_neg = (*p == '-');
+      ++p;
+    }
+    if (p >= _end || static_cast<unsigned char>(*p - '0') > 9) [[unlikely]] {
+      return nullptr;
+    }
+    int e = 0;
+    while (p < _end) {
+      const unsigned char d = static_cast<unsigned char>(*p - '0');
+      if (d > 9) break;
+      if (e < 10000) e = e * 10 + static_cast<int>(d);
+      ++p;
+    }
+    exp10 += exp_neg ? -e : e;
+  }
+
+  if constexpr (std::is_same_v<FloatT, double>) {
+    static constexpr double kPow10[23] = {
+        1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+        1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    if (exact_ok && mant <= ((std::uint64_t{1} << 53) - 1u) && exp10 >= -22 &&
+        exp10 <= 22) [[likely]] {
+      double v = static_cast<double>(mant);
+      if (exp10 > 0) v *= kPow10[exp10];
+      else if (exp10 < 0) v /= kPow10[-exp10];
+      _out = neg ? -v : v;
+      return p;
+    }
+#if defined(__SIZEOF_INT128__)
+    if (exact_ok && stream_eisel_lemire_f64(mant, exp10, neg, _out)) [[likely]] {
+      return p;
+    }
+#endif
+  } else {
+    static constexpr float kPow10f[11] = {1e0f, 1e1f, 1e2f, 1e3f, 1e4f, 1e5f,
+                                          1e6f, 1e7f, 1e8f, 1e9f, 1e10f};
+    if (exact_ok && mant <= ((std::uint64_t{1} << 24) - 1u) && exp10 >= -10 &&
+        exp10 <= 10) [[likely]] {
+      float v = static_cast<float>(mant);
+      if (exp10 > 0) v *= kPow10f[exp10];
+      else if (exp10 < 0) v /= kPow10f[-exp10];
+      _out = neg ? -v : v;
+      return p;
+    }
+  }
+  return stream_scan_float_fallback(num_start, p, _out) ? p : nullptr;
+}
+
+template <class T>
+RFL_ALWAYS_INLINE void store_opt_val(void* _fdst, const bool _uninit_flag,
+                                     const T _v) noexcept {
+  if (_uninit_flag) {
+    ::new (_fdst) std::optional<T>(_v);
+  } else {
+    std::launder(reinterpret_cast<std::optional<T>*>(_fdst))->emplace(_v);
+  }
+}
+
+/// Out-of-line handler for non-null scalar optionals (OptBool..OptF64) to keep
+/// `stream_read_struct` tiny and L1i-resident.
+template <bool _uninit>
+RFL_NOINLINE const char* stream_scan_opt_scalar_nonnull(
+    const char* p, const char* const _end, void* _fdst,
+    const FieldKind _kind) noexcept {
+  switch (_kind) {
+    case FieldKind::OptBool: {
+      bool b = false;
+      p = stream_scan_bool(p, _end, b);
+      if (!p) return nullptr;
+      store_opt_val<bool>(_fdst, _uninit, b);
+      return p;
+    }
+    case FieldKind::OptI8:
+    case FieldKind::OptI16:
+    case FieldKind::OptI32:
+    case FieldKind::OptI64: {
+      std::int64_t sv = 0;
+      p = stream_scan_i64(p, _end, sv);
+      if (!p) return nullptr;
+      if (_kind == FieldKind::OptI64) {
+        store_opt_val<std::int64_t>(_fdst, _uninit, sv);
+      } else if (_kind == FieldKind::OptI32) {
+        if (sv < std::numeric_limits<std::int32_t>::min() ||
+            sv > std::numeric_limits<std::int32_t>::max()) return nullptr;
+        store_opt_val<std::int32_t>(_fdst, _uninit, static_cast<std::int32_t>(sv));
+      } else if (_kind == FieldKind::OptI16) {
+        if (sv < std::numeric_limits<std::int16_t>::min() ||
+            sv > std::numeric_limits<std::int16_t>::max()) return nullptr;
+        store_opt_val<std::int16_t>(_fdst, _uninit, static_cast<std::int16_t>(sv));
+      } else {
+        if (sv < std::numeric_limits<std::int8_t>::min() ||
+            sv > std::numeric_limits<std::int8_t>::max()) return nullptr;
+        store_opt_val<std::int8_t>(_fdst, _uninit, static_cast<std::int8_t>(sv));
+      }
+      return p;
+    }
+    case FieldKind::OptU8:
+    case FieldKind::OptU16:
+    case FieldKind::OptU32:
+    case FieldKind::OptU64: {
+      std::uint64_t uv = 0;
+      p = stream_scan_u64(p, _end, uv);
+      if (!p) return nullptr;
+      if (_kind == FieldKind::OptU64) {
+        store_opt_val<std::uint64_t>(_fdst, _uninit, uv);
+      } else if (_kind == FieldKind::OptU32) {
+        if (uv > std::numeric_limits<std::uint32_t>::max()) return nullptr;
+        store_opt_val<std::uint32_t>(_fdst, _uninit, static_cast<std::uint32_t>(uv));
+      } else if (_kind == FieldKind::OptU16) {
+        if (uv > std::numeric_limits<std::uint16_t>::max()) return nullptr;
+        store_opt_val<std::uint16_t>(_fdst, _uninit, static_cast<std::uint16_t>(uv));
+      } else {
+        if (uv > std::numeric_limits<std::uint8_t>::max()) return nullptr;
+        store_opt_val<std::uint8_t>(_fdst, _uninit, static_cast<std::uint8_t>(uv));
+      }
+      return p;
+    }
+    case FieldKind::OptF32: {
+      float f = 0.0f;
+      p = stream_scan_float(p, _end, f);
+      if (!p) return nullptr;
+      store_opt_val<float>(_fdst, _uninit, f);
+      return p;
+    }
+    case FieldKind::OptF64: {
+      double d = 0.0;
+      p = stream_scan_float(p, _end, d);
+      if (!p) return nullptr;
+      store_opt_val<double>(_fdst, _uninit, d);
+      return p;
+    }
+    default:
+      return nullptr;
+  }
+}
+
+RFL_NOINLINE const char* stream_skip_value(const char* p,
+                                           const char* const _end,
+                                           const std::uint32_t _depth) noexcept {
+  if (_depth > kVmMaxDepth) return nullptr;
+  p = stream_skip_ws(p, _end);
+  if (p >= _end) return nullptr;
+  const char c = *p;
+  if (c == '"') {
+    const char* kp = nullptr;
+    std::size_t kl = 0;
+    return stream_scan_simple_str(p, _end, kp, kl);
+  }
+  if (c == '{') {
+    ++p;
+    p = stream_skip_ws(p, _end);
+    if (p < _end && *p == '}') return p + 1;
+    for (;;) {
+      const char* kp = nullptr;
+      std::size_t kl = 0;
+      p = stream_scan_simple_str(p, _end, kp, kl);
+      if (!p) return nullptr;
+      p = stream_skip_ws(p, _end);
+      if (p >= _end || *p != ':') return nullptr;
+      p = stream_skip_value(p + 1, _end, _depth + 1);
+      if (!p) return nullptr;
+      p = stream_skip_ws(p, _end);
+      if (p >= _end) return nullptr;
+      if (*p == ',') {
+        p = stream_skip_ws(p + 1, _end);
+        continue;
+      }
+      if (*p == '}') return p + 1;
+      return nullptr;
+    }
+  }
+  if (c == '[') {
+    ++p;
+    p = stream_skip_ws(p, _end);
+    if (p < _end && *p == ']') return p + 1;
+    for (;;) {
+      p = stream_skip_value(p, _end, _depth + 1);
+      if (!p) return nullptr;
+      p = stream_skip_ws(p, _end);
+      if (p >= _end) return nullptr;
+      if (*p == ',') {
+        ++p;
+        continue;
+      }
+      if (*p == ']') return p + 1;
+      return nullptr;
+    }
+  }
+  if (c == 't' && static_cast<std::size_t>(_end - p) >= 4 &&
+      std::memcmp(p, "true", 4) == 0) {
+    return p + 4;
+  }
+  if (c == 'f' && static_cast<std::size_t>(_end - p) >= 5 &&
+      std::memcmp(p, "false", 5) == 0) {
+    return p + 5;
+  }
+  if (c == 'n' && static_cast<std::size_t>(_end - p) >= 4 &&
+      std::memcmp(p, "null", 4) == 0) {
+    return p + 4;
+  }
+  if (c == '-' || (c >= '0' && c <= '9')) {
+    double dummy = 0.0;
+    return stream_scan_float(p, _end, dummy);
+  }
+  return nullptr;
+}
+
+template <class ElemT>
+RFL_NOINLINE const char* stream_read_vec_into(const char* p,
+                                              const char* const _end,
+                                              std::vector<ElemT>& _vec) {
+  if (p >= _end || *p != '[') [[unlikely]] return nullptr;
+  p = stream_skip_ws(p + 1, _end);
+  if (p < _end && *p == ']') return p + 1;
+  for (;;) {
+    if constexpr (std::is_same_v<ElemT, bool>) {
+      bool b = false;
+      p = stream_scan_bool(p, _end, b);
+      if (!p) [[unlikely]] return nullptr;
+      _vec.push_back(b);
+    } else if constexpr (std::is_same_v<ElemT, std::string>) {
+      auto& s = _vec.emplace_back();
+      p = stream_scan_string_into<false>(p, _end, &s);
+      if (!p) [[unlikely]] return nullptr;
+    } else if constexpr (std::is_floating_point_v<ElemT>) {
+      ElemT v{};
+      p = stream_scan_float(p, _end, v);
+      if (!p) [[unlikely]] return nullptr;
+      _vec.push_back(v);
+    } else if constexpr (std::is_signed_v<ElemT>) {
+      std::int64_t sv = 0;
+      p = stream_scan_i64(p, _end, sv);
+      if (!p) [[unlikely]] return nullptr;
+      if constexpr (sizeof(ElemT) < 8) {
+        if (sv < std::numeric_limits<ElemT>::min() ||
+            sv > std::numeric_limits<ElemT>::max()) [[unlikely]] {
+          return nullptr;
+        }
+      }
+      _vec.push_back(static_cast<ElemT>(sv));
+    } else {
+      std::uint64_t uv = 0;
+      p = stream_scan_u64(p, _end, uv);
+      if (!p) [[unlikely]] return nullptr;
+      if constexpr (sizeof(ElemT) < 8) {
+        if (uv > std::numeric_limits<ElemT>::max()) [[unlikely]] return nullptr;
+      }
+      _vec.push_back(static_cast<ElemT>(uv));
+    }
+    p = stream_skip_ws(p, _end);
+    if (p >= _end) [[unlikely]] return nullptr;
+    if (*p == ',') {
+      p = stream_skip_ws(p + 1, _end);
+      continue;
+    }
+    if (*p == ']') return p + 1;
+    return nullptr;
+  }
+}
+
+template <class ValT, bool _uninit>
+RFL_NOINLINE const char* stream_read_map_field(const char* p,
+                                               const char* const _end,
+                                               void* _fdst, bool& _is_set) {
+  if (p >= _end || *p != '{') [[unlikely]] return nullptr;
+  ++p;
+  using MapT = std::map<std::string, ValT>;
+  const char* res = nullptr;
+  const bool ok = read_container_inplace<MapT, _uninit>(
+      _fdst, _is_set, [&](MapT& _mp) -> bool {
+        p = stream_skip_ws(p, _end);
+        if (p < _end && *p == '}') {
+          res = p + 1;
+          return true;
+        }
+        for (;;) {
+          const char* kp = nullptr;
+          std::size_t kl = 0;
+          p = stream_scan_simple_str(p, _end, kp, kl);
+          if (!p) [[unlikely]] return false;
+          if (p < _end && *p == ':') [[likely]] {
+            ++p;
+          } else {
+            p = stream_skip_ws(p, _end);
+            if (p >= _end || *p != ':') [[unlikely]] return false;
+            ++p;
+          }
+          p = stream_skip_ws(p, _end);
+          const std::size_t before = _mp.size();
+          if constexpr (std::is_same_v<ValT, std::string>) {
+            auto it = _mp.emplace_hint(_mp.end(), std::piecewise_construct,
+                                       std::forward_as_tuple(kp, kl),
+                                       std::forward_as_tuple());
+            if (_mp.size() == before) [[unlikely]] return false;
+            p = stream_scan_string_into<false>(p, _end, &it->second);
+            if (!p) [[unlikely]] return false;
+          } else if constexpr (std::is_same_v<ValT, std::vector<std::int64_t>>) {
+            auto it = _mp.emplace_hint(_mp.end(), std::piecewise_construct,
+                                       std::forward_as_tuple(kp, kl),
+                                       std::forward_as_tuple());
+            if (_mp.size() == before) [[unlikely]] return false;
+            p = stream_read_vec_into(p, _end, it->second);
+            if (!p) [[unlikely]] return false;
+          } else if constexpr (std::is_same_v<ValT, double>) {
+            double v = 0.0;
+            p = stream_scan_float(p, _end, v);
+            if (!p) [[unlikely]] return false;
+            _mp.emplace_hint(_mp.end(), std::piecewise_construct,
+                             std::forward_as_tuple(kp, kl),
+                             std::forward_as_tuple(v));
+            if (_mp.size() == before) [[unlikely]] return false;
+          } else {
+            std::int64_t sv = 0;
+            p = stream_scan_i64(p, _end, sv);
+            if (!p) [[unlikely]] return false;
+            if constexpr (sizeof(ValT) < 8) {
+              if (sv < std::numeric_limits<ValT>::min() ||
+                  sv > std::numeric_limits<ValT>::max()) return false;
+            }
+            _mp.emplace_hint(_mp.end(), std::piecewise_construct,
+                             std::forward_as_tuple(kp, kl),
+                             std::forward_as_tuple(static_cast<ValT>(sv)));
+            if (_mp.size() == before) [[unlikely]] return false;
+          }
+          p = stream_skip_ws(p, _end);
+          if (p >= _end) [[unlikely]] return false;
+          if (*p == ',') {
+            p = stream_skip_ws(p + 1, _end);
+            continue;
+          }
+          if (*p == '}') {
+            res = p + 1;
+            return true;
+          }
+          return false;
+        }
+      });
+  return ok ? res : nullptr;
+}
+
+bool can_stream_read_recursive(const JsonStructDesc* _desc,
+                               const JsonStructDesc** _visited,
+                               std::size_t& _visited_count) noexcept {
+  if (!_desc || _desc->num_fields > 64 || _desc->pos_extra_fields >= 0 ||
+      _desc->has_default_val) {
+    return false;
+  }
+  for (std::size_t i = 0; i < _visited_count; ++i) {
+    if (_visited[i] == _desc) return true;
+  }
+  if (_visited_count >= 32) return false;
+  _visited[_visited_count++] = _desc;
+  for (std::uint32_t i = 0; i < _desc->num_fields; ++i) {
+    const JsonFieldDesc& fld = _desc->fields[i];
+    if (fld.kind == FieldKind::Fallback) return false;
+    if ((fld.flags & VmFieldFlag::kDefaultVal) != 0) return false;
+    if (fld.kind == FieldKind::NestedStruct) {
+      if (!can_stream_read_recursive(
+              static_cast<const JsonStructDesc*>(fld.extra), _visited,
+              _visited_count)) {
+        return false;
+      }
+    } else if (fld.kind == FieldKind::VecNestedStruct) {
+      const auto* ops = static_cast<const JsonVecStructOps*>(fld.extra);
+      if (!ops || !ops->emplace_default) return false;
+      if (!can_stream_read_recursive(ops->get_desc(), _visited,
+                                     _visited_count)) {
+        return false;
+      }
+    } else if (fld.kind == FieldKind::MapStrNestedStruct) {
+      const auto* ops = static_cast<const JsonMapStructOps*>(fld.extra);
+      if (!ops || !ops->emplace_default_hint) return false;
+      if (!can_stream_read_recursive(ops->get_desc(), _visited,
+                                     _visited_count)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+RFL_NOINLINE bool can_use_direct_stream_read_slow(
+    const JsonStructDesc* _desc) noexcept {
+  struct CacheEntry {
+    const JsonStructDesc* desc;
+    bool ok;
+  };
+  thread_local CacheEntry cache[4] = {{nullptr, false}, {nullptr, false},
+                                      {nullptr, false}, {nullptr, false}};
+  thread_local std::uint8_t next_slot = 0;
+  for (const auto& e : cache) {
+    if (e.desc == _desc) return e.ok;
+  }
+  const JsonStructDesc* visited[32];
+  std::size_t visited_count = 0;
+  const bool ok = can_stream_read_recursive(_desc, visited, visited_count);
+  cache[next_slot & 3u] = {_desc, ok};
+  ++next_slot;
+  return ok;
+}
+
+RFL_ALWAYS_INLINE bool can_use_direct_stream_read(
+    const JsonStructDesc* _desc) noexcept {
+  if (!_desc || _desc->num_fields > 64 || _desc->pos_extra_fields >= 0 ||
+      _desc->has_default_val) {
+    return false;
+  }
+  if (_desc->fastbuf_mode == FastBufMode::Direct) return true;
+  if (_desc->fastbuf_mode == FastBufMode::Disabled) return false;
+  return can_use_direct_stream_read_slow(_desc);
+}
+
+RFL_ALWAYS_INLINE std::uint64_t compute_req_mask(
+    const JsonStructDesc* _desc, const std::uint32_t _proc_flags) noexcept {
+  const bool all_req = (_proc_flags & VmProcFlag::kAllRequired) != 0;
+  std::uint64_t rmask = 0;
+  for (std::uint32_t i = 0; i < _desc->num_fields; ++i) {
+    const JsonFieldDesc& fld = _desc->fields[i];
+    const bool is_opt = (fld.flags & VmFieldFlag::kOptional) != 0;
+    if (all_req || !is_opt) {
+      rmask |= (std::uint64_t{1} << i);
+    }
+  }
+  return rmask;
+}
+
+template <bool _uninit>
+const char* stream_read_struct(const char* p, const char* const _end,
+                               void* _dst, const JsonStructDesc* _desc,
+                               std::uint32_t _proc_flags, std::uint32_t _depth,
+                               std::uint64_t _req_mask,
+                               bool _reset_missing_opt);
+
+template <bool _uninit>
+RFL_NOINLINE const char* stream_read_vec_nested_struct(
+    const char* p, const char* const _end, void* _fdst,
+    const JsonVecStructOps* _ops, const std::uint32_t _proc_flags,
+    const std::uint32_t _depth, bool& _is_set) {
+  if (p >= _end || *p != '[') [[unlikely]] return nullptr;
+  ++p;
+  const JsonStructDesc* sub = _ops->get_desc();
+  const char* res = nullptr;
+  auto fill = [&]() -> bool {
+    p = stream_skip_ws(p, _end);
+    if (p < _end && *p == ']') {
+      res = p + 1;
+      return true;
+    }
+    bool analyzed = false;
+    std::uint64_t sub_req_mask = 0;
+    bool sub_reset_opt = false;
+    for (;;) {
+      void* elem = _ops->emplace_default(_fdst);
+      if (!analyzed) [[unlikely]] {
+        analyze_default_elem_layout(sub, elem, _proc_flags, sub_req_mask,
+                                    sub_reset_opt);
+        analyzed = true;
+      }
+      p = stream_read_struct<false>(p, _end, elem, sub, _proc_flags, _depth + 1,
+                                    sub_req_mask, sub_reset_opt);
+      if (!p) [[unlikely]] return false;
+      if (p < _end && *p == ',') [[likely]] {
+        p = stream_skip_ws(p + 1, _end);
+        continue;
+      }
+      p = stream_skip_ws(p, _end);
+      if (p >= _end) [[unlikely]] return false;
+      if (*p == ',') {
+        p = stream_skip_ws(p + 1, _end);
+        continue;
+      }
+      if (*p == ']') {
+        res = p + 1;
+        return true;
+      }
+      return false;
+    }
+  };
+  if constexpr (_uninit) {
+    _ops->construct_empty(_fdst);
+    ScopeGuard vg{[&]() noexcept { _ops->destroy(_fdst); }};
+    if (!fill()) [[unlikely]] return nullptr;
+    vg.active = false;
+  } else {
+    _ops->clear_and_reserve(_fdst, 0);
+    if (!fill()) [[unlikely]] return nullptr;
+  }
+  _is_set = true;
+  return res;
+}
+
+template <bool _uninit>
+RFL_NOINLINE const char* stream_read_map_nested_struct(
+    const char* p, const char* const _end, void* _fdst,
+    const JsonMapStructOps* _ops, const std::uint32_t _proc_flags,
+    const std::uint32_t _depth, bool& _is_set) {
+  if (p >= _end || *p != '{') [[unlikely]] return nullptr;
+  ++p;
+  const JsonStructDesc* sub = _ops->get_desc();
+  const char* res = nullptr;
+  auto fill = [&]() -> bool {
+    p = stream_skip_ws(p, _end);
+    if (p < _end && *p == '}') {
+      res = p + 1;
+      return true;
+    }
+    bool analyzed = false;
+    std::uint64_t sub_req_mask = 0;
+    bool sub_reset_opt = false;
+    for (;;) {
+      const char* kp = nullptr;
+      std::size_t kl = 0;
+      p = stream_scan_simple_str(p, _end, kp, kl);
+      if (!p) [[unlikely]] return false;
+      if (p < _end && *p == ':') [[likely]] {
+        ++p;
+      } else {
+        p = stream_skip_ws(p, _end);
+        if (p >= _end || *p != ':') [[unlikely]] return false;
+        ++p;
+      }
+      p = stream_skip_ws(p, _end);
+      bool inserted = false;
+      void* slot = _ops->emplace_default_hint(_fdst, kp, kl, &inserted);
+      if (!inserted) [[unlikely]] return false;
+      if (!analyzed) [[unlikely]] {
+        analyze_default_elem_layout(sub, slot, _proc_flags, sub_req_mask,
+                                    sub_reset_opt);
+        analyzed = true;
+      }
+      p = stream_read_struct<false>(p, _end, slot, sub, _proc_flags, _depth + 1,
+                                    sub_req_mask, sub_reset_opt);
+      if (!p) [[unlikely]] return false;
+      p = stream_skip_ws(p, _end);
+      if (p >= _end) [[unlikely]] return false;
+      if (*p == ',') {
+        p = stream_skip_ws(p + 1, _end);
+        continue;
+      }
+      if (*p == '}') {
+        res = p + 1;
+        return true;
+      }
+      return false;
+    }
+  };
+  if constexpr (_uninit) {
+    _ops->construct_empty(_fdst);
+    ScopeGuard mg{[&]() noexcept { _ops->destroy(_fdst); }};
+    if (!fill()) [[unlikely]] return nullptr;
+    mg.active = false;
+  } else {
+    _ops->clear(_fdst);
+    if (!fill()) [[unlikely]] return nullptr;
+  }
+  _is_set = true;
+  return res;
+}
+
+template <bool _uninit>
+RFL_NOINLINE const char* stream_read_vec_vec_tuple_f64(
+    const char* p, const char* const _end, void* _fdst, bool& _is_set) {
+  if (p >= _end || *p != '[') [[unlikely]] return nullptr;
+  ++p;
+  using Outer = std::vector<std::vector<std::tuple<double, double>>>;
+  const char* res = nullptr;
+  const bool ok = read_container_inplace<Outer, _uninit>(
+      _fdst, _is_set, [&](Outer& _outer) -> bool {
+        p = stream_skip_ws(p, _end);
+        if (p < _end && *p == ']') {
+          res = p + 1;
+          return true;
+        }
+        for (;;) {
+          if (p >= _end || *p != '[') [[unlikely]] return false;
+          p = stream_skip_ws(p + 1, _end);
+          auto& ring = _outer.emplace_back();
+          if (p < _end && *p == ']') {
+            ++p;
+          } else {
+            for (;;) {
+              if (p >= _end || *p != '[') [[unlikely]] return false;
+              p = stream_skip_ws(p + 1, _end);
+              double d0 = 0.0;
+              p = stream_scan_float(p, _end, d0);
+              if (!p) [[unlikely]] return false;
+              if (p < _end && *p == ',') [[likely]] {
+                ++p;
+              } else {
+                p = stream_skip_ws(p, _end);
+                if (p >= _end || *p != ',') [[unlikely]] return false;
+                ++p;
+              }
+              p = stream_skip_ws(p, _end);
+              double d1 = 0.0;
+              p = stream_scan_float(p, _end, d1);
+              if (!p) [[unlikely]] return false;
+              if (p < _end && *p == ']') [[likely]] {
+                ++p;
+              } else {
+                p = stream_skip_ws(p, _end);
+                if (p >= _end || *p != ']') [[unlikely]] return false;
+                ++p;
+              }
+              ring.emplace_back(d0, d1);
+              p = stream_skip_ws(p, _end);
+              if (p >= _end) [[unlikely]] return false;
+              if (*p == ',') {
+                p = stream_skip_ws(p + 1, _end);
+                continue;
+              }
+              if (*p == ']') {
+                ++p;
+                break;
+              }
+              return false;
+            }
+          }
+          p = stream_skip_ws(p, _end);
+          if (p >= _end) [[unlikely]] return false;
+          if (*p == ',') {
+            p = stream_skip_ws(p + 1, _end);
+            continue;
+          }
+          if (*p == ']') {
+            res = p + 1;
+            return true;
+          }
+          return false;
+        }
+      });
+  return ok ? res : nullptr;
+}
+
+template <bool _uninit>
+RFL_NOINLINE const char* stream_read_complex_field(
+    const char* p, const char* const _end, void* _fdst,
+    const JsonFieldDesc& _fld, bool& _is_constructed,
+    const std::uint32_t _proc_flags, const std::uint32_t _depth,
+    const bool _reset_missing_opt) {
+  switch (_fld.kind) {
+    case FieldKind::SingleLiteral: {
+      const auto* lit = static_cast<const JsonSingleLiteralDesc*>(_fld.extra);
+      const char* sp = nullptr;
+      std::size_t sl = 0;
+      p = stream_scan_simple_str(p, _end, sp, sl);
+      if (!p || sl != lit->len ||
+          (sl > 0 && std::memcmp(sp, lit->str, sl) != 0)) [[unlikely]] {
+        return nullptr;
+      }
+      std::uint8_t zero = 0;
+      std::memcpy(_fdst, &zero, 1);
+      if constexpr (_uninit) _is_constructed = true;
+      return p;
+    }
+    case FieldKind::NestedStruct: {
+      const auto* sub = static_cast<const JsonStructDesc*>(_fld.extra);
+      const std::uint64_t sub_req = compute_req_mask(sub, _proc_flags);
+      p = stream_read_struct<_uninit>(p, _end, _fdst, sub, _proc_flags,
+                                      _depth + 1, sub_req,
+                                      _uninit ? false : _reset_missing_opt);
+      if (p && _uninit) _is_constructed = true;
+      return p;
+    }
+    case FieldKind::VecNestedStruct:
+      return stream_read_vec_nested_struct<_uninit>(
+          p, _end, _fdst, static_cast<const JsonVecStructOps*>(_fld.extra),
+          _proc_flags, _depth, _is_constructed);
+    case FieldKind::MapStrNestedStruct:
+      return stream_read_map_nested_struct<_uninit>(
+          p, _end, _fdst, static_cast<const JsonMapStructOps*>(_fld.extra),
+          _proc_flags, _depth, _is_constructed);
+    case FieldKind::VecVecTupleF64F64:
+      return stream_read_vec_vec_tuple_f64<_uninit>(p, _end, _fdst,
+                                                    _is_constructed);
+    default: {
+      if (is_vec_kind(_fld.kind)) {
+        const char* res = nullptr;
+        const bool ok = dispatch_vec_kind(_fld.kind, [&]<class E>(E*) {
+          return read_container_inplace<std::vector<E>, _uninit>(
+              _fdst, _is_constructed, [&](std::vector<E>& _v) {
+                res = stream_read_vec_into(p, _end, _v);
+                return res != nullptr;
+              });
+        });
+        return ok ? res : nullptr;
+      }
+      if (is_map_kind(_fld.kind)) {
+        return dispatch_map_kind(_fld.kind, [&]<class V>(V*) {
+          return stream_read_map_field<V, _uninit>(p, _end, _fdst,
+                                                   _is_constructed);
+        });
+      }
+      return nullptr;
+    }
+  }
+}
+
+template <bool _uninit>
+RFL_NOINLINE const char* stream_read_struct(
+    const char* p, const char* const _end, void* _dst,
+    const JsonStructDesc* _desc, const std::uint32_t _proc_flags,
+    const std::uint32_t _depth, const std::uint64_t _req_mask,
+    const bool _reset_missing_opt) {
+  if (_depth > kVmMaxDepth) [[unlikely]] return nullptr;
+  if (p >= _end || *p != '{') [[unlikely]] return nullptr;
+  ++p;
+
+  const JsonFieldDesc* const fields = _desc->fields;
+  const std::uint32_t* const sorted = _desc->sorted_indices;
+  const std::uint32_t nf = _desc->num_fields;
+  const bool no_extra = (_proc_flags & VmProcFlag::kNoExtraFields) != 0;
+  char* const base = static_cast<char*>(_dst);
+
+  std::uint64_t found_mask = 0;
+  std::uint64_t set_mask = 0;
+  std::uint8_t extra_slot = 0;
+
+  UninitMaskGuard<_uninit> cleanup = [&]() noexcept {
+    if constexpr (_uninit) {
+      return UninitMaskGuard<true>{_desc, base, &set_mask, &extra_slot,
+                                   _desc->has_non_trivial_dtor};
+    } else {
+      return UninitMaskGuard<false>{};
+    }
+  }();
+
+  p = stream_skip_ws(p, _end);
+  if (p < _end && *p == '}') {
+    ++p;
+  } else {
+    std::uint32_t cursor = 0;
+    for (;;) {
+      std::uint32_t fi = nf;
+      // Fast predicted declaration-order key match: avoids SWAR scan + lookup.
+      if (cursor < nf) [[likely]] {
+        const JsonFieldDesc& exp = fields[cursor];
+        const std::size_t kl = exp.name_len;
+        if (static_cast<std::size_t>(_end - p) > kl + 2 && p[0] == '"' &&
+            p[kl + 1] == '"' && std::memcmp(p + 1, exp.name_data, kl) == 0)
+            [[likely]] {
+          p += kl + 2;
+          fi = cursor++;
+        }
+      }
+      if (fi == nf) [[unlikely]] {
+        const char* ks = nullptr;
+        std::size_t kl = 0;
+        p = stream_scan_simple_str(p, _end, ks, kl);
+        if (!p) [[unlikely]] return nullptr;
+        fi = find_field_index_no_extra(fields, sorted, nf, ks, kl, cursor);
+      }
+      if (p < _end && *p == ':') [[likely]] {
+        ++p;
+      } else {
+        p = stream_skip_ws(p, _end);
+        if (p >= _end || *p != ':') [[unlikely]] return nullptr;
+        ++p;
+      }
+      p = stream_skip_ws(p, _end);
+
+      if (fi < nf) [[likely]] {
+        const std::uint64_t bit = std::uint64_t{1} << fi;
+        if ((found_mask & bit) != 0) [[unlikely]] return nullptr;
+        found_mask |= bit;
+        const JsonFieldDesc& fld = fields[fi];
+        void* const fdst = base + fld.offset;
+        const FieldKind k = fld.kind;
+
+        if (k <= FieldKind::String) [[likely]] {
+          switch (k) {
+            case FieldKind::Bool: {
+              bool b = false;
+              p = stream_scan_bool(p, _end, b);
+              if (!p) [[unlikely]] return nullptr;
+              std::memcpy(fdst, &b, sizeof(b));
+              break;
+            }
+            case FieldKind::I8:
+            case FieldKind::I16:
+            case FieldKind::I32:
+            case FieldKind::I64: {
+              std::int64_t sv = 0;
+              p = stream_scan_i64(p, _end, sv);
+              if (!p) [[unlikely]] return nullptr;
+              if (k == FieldKind::I64) {
+                std::memcpy(fdst, &sv, 8);
+              } else if (k == FieldKind::I32) {
+                if (sv < std::numeric_limits<std::int32_t>::min() ||
+                    sv > std::numeric_limits<std::int32_t>::max())
+                    [[unlikely]] return nullptr;
+                const auto v = static_cast<std::int32_t>(sv);
+                std::memcpy(fdst, &v, 4);
+              } else if (k == FieldKind::I16) {
+                if (sv < std::numeric_limits<std::int16_t>::min() ||
+                    sv > std::numeric_limits<std::int16_t>::max())
+                    [[unlikely]] return nullptr;
+                const auto v = static_cast<std::int16_t>(sv);
+                std::memcpy(fdst, &v, 2);
+              } else {
+                if (sv < std::numeric_limits<std::int8_t>::min() ||
+                    sv > std::numeric_limits<std::int8_t>::max())
+                    [[unlikely]] return nullptr;
+                const auto v = static_cast<std::int8_t>(sv);
+                std::memcpy(fdst, &v, 1);
+              }
+              break;
+            }
+            case FieldKind::U8:
+            case FieldKind::U16:
+            case FieldKind::U32:
+            case FieldKind::U64: {
+              std::uint64_t uv = 0;
+              p = stream_scan_u64(p, _end, uv);
+              if (!p) [[unlikely]] return nullptr;
+              if (k == FieldKind::U64) {
+                std::memcpy(fdst, &uv, 8);
+              } else if (k == FieldKind::U32) {
+                if (uv > std::numeric_limits<std::uint32_t>::max())
+                    [[unlikely]] return nullptr;
+                const auto v = static_cast<std::uint32_t>(uv);
+                std::memcpy(fdst, &v, 4);
+              } else if (k == FieldKind::U16) {
+                if (uv > std::numeric_limits<std::uint16_t>::max())
+                    [[unlikely]] return nullptr;
+                const auto v = static_cast<std::uint16_t>(uv);
+                std::memcpy(fdst, &v, 2);
+              } else {
+                if (uv > std::numeric_limits<std::uint8_t>::max())
+                    [[unlikely]] return nullptr;
+                const auto v = static_cast<std::uint8_t>(uv);
+                std::memcpy(fdst, &v, 1);
+              }
+              break;
+            }
+            case FieldKind::F32: {
+              float f = 0.0f;
+              p = stream_scan_float(p, _end, f);
+              if (!p) [[unlikely]] return nullptr;
+              std::memcpy(fdst, &f, 4);
+              break;
+            }
+            case FieldKind::F64: {
+              double d = 0.0;
+              p = stream_scan_float(p, _end, d);
+              if (!p) [[unlikely]] return nullptr;
+              std::memcpy(fdst, &d, 8);
+              break;
+            }
+            case FieldKind::String: {
+              p = stream_scan_string_into<_uninit>(p, _end, fdst);
+              if (!p) [[unlikely]] return nullptr;
+              break;
+            }
+            default:
+              return nullptr;
+          }
+          if constexpr (_uninit) set_mask |= bit;
+        } else if (k <= FieldKind::OptString) {
+          if (static_cast<std::size_t>(_end - p) >= 4 &&
+              std::memcmp(p, "null", 4) == 0) {
+            p += 4;
+            if constexpr (_uninit) {
+              default_construct_builtin_opt(fdst, k);
+              set_mask |= bit;
+            } else if (_reset_missing_opt) {
+              reset_builtin_opt(fdst, k);
+            }
+          } else if (k == FieldKind::OptString) {
+            using OptS = std::optional<std::string>;
+            if constexpr (_uninit) {
+              auto* op = ::new (fdst) OptS(std::in_place);
+              p = stream_scan_string_into<false>(p, _end, &op->value());
+              if (!p) [[unlikely]] {
+                std::destroy_at(op);
+                return nullptr;
+              }
+              set_mask |= bit;
+            } else {
+              auto* op = std::launder(reinterpret_cast<OptS*>(fdst));
+              if (!op->has_value()) op->emplace();
+              p = stream_scan_string_into<false>(p, _end, &op->value());
+              if (!p) [[unlikely]] return nullptr;
+            }
+          } else {
+            p = stream_scan_opt_scalar_nonnull<_uninit>(p, _end, fdst, k);
+            if (!p) [[unlikely]] return nullptr;
+            if constexpr (_uninit) set_mask |= bit;
+          }
+        } else {
+          bool is_set = false;
+          p = stream_read_complex_field<_uninit>(
+              p, _end, fdst, fld, is_set, _proc_flags, _depth,
+              _reset_missing_opt);
+          if (!p) [[unlikely]] return nullptr;
+          if constexpr (_uninit) {
+            if (is_set) set_mask |= bit;
+          }
+        }
+      } else {
+        if (no_extra) [[unlikely]] return nullptr;
+        p = stream_skip_value(p, _end, _depth + 1);
+        if (!p) [[unlikely]] return nullptr;
+      }
+
+      if (p < _end && *p == ',') [[likely]] {
+        p = stream_skip_ws(p + 1, _end);
+        continue;
+      }
+      if (p < _end && *p == '}') {
+        ++p;
+        break;
+      }
+      p = stream_skip_ws(p, _end);
+      if (p >= _end) [[unlikely]] return nullptr;
+      if (*p == ',') {
+        p = stream_skip_ws(p + 1, _end);
+        continue;
+      }
+      if (*p == '}') {
+        ++p;
+        break;
+      }
+      return nullptr;
+    }
+  }
+
+  if ((found_mask & _req_mask) != _req_mask) [[unlikely]] return nullptr;
+
+  const std::uint64_t all_mask =
+      (nf == 64) ? ~std::uint64_t{0} : ((std::uint64_t{1} << nf) - 1u);
+  std::uint64_t missing = all_mask & ~found_mask;
+  if constexpr (_uninit) {
+    while (missing != 0) {
+      const std::uint32_t i =
+          static_cast<std::uint32_t>(std::countr_zero(missing));
+      missing &= (missing - 1u);
+      default_construct_builtin_opt(base + fields[i].offset, fields[i].kind);
+      set_mask |= (std::uint64_t{1} << i);
+    }
+  } else if (_reset_missing_opt && missing != 0) {
+    while (missing != 0) {
+      const std::uint32_t i =
+          static_cast<std::uint32_t>(std::countr_zero(missing));
+      missing &= (missing - 1u);
+      reset_builtin_opt(base + fields[i].offset, fields[i].kind);
+    }
+  }
+
+  cleanup.disarm();
+  return p;
+}
+
+bool try_stream_read_root(const std::string_view _json_str, void* _dst,
+                          const JsonStructDesc* _desc,
+                          const std::uint32_t _proc_flags) {
+  const char* p = _json_str.data();
+  const char* const end = p + _json_str.size();
+  p = stream_skip_ws(p, end);
+  const std::uint64_t req_mask = compute_req_mask(_desc, _proc_flags);
+  p = stream_read_struct<true>(p, end, _dst, _desc, _proc_flags, 0, req_mask,
+                               false);
+  if (!p) [[unlikely]] return false;
+  p = stream_skip_ws(p, end);
+  if (p != end) [[unlikely]] {
+    destroy_constructed_struct(_dst, _desc);
+    return false;
+  }
+  return true;
 }
 
 struct StackBumpAlc {
@@ -2323,6 +3812,15 @@ std::optional<Error> read_vm_json_str_impl(
   if ((_yyjson_flags & YYJSON_READ_INSITU) != 0) [[unlikely]] {
     return Error("YYJSON_READ_INSITU is not supported");
   }
+  if constexpr (_uninit) {
+    if (_yyjson_flags == 0 && _check_required &&
+        (_proc_flags & VmProcFlag::kNoFieldNames) == 0 &&
+        can_use_direct_stream_read(_desc)) [[likely]] {
+      if (try_stream_read_root(_json_str, _dst, _desc, _proc_flags)) [[likely]] {
+        return std::nullopt;
+      }
+    }
+  }
   const std::size_t max_mem =
       yyjson_read_max_memory_usage(_json_str.size(), _yyjson_flags);
   if (max_mem <= kSmallStackPoolBytes) {
@@ -2348,31 +3846,6 @@ std::optional<Error> read_vm_json_str_impl(
   return out_err;
 }
 
-template <class SinkFn>
-auto write_vm_json_to(const void* _src, const JsonStructDesc* _desc,
-                      const std::uint32_t _proc_flags,
-                      const std::uint32_t _yyjson_flags, SinkFn&& _sink) {
-#if defined(YYJSON_VERSION_HEX) && YYJSON_VERSION_HEX >= 0x000A00
-  if (_yyjson_flags == 0 && can_use_fastbuf(_desc)) [[likely]] {
-    VmFastBuf buf;
-    write_struct_fastbuf(buf, _src, _desc, _proc_flags);
-    return _sink(buf.data, buf.size());
-  }
-#endif
-  Writer w;
-  write_vm_json_dom(&w, _src, _desc, _proc_flags, VmDomParentKind::Root, {},
-                    nullptr);
-  std::size_t len = 0;
-  yyjson_write_err err{};
-  char* json_c_str =
-      yyjson_mut_write_opts(w.doc(), _yyjson_flags, nullptr, &len, &err);
-  if (!json_c_str) [[unlikely]] {
-    throw std::runtime_error("An error occured while writing to JSON: " +
-                             std::string(err.msg ? err.msg : "unknown error"));
-  }
-  ScopeGuard free_str{[json_c_str]() noexcept { std::free(json_c_str); }};
-  return _sink(json_c_str, len);
-}
 
 }  // namespace
 
@@ -2414,21 +3887,55 @@ std::optional<Error> read_vm_json_val_default(
 std::string write_vm_json_str(const void* _src, const JsonStructDesc* _desc,
                               const std::uint32_t _proc_flags,
                               const std::uint32_t _yyjson_flags) {
-  return write_vm_json_to(
-      _src, _desc, _proc_flags, _yyjson_flags,
-      [](const char* _data, const std::size_t _len) {
-        return std::string(_data, _len);
-      });
+#if defined(YYJSON_VERSION_HEX) && YYJSON_VERSION_HEX >= 0x000A00
+  if (_yyjson_flags == 0) [[likely]] {
+    DirectJsonBuf buf;
+    Writer w(&buf);
+    write_struct_fastbuf(buf, &w, _src, _desc, _proc_flags);
+    return buf.to_string();
+  }
+#endif
+  Writer w;
+  write_vm_json_dom(&w, _src, _desc, _proc_flags, VmDomParentKind::Root, {},
+                    nullptr);
+  std::size_t len = 0;
+  yyjson_write_err err{};
+  char* json_c_str =
+      yyjson_mut_write_opts(w.doc(), _yyjson_flags, nullptr, &len, &err);
+  if (!json_c_str) [[unlikely]] {
+    throw std::runtime_error("An error occured while writing to JSON: " +
+                             std::string(err.msg ? err.msg : "unknown error"));
+  }
+  ScopeGuard free_str{[json_c_str]() noexcept { std::free(json_c_str); }};
+  return std::string(json_c_str, len);
 }
 
 void write_vm_json_stream(const void* _src, const JsonStructDesc* _desc,
                           const std::uint32_t _proc_flags,
                           const std::uint32_t _yyjson_flags,
                           std::ostream& _stream) {
-  write_vm_json_to(_src, _desc, _proc_flags, _yyjson_flags,
-                   [&_stream](const char* _data, const std::size_t _len) {
-                     _stream.write(_data, static_cast<std::streamsize>(_len));
-                   });
+#if defined(YYJSON_VERSION_HEX) && YYJSON_VERSION_HEX >= 0x000A00
+  if (_yyjson_flags == 0) [[likely]] {
+    DirectJsonBuf buf;
+    Writer w(&buf);
+    write_struct_fastbuf(buf, &w, _src, _desc, _proc_flags);
+    buf.write_to_ostream(_stream);
+    return;
+  }
+#endif
+  Writer w;
+  write_vm_json_dom(&w, _src, _desc, _proc_flags, VmDomParentKind::Root, {},
+                    nullptr);
+  std::size_t len = 0;
+  yyjson_write_err err{};
+  char* json_c_str =
+      yyjson_mut_write_opts(w.doc(), _yyjson_flags, nullptr, &len, &err);
+  if (!json_c_str) [[unlikely]] {
+    throw std::runtime_error("An error occured while writing to JSON: " +
+                             std::string(err.msg ? err.msg : "unknown error"));
+  }
+  ScopeGuard free_str{[json_c_str]() noexcept { std::free(json_c_str); }};
+  _stream.write(json_c_str, static_cast<std::streamsize>(len));
 }
 
 void write_vm_json_dom(const void* _writer, const void* _src,
@@ -2437,6 +3944,24 @@ void write_vm_json_dom(const void* _writer, const void* _src,
                        const VmDomParentKind _parent_kind,
                        const std::string_view _parent_key, void* _parent_val) {
   const auto* w = static_cast<const Writer*>(_writer);
+#if defined(YYJSON_VERSION_HEX) && YYJSON_VERSION_HEX >= 0x000A00
+  if (auto* db = w->direct_buf()) [[likely]] {
+    if (_parent_kind == VmDomParentKind::Object) {
+      auto* pobj = static_cast<Writer::OutputObjectType*>(_parent_val);
+      db->write_key(_parent_key, pobj->has_elem_);
+      pobj->has_elem_ = true;
+    } else if (_parent_kind == VmDomParentKind::Array) {
+      auto* parr = static_cast<Writer::OutputArrayType*>(_parent_val);
+      if (parr->has_elem_) {
+        db->put(',');
+      } else {
+        parr->has_elem_ = true;
+      }
+    }
+    write_struct_fastbuf(*db, w, _src, _desc, _proc_flags);
+    return;
+  }
+#endif
   yyjson_mut_doc* const doc = w->doc();
   const bool no_field_names = (_proc_flags & VmProcFlag::kNoFieldNames) != 0;
   yyjson_mut_val* container =
@@ -2444,16 +3969,17 @@ void write_vm_json_dom(const void* _writer, const void* _src,
   if (_parent_kind == VmDomParentKind::Root) {
     yyjson_mut_doc_set_root(doc, container);
   } else if (_parent_kind == VmDomParentKind::Object) {
+    auto* pobj = static_cast<Writer::OutputObjectType*>(_parent_val);
     if (!yyjson_mut_obj_add(
-            static_cast<yyjson_mut_val*>(_parent_val),
+            pobj->val_,
             yyjson_mut_strncpy(doc, _parent_key.data(), _parent_key.size()),
             container)) [[unlikely]] {
       throw std::runtime_error("Could not add field '" +
                                std::string(_parent_key) + "' to object.");
     }
   } else {
-    if (!yyjson_mut_arr_add_val(static_cast<yyjson_mut_val*>(_parent_val),
-                                container)) [[unlikely]] {
+    auto* parr = static_cast<Writer::OutputArrayType*>(_parent_val);
+    if (!yyjson_mut_arr_add_val(parr->val_, container)) [[unlikely]] {
       throw std::runtime_error("Adding nested container to array failed.");
     }
   }
