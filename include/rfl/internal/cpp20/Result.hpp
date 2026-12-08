@@ -250,7 +250,7 @@ class Result {
   Result<T>& operator=(Unexpected<Error>&& _err) noexcept {
     destroy();
     success_ = false;
-    new (&get_err()) Error(_err.error());
+    new (&get_err()) Error(std::move(_err.error()));
     return *this;
   }
 
