@@ -32,6 +32,7 @@
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "tagged_union_wrapper_no_ptr.hpp"
+#include "variant_alternative_helpers.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -230,15 +231,6 @@ read_tagged_union_alternative(const R& _r, const std::string_view _disc_value,
   }
 }
 
-template <class TaggedUnionType, class AltType>
-RFL_ALWAYS_INLINE void assign_tagged_union_if_present(
-    std::optional<TaggedUnionType>* _out,
-    std::optional<AltType>&& _val) noexcept {
-  if (_val) [[likely]] {
-    _out->emplace(std::move(*_val));
-  }
-}
-
 /// Namespace-scope visitor for writing one tagged union alternative,
 /// parameterized only by `(R, W, _discriminator, ProcessorsType, P)` and the
 /// active alternative `T` — never `AlternativeTypes...`.
@@ -333,7 +325,8 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       }
       return find_matching_alternative(
           _r, *disc, _var,
-          std::make_integer_sequence<int, sizeof...(AlternativeTypes)>());
+          std::make_integer_sequence<
+              int, static_cast<int>(sizeof...(AlternativeTypes))>());
     }
   }
 
@@ -394,24 +387,29 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
         internal::tag_t<_discriminator, AlternativeTypes>>...>;
     static_assert(!TagLookup::has_duplicates(),
                   "Duplicate tags are not allowed inside tagged unions.");
+    using VariantType = typename TaggedUnionType::VariantType;
     const int idx = TagLookup::find(_disc_value);
-    std::optional<TaggedUnionType> val;
+    internal::variant::UninitializedVariant<VariantType> holder;
     std::optional<Error> err;
     if (idx >= 0) [[likely]] {
+      unsigned char* const storage =
+          internal::variant::Access::prepare(&holder.value);
       static_cast<void>(
           ((idx == _is
-                ? (assign_tagged_union_if_present(
-                       &val,
-                       read_tagged_union_alternative<
-                           R, W, _discriminator,
-                           std::remove_cvref_t<AlternativeTypes>,
-                           ProcessorsType>(_r, _disc_value, _var, &err)),
+                ? (holder.constructed = internal::variant::Access::commit(
+                       &holder.value, _is,
+                       construct_variant_from_optional(
+                           storage,
+                           read_tagged_union_alternative<
+                               R, W, _discriminator,
+                               std::remove_cvref_t<AlternativeTypes>,
+                               ProcessorsType>(_r, _disc_value, _var, &err))),
                    true)
                 : false) ||
            ...));
     }
-    if (val) [[likely]] {
-      return std::move(*val);
+    if (holder.constructed) [[likely]] {
+      return TaggedUnionType(std::move(holder.value));
     }
     if (err) [[unlikely]] {
       return error(std::move(*err));

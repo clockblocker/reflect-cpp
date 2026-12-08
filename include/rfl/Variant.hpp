@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "internal/always_inline.hpp"
 #include "internal/element_index.hpp"
 #include "internal/nth_element_t.hpp"
 #include "internal/ptr_cast.hpp"
@@ -19,6 +20,41 @@
 #include "internal/variant/result_t.hpp"
 
 namespace rfl {
+
+namespace internal::variant {
+
+struct UninitializedTag {};
+
+template <class T>
+RFL_ALWAYS_INLINE T* ptr_as(unsigned char* _data) noexcept {
+  return internal::ptr_cast<T*>(_data);
+}
+
+template <class T>
+RFL_ALWAYS_INLINE const T* ptr_as(const unsigned char* _data) noexcept {
+  return internal::ptr_cast<const T*>(_data);
+}
+
+template <class T>
+RFL_ALWAYS_INLINE void construct_at(unsigned char* _data, const T& _t) {
+  ::new (static_cast<void*>(_data)) std::remove_cvref_t<T>(_t);
+}
+
+template <class T>
+RFL_ALWAYS_INLINE void construct_at(unsigned char* _data, T&& _t) noexcept(
+    std::is_nothrow_constructible_v<std::remove_cvref_t<T>, T&&>) {
+  ::new (static_cast<void*>(_data))
+      std::remove_cvref_t<T>(std::forward<T>(_t));
+}
+
+template <class T>
+RFL_ALWAYS_INLINE void move_construct_at(unsigned char* _data,
+                                         T&& _t) noexcept {
+  ::new (static_cast<void*>(_data)) std::remove_cvref_t<T>(std::move(_t));
+}
+
+}  // namespace internal::variant
+
 template <class... AlternativeTypes>
 class Variant {
   static_assert(sizeof...(AlternativeTypes) > 0,
@@ -70,7 +106,12 @@ class Variant {
   template <class T>
     requires internal::variant::is_alternative_type_v<T, AlternativeTypes...>
   Variant(const T& _t) : index_(0) {
-    copy_from_type(_t);
+    using CurrentType = std::remove_cvref_t<T>;
+    constexpr int ix =
+        internal::element_index<CurrentType, AlternativeTypes...>();
+    static_assert(ix != -1, "Type not supported.");
+    internal::variant::construct_at<CurrentType>(data_.data(), _t);
+    index_ = static_cast<IndexType>(ix);
   }
 
   /// @brief Constructs the Variant from a value of an alternative type (move).
@@ -83,7 +124,13 @@ class Variant {
   Variant(T&& _t) noexcept(
       std::is_nothrow_constructible_v<std::remove_cvref_t<T>, T&&>)
       : index_(0) {
-    move_from_type(std::forward<T>(_t));
+    using CurrentType = std::remove_cvref_t<T>;
+    constexpr int ix =
+        internal::element_index<CurrentType, AlternativeTypes...>();
+    static_assert(ix != -1, "Type not supported.");
+    internal::variant::construct_at<CurrentType>(data_.data(),
+                                                 std::forward<T>(_t));
+    index_ = static_cast<IndexType>(ix);
   }
 
   /// @brief Destroys the contained value if necessary.
@@ -98,10 +145,16 @@ class Variant {
   /// @return Reference to the newly emplaced value.
   template <class T, class... Args>
   constexpr T& emplace(Args&&... _args) {
-    auto t = T{std::forward<Args>(_args)...};
+    using CurrentType = std::remove_cvref_t<T>;
+    constexpr int ix =
+        internal::element_index<CurrentType, AlternativeTypes...>();
+    static_assert(ix != -1, "Type not supported.");
+    auto t = CurrentType{std::forward<Args>(_args)...};
     destroy_if_necessary();
-    move_from_type(std::move(t));
-    return *internal::ptr_cast<T*>(data_.data());
+    internal::variant::move_construct_at<CurrentType>(data_.data(),
+                                                      std::move(t));
+    index_ = static_cast<IndexType>(ix);
+    return *internal::variant::ptr_as<CurrentType>(data_.data());
   }
 
   /// @brief Emplaces a new element of the N-th alternative type into the
@@ -117,9 +170,10 @@ class Variant {
     using T = internal::nth_element_t<_i, AlternativeTypes...>;
     auto t = T{std::forward<Args>(_args)...};
     destroy_if_necessary();
+    internal::variant::move_construct_at<std::remove_cvref_t<T>>(data_.data(),
+                                                                 std::move(t));
     index_ = static_cast<IndexType>(_i);
-    ::new (static_cast<void*>(data_.data())) T(std::move(t));
-    return *internal::ptr_cast<T*>(data_.data());
+    return *internal::variant::ptr_as<T>(data_.data());
   }
 
   /// @brief Returns the index of the currently held alternative.
@@ -133,9 +187,15 @@ class Variant {
   template <class T>
     requires internal::variant::is_alternative_type_v<T, AlternativeTypes...>
   Variant& operator=(const T& _t) {
-    auto temp = Variant(_t);
+    using CurrentType = std::remove_cvref_t<T>;
+    constexpr int ix =
+        internal::element_index<CurrentType, AlternativeTypes...>();
+    static_assert(ix != -1, "Type not supported.");
+    auto temp = CurrentType(_t);
     destroy_if_necessary();
-    move_from_other(std::move(temp));
+    internal::variant::move_construct_at<CurrentType>(data_.data(),
+                                                      std::move(temp));
+    index_ = static_cast<IndexType>(ix);
     return *this;
   }
 
@@ -147,8 +207,14 @@ class Variant {
     requires(!std::is_lvalue_reference_v<T> && !std::is_const_v<T> &&
              internal::variant::is_alternative_type_v<T, AlternativeTypes...>)
   Variant& operator=(T&& _t) noexcept {
+    using CurrentType = std::remove_cvref_t<T>;
+    constexpr int ix =
+        internal::element_index<CurrentType, AlternativeTypes...>();
+    static_assert(ix != -1, "Type not supported.");
     destroy_if_necessary();
-    move_from_type(std::forward<T>(_t));
+    internal::variant::construct_at<CurrentType>(data_.data(),
+                                                 std::forward<T>(_t));
+    index_ = static_cast<IndexType>(ix);
     return *this;
   }
 
@@ -221,6 +287,10 @@ class Variant {
   }
 
  private:
+  explicit Variant(internal::variant::UninitializedTag,
+                   const IndexType _index) noexcept
+      : index_(_index) {}
+
   /// @brief Copies the value from another Variant.
   /// @param _other The Variant to copy from.
   void copy_from_other(const Variant& _other) {
@@ -229,19 +299,6 @@ class Variant {
         AlternativeTypes...>::apply(static_cast<std::size_t>(_other.index_),
                                     data_.data(), _other.data_.data());
     index_ = _other.index_;
-  }
-
-  /// @brief Copies a value of type T into the Variant.
-  /// @tparam T The type to copy from.
-  /// @param _t The value to copy.
-  template <class T>
-  void copy_from_type(const T& _t) {
-    using CurrentType = std::remove_cvref_t<decltype(_t)>;
-    constexpr int ix = internal::element_index<
-        CurrentType, std::remove_cvref_t<AlternativeTypes>...>();
-    static_assert(ix != -1, "Type not supported.");
-    ::new (static_cast<void*>(data_.data())) CurrentType(_t);
-    index_ = static_cast<IndexType>(ix);
   }
 
   /// @brief Destroys the contained value if it is destructible.
@@ -255,26 +312,6 @@ class Variant {
     }
   }
 
-  /// @brief Returns a reference to the contained value of the _i-th alternative
-  /// type.
-  /// @tparam _i The index of the alternative type.
-  /// @return Reference to the contained value.
-  template <int _i>
-  auto& get_alternative() noexcept {
-    using CurrentType = internal::nth_element_t<_i, AlternativeTypes...>;
-    return *internal::ptr_cast<CurrentType*>(data_.data());
-  }
-
-  /// @brief Returns a const reference to the contained value of the _i-th
-  /// alternative type.
-  /// @tparam _i The index of the alternative type.
-  /// @return Const reference to the contained value.
-  template <int _i>
-  const auto& get_alternative() const noexcept {
-    using CurrentType = internal::nth_element_t<_i, AlternativeTypes...>;
-    return *internal::ptr_cast<const CurrentType*>(data_.data());
-  }
-
   /// @brief Moves the value from another Variant into this Variant.
   /// @param _other The Variant to move from.
   void move_from_other(Variant&& _other) noexcept {
@@ -283,20 +320,6 @@ class Variant {
         AlternativeTypes...>::apply(static_cast<std::size_t>(_other.index_),
                                     data_.data(), _other.data_.data());
     index_ = _other.index_;
-  }
-
-  /// @brief Moves a value of type T into the Variant.
-  /// @tparam T The type to move from.
-  /// @param _t The value to move.
-  template <class T>
-  void move_from_type(T&& _t) noexcept(
-      std::is_nothrow_constructible_v<std::remove_cvref_t<T>, T&&>) {
-    using CurrentType = std::remove_cvref_t<decltype(_t)>;
-    constexpr int ix = internal::element_index<
-        CurrentType, std::remove_cvref_t<AlternativeTypes>...>();
-    static_assert(ix != -1, "Type not supported.");
-    ::new (static_cast<void*>(data_.data())) CurrentType(std::forward<T>(_t));
-    index_ = static_cast<IndexType>(ix);
   }
 
  private:
@@ -310,25 +333,62 @@ class Variant {
 
 namespace internal::variant {
 
+template <class T>
+inline constexpr bool is_rfl_variant_v = false;
+
+template <class... Types>
+inline constexpr bool is_rfl_variant_v<rfl::Variant<Types...>> = true;
+
+template <class VariantType>
+struct UninitializedVariant {
+  union {
+    VariantType value;
+  };
+  bool constructed = false;
+
+  UninitializedVariant() noexcept {}
+
+  ~UninitializedVariant() noexcept {
+    if (constructed) {
+      value.~VariantType();
+    }
+  }
+
+  UninitializedVariant(const UninitializedVariant&) = delete;
+  UninitializedVariant& operator=(const UninitializedVariant&) = delete;
+};
+
 struct Access {
-  template <int _i, class... Types>
-  static auto& get_alternative(Variant<Types...>& _v) noexcept {
-    return _v.template get_alternative<_i>();
+  template <class... Types>
+  static RFL_ALWAYS_INLINE unsigned char* data(
+      Variant<Types...>& _v) noexcept {
+    return _v.data_.data();
   }
 
-  template <int _i, class... Types>
-  static const auto& get_alternative(const Variant<Types...>& _v) noexcept {
-    return _v.template get_alternative<_i>();
+  template <class... Types>
+  static RFL_ALWAYS_INLINE const unsigned char* data(
+      const Variant<Types...>& _v) noexcept {
+    return _v.data_.data();
   }
 
-  template <class T, class... Types>
-  static T* ptr_as(Variant<Types...>& _v) noexcept {
-    return internal::ptr_cast<T*>(_v.data_.data());
+  template <class... Types>
+  static RFL_ALWAYS_INLINE unsigned char* prepare(
+      Variant<Types...>* _slot) noexcept {
+    using IndexType = typename Variant<Types...>::IndexType;
+    ::new (static_cast<void*>(_slot))
+        Variant<Types...>(UninitializedTag{}, IndexType{0});
+    return _slot->data_.data();
   }
 
-  template <class T, class... Types>
-  static const T* ptr_as(const Variant<Types...>& _v) noexcept {
-    return internal::ptr_cast<const T*>(_v.data_.data());
+  template <class... Types>
+  static RFL_ALWAYS_INLINE bool commit(Variant<Types...>* _slot,
+                                       const int _index,
+                                       const bool _ok) noexcept {
+    using IndexType = typename Variant<Types...>::IndexType;
+    if (_ok) [[likely]] {
+      _slot->index_ = static_cast<IndexType>(_index);
+    }
+    return _ok;
   }
 
   template <class... Types>
@@ -370,14 +430,14 @@ constexpr T* get_if(Variant<Types...>* _v) noexcept {
     return nullptr;
   } else if constexpr (plan.count == 1) {
     return _v->index() == plan.first_index
-               ? &internal::variant::Access::template get_alternative<
-                     plan.first_index>(*_v)
+               ? internal::variant::ptr_as<T>(
+                     internal::variant::Access::data(*_v))
                : nullptr;
   } else {
     const int idx = _v->index();
     if (idx >= 0 && static_cast<std::size_t>(idx) < matches.size() &&
         matches[static_cast<std::size_t>(idx)]) {
-      return internal::variant::Access::template ptr_as<T>(*_v);
+      return internal::variant::ptr_as<T>(internal::variant::Access::data(*_v));
     }
     return nullptr;
   }
@@ -401,14 +461,14 @@ constexpr const T* get_if(const Variant<Types...>* _v) noexcept {
     return nullptr;
   } else if constexpr (plan.count == 1) {
     return _v->index() == plan.first_index
-               ? &internal::variant::Access::template get_alternative<
-                     plan.first_index>(*_v)
+               ? internal::variant::ptr_as<T>(
+                     internal::variant::Access::data(*_v))
                : nullptr;
   } else {
     const int idx = _v->index();
     if (idx >= 0 && static_cast<std::size_t>(idx) < matches.size() &&
         matches[static_cast<std::size_t>(idx)]) {
-      return internal::variant::Access::template ptr_as<const T>(*_v);
+      return internal::variant::ptr_as<T>(internal::variant::Access::data(*_v));
     }
     return nullptr;
   }
@@ -424,8 +484,10 @@ template <int _i, class... Types>
 constexpr auto* get_if(Variant<Types...>* _v) noexcept {
   static_assert(_i >= 0 && _i < static_cast<int>(sizeof...(Types)),
                 "Index out of bounds.");
+  using Target = internal::nth_element_t<_i, Types...>;
   return (_v && _v->index() == _i)
-             ? &internal::variant::Access::template get_alternative<_i>(*_v)
+             ? internal::variant::ptr_as<Target>(
+                   internal::variant::Access::data(*_v))
              : nullptr;
 }
 
@@ -439,8 +501,10 @@ template <int _i, class... Types>
 constexpr auto* get_if(const Variant<Types...>* _v) noexcept {
   static_assert(_i >= 0 && _i < static_cast<int>(sizeof...(Types)),
                 "Index out of bounds.");
+  using Target = internal::nth_element_t<_i, Types...>;
   return (_v && _v->index() == _i)
-             ? &internal::variant::Access::template get_alternative<_i>(*_v)
+             ? internal::variant::ptr_as<Target>(
+                   internal::variant::Access::data(*_v))
              : nullptr;
 }
 
@@ -547,8 +611,7 @@ constexpr const auto& get(const Variant<Types...>& _v) {
 /// @return True if the Variant holds T, false otherwise.
 template <class T, class... Types>
 constexpr bool holds_alternative(const Variant<Types...>& _v) noexcept {
-  constexpr auto ix = internal::element_index<std::remove_cvref_t<T>,
-                                              std::remove_cvref_t<Types>...>();
+  constexpr auto ix = internal::element_index<T, Types...>();
   static_assert(ix != -1, "Type not supported.");
   return ix == _v.index();
 }
