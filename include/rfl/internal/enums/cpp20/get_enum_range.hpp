@@ -6,7 +6,7 @@
 #include <utility>
 
 // Necessary to use enchantum::enum_traits
-#include "get_enum_names.hpp"
+#include "enchantum.hpp"
 
 namespace rfl::internal::enums::cpp20 {
 
