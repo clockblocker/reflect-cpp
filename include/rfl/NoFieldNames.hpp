@@ -1,6 +1,8 @@
 #ifndef RFL_NOFIELDNAMES_HPP_
 #define RFL_NOFIELDNAMES_HPP_
 
+#include <utility>
+
 namespace rfl {
 
 /// A processor that instructs parsers to strip field names during serialization.
@@ -11,6 +13,8 @@ namespace rfl {
 /// Usage: rfl::json::write<NoFieldNames>(my_struct)
 struct NoFieldNames {
  public:
+  static constexpr bool is_marker_processor = true;
+
   /// Identity process function - returns the named tuple unchanged.
   /// The actual stripping happens in the writer, not here.
   /// @tparam StructType The struct type being processed
@@ -18,7 +22,7 @@ struct NoFieldNames {
   /// @return The same named tuple (unchanged)
   template <class StructType>
   static auto process(auto&& _named_tuple) {
-    return _named_tuple;
+    return std::forward<decltype(_named_tuple)>(_named_tuple);
   }
 };
 
