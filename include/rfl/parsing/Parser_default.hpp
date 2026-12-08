@@ -755,7 +755,7 @@ struct Parser {
   /// might not be default-constructible.
   static RFL_ALWAYS_INLINE Result<T> read_struct(const R& _r,
                                                  const InputVarType& _var) {
-    alignas(T) unsigned char buf[sizeof(T)]{};
+    alignas(T) unsigned char buf[sizeof(T)];
     auto ptr = internal::ptr_cast<T*>(&buf);
     auto raw_view = to_view(*ptr);
     auto view = ProcessorsType::template process<T>(std::move(raw_view));
@@ -766,9 +766,15 @@ struct Parser {
       call_destructors_where_necessary(set, &view);
       return error(std::move(*err));
     }
-    auto res = Result<T>(std::move(*ptr));
-    call_destructors_where_necessary(set, &view);
-    return res;
+    if constexpr (std::remove_cvref_t<decltype(raw_view)>::size() == 0 &&
+                  std::is_default_constructible_v<T>) {
+      call_destructors_where_necessary(set, &view);
+      return Result<T>(T{});
+    } else {
+      auto res = Result<T>(std::move(*ptr));
+      call_destructors_where_necessary(set, &view);
+      return res;
+    }
   }
 
   /// This is actually more straight-forward than the standard case - we
