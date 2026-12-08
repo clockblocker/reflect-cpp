@@ -1,12 +1,11 @@
 #ifndef RFL_HEX_HPP_
 #define RFL_HEX_HPP_
 
-#include <algorithm>
-#include <sstream>
+#include <cstddef>
+#include <limits>
 #include <string>
-#include <string_view>
-#include <tuple>
 #include <type_traits>
+#include <utility>
 
 namespace rfl {
 
@@ -75,9 +74,7 @@ struct Hex {
   /// Constructs from a hexadecimal string representation.
   /// Parses strings like "1a2b" or "0x1A2B" into the corresponding integer value.
   /// @param _str The hexadecimal string to parse (e.g., "ff" or "0xFF")
-  Hex(const std::string& _str) {
-    std::istringstream(_str) >> std::hex >> value_;
-  }
+  Hex(const std::string& _str) : value_(parse_hex(_str)) {}
 
   /// Destructor.
   ~Hex() = default;
@@ -160,7 +157,7 @@ struct Hex {
   /// @return Reference to this Hex
   template <class U>
   auto& operator=(const std::string& _str) {
-    std::istringstream(_str) >> std::hex >> value_;
+    value_ = parse_hex(_str);
     return *this;
   }
 
@@ -178,9 +175,25 @@ struct Hex {
   /// Converts the integer to hex string representation (e.g., "ff").
   /// @return The hexadecimal string representation
   std::string reflection() const {
-    std::stringstream stream;
-    stream << std::hex << value_;
-    return stream.str();
+    if constexpr (std::is_same_v<Type, bool>) {
+      return value_ ? "1" : "0";
+    } else {
+      using Unsigned = std::make_unsigned_t<Type>;
+      using Promoted = std::conditional_t<sizeof(Unsigned) < sizeof(unsigned int),
+                                          unsigned int, Unsigned>;
+      auto u = static_cast<Promoted>(static_cast<Unsigned>(value_));
+      if (u == 0) {
+        return "0";
+      }
+      char buf[sizeof(Unsigned) * 2];
+      char* ptr = buf + sizeof(buf);
+      static constexpr char kDigits[] = "0123456789abcdef";
+      while (u != 0) {
+        *--ptr = kDigits[u & 0xFU];
+        u >>= 4U;
+      }
+      return std::string(ptr, static_cast<std::size_t>((buf + sizeof(buf)) - ptr));
+    }
   }
 
   /// Sets the integer value.
@@ -201,6 +214,108 @@ struct Hex {
 
   /// The underlying integer value.
   Type value_;
+
+ private:
+  static Type parse_hex(const std::string& _str) noexcept {
+    std::size_t pos = 0;
+    const std::size_t len = _str.size();
+    while (pos < len && (_str[pos] == ' ' || _str[pos] == '\t' ||
+                         _str[pos] == '\n' || _str[pos] == '\r' ||
+                         _str[pos] == '\f' || _str[pos] == '\v')) {
+      ++pos;
+    }
+    bool negative = false;
+    bool explicit_plus = false;
+    if (pos < len && (_str[pos] == '+' || _str[pos] == '-')) {
+      negative = (_str[pos] == '-');
+      explicit_plus = (_str[pos] == '+');
+      ++pos;
+    }
+    if (pos + 1 < len && _str[pos] == '0' &&
+        (_str[pos + 1] == 'x' || _str[pos + 1] == 'X')) {
+      pos += 2;
+    }
+    if constexpr (std::is_same_v<Type, bool>) {
+      static_cast<void>(negative);
+      static_cast<void>(explicit_plus);
+      bool any = false;
+      bool nonzero = false;
+      while (pos < len) {
+        const char c = _str[pos];
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+            (c >= 'A' && c <= 'F')) {
+          any = true;
+          if (c != '0') {
+            nonzero = true;
+          }
+          ++pos;
+        } else {
+          break;
+        }
+      }
+      return any && nonzero;
+    } else {
+      using Unsigned = std::make_unsigned_t<Type>;
+      using Promoted = std::conditional_t<sizeof(Unsigned) < sizeof(unsigned int),
+                                          unsigned int, Unsigned>;
+      constexpr Unsigned kShiftLimit = static_cast<Unsigned>(
+          static_cast<Promoted>(std::numeric_limits<Unsigned>::max()) >> 4U);
+      Unsigned acc = 0;
+      bool any = false;
+      bool overflow = false;
+      while (pos < len) {
+        const char c = _str[pos];
+        Promoted digit = 0;
+        if (c >= '0' && c <= '9') {
+          digit = static_cast<Promoted>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+          digit = static_cast<Promoted>(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+          digit = static_cast<Promoted>(c - 'A' + 10);
+        } else {
+          break;
+        }
+        any = true;
+        if (acc > kShiftLimit) {
+          overflow = true;
+        } else {
+          acc = static_cast<Unsigned>(
+              (static_cast<Promoted>(acc) << 4U) | digit);
+        }
+        ++pos;
+      }
+      if (!any) {
+        return static_cast<Type>(0);
+      }
+      if (overflow) {
+        if constexpr (std::is_signed_v<Type>) {
+          return negative ? std::numeric_limits<Type>::min()
+                          : std::numeric_limits<Type>::max();
+        } else {
+          return std::numeric_limits<Type>::max();
+        }
+      }
+      if (negative) {
+        if constexpr (std::is_signed_v<Type>) {
+          constexpr Unsigned kMinAbs = static_cast<Unsigned>(
+              static_cast<Promoted>(std::numeric_limits<Type>::max()) +
+              Promoted{1});
+          if (acc > kMinAbs) {
+            return std::numeric_limits<Type>::min();
+          }
+        }
+        acc = static_cast<Unsigned>(Promoted{0} - static_cast<Promoted>(acc));
+      } else if constexpr (std::is_signed_v<Type>) {
+        if (explicit_plus &&
+            acc > static_cast<Unsigned>(std::numeric_limits<Type>::max())) {
+          return std::numeric_limits<Type>::max();
+        }
+      } else {
+        static_cast<void>(explicit_plus);
+      }
+      return static_cast<Type>(acc);
+    }
+  }
 };
 
 }  // namespace rfl
