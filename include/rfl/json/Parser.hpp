@@ -4,6 +4,7 @@
 #include "../parsing/Parser.hpp"
 #include "Reader.hpp"
 #include "Writer.hpp"
+#include "internal/JsonVmStructParser.hpp"
 
 namespace rfl::json {
 

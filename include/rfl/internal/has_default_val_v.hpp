@@ -53,22 +53,20 @@ constexpr bool has_default_val_field() {
   }
 }
 
-struct HasDefaultValVisitor {
-  template <class... Fields>
-  constexpr auto operator()(Fields&...) const noexcept
-      -> std::bool_constant<(false || ... ||
-                             has_default_val_field<Fields>())> {
-    return {};
-  }
+template <class MemberList>
+struct HasDefaultValList;
+
+template <class... Fields>
+struct HasDefaultValList<MemberTypeList<Fields...>> {
+  static constexpr bool value =
+      (false || ... || has_default_val_field<Fields>());
 };
 
 template <class T>
   requires(!is_named_tuple_spec<T>::value && std::is_class_v<T> &&
            std::is_aggregate_v<T>)
-struct HasDefaultVal<T> {
-  static constexpr bool value = decltype(rfl::internal::apply_to_fields(
-      std::declval<T&>(), HasDefaultValVisitor{}))::value;
-};
+struct HasDefaultVal<T>
+    : HasDefaultValList<member_type_list_t<std::remove_cvref_t<T>>> {};
 
 template <class T, std::size_t N>
 struct HasDefaultVal<std::array<T, N>> : HasDefaultVal<std::remove_cvref_t<T>> {

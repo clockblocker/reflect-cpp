@@ -30,5 +30,6 @@ SOFTWARE.
 // compilation.
 
 #include "rfl/json/Raw.cpp"
+#include "rfl/json/TableVm.cpp"
 #include "rfl/json/Writer.cpp"
 #include "rfl/json/to_schema.cpp"
