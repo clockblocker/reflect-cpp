@@ -33,5 +33,6 @@ SOFTWARE.
 #include "rfl/env/Writer.cpp"
 #include "rfl/generic/Writer.cpp"
 #include "rfl/internal/strings/strings.cpp"
+#include "rfl/parsing/cold_errors.cpp"
 #include "rfl/parsing/schema/Type.cpp"
 #include "rfl/parsing/schemaful/tuple_to_object.cpp"
