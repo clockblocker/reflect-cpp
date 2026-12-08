@@ -301,7 +301,7 @@ inline
 #else
 RFL_ALWAYS_INLINE
 #endif
-    void handle_missing_named_tuple_field(
+    void handle_missing_named_tuple_field_inline(
     const std::string_view _name, const bool _is_found,
     const FieldSlotType& _field_slot, bool* _is_set_ptr,
     FieldErrors<ProcessorsType>* _errors,
@@ -374,6 +374,20 @@ RFL_ALWAYS_INLINE
       }
     }
   }
+}
+
+template <bool _ignore_empty_containers, bool _all_required,
+          bool _defaults_constructed, class ProcessorsType, class FieldSlotType>
+inline void handle_missing_named_tuple_field(
+    const std::string_view _name, const bool _is_found,
+    const FieldSlotType& _field_slot, bool* _is_set_ptr,
+    FieldErrors<ProcessorsType>* _errors,
+    const bool _value_initialize_default_vals) noexcept {
+  handle_missing_named_tuple_field_inline<_ignore_empty_containers,
+                                          _all_required, _defaults_constructed,
+                                          ProcessorsType>(
+      _name, _is_found, _field_slot, _is_set_ptr, _errors,
+      _value_initialize_default_vals);
 }
 
 template <class R, class W, bool _ignore_empty_containers, bool _all_required,
@@ -466,16 +480,26 @@ struct NamedTupleParser {
         auto set = std::array<bool, NamedTupleType::size()>{};
         return std::make_pair(set, arr.error());
       }
-      return read_object_or_array(_r, *arr, _view,
-                                  _value_initialize_default_vals);
+      if constexpr (size_ <= 4) {
+        return read_object_or_array_small(_r, *arr, _view,
+                                          _value_initialize_default_vals);
+      } else {
+        return read_object_or_array(_r, *arr, _view,
+                                    _value_initialize_default_vals);
+      }
     } else {
       auto obj = _r.to_object(_var);
       if (!obj) [[unlikely]] {
         auto set = std::array<bool, NamedTupleType::size()>{};
         return std::make_pair(set, obj.error());
       }
-      return read_object_or_array(_r, *obj, _view,
-                                  _value_initialize_default_vals);
+      if constexpr (size_ <= 4) {
+        return read_object_or_array_small(_r, *obj, _view,
+                                          _value_initialize_default_vals);
+      } else {
+        return read_object_or_array(_r, *obj, _view,
+                                    _value_initialize_default_vals);
+      }
     }
   }
 
@@ -633,7 +657,36 @@ struct NamedTupleParser {
 
   /// Generates error messages for when fields are missing.
   template <bool _defaults_constructed, int... _is>
-  static RFL_ALWAYS_INLINE void handle_missing_fields(
+  static RFL_ALWAYS_INLINE void handle_missing_fields_small(
+      const std::array<bool, size_>& _found, const NamedTupleType& _view,
+      std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors,
+      const bool _value_initialize_default_vals,
+      std::integer_sequence<int, _is...>) noexcept {
+    if constexpr (sizeof...(_is) > 0) {
+      using Values = typename NamedTupleType::Values;
+      const auto* const data =
+          internal::tuple::StorageAccess<Values>::data(_view.values());
+      constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
+      (handle_missing_named_tuple_field_inline<
+           _ignore_empty_containers, _all_required, _defaults_constructed,
+           ProcessorsType>(
+           FieldTypes::name(), _found[static_cast<std::size_t>(_is)],
+           internal::tuple::element_at<typename FieldTypes::Type>(
+               data, pos[static_cast<std::size_t>(_is)]),
+           _set ? &(*_set)[static_cast<std::size_t>(_is)] : nullptr, _errors,
+           _value_initialize_default_vals),
+       ...);
+    } else {
+      static_cast<void>(_found);
+      static_cast<void>(_view);
+      static_cast<void>(_set);
+      static_cast<void>(_errors);
+      static_cast<void>(_value_initialize_default_vals);
+    }
+  }
+
+  template <bool _defaults_constructed, int... _is>
+  static void handle_missing_fields(
       const std::array<bool, size_>& _found, const NamedTupleType& _view,
       std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors,
       const bool _value_initialize_default_vals,
@@ -662,10 +715,10 @@ struct NamedTupleParser {
 
   static RFL_ALWAYS_INLINE
       std::pair<std::array<bool, NamedTupleType::size()>, std::optional<Error>>
-      read_object_or_array(const R& _r,
-                           const InputObjectOrArrayType& _obj_or_arr,
-                           NamedTupleType* _view,
-                           const bool _value_initialize_default_vals) noexcept {
+      read_object_or_array_small(
+          const R& _r, const InputObjectOrArrayType& _obj_or_arr,
+          NamedTupleType* _view,
+          const bool _value_initialize_default_vals) noexcept {
     auto found = std::array<bool, NamedTupleType::size()>();
     found.fill(false);
     auto set = std::array<bool, NamedTupleType::size()>();
@@ -685,9 +738,15 @@ struct NamedTupleParser {
     }
     if constexpr (size_ > 0) {
       if (!should_stop_on_field_error<ProcessorsType>(errors)) {
-        handle_missing_fields</*_defaults_constructed=*/false>(
-            found, *_view, &set, &errors, _value_initialize_default_vals,
-            std::make_integer_sequence<int, size_>());
+        if constexpr (size_ <= 4) {
+          handle_missing_fields_small</*_defaults_constructed=*/false>(
+              found, *_view, &set, &errors, _value_initialize_default_vals,
+              std::make_integer_sequence<int, size_>());
+        } else {
+          handle_missing_fields</*_defaults_constructed=*/false>(
+              found, *_view, &set, &errors, _value_initialize_default_vals,
+              std::make_integer_sequence<int, size_>());
+        }
       }
     } else {
       static_cast<void>(_value_initialize_default_vals);
@@ -700,6 +759,15 @@ struct NamedTupleParser {
       }
       return std::make_pair(set, std::optional<Error>());
     }
+  }
+
+  static std::pair<std::array<bool, NamedTupleType::size()>,
+                   std::optional<Error>>
+  read_object_or_array(const R& _r, const InputObjectOrArrayType& _obj_or_arr,
+                       NamedTupleType* _view,
+                       const bool _value_initialize_default_vals) noexcept {
+    return read_object_or_array_small(_r, _obj_or_arr, _view,
+                                      _value_initialize_default_vals);
   }
 
   static std::optional<Error> read_object_or_array_with_default(
@@ -721,10 +789,17 @@ struct NamedTupleParser {
     if constexpr (size_ > 0 && internal::has_default_val_v<NamedTupleType> &&
                   !internal::default_if_missing_v<ProcessorsType>) {
       if (!should_stop_on_field_error<ProcessorsType>(errors)) {
-        handle_missing_fields</*_defaults_constructed=*/true>(
-            reader.found(), *_view, nullptr, &errors,
-            /*_value_initialize_default_vals=*/false,
-            std::make_integer_sequence<int, size_>());
+        if constexpr (size_ <= 4) {
+          handle_missing_fields_small</*_defaults_constructed=*/true>(
+              reader.found(), *_view, nullptr, &errors,
+              /*_value_initialize_default_vals=*/false,
+              std::make_integer_sequence<int, size_>());
+        } else {
+          handle_missing_fields</*_defaults_constructed=*/true>(
+              reader.found(), *_view, nullptr, &errors,
+              /*_value_initialize_default_vals=*/false,
+              std::make_integer_sequence<int, size_>());
+        }
       }
     }
     if constexpr (internal::fail_fast_v<ProcessorsType>) {
