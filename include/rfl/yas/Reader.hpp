@@ -169,11 +169,17 @@ struct Reader {
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    const InputObjectType& _obj) const noexcept {
     try {
-      [&]<int... Is>(std::integer_sequence<int, Is...>) {
-        (_object_reader.read(std::integral_constant<int, Is>{},
-                             InputVarType{_obj.ar}),
-         ...);
-      }(std::make_integer_sequence<int, ObjectReader::size()>{});
+      if constexpr (requires {
+                      _object_reader.read_positional(InputVarType{_obj.ar});
+                    }) {
+        _object_reader.read_positional(InputVarType{_obj.ar});
+      } else {
+        [&]<int... Is>(std::integer_sequence<int, Is...>) {
+          (_object_reader.read(std::integral_constant<int, Is>{},
+                               InputVarType{_obj.ar}),
+           ...);
+        }(std::make_integer_sequence<int, ObjectReader::size()>{});
+      }
       return std::nullopt;
     } catch (std::exception& e) {
       return Error(std::string("yas object read error: ") + e.what());
