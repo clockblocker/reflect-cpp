@@ -2,9 +2,13 @@
 #define RFL_PARSING_NAMEDTUPLEPARSER_HPP_
 
 #include <array>
+#include <cstddef>
 #include <exception>
 #include <map>
-#include <sstream>
+#include <new>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -33,6 +37,7 @@
 #include "ViewReaderWithDefaultAndStrippedFieldNames.hpp"
 #include "ViewReaderWithStrippedFieldNames.hpp"
 #include "call_destructors_where_necessary.hpp"
+#include "cold_errors.hpp"
 #include "is_empty.hpp"
 #include "is_required.hpp"
 #include "schema/Type.hpp"
@@ -294,13 +299,8 @@ struct NamedTupleParser {
       // Add default value here
       auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
       if constexpr (!std::is_same_v<View, void> && internal::CanEmitDefault<U>) {
-        s.variant_.visit([&](auto& value) {
-          if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>,
-                                       schema::Type::DefaultVal>) {
-            value.default_value_ =
-                rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get());
-          }
-        });
+        schema::set_default_value(
+            rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get()), &s);
       }
       if constexpr (_no_field_names) {
         _schema->types_.emplace_back(std::move(s));
@@ -370,15 +370,17 @@ struct NamedTupleParser {
             // whose zero value is invalid.
             try {
               ::new (rfl::get<_i>(_view)) ValueType();
-            } catch (std::exception& e) {
+            } catch (const std::exception& e) {
               constexpr auto current_name =
                   internal::nth_element_t<_i, FieldTypes...>::name();
-              _errors->emplace_back(make_nested_error(
-                  std::string(current_name),
-                  "Field named '" + std::string(current_name) +
-                      "' not found, and its default value could not be "
-                      "constructed: " +
-                      e.what()));
+              _errors->emplace_back(
+                  make_field_default_ctor_error(current_name, e.what()));
+              return;
+            } catch (...) {
+              constexpr auto current_name =
+                  internal::nth_element_t<_i, FieldTypes...>::name();
+              _errors->emplace_back(make_field_default_ctor_error(
+                  current_name, "unknown exception."));
               return;
             }
             std::get<_i>(*_set) = true;
@@ -391,11 +393,7 @@ struct NamedTupleParser {
           (is_default_val_field && !defaults_constructed)) {
         constexpr auto current_name =
             internal::nth_element_t<_i, FieldTypes...>::name();
-        std::stringstream stream;
-        stream << "Field named '" << std::string(current_name)
-               << "' not found.";
-        _errors->emplace_back(
-            make_nested_error(std::string(current_name), stream.str()));
+        _errors->emplace_back(make_field_not_found_error(current_name));
         return;
       }
 
@@ -412,15 +410,17 @@ struct NamedTupleParser {
           // default value is invalid.
           try {
             ::new (ptr) NonConstT();
-          } catch (std::exception& e) {
+          } catch (const std::exception& e) {
             constexpr auto current_name =
                 internal::nth_element_t<_i, FieldTypes...>::name();
-            _errors->emplace_back(make_nested_error(
-                std::string(current_name),
-                "Field named '" + std::string(current_name) +
-                    "' not found, and its default value could not be "
-                    "constructed: " +
-                    e.what()));
+            _errors->emplace_back(
+                make_field_default_ctor_error(current_name, e.what()));
+            return;
+          } catch (...) {
+            constexpr auto current_name =
+                internal::nth_element_t<_i, FieldTypes...>::name();
+            _errors->emplace_back(make_field_default_ctor_error(
+                current_name, "unknown exception."));
             return;
           }
         }

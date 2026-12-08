@@ -2,8 +2,10 @@
 #define RFL_PARSING_VIEWREADERWITHDEFAULT_HPP_
 
 #include <array>
+#include <cstddef>
 #include <memory>
-#include <sstream>
+#include <new>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -14,6 +16,7 @@
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -134,12 +137,8 @@ class ViewReaderWithDefault {
       }
     } else if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
       if (!already_assigned) {
-        std::stringstream stream;
-        stream << "Value named '" << std::string(_current_name)
-               << "' not used. Remove the rfl::NoExtraFields processor or add "
-                  "rfl::ExtraFields to avoid this error message.";
         _errors->emplace_back(
-            make_nested_error(std::string(_current_name), stream.str()));
+            make_unused_field_with_default_error(_current_name));
       }
     }
   }
