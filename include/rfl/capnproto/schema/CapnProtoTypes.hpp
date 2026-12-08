@@ -19,7 +19,7 @@ struct CapnProtoTypes {
   std::map<std::string, schema::Type> unions_;
 };
 
-const char* MAP_DEFINITION = R"(
+inline constexpr const char* MAP_DEFINITION = R"(
 struct Map(Value) {
   entries @0 :List(Entry);
   struct Entry {
@@ -28,20 +28,21 @@ struct Map(Value) {
   }
 })";
 
-std::ostream& operator<<(std::ostream& _os,
-                         const std::map<std::string, schema::Type>& _map) {
+inline std::ostream& operator<<(
+    std::ostream& _os, const std::map<std::string, schema::Type>& _map) {
   for (const auto& [name, type] : _map) {
-    _os << type.with_name(internal::strings::to_pascal_case(name)) << std::endl
-        << std::endl;
+    write_with_name(_os, type, internal::strings::to_pascal_case(name));
+    _os << "\n\n";
   }
   return _os;
 }
 
-std::ostream& operator<<(std::ostream& _os, const CapnProtoTypes& _cnp_types) {
+inline std::ostream& operator<<(std::ostream& _os,
+                                const CapnProtoTypes& _cnp_types) {
   // TODO: ID is hardcoded.
-  _os << "@0xdbb9ad1f14bf0b36;" << std::endl << std::endl;
+  _os << "@0xdbb9ad1f14bf0b36;\n\n";
   if (_cnp_types.has_maps_) {
-    _os << MAP_DEFINITION << std::endl << std::endl;
+    _os << MAP_DEFINITION << "\n\n";
   }
   for (const auto& [name, value_type] : _cnp_types.scalar_maps_) {
     _os << "struct " << name << " {\n"

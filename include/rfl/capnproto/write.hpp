@@ -34,10 +34,10 @@ void populate_message(const T& _obj, const rfl::capnproto::Schema<U>& _schema,
   using ParentType = rfl::parsing::Parent<rfl::capnproto::Writer>;
   static_assert(std::is_same<ObjType, SchemaType>(),
                 "The schema must be compatible with the type to write.");
-  const auto root_name = rfl::capnproto::get_root_name<ObjType, Ps...>();
-  const auto root_schema = _schema.value().getNested(root_name.c_str());
-  auto root = _message_builder->initRoot<capnp::DynamicStruct>(
-      root_schema.asStruct());
+  const auto& root_name =
+      rfl::internal::capnproto::cached_root_name<ObjType, Ps...>();
+  const auto root_struct = _schema.resolve_root_struct(root_name);
+  auto root = _message_builder->initRoot<capnp::DynamicStruct>(root_struct);
   const auto writer = rfl::capnproto::Writer(&root);
   rfl::capnproto::Parser<ObjType,
                          rfl::Processors<rfl::SnakeCaseToCamelCase, Ps...>>::
@@ -60,7 +60,7 @@ std::vector<char> write(const T& _obj, const Schema<U>& _schema) {
 template <class... Ps, class T>
 std::vector<char> write(const T& _obj) {
   const auto& schema =
-      schema_holder<std::remove_cvref_t<T>, Ps...>.schema_.value();
+      get_schema_holder<std::remove_cvref_t<T>, Ps...>().schema_.value();
   return write<Ps...>(_obj, schema);
 }
 
@@ -76,7 +76,7 @@ kj::Array<capnp::word> write_unpacked(const T& _obj, const Schema<U>& _schema) {
 template <class... Ps, class T>
 kj::Array<capnp::word> write_unpacked(const T& _obj) {
   const auto& schema =
-      schema_holder<std::remove_cvref_t<T>, Ps...>.schema_.value();
+      get_schema_holder<std::remove_cvref_t<T>, Ps...>().schema_.value();
   return write_unpacked<Ps...>(_obj, schema);
 }
 
