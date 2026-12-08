@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "../../Field.hpp"
+#include "../../NamedTuple.hpp"
 #include "../../Tuple.hpp"
 #include "../../internal/StringLiteral.hpp"
 #include "../../make_named_tuple.hpp"
@@ -78,8 +79,13 @@ template <class... Ts>
 auto tuple_to_named_tuple(const std::tuple<Ts...>& _tup) {
   static_assert(sizeof...(Ts) <= 1000,
                 "The tuple cannot contain more than 1000 elements.");
+  static_cast<void>(_tup);
   return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-    return rfl::make_named_tuple(to_field<_is>(std::get<_is>(_tup))...);
+    return NamedTuple<Field<to_field_name<_is>(),
+                            const std::remove_cvref_t<Ts>*>...>(
+        internal::from_values_tuple_t{},
+        rfl::Tuple<const std::remove_cvref_t<Ts>*...>(
+            &std::get<static_cast<std::size_t>(_is)>(_tup)...));
   }(std::make_integer_sequence<int, sizeof...(Ts)>());
 }
 

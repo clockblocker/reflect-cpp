@@ -2,6 +2,7 @@
 #define RFL_PARSING_CALL_DESTRUCTORS_ON_TUPLE_WHERE_NECESSARY_HPP_
 
 #include <cstddef>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -40,24 +41,24 @@ inline void destroy_tuple_element_if_set(const bool _is_set,
   }
 }
 
-template <class TupleType, int... is>
+template <template <class...> class TupleTemplate, class... Ts, int... is>
 inline void call_destructors_on_tuple_impl(
-    const size_t _num_set, TupleType* _tup,
+    const size_t _num_set, TupleTemplate<Ts...>* _tup,
     std::integer_sequence<int, is...>) noexcept {
-  if constexpr ((needs_tuple_element_destructor_v<
-                     rfl::tuple_element_t<is, TupleType>> ||
-                 ...)) {
+  using TupleType = TupleTemplate<Ts...>;
+  if constexpr ((needs_tuple_element_destructor_v<Ts> || ...)) {
     if constexpr (internal::tuple::is_rfl_tuple_v<TupleType>) {
       auto* const data = internal::tuple::StorageAccess<TupleType>::data(*_tup);
       constexpr auto& pos = internal::tuple::StorageAccess<TupleType>::positions;
       (destroy_tuple_element_if_set(
            static_cast<size_t>(is) < _num_set,
-           internal::tuple::element_at<rfl::tuple_element_t<is, TupleType>>(
+           internal::tuple::element_at<Ts>(
                data, pos[static_cast<std::size_t>(is)])),
        ...);
     } else {
-      (destroy_tuple_element_if_set(static_cast<size_t>(is) < _num_set,
-                                    rfl::get<is>(*_tup)),
+      (destroy_tuple_element_if_set(
+           static_cast<size_t>(is) < _num_set,
+           std::get<static_cast<std::size_t>(is)>(*_tup)),
        ...);
     }
   } else {
