@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "common.hpp"
 
@@ -30,11 +31,12 @@ RFL_API std::string apply_enum_name_transform(std::string_view _name,
 /// `(EnumType, EnumNameTransform)` pair.
 template <EnumNameTransform _transform>
 struct TransformEnumNames {
+  static constexpr bool is_marker_processor = true;
   static constexpr EnumNameTransform value = _transform;
 
   template <class StructType>
   static auto process(auto&& _named_tuple) {
-    return _named_tuple;
+    return std::forward<decltype(_named_tuple)>(_named_tuple);
   }
 };
 
