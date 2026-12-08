@@ -1,6 +1,8 @@
 #ifndef RFL_NOEXTRAFIELDS_HPP_
 #define RFL_NOEXTRAFIELDS_HPP_
 
+#include <utility>
+
 namespace rfl {
 
 /// A processor that instructs parsers to return an error when extra fields are present.
@@ -10,6 +12,8 @@ namespace rfl {
 /// Usage: rfl::json::read<MyStruct, NoExtraFields>(json_str)
 struct NoExtraFields {
  public:
+  static constexpr bool is_marker_processor = true;
+
   /// Identity process function - returns the named tuple unchanged.
   /// The actual validation happens in the parser, not here.
   /// @tparam StructType The struct type being processed
@@ -17,7 +21,7 @@ struct NoExtraFields {
   /// @return The same named tuple (unchanged)
   template <class StructType>
   static auto process(auto&& _named_tuple) {
-    return _named_tuple;
+    return std::forward<decltype(_named_tuple)>(_named_tuple);
   }
 };
 
