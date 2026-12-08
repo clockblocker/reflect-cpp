@@ -15,6 +15,7 @@
 #include "../Processors.hpp"
 #include "../parsing/Parent.hpp"
 #include "Parser.hpp"
+#include "Writer.hpp"
 
 namespace rfl {
 namespace json {
@@ -33,6 +34,14 @@ template <class... Ps>
 std::string write(const auto& _obj, const yyjson_write_flag _flag = 0) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   using ParentType = parsing::Parent<Writer>;
+#if defined(YYJSON_VERSION_HEX) && YYJSON_VERSION_HEX >= 0x000A00
+  if (_flag == 0) [[likely]] {
+    rfl::internal::json::DirectJsonBuf buf;
+    auto w = Writer(&buf);
+    Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
+    return buf.to_string();
+  }
+#endif
   auto w = Writer();
   Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
   yyjson_write_err err;
@@ -60,6 +69,15 @@ std::ostream& write(const auto& _obj, std::ostream& _stream,
                     const yyjson_write_flag _flag = 0) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   using ParentType = parsing::Parent<Writer>;
+#if defined(YYJSON_VERSION_HEX) && YYJSON_VERSION_HEX >= 0x000A00
+  if (_flag == 0) [[likely]] {
+    rfl::internal::json::DirectJsonBuf buf;
+    auto w = Writer(&buf);
+    Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
+    buf.write_to_ostream(_stream);
+    return _stream;
+  }
+#endif
   auto w = Writer();
   Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
   yyjson_write_err err;
