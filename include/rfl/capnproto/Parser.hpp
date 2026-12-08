@@ -7,6 +7,7 @@
 #include "../always_false.hpp"
 #include "../internal/no_field_names_v.hpp"
 #include "../parsing/Parser.hpp"
+#include "NumericListParser.hpp"
 #include "Reader.hpp"
 #include "Writer.hpp"
 
