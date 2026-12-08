@@ -1,7 +1,7 @@
 #ifndef RFL_ONEOF_HPP_
 #define RFL_ONEOF_HPP_
 
-#include <sstream>
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,14 +39,15 @@ struct OneOf {
   /// @param _errors The list of errors from failed validations
   /// @return A formatted error message indicating the validation failure
   static std::string make_error_message(const std::vector<Error>& _errors) {
-    std::stringstream stream;
-    stream << "Expected exactly 1 out of " << sizeof...(Cs) + 1
-           << " validations to pass, but " << sizeof...(Cs) + 1 - _errors.size()
-           << " of them did. The following errors were generated: ";
+    std::string msg = "Expected exactly 1 out of " +
+                      std::to_string(sizeof...(Cs) + 1) +
+                      " validations to pass, but " +
+                      std::to_string(sizeof...(Cs) + 1 - _errors.size()) +
+                      " of them did. The following errors were generated: ";
     for (size_t i = 0; i < _errors.size(); ++i) {
-      stream << "\n" << i + 1 << ") " << _errors.at(i).what();
+      msg += "\n" + std::to_string(i + 1) + ") " + _errors.at(i).what();
     }
-    return stream.str();
+    return msg;
   }
 
   template <class T, class Head, class... Tail>
