@@ -145,23 +145,27 @@ template <class EnumType, EnumNameTransform _transform>
 std::string enum_to_string_with_transform(const EnumType _enum) {
   using E = std::remove_cvref_t<EnumType>;
   if constexpr (internal::enums::is_flag_enum<E>) {
-    // Iterates through the enum bit by bit and matches it against the flags.
-    using T = std::underlying_type_t<E>;
-    auto val = static_cast<T>(_enum);
-    int i = 0;
+    // Iterates through the enum bit by bit using unsigned arithmetic so
+    // negative signed bitflag values (MSB set) terminate cleanly without UB.
+    using RawT = std::underlying_type_t<E>;
+    using UnsignedT = std::make_unsigned_t<
+        std::conditional_t<std::is_same_v<RawT, bool>, unsigned char, RawT>>;
+    using WorkT = std::conditional_t<(sizeof(UnsignedT) < sizeof(unsigned int)),
+                                     unsigned int, UnsignedT>;
+    auto val = static_cast<UnsignedT>(static_cast<RawT>(_enum));
+    if (val == 0) {
+      return enum_to_single_wire_name<E, _transform>(static_cast<E>(0));
+    }
     std::vector<std::string> flags;
     while (val != 0) {
-      const auto bit = val & static_cast<T>(1);
-      if (bit == 1) {
-        auto str = enum_to_single_wire_name<E, _transform>(
-            static_cast<E>(static_cast<T>(1) << i));
-        flags.emplace_back(std::move(str));
-      }
-      ++i;
-      val >>= 1;
-    }
-    if (flags.empty()) {
-      return enum_to_single_wire_name<E, _transform>(static_cast<E>(0));
+      const auto bit = static_cast<UnsignedT>(
+          val & static_cast<UnsignedT>(static_cast<WorkT>(0) -
+                                       static_cast<WorkT>(val)));
+      auto str = enum_to_single_wire_name<E, _transform>(
+          static_cast<E>(static_cast<RawT>(bit)));
+      flags.emplace_back(std::move(str));
+      val = static_cast<UnsignedT>(
+          val & static_cast<UnsignedT>(val - UnsignedT{1}));
     }
     return internal::strings::join("|", flags);
   } else {
@@ -243,8 +247,10 @@ Result<std::remove_cvref_t<EnumType>> string_to_enum_with_transform(
   };
 
   if constexpr (internal::enums::is_flag_enum<E>) {
-    using T = std::underlying_type_t<E>;
-    auto res = static_cast<T>(0);
+    using RawT = std::underlying_type_t<E>;
+    using UnsignedT = std::make_unsigned_t<
+        std::conditional_t<std::is_same_v<RawT, bool>, unsigned char, RawT>>;
+    UnsignedT res = 0;
     std::string_view remaining = _str;
     while (true) {
       const auto pos = remaining.find('|');
@@ -253,13 +259,14 @@ Result<std::remove_cvref_t<EnumType>> string_to_enum_with_transform(
       if (!r) {
         return r;
       }
-      res |= static_cast<T>(*r);
+      res = static_cast<UnsignedT>(
+          res | static_cast<UnsignedT>(static_cast<RawT>(*r)));
       if (pos == std::string_view::npos) {
         break;
       }
       remaining.remove_prefix(pos + 1);
     }
-    return static_cast<E>(res);
+    return static_cast<E>(static_cast<RawT>(res));
   } else {
     return cast_numbers_or_names(_str);
   }
