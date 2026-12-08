@@ -1,8 +1,7 @@
 #ifndef RFL_YAML_SAVE_HPP_
 #define RFL_YAML_SAVE_HPP_
 
-#include <fstream>
-#include <iostream>
+#include <iosfwd>
 #include <string>
 
 #include "../Processors.hpp"
@@ -21,8 +20,9 @@ namespace yaml {
 /// @return Result containing Nothing on success or an error message on failure
 template <class... Ps>
 Result<Nothing> save(const std::string& _fname, const auto& _obj) {
-  const auto write_func = [](const auto& _obj, auto& _stream) -> auto& {
-    return write<Ps...>(_obj, _stream);
+  const auto write_func = [](const auto& _obj_ref,
+                             std::ostream& _stream) -> std::ostream& {
+    return write<Ps...>(_obj_ref, _stream);
   };
   return rfl::io::save_string(_fname, _obj, write_func);
 }
