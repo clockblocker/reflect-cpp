@@ -6,6 +6,7 @@
 #include <new>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -109,10 +110,17 @@ inline bool handle_missing_tuple_element(const std::size_t _index,
 
 template <class R, class W, class TupleType, bool _ignore_empty_containers,
           bool _all_required, class ProcessorsType>
-class TupleReader {
+class TupleReader;
+
+template <class R, class W, template <class...> class TupleTemplate,
+          class... Ts, bool _ignore_empty_containers, bool _all_required,
+          class ProcessorsType>
+class TupleReader<R, W, TupleTemplate<Ts...>, _ignore_empty_containers,
+                  _all_required, ProcessorsType> {
  private:
+  using TupleType = TupleTemplate<Ts...>;
   using InputVarType = typename R::InputVarType;
-  static constexpr std::size_t size_ = rfl::tuple_size_v<TupleType>;
+  static constexpr std::size_t size_ = sizeof...(Ts);
 
  public:
   /**
@@ -194,14 +202,10 @@ class TupleReader {
       if constexpr (size_ <= 4) {
         static_cast<void>(
             ((_idx == _is
-                  ? (read_tuple_element_inline<
-                         R, W,
-                         std::remove_reference_t<
-                             rfl::tuple_element_t<_is, TupleType>>,
-                         ProcessorsType>(
+                  ? (read_tuple_element_inline<R, W, std::remove_reference_t<Ts>,
+                                               ProcessorsType>(
                          _r, _var, static_cast<std::size_t>(_is),
-                         &internal::tuple::element_at<
-                             rfl::tuple_element_t<_is, TupleType>>(
+                         &internal::tuple::element_at<Ts>(
                              data, pos[static_cast<std::size_t>(_is)]),
                          _err),
                      true)
@@ -210,14 +214,10 @@ class TupleReader {
       } else {
         static_cast<void>(
             ((_idx == _is
-                  ? (read_tuple_element<
-                         R, W,
-                         std::remove_reference_t<
-                             rfl::tuple_element_t<_is, TupleType>>,
-                         ProcessorsType>(
+                  ? (read_tuple_element<R, W, std::remove_reference_t<Ts>,
+                                        ProcessorsType>(
                          _r, _var, static_cast<std::size_t>(_is),
-                         &internal::tuple::element_at<
-                             rfl::tuple_element_t<_is, TupleType>>(
+                         &internal::tuple::element_at<Ts>(
                              data, pos[static_cast<std::size_t>(_is)]),
                          _err),
                      true)
@@ -227,24 +227,22 @@ class TupleReader {
     } else if constexpr (size_ <= 4) {
       static_cast<void>(
           ((_idx == _is
-                ? (read_tuple_element_inline<
-                       R, W,
-                       std::remove_reference_t<
-                           rfl::tuple_element_t<_is, TupleType>>,
-                       ProcessorsType>(_r, _var, static_cast<std::size_t>(_is),
-                                       &(rfl::get<_is>(*_tuple)), _err),
+                ? (read_tuple_element_inline<R, W, std::remove_reference_t<Ts>,
+                                             ProcessorsType>(
+                       _r, _var, static_cast<std::size_t>(_is),
+                       &(std::get<static_cast<std::size_t>(_is)>(*_tuple)),
+                       _err),
                    true)
                 : false) ||
            ...));
     } else {
       static_cast<void>(
           ((_idx == _is
-                ? (read_tuple_element<
-                       R, W,
-                       std::remove_reference_t<
-                           rfl::tuple_element_t<_is, TupleType>>,
-                       ProcessorsType>(_r, _var, static_cast<std::size_t>(_is),
-                                       &(rfl::get<_is>(*_tuple)), _err),
+                ? (read_tuple_element<R, W, std::remove_reference_t<Ts>,
+                                      ProcessorsType>(
+                       _r, _var, static_cast<std::size_t>(_is),
+                       &(std::get<static_cast<std::size_t>(_is)>(*_tuple)),
+                       _err),
                    true)
                 : false) ||
            ...));
@@ -264,8 +262,7 @@ class TupleReader {
           (handle_missing_tuple_element<_ignore_empty_containers,
                                         _all_required>(
                static_cast<std::size_t>(_is),
-               &internal::tuple::element_at<
-                   rfl::tuple_element_t<_is, TupleType>>(
+               &internal::tuple::element_at<Ts>(
                    data, pos[static_cast<std::size_t>(_is)]),
                _num_set, _err) ||
            ...));
@@ -273,8 +270,9 @@ class TupleReader {
       static_cast<void>(
           (handle_missing_tuple_element<_ignore_empty_containers,
                                         _all_required>(
-               static_cast<std::size_t>(_is), &(rfl::get<_is>(*_tuple)),
-               _num_set, _err) ||
+               static_cast<std::size_t>(_is),
+               &(std::get<static_cast<std::size_t>(_is)>(*_tuple)), _num_set,
+               _err) ||
            ...));
     }
   }
@@ -288,6 +286,20 @@ class TupleReader {
 
   /// The underlying tuple.
   TupleType* tuple_;
+};
+
+template <class R, class W, template <class...> class TupleTemplate,
+          class... Ts, bool _ignore_empty_containers, bool _all_required,
+          class ProcessorsType>
+class TupleReader<R, W, const TupleTemplate<Ts...>, _ignore_empty_containers,
+                  _all_required, ProcessorsType>
+    : public TupleReader<R, W, TupleTemplate<Ts...>, _ignore_empty_containers,
+                         _all_required, ProcessorsType> {
+ public:
+  TupleReader(const R* _r, const TupleTemplate<Ts...>* _tuple)
+      : TupleReader<R, W, TupleTemplate<Ts...>, _ignore_empty_containers,
+                    _all_required, ProcessorsType>(
+            _r, const_cast<TupleTemplate<Ts...>*>(_tuple)) {}
 };
 
 }  // namespace rfl::parsing

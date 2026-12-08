@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <map>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -11,8 +12,8 @@
 #include "../Result.hpp"
 #include "../Tuple.hpp"
 #include "../always_false.hpp"
-#include "../internal/nth_element_t.hpp"
 #include "../internal/ptr_cast.hpp"
+#include "../internal/wrap_in_rfl_array_t.hpp"
 #include "Parent.hpp"
 #include "TupleReader.hpp"
 #include "call_destructors_on_tuple_where_necessary.hpp"
@@ -27,8 +28,16 @@ namespace rfl::parsing {
 template <class R, class W, bool _ignore_empty_containers, bool _all_required,
           class ProcessorsType, class TupleType>
   requires AreReaderAndWriter<R, W, TupleType>
-struct TupleParser {
+struct TupleParser;
+
+template <class R, class W, bool _ignore_empty_containers, bool _all_required,
+          class ProcessorsType, template <class...> class TupleTemplate,
+          class... Ts>
+  requires AreReaderAndWriter<R, W, TupleTemplate<Ts...>>
+struct TupleParser<R, W, _ignore_empty_containers, _all_required,
+                   ProcessorsType, TupleTemplate<Ts...>> {
  public:
+  using TupleType = TupleTemplate<Ts...>;
   using InputArrayType = typename R::InputArrayType;
   using InputVarType = typename R::InputVarType;
 
@@ -46,11 +55,15 @@ struct TupleParser {
     if constexpr (schemaful::IsSchemafulReader<R>) {
       using NamedTupleType = schemaful::tuple_to_named_tuple_t<TupleType>;
       const auto to_tuple = [](auto&& _named_tuple) {
-        return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-          if constexpr (sizeof...(_is) == 0) {
-            static_cast<void>(_named_tuple);
-            return TupleType{};
-          } else {
+        if constexpr (sizeof...(Ts) == 0) {
+          static_cast<void>(_named_tuple);
+          return TupleType{};
+        } else if constexpr (internal::tuple::is_rfl_tuple_v<TupleType> &&
+                             std::is_same_v<TupleType,
+                                            typename NamedTupleType::Values>) {
+          return std::move(_named_tuple.values());
+        } else {
+          return [&]<int... _is>(std::integer_sequence<int, _is...>) {
             using Values = typename NamedTupleType::Values;
             auto* const data = internal::tuple::StorageAccess<Values>::data(
                 _named_tuple.values());
@@ -58,10 +71,10 @@ struct TupleParser {
                 internal::tuple::StorageAccess<Values>::positions;
             return TupleType(
                 std::move(internal::tuple::element_at<
-                          rfl::tuple_element_t<_is, Values>>(
+                          internal::wrap_in_rfl_array_t<Ts>>(
                     data, pos[static_cast<std::size_t>(_is)]))...);
-          }
-        }(std::make_integer_sequence<int, NamedTupleType::size()>());
+          }(std::make_integer_sequence<int, sizeof...(Ts)>());
+        }
       };
       return Parser<R, W, NamedTupleType, ProcessorsType>::read(_r, _var)
           .transform(to_tuple);
@@ -110,7 +123,7 @@ struct TupleParser {
              ProcessorsType>::write(_w, named_tuple, _parent);
 
     } else {
-      constexpr auto size = rfl::tuple_size_v<TupleType>;
+      constexpr auto size = sizeof...(Ts);
       auto arr = ParentType::add_array(_w, size, _parent);
       if constexpr (size > 0) {
         const auto new_parent = typename ParentType::Array{&arr};
@@ -131,12 +144,11 @@ struct TupleParser {
    */
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions) {
-    constexpr auto size = rfl::tuple_size_v<TupleType>;
+    constexpr auto size = sizeof...(Ts);
     std::vector<schema::Type> types;
     if constexpr (size > 0) {
       types.reserve(size);
-      build_schema(_definitions, &types,
-                   std::make_integer_sequence<int, static_cast<int>(size)>());
+      build_schema(_definitions, &types);
     } else {
       static_cast<void>(_definitions);
     }
@@ -147,19 +159,14 @@ struct TupleParser {
   /**
    * @brief Builds the schema for the tuple.
    *
-   * @tparam _is The indices of the elements.
    * @param _definitions The map of definitions to add to.
    * @param _types The vector of types to add the generated schemas to.
-   * @param seq The integer sequence of indices.
    */
-  template <int... _is>
   static void build_schema(std::map<std::string, schema::Type>* _definitions,
-                           std::vector<schema::Type>* _types,
-                           std::integer_sequence<int, _is...>) noexcept {
+                           std::vector<schema::Type>* _types) noexcept {
     (_types->push_back(
-         Parser<R, W,
-                std::remove_cvref_t<rfl::tuple_element_t<_is, TupleType>>,
-                ProcessorsType>::to_schema(_definitions)),
+         Parser<R, W, std::remove_cvref_t<Ts>, ProcessorsType>::to_schema(
+             _definitions)),
      ...);
   }
 
@@ -181,21 +188,28 @@ struct TupleParser {
           internal::tuple::StorageAccess<TupleType>::data(_tup);
       constexpr auto& pos =
           internal::tuple::StorageAccess<TupleType>::positions;
-      (Parser<R, W, std::remove_cvref_t<rfl::tuple_element_t<_is, TupleType>>,
-              ProcessorsType>::
-           write(_w,
-                 internal::tuple::element_at<
-                     rfl::tuple_element_t<_is, TupleType>>(
-                     data, pos[static_cast<std::size_t>(_is)]),
-                 _parent),
+      (Parser<R, W, std::remove_cvref_t<Ts>, ProcessorsType>::write(
+           _w,
+           internal::tuple::element_at<Ts>(
+               data, pos[static_cast<std::size_t>(_is)]),
+           _parent),
        ...);
     } else {
-      (Parser<R, W, std::remove_cvref_t<rfl::tuple_element_t<_is, TupleType>>,
-              ProcessorsType>::write(_w, rfl::get<_is>(_tup), _parent),
+      (Parser<R, W, std::remove_cvref_t<Ts>, ProcessorsType>::write(
+           _w, std::get<static_cast<std::size_t>(_is)>(_tup), _parent),
        ...);
     }
   }
 };
+
+template <class R, class W, bool _ignore_empty_containers, bool _all_required,
+          class ProcessorsType, template <class...> class TupleTemplate,
+          class... Ts>
+  requires AreReaderAndWriter<R, W, const TupleTemplate<Ts...>>
+struct TupleParser<R, W, _ignore_empty_containers, _all_required,
+                   ProcessorsType, const TupleTemplate<Ts...>>
+    : TupleParser<R, W, _ignore_empty_containers, _all_required, ProcessorsType,
+                  TupleTemplate<Ts...>> {};
 
 }  // namespace rfl::parsing
 
