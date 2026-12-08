@@ -45,6 +45,8 @@ void move_assign_field(Target* _t, Source* _s) {
       auto* const ptr = const_cast<NonConstTarget*>(_t);
       std::destroy_at(ptr);
       ::new (ptr) NonConstTarget(std::move(*_s));
+    } else if constexpr (std::is_same_v<Target, Source>) {
+      *_t = std::move(*_s);
     } else {
       *_t = Target(std::move(*_s));
     }
