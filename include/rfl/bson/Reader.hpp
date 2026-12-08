@@ -7,6 +7,7 @@
 #include <exception>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 #include "../Result.hpp"
@@ -19,16 +20,53 @@ namespace bson {
 
 /// Please refer to https://mongoc.org/libbson/current/api.html
 struct Reader {
-  struct BSONInputArray {
-    const bson_value_t* val_;
+  struct BSONValueRef {
+   private:
+    bson_value_t storage_{};
+
+   public:
+    const bson_value_t* val_ = nullptr;
+
+    BSONValueRef() noexcept = default;
+    BSONValueRef(const bson_value_t* _val) noexcept : val_(_val) {}
+    BSONValueRef(const bson_value_t& _val) noexcept
+        : storage_(_val), val_(&storage_) {}
+    BSONValueRef(const BSONValueRef& _other) noexcept : val_(_other.val_) {
+      if (_other.owns()) {
+        storage_ = _other.storage_;
+        val_ = &storage_;
+      }
+    }
+    BSONValueRef& operator=(const BSONValueRef& _other) noexcept {
+      if (this != &_other) {
+        if (_other.owns()) {
+          storage_ = _other.storage_;
+          val_ = &storage_;
+        } else {
+          val_ = _other.val_;
+        }
+      }
+      return *this;
+    }
+    BSONValueRef(BSONValueRef&& _other) noexcept
+        : BSONValueRef(static_cast<const BSONValueRef&>(_other)) {}
+    BSONValueRef& operator=(BSONValueRef&& _other) noexcept {
+      return *this = static_cast<const BSONValueRef&>(_other);
+    }
+
+    bool owns() const noexcept { return val_ == &storage_; }
   };
 
-  struct BSONInputObject {
-    const bson_value_t* val_;
+  struct BSONInputArray : BSONValueRef {
+    using BSONValueRef::BSONValueRef;
   };
 
-  struct BSONInputVar {
-    const bson_value_t* val_;
+  struct BSONInputObject : BSONValueRef {
+    using BSONValueRef::BSONValueRef;
+  };
+
+  struct BSONInputVar : BSONValueRef {
+    using BSONValueRef::BSONValueRef;
   };
 
   using InputArrayType = BSONInputArray;
@@ -41,8 +79,11 @@ struct Reader {
 
   rfl::Result<InputVarType> get_field_from_array(
       const size_t _idx, const InputArrayType& _arr) const noexcept {
+    if (!_arr.val_) {
+      return error("Could not init array.");
+    }
     bson_t b;
-    bson_iter_t iter;
+    bson_iter_t iter{};
     const auto doc = _arr.val_->value.v_doc;
     if (bson_init_static(&b, doc.data, doc.data_len)) {
       if (bson_iter_init(&iter, &b)) {
@@ -64,13 +105,17 @@ struct Reader {
 
   rfl::Result<InputVarType> get_field_from_object(
       const std::string& _name, const InputObjectType& _obj) const noexcept {
+    if (!_obj.val_) {
+      return error("No field named '" + _name + "' was found.");
+    }
     bson_t b;
-    bson_iter_t iter;
+    bson_iter_t iter{};
     const auto doc = _obj.val_->value.v_doc;
     if (bson_init_static(&b, doc.data, doc.data_len)) {
       if (bson_iter_init(&iter, &b)) {
         while (bson_iter_next(&iter)) {
-          auto key = std::string(bson_iter_key(&iter));
+          const std::string_view key(bson_iter_key(&iter),
+                                     bson_iter_key_len(&iter));
           if (key == _name) {
             return to_input_var(&iter);
           }
@@ -81,11 +126,14 @@ struct Reader {
   }
 
   bool is_empty(const InputVarType& _var) const noexcept {
-    return _var.val_->value_type == BSON_TYPE_NULL;
+    return !_var.val_ || _var.val_->value_type == BSON_TYPE_NULL;
   }
 
   template <class T>
   rfl::Result<T> to_basic_type(const InputVarType& _var) const noexcept {
+    if (!_var.val_) {
+      return error("Could not read BSON value.");
+    }
     const auto btype = _var.val_->value_type;
     const auto value = _var.val_->value;
     if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>()) {
@@ -172,23 +220,34 @@ struct Reader {
 
   rfl::Result<InputArrayType> to_array(
       const InputVarType& _var) const noexcept {
+    if (!_var.val_) {
+      return error("Could not cast to an array.");
+    }
     const auto btype = _var.val_->value_type;
     if (btype != BSON_TYPE_ARRAY && btype != BSON_TYPE_DOCUMENT) {
       return error("Could not cast to an array.");
     }
-    return InputArrayType{_var.val_};
+    return _var.owns() ? InputArrayType{*_var.val_}
+                       : InputArrayType{_var.val_};
   }
 
   template <class ArrayReader>
   std::optional<Error> read_array(const ArrayReader& _array_reader,
                                   const InputArrayType& _arr) const noexcept {
+    if (!_arr.val_) {
+      return Error("Could not init array.");
+    }
     bson_t b;
-    bson_iter_t iter;
+    bson_iter_t iter{};
     const auto doc = _arr.val_->value.v_doc;
     if (bson_init_static(&b, doc.data, doc.data_len)) {
       if (bson_iter_init(&iter, &b)) {
         while (bson_iter_next(&iter)) {
-          auto err = _array_reader.read(to_input_var(&iter));
+          auto var = to_input_var(&iter);
+          if (!var) {
+            return var.error();
+          }
+          auto err = _array_reader.read(*var);
           if (err) {
             return err;
           }
@@ -205,14 +264,22 @@ struct Reader {
   template <class ObjectReader>
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    const InputObjectType& _obj) const noexcept {
+    if (!_obj.val_) {
+      return Error("Could not init object.");
+    }
     bson_t b;
-    bson_iter_t iter;
+    bson_iter_t iter{};
     const auto doc = _obj.val_->value.v_doc;
     if (bson_init_static(&b, doc.data, doc.data_len)) {
       if (bson_iter_init(&iter, &b)) {
         while (bson_iter_next(&iter)) {
-          const char* k = bson_iter_key(&iter);
-          _object_reader.read(std::string_view(k), to_input_var(&iter));
+          const std::string_view key(bson_iter_key(&iter),
+                                     bson_iter_key_len(&iter));
+          auto var = to_input_var(&iter);
+          if (!var) {
+            return var.error();
+          }
+          _object_reader.read(key, *var);
         }
       } else {
         return Error("Could not init the object iteration.");
@@ -225,11 +292,15 @@ struct Reader {
 
   rfl::Result<InputObjectType> to_object(
       const InputVarType& _var) const noexcept {
+    if (!_var.val_) {
+      return error("Could not cast to a document.");
+    }
     const auto btype = _var.val_->value_type;
     if (btype != BSON_TYPE_DOCUMENT) {
       return error("Could not cast to a document.");
     }
-    return InputObjectType{_var.val_};
+    return _var.owns() ? InputObjectType{*_var.val_}
+                       : InputObjectType{_var.val_};
   }
 
   template <class T>
@@ -243,8 +314,12 @@ struct Reader {
   }
 
  private:
-  InputVarType to_input_var(bson_iter_t* _iter) const noexcept {
-    return InputVarType{bson_iter_value(_iter)};
+  rfl::Result<InputVarType> to_input_var(bson_iter_t* _iter) const noexcept {
+    const auto* val = bson_iter_value(_iter);
+    if (!val) {
+      return error("Could not read BSON value.");
+    }
+    return InputVarType{*val};
   }
 };
 
