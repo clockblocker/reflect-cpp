@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_PARSER_DEFAULT_HPP_
 #define RFL_PARSING_PARSER_DEFAULT_HPP_
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <type_traits>
@@ -11,6 +12,7 @@
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
 #include "../internal/default_if_missing_v.hpp"
+#include "../internal/enums/is_non_byte_enum.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
@@ -200,7 +202,8 @@ struct Parser {
     } else if constexpr (is_pair_v<T>) {
       return ParserPair<R, W, T, ProcessorsType>::read(_r, _var);
 
-    } else if constexpr (std::is_enum_v<T>) {
+    } else if constexpr (internal::enums::is_non_byte_enum<
+                             std::remove_cvref_t<T>>) {
       return ParserEnum<R, W, T, ProcessorsType>::read(_r, _var);
 
     } else if constexpr (is_wstring_v<T>) {
@@ -266,6 +269,13 @@ struct Parser {
         };
         return Parser<R, W, ReflectionType, ProcessorsType>::read(_r, _var)
             .and_then(wrap_in_t);
+
+      } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, std::byte>) {
+        static_assert(always_false_v<T>,
+                      "std::byte is not directly serializable as an enum; use "
+                      "rfl::Bytestring (std::vector<std::byte>) or specialize "
+                      "rfl::Reflector<std::byte>.");
+        return Result<T>(error("Unsupported type."));
 
       } else if constexpr (internal::default_if_missing_v<ProcessorsType> ||
                            internal::has_default_val_v<T>) {
@@ -395,7 +405,8 @@ struct Parser {
     } else if constexpr (is_pair_v<T>) {
       ParserPair<R, W, T, ProcessorsType>::write(_w, _var, _parent);
 
-    } else if constexpr (std::is_enum_v<T>) {
+    } else if constexpr (internal::enums::is_non_byte_enum<
+                             std::remove_cvref_t<T>>) {
       ParserEnum<R, W, T, ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (is_wstring_v<T>) {
@@ -439,6 +450,12 @@ struct Parser {
         const auto& [r] = _var;
         Parser<R, W, ReflectionType, ProcessorsType>::write(_w, r, _parent);
       }
+
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, std::byte>) {
+      static_assert(always_false_v<T>,
+                    "std::byte is not directly serializable as an enum; use "
+                    "rfl::Bytestring (std::vector<std::byte>) or specialize "
+                    "rfl::Reflector<std::byte>.");
 
     } else {
       const auto ptr_named_tuple = ProcessorsType::template process<T>(
@@ -567,7 +584,7 @@ struct Parser {
     } else if constexpr (is_pair_v<U>) {
       return ParserPair<R, W, U, ProcessorsType>::to_schema(_definitions);
 
-    } else if constexpr (std::is_enum_v<U>) {
+    } else if constexpr (internal::enums::is_non_byte_enum<U>) {
       return ParserEnum<R, W, U, ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_wstring_v<U>) {
@@ -613,6 +630,13 @@ struct Parser {
                          internal::has_read_reflector<U> ||
                          internal::has_write_reflector<U>) {
       return make_reference<U>(_definitions);
+
+    } else if constexpr (std::is_same_v<U, std::byte>) {
+      static_assert(always_false_v<U>,
+                    "std::byte is not directly serializable as an enum; use "
+                    "rfl::Bytestring (std::vector<std::byte>) or specialize "
+                    "rfl::Reflector<std::byte>.");
+      return Type{};
 
     } else {
       static_assert(rfl::always_false_v<U>, "Unsupported type.");

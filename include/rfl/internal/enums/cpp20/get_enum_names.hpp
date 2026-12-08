@@ -4,6 +4,8 @@
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
 
 #include <concepts>
+#include <cstddef>
+#include <type_traits>
 #include <utility>
 
 #include "../../../Literal.hpp"
@@ -37,14 +39,18 @@
 // defined.
 
 template <enchantum::Enum E>
-  requires requires(E e) {
-    { e | e } -> std::same_as<E>;
-  }
+  requires(!std::is_same_v<std::remove_cv_t<E>, std::byte>) &&
+          requires(E e) {
+            { e | e } -> std::same_as<E>;
+          }
 constexpr inline bool enchantum::is_bitflag<E> = true;
 
 // Specialize the enchantum EnumTraits further, so rfl::config::enum_range
 // works.
 namespace enchantum {
+
+template <>
+constexpr inline bool is_bitflag<std::byte> = false;
 
 template <SignedEnum E>
   requires rfl::internal::enums::cpp20::range_defined<E>
