@@ -4,13 +4,16 @@
 #include <cstddef>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #include "../Bytestring.hpp"
 #include "../Result.hpp"
 #include "../Vectorstring.hpp"
 #include "../always_false.hpp"
+#include "../internal/always_inline.hpp"
 #include "MapParser.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
@@ -20,6 +23,7 @@
 #include "is_map_like_not_multimap.hpp"
 #include "is_set_like.hpp"
 #include "schema/Type.hpp"
+#include "wrap_error.hpp"
 
 namespace rfl {
 namespace parsing {
@@ -55,15 +59,15 @@ struct VectorParser {
     if constexpr (treat_as_map()) {
       return MapParser<R, W, VecType, ProcessorsType>::read(_r, _var);
     } else if constexpr (is_forward_list<VecType>()) {
-      const auto to_forward_list = [](auto&& vec) -> std::forward_list<T> {
-        std::forward_list<T> list;
-        for (auto it = vec.rbegin(); it != vec.rend(); ++it) {
-          list.emplace_front(std::move(*it));
+      const auto parse = [&](const InputArrayType& _arr) -> Result<VecType> {
+        VecType list;
+        ForwardListReader reader(&_r, &list);
+        if (auto err = _r.read_array(reader, _arr)) {
+          return error(std::move(*err));
         }
         return list;
       };
-      return Parser<R, W, std::vector<T>, ProcessorsType>::read(_r, _var)
-          .transform(to_forward_list);
+      return _r.to_array(_var).and_then(parse);
     } else {
       const auto parse = [&](const InputArrayType& _arr) -> Result<VecType> {
         VecType vec;
@@ -127,6 +131,35 @@ struct VectorParser {
   }
 
  private:
+  /// Streams elements directly into std::forward_list via a tail iterator,
+  /// avoiding an intermediate std::vector allocation and double move.
+  class ForwardListReader {
+   public:
+    ForwardListReader(const R* _r, VecType* _list)
+        : r_(_r),
+          list_(_list),
+          tail_(_list->before_begin()),
+          num_inserted_(0) {}
+
+    RFL_ALWAYS_INLINE std::optional<Error> read(
+        const InputVarType& _var) const {
+      auto res = Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(
+          *r_, _var);
+      if (!res) {
+        return wrap_error("", num_inserted_, std::move(res).error());
+      }
+      tail_ = list_->emplace_after(tail_, std::move(*res));
+      ++num_inserted_;
+      return std::nullopt;
+    }
+
+   private:
+    const R* r_;
+    VecType* list_;
+    mutable typename VecType::iterator tail_;
+    mutable std::size_t num_inserted_;
+  };
+
   /**
    * @brief Determines if the vector-like type should be treated as a map.
    *

@@ -2,15 +2,23 @@
 #define RFL_PARSING_PARSER_EXPECTED_HPP_
 
 #include <map>
+#include <string>
 #include <type_traits>
+#include <utility>
 #include <version>
 
 #include "../Field.hpp"
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
 #include "../Variant.hpp"
+#include "../internal/add_tags_to_variants_v.hpp"
+#include "../internal/no_field_names_v.hpp"
+#include "Parent.hpp"
 #include "Parser_base.hpp"
+#include "VariantAlternativeWrapper.hpp"
 #include "schema/Type.hpp"
+#include "schemaful/IsSchemafulWriter.hpp"
+#include "variant_alternative_helpers.hpp"
 
 #if defined(__cpp_lib_expected) && __cpp_lib_expected >= 202202L && \
     __has_include(<expected>)
@@ -87,10 +95,52 @@ struct ParserExpected {
    */
   template <class P>
   static void write(const W& _w, const T& _var, const P& _parent) {
-    const VariantType variant =
-        _var.has_value() ? VariantType(_var.value())
-                         : VariantType(WrappedErrorType(_var.error()));
-    Parser<R, W, VariantType, ProcessorsType>::write(_w, variant, _parent);
+    using PtrWrappedErrorType = NamedTuple<Field<"error", const ErrorType*>>;
+    if constexpr (schemaful::IsSchemafulWriter<W>) {
+      if (_var.has_value()) {
+        SchemafulVariantAlternativeWriter<R, W, ProcessorsType, P>{
+            _w, _parent, 0}(_var.value());
+      } else {
+        SchemafulVariantAlternativeWriter<R, W, ProcessorsType, P>{
+            _w, _parent, 1}(PtrWrappedErrorType(&_var.error()));
+      }
+    } else if constexpr (internal::add_tags_to_variants_v<ProcessorsType> ||
+                         internal::add_namespaced_tags_to_variants_v<
+                             ProcessorsType>) {
+      constexpr bool remove_namespaces =
+          internal::add_tags_to_variants_v<ProcessorsType>;
+      if (_var.has_value()) {
+        TaggedVariantAlternativeWriter<R, W, ProcessorsType, P,
+                                       remove_namespaces>{_w, _parent}(
+            _var.value());
+      } else {
+        using ParentType = Parent<W>;
+        constexpr auto tag =
+            vaw::GetName<vaw::tag_t<WrappedErrorType, remove_namespaces>>::name_;
+        if constexpr (internal::no_field_names_v<ProcessorsType>) {
+          auto arr = ParentType::add_array(_w, 1, _parent);
+          const auto new_parent = typename ParentType::Array{&arr};
+          Parser<R, W, PtrWrappedErrorType, ProcessorsType>::write(
+              _w, PtrWrappedErrorType(&_var.error()), new_parent);
+          _w.end_array(&arr);
+        } else {
+          auto obj = ParentType::add_object(_w, 1, _parent);
+          const auto new_parent =
+              typename ParentType::Object{tag.string_view(), &obj};
+          Parser<R, W, PtrWrappedErrorType, ProcessorsType>::write(
+              _w, PtrWrappedErrorType(&_var.error()), new_parent);
+          _w.end_object(&obj);
+        }
+      }
+    } else {
+      if (_var.has_value()) {
+        Parser<R, W, ValueType, ProcessorsType>::write(_w, _var.value(),
+                                                       _parent);
+      } else {
+        Parser<R, W, PtrWrappedErrorType, ProcessorsType>::write(
+            _w, PtrWrappedErrorType(&_var.error()), _parent);
+      }
+    }
   }
 
   /**

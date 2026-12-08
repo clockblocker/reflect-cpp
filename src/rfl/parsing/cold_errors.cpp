@@ -41,7 +41,11 @@ namespace rfl::parsing {
 
 Error wrap_error(const std::string_view _prefix,
                  const ErrorDetail::PathSegment& _segment, Error&& _err) {
-  auto what = std::string(_prefix) + _err.what();
+  const auto& existing = _err.what();
+  std::string what;
+  what.reserve(_prefix.size() + existing.size());
+  what.append(_prefix);
+  what.append(existing);
   auto details = std::move(_err).details();
   for (auto& detail : details) {
     detail.path.insert(detail.path.begin(), _segment);
@@ -56,11 +60,19 @@ Error wrap_field_error(const std::string_view _name, Error&& _err) {
 }
 
 Error wrap_error(const std::string_view _prefix, Error&& _err) {
-  auto what = std::string(_prefix) + _err.what();
+  const auto& existing = _err.what();
+  std::string what;
+  what.reserve(_prefix.size() + existing.size());
+  what.append(_prefix);
+  what.append(existing);
   auto details = std::move(_err).details();
   for (auto& detail : details) {
     if (detail.path.empty()) {
-      detail.message = std::string(_prefix) + detail.message;
+      std::string msg;
+      msg.reserve(_prefix.size() + detail.message.size());
+      msg.append(_prefix);
+      msg.append(detail.message);
+      detail.message = std::move(msg);
     }
   }
   return Error(std::move(what), std::move(details));
