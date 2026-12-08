@@ -1,11 +1,16 @@
 #ifndef RFL_INTERNAL_TO_PTR_NAMED_TUPLE_HPP_
 #define RFL_INTERNAL_TO_PTR_NAMED_TUPLE_HPP_
 
+#include <cstddef>
+#include <type_traits>
+#include <utility>
+
+#include "../NamedTuple.hpp"
 #include "../Tuple.hpp"
 #include "../always_false.hpp"
 #include "../field_names_t.hpp"
-#include "../make_named_tuple.hpp"
 #include "copy_flattened_tuple_to_named_tuple.hpp"
+#include "flatten_tuple.hpp"
 #include "has_fields.hpp"
 #include "has_flatten_fields.hpp"
 #include "is_empty.hpp"
@@ -19,40 +24,59 @@
 namespace rfl::internal {
 
 template <class PtrFieldTuple>
+auto flatten_ptr_field_tuple(PtrFieldTuple& _t);
+
+struct FlattenPtrFieldTupleElem {
+  template <class Elem>
+  auto operator()(Elem& _elem) const {
+    auto subtuple = rfl::internal::to_ptr_field_tuple(*_elem.get());
+    return rfl::internal::flatten_ptr_field_tuple(subtuple);
+  }
+};
+
+template <class PtrFieldTuple>
 auto flatten_ptr_field_tuple(PtrFieldTuple& _t) {
   using CleanTuple = std::remove_cvref_t<PtrFieldTuple>;
-  auto* const data = tuple::StorageAccess<CleanTuple>::data(_t);
-  constexpr auto& pos = tuple::StorageAccess<CleanTuple>::positions;
-  const auto get_one = [&]<int _i>(std::integral_constant<int, _i>) {
-    using T = tuple_element_t<_i, CleanTuple>;
-    auto& elem =
-        tuple::element_at<T>(data, pos[static_cast<std::size_t>(_i)]);
-    if constexpr (internal::is_flatten_field<T>::value) {
-      auto subtuple = to_ptr_field_tuple(*elem.get());
-      return flatten_ptr_field_tuple(subtuple);
-    } else {
-      return rfl::make_tuple(elem);
-    }
-  };
+  if constexpr (!rfl::internal::has_flatten_fields<CleanTuple>()) {
+    return _t;
+  } else {
+    return rfl::internal::splice_flattened_tuple<false>(
+        _t, FlattenPtrFieldTupleElem{});
+  }
+}
 
-  constexpr auto size = rfl::tuple_size_v<CleanTuple>;
-
-  return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-    return rfl::tuple_cat(get_one(std::integral_constant<int, _is>{})...);
-  }(std::make_integer_sequence<int, size>());
+template <class... Fields, std::size_t... _is>
+auto ptr_field_tuple_to_named_tuple_impl(const rfl::Tuple<Fields...>& _tup,
+                                         std::index_sequence<_is...>) {
+  if constexpr (sizeof...(Fields) == 0) {
+    return rfl::NamedTuple<>();
+  } else {
+    const auto* const data =
+        rfl::internal::tuple::StorageAccess<rfl::Tuple<Fields...>>::data(_tup);
+    constexpr auto& pos =
+        rfl::internal::tuple::StorageAccess<rfl::Tuple<Fields...>>::positions;
+    return rfl::NamedTuple<std::remove_cvref_t<Fields>...>(
+        from_values_tuple_t{},
+        rfl::Tuple<typename std::remove_cvref_t<Fields>::Type...>(
+            rfl::internal::tuple::element_at<Fields>(data, pos[_is])
+                .value_...));
+  }
 }
 
 template <class PtrFieldTuple>
 auto field_tuple_to_named_tuple(PtrFieldTuple& _ptr_field_tuple) {
-  const auto ft_to_nt = []<class... Fields>(Fields&&... _fields) {
-    return make_named_tuple(_fields...);
-  };
-
-  if constexpr (!has_flatten_fields<std::remove_cvref_t<PtrFieldTuple>>()) {
-    return rfl::apply(ft_to_nt, std::move(_ptr_field_tuple));
+  using CleanTuple = std::remove_cvref_t<PtrFieldTuple>;
+  if constexpr (!rfl::internal::has_flatten_fields<CleanTuple>()) {
+    return rfl::internal::ptr_field_tuple_to_named_tuple_impl(
+        _ptr_field_tuple,
+        std::make_index_sequence<rfl::tuple_size_v<CleanTuple>>{});
   } else {
-    const auto flattened_tuple = flatten_ptr_field_tuple(_ptr_field_tuple);
-    auto named_tuple = rfl::apply(ft_to_nt, flattened_tuple);
+    const auto flattened_tuple =
+        rfl::internal::flatten_ptr_field_tuple(_ptr_field_tuple);
+    using FlattenedTuple = std::remove_cvref_t<decltype(flattened_tuple)>;
+    auto named_tuple = rfl::internal::ptr_field_tuple_to_named_tuple_impl(
+        flattened_tuple,
+        std::make_index_sequence<rfl::tuple_size_v<FlattenedTuple>>{});
     static_assert(
         no_duplicate_field_names<
             typename std::remove_cvref_t<decltype(named_tuple)>::Fields>(),
@@ -65,35 +89,37 @@ auto field_tuple_to_named_tuple(PtrFieldTuple& _ptr_field_tuple) {
 /// the struct.
 template <class T>
 auto to_ptr_named_tuple(T&& _t) {
-  if constexpr (has_fields<std::remove_cvref_t<T>>()) {
+  if constexpr (rfl::internal::has_fields<std::remove_cvref_t<T>>()) {
     if constexpr (std::is_pointer_v<std::remove_cvref_t<T>>) {
-      return to_ptr_named_tuple(*_t);
+      return rfl::internal::to_ptr_named_tuple(*_t);
 
     } else if constexpr (is_named_tuple_v<std::remove_cvref_t<T>>) {
-      return nt_to_ptr_named_tuple(_t);
+      return rfl::internal::nt_to_ptr_named_tuple(_t);
 
     } else {
-      auto ptr_field_tuple = to_ptr_field_tuple(_t);
-      return field_tuple_to_named_tuple(ptr_field_tuple);
+      auto ptr_field_tuple = rfl::internal::to_ptr_field_tuple(_t);
+      return rfl::internal::field_tuple_to_named_tuple(ptr_field_tuple);
     }
 
-  } else if constexpr (is_empty<T>()) {
+  } else if constexpr (rfl::internal::is_empty<T>()) {
     return rfl::NamedTuple<>();
 
   } else {
-    auto ptr_tuple = to_ptr_tuple(_t);
+    auto ptr_tuple = rfl::internal::to_ptr_tuple(_t);
 
     using PtrTuple = std::remove_cvref_t<decltype(ptr_tuple)>;
 
-    if constexpr (!has_flatten_fields<PtrTuple>()) {
-      return copy_flattened_tuple_to_named_tuple<field_names_t<T>>(
-          std::move(ptr_tuple));
+    if constexpr (!rfl::internal::has_flatten_fields<PtrTuple>()) {
+      return rfl::internal::copy_flattened_tuple_to_named_tuple<
+          field_names_t<T>>(std::move(ptr_tuple));
 
     } else {
       using FieldNames = rfl::field_names_t<T>;
-      auto flattened_ptr_tuple = to_flattened_ptr_tuple(_t);
-      auto named_tuple = copy_flattened_tuple_to_named_tuple<FieldNames>(
-          std::move(flattened_ptr_tuple));
+      auto flattened_ptr_tuple =
+          rfl::internal::flatten_ptr_tuple(std::move(ptr_tuple));
+      auto named_tuple =
+          rfl::internal::copy_flattened_tuple_to_named_tuple<FieldNames>(
+              std::move(flattened_ptr_tuple));
       static_assert(
           no_duplicate_field_names<
               typename std::remove_cvref_t<decltype(named_tuple)>::Fields>(),
