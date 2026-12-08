@@ -31,6 +31,7 @@
 #include "../../Tuple.hpp"
 #include "../../concepts.hpp"
 #include "../../enums.hpp"
+#include "../../internal/enums/is_scoped_enum.hpp"
 #include "../../internal/StringLiteral.hpp"
 #include "../../internal/bitset.hpp"
 #include "../../internal/has_reflection_type_v.hpp"
@@ -688,7 +689,7 @@ struct ArrowTypes<std::string, _s> {
 };
 
 template <class T, SerializationType _s>
-  requires std::is_enum_v<T>
+  requires internal::enums::is_non_byte_enum<T>
 struct ArrowTypes<T, _s> {
   using ArrayType = arrow::StringArray;
   using BuilderType = arrow::StringBuilder;
