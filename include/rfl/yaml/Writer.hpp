@@ -4,6 +4,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -214,17 +215,21 @@ class RFL_API Writer {
   template <class T>
   OutputVarType insert_value(const std::string_view& _name,
                              const T& _var) const {
-    if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>() ||
-                  std::is_same<std::remove_cvref_t<T>, bool>() ||
-                  std::is_same<std::remove_cvref_t<T>,
+    using Target = std::remove_cvref_t<T>;
+    if constexpr (std::is_same<Target, std::string>() ||
+                  std::is_same<Target, bool>() ||
+                  std::is_same<Target,
                                std::remove_cvref_t<decltype(YAML::Null)>>()) {
       (*out_) << YAML::Key << std::string(_name) << YAML::Value;
       insert_literal_block_if_needed(_var);
       (*out_) << _var;
-    } else if constexpr (std::is_floating_point<std::remove_cvref_t<T>>()) {
+    } else if constexpr (std::is_floating_point<Target>()) {
       (*out_) << YAML::Key << std::string(_name) << YAML::Value
               << float_to_yaml(_var);
-    } else if constexpr (std::is_integral<std::remove_cvref_t<T>>()) {
+    } else if constexpr (std::is_unsigned<Target>()) {
+      (*out_) << YAML::Key << std::string(_name) << YAML::Value
+              << static_cast<uint64_t>(_var);
+    } else if constexpr (std::is_integral<Target>()) {
       (*out_) << YAML::Key << std::string(_name) << YAML::Value
               << static_cast<int64_t>(_var);
     } else {
@@ -239,15 +244,18 @@ class RFL_API Writer {
   /// @return OutputVarType representing the inserted value.
   template <class T>
   OutputVarType insert_value(const T& _var) const {
-    if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>() ||
-                  std::is_same<std::remove_cvref_t<T>, bool>() ||
-                  std::is_same<std::remove_cvref_t<T>,
+    using Target = std::remove_cvref_t<T>;
+    if constexpr (std::is_same<Target, std::string>() ||
+                  std::is_same<Target, bool>() ||
+                  std::is_same<Target,
                                std::remove_cvref_t<decltype(YAML::Null)>>()) {
       insert_literal_block_if_needed(_var);
       (*out_) << _var;
-    } else if constexpr (std::is_floating_point<std::remove_cvref_t<T>>()) {
+    } else if constexpr (std::is_floating_point<Target>()) {
       (*out_) << float_to_yaml(_var);
-    } else if constexpr (std::is_integral<std::remove_cvref_t<T>>()) {
+    } else if constexpr (std::is_unsigned<Target>()) {
+      (*out_) << static_cast<uint64_t>(_var);
+    } else if constexpr (std::is_integral<Target>()) {
       (*out_) << static_cast<int64_t>(_var);
     } else {
       static_assert(rfl::always_false_v<T>, "Unsupported type.");
