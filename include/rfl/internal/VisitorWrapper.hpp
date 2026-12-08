@@ -2,7 +2,6 @@
 #define RFL_INTERNAL_VISITORWRAPPER_HPP_
 
 #include "../Literal.hpp"
-#include "../TaggedUnion.hpp"
 #include "StringLiteral.hpp"
 
 namespace rfl {
