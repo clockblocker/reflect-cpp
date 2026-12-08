@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "../Bytestring.hpp"
 #include "../Result.hpp"
@@ -227,6 +228,52 @@ struct Reader {
       return error("Could not cast to object!");
     }
     return InputObjectType(_var.val_);
+  }
+
+  /// Directly dispatches a JSON value by its yyjson type tag to a generic
+  /// value visitor without allocating error strings or probing alternatives.
+  template <class Visitor>
+  decltype(auto) visit_generic_value(const InputVarType _var,
+                                     Visitor&& _visitor) const {
+    if (!_var.val_) {
+      return std::forward<Visitor>(_visitor).on_null();
+    }
+    switch (yyjson_get_type(_var.val_)) {
+      case YYJSON_TYPE_NULL:
+        return std::forward<Visitor>(_visitor).on_null();
+      case YYJSON_TYPE_BOOL:
+        return std::forward<Visitor>(_visitor).on_bool(
+            yyjson_get_bool(_var.val_));
+      case YYJSON_TYPE_NUM: {
+        if (yyjson_is_uint(_var.val_)) {
+          const auto u = yyjson_get_uint(_var.val_);
+          if (u <=
+              static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+            return std::forward<Visitor>(_visitor).on_int64(
+                static_cast<int64_t>(u));
+          }
+          return std::forward<Visitor>(_visitor).on_double(
+              static_cast<double>(u));
+        }
+        if (yyjson_is_sint(_var.val_)) {
+          return std::forward<Visitor>(_visitor).on_int64(
+              static_cast<int64_t>(yyjson_get_sint(_var.val_)));
+        }
+        return std::forward<Visitor>(_visitor).on_double(
+            yyjson_get_real(_var.val_));
+      }
+      case YYJSON_TYPE_STR:
+        return std::forward<Visitor>(_visitor).on_string(std::string_view(
+            yyjson_get_str(_var.val_), yyjson_get_len(_var.val_)));
+      case YYJSON_TYPE_ARR:
+        return std::forward<Visitor>(_visitor).on_array(
+            InputArrayType(_var.val_), yyjson_arr_size(_var.val_));
+      case YYJSON_TYPE_OBJ:
+        return std::forward<Visitor>(_visitor).on_object(
+            InputObjectType(_var.val_), yyjson_obj_size(_var.val_));
+      default:
+        return std::forward<Visitor>(_visitor).on_unsupported();
+    }
   }
 
   /// Uses a type's custom constructor to deserialize from JSON.
