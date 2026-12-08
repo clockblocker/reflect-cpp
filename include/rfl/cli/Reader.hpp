@@ -7,7 +7,6 @@
 #include <cstdlib>
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -181,13 +180,12 @@ struct Reader {
     if (!_var.args) {
       return true;
     }
-    if (_var.args->count(_var.path)) {
+    if (_var.args->contains(_var.path)) {
       return false;
     }
     const auto prefix = _var.path + path_separator;
     const auto it = _var.args->lower_bound(prefix);
-    return it == _var.args->end()
-           || it->first.substr(0, prefix.size()) != prefix;
+    return it == _var.args->end() || !it->first.starts_with(prefix);
   }
 
   /// Reads all elements from a CLI array using the provided array reader.
@@ -211,7 +209,8 @@ struct Reader {
   }
 
   /// Reads all fields from a CLI object using the provided object reader.
-  /// Iterates through all arguments with the object's prefix and extracts child field names.
+  /// Iterates through arguments matching the object's prefix, extracting
+  /// direct child field names and skipping nested subtrees via lower_bound.
   /// @tparam ObjectReader The type of reader that processes individual object fields
   /// @param _object_reader The reader object that processes each field
   /// @param _obj The CLI object to read from
@@ -221,28 +220,48 @@ struct Reader {
       const ObjectReader& _object_reader,
       const InputObjectType& _obj
   ) const noexcept {
-    std::set<std::string> seen;
+    if (!_obj.args) {
+      return std::nullopt;
+    }
+    static_assert(
+        static_cast<unsigned char>(path_separator) < 255,
+        "path_separator must allow incrementing for range skipping.");
+    constexpr char after_separator =
+        static_cast<char>(static_cast<unsigned char>(path_separator) + 1);
     auto it = _obj.prefix.empty()
         ? _obj.args->begin()
         : _obj.args->lower_bound(_obj.prefix);
     while (it != _obj.args->end()) {
-      if (!_obj.prefix.empty()
-          && it->first.substr(0, _obj.prefix.size()) != _obj.prefix) {
+      if (!_obj.prefix.empty() && !it->first.starts_with(_obj.prefix)) {
         break;
       }
       const auto rest = std::string_view(it->first).substr(_obj.prefix.size());
       const auto separator_pos = rest.find(path_separator);
-      const auto child = std::string(
-          separator_pos == std::string_view::npos
-              ? rest
-              : rest.substr(0, separator_pos));
-      if (!child.empty() && seen.insert(child).second) {
-        const auto child_path = _obj.prefix + child;
-        _object_reader.read(
-            std::string_view(child),
-            InputVarType{_obj.args, child_path, std::nullopt});
+      if (separator_pos == std::string_view::npos) {
+        if (!rest.empty()) {
+          _object_reader.read(
+              rest,
+              InputVarType{_obj.args, it->first, std::nullopt});
+        }
+        ++it;
+        continue;
       }
+      const auto child = rest.substr(0, separator_pos);
+      std::string sub_prefix;
+      sub_prefix.reserve(_obj.prefix.size() + child.size() + 1);
+      sub_prefix.append(_obj.prefix);
+      sub_prefix.append(child);
+      if (!child.empty() && !_obj.args->contains(sub_prefix)) {
+        _object_reader.read(
+            child,
+            InputVarType{_obj.args, sub_prefix, std::nullopt});
+      }
+      sub_prefix.push_back(path_separator);
       ++it;
+      if (it != _obj.args->end() && it->first.starts_with(sub_prefix)) {
+        sub_prefix.back() = after_separator;
+        it = _obj.args->lower_bound(sub_prefix);
+      }
     }
     return std::nullopt;
   }
