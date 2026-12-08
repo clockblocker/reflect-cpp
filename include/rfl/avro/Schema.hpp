@@ -31,7 +31,7 @@ class Schema {
   const std::string& str() const { return impl_->json_str(); }
 
   /// The interface used to create new values.
-  avro_value_iface_t* iface() const { return impl_->iface(); };
+  avro_value_iface_t* iface() const { return impl_->iface(); }
 
  private:
   /// We are using the "pimpl"-pattern
