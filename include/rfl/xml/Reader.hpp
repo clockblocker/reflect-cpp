@@ -1,17 +1,24 @@
 #ifndef RFL_XML_READER_HPP_
 #define RFL_XML_READER_HPP_
 
+#include <array>
 #include <charconv>
+#include <cstddef>
 #include <exception>
+#include <memory>
 #include <optional>
 #include <pugixml.hpp>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/cold.hpp"
 #include "../parsing/is_view_reader.hpp"
 
 namespace rfl::xml {
@@ -21,12 +28,19 @@ namespace rfl::xml {
 /// Uses the pugixml library for XML parsing. XML has a hierarchical structure
 /// with elements (nodes) and attributes, both of which can be mapped to object fields.
 struct Reader {
+ private:
+  struct ArrayScanContext;
+
+ public:
   /// Represents an XML array during deserialization.
   /// In XML, arrays are represented as multiple sibling elements with the same name.
   /// Wraps a pugixml node representing the first element in the array.
   struct XMLInputArray {
     XMLInputArray(pugi::xml_node _node) : node_(_node) {}
+    XMLInputArray(pugi::xml_node _node, ArrayScanContext* _scan_ctx)
+        : node_(_node), scan_ctx_(_scan_ctx) {}
     pugi::xml_node node_;
+    ArrayScanContext* scan_ctx_ = nullptr;
   };
 
   /// Represents an XML object during deserialization.
@@ -43,7 +57,10 @@ struct Reader {
     XMLInputVar() : node_or_attribute_(pugi::xml_node()) {}
     XMLInputVar(pugi::xml_attribute _attr) : node_or_attribute_(_attr) {}
     XMLInputVar(pugi::xml_node _node) : node_or_attribute_(_node) {}
+    XMLInputVar(pugi::xml_node _node, ArrayScanContext* _scan_ctx)
+        : node_or_attribute_(_node), scan_ctx_(_scan_ctx) {}
     std::variant<pugi::xml_node, pugi::xml_attribute> node_or_attribute_;
+    ArrayScanContext* scan_ctx_ = nullptr;
   };
 
   using InputArrayType = XMLInputArray;
@@ -78,7 +95,7 @@ struct Reader {
   /// @param _obj The XML object to read from
   /// @return Result containing the field value, or an error if field is not found
   rfl::Result<InputVarType> get_field_from_object(
-      const std::string& _name, const InputObjectType _obj) const noexcept {
+      const std::string& _name, const InputObjectType& _obj) const noexcept {
     const auto node = _obj.node_.child(_name.c_str());
     if (!node) {
       return error("Object contains no field named '" + _name + "'.");
@@ -89,7 +106,7 @@ struct Reader {
   /// Checks if an XML value is empty or null.
   /// @param _var The XML value (node or attribute) to check
   /// @return true if the value is empty/null, false otherwise
-  bool is_empty(const InputVarType _var) const noexcept {
+  bool is_empty(const InputVarType& _var) const noexcept {
     const auto wrap = [](const auto& _node) { return !_node; };
     return std::visit(cast_as_node, _var.node_or_attribute_)
         .transform(wrap)
@@ -104,40 +121,39 @@ struct Reader {
   /// @param _var The XML value (node or attribute) to convert
   /// @return Result containing the converted value, or an error if conversion fails
   template <class T>
-  rfl::Result<T> to_basic_type(const InputVarType _var) const noexcept {
-    const auto get_value = [](const auto& _n) -> std::string {
+  rfl::Result<T> to_basic_type(const InputVarType& _var) const noexcept {
+    const auto get_cstr = [](const auto& _n) noexcept -> const char* {
       using Type = std::remove_cvref_t<decltype(_n)>;
       if constexpr (std::is_same<Type, pugi::xml_node>()) {
-        return std::string(_n.child_value());
+        return _n.child_value();
       } else {
-        return std::string(_n.value());
+        return _n.value();
       }
     };
 
     if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>()) {
-      return std::visit(get_value, _var.node_or_attribute_);
+      return std::string(std::visit(get_cstr, _var.node_or_attribute_));
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, bool>()) {
-      const auto val = std::visit(get_value, _var.node_or_attribute_);
+      const std::string_view val(std::visit(get_cstr, _var.node_or_attribute_));
       if (val == "true" || val == "1") {
         return true;
       } else if (val == "false" || val == "0") {
         return false;
       } else {
-        return error("Could not cast '" + val + "' to boolean.");
+        return error("Could not cast '" + std::string(val) + "' to boolean.");
       }
 
     } else if constexpr (std::is_floating_point<std::remove_cvref_t<T>>()) {
-      const auto str = std::visit(get_value, _var.node_or_attribute_);
+      const std::string str(std::visit(get_cstr, _var.node_or_attribute_));
       try {
         return static_cast<T>(std::stod(str));
-      } catch (std::exception& e) {
-        return error("Could not cast '" + std::string(str) +
-                     "' to floating point value.");
+      } catch (std::exception&) {
+        return error("Could not cast '" + str + "' to floating point value.");
       }
 
     } else if constexpr (std::is_integral<std::remove_cvref_t<T>>()) {
-      const auto str = std::visit(get_value, _var.node_or_attribute_);
+      const std::string_view str(std::visit(get_cstr, _var.node_or_attribute_));
       T value;
       const auto [ptr, ec] =
           std::from_chars(str.data(), str.data() + str.size(), value);
@@ -155,8 +171,10 @@ struct Reader {
   /// The node must be castable (not an attribute).
   /// @param _var The XML value to convert
   /// @return Result containing the array, or an error if value is an attribute
-  rfl::Result<InputArrayType> to_array(const InputVarType _var) const noexcept {
-    const auto wrap = [](const auto& _node) { return InputArrayType(_node); };
+  rfl::Result<InputArrayType> to_array(const InputVarType& _var) const noexcept {
+    const auto wrap = [&](const auto& _node) {
+      return InputArrayType(_node, _var.scan_ctx_);
+    };
     return std::visit(cast_as_node, _var.node_or_attribute_).transform(wrap);
   }
 
@@ -169,6 +187,75 @@ struct Reader {
   template <class ArrayReader>
   std::optional<Error> read_array(const ArrayReader& _array_reader,
                                   const InputArrayType& _arr) const noexcept {
+    if (_arr.scan_ctx_ != nullptr && _arr.node_.type() == pugi::node_element) {
+      auto* ctx = _arr.scan_ctx_;
+      if (!ctx->index) {
+        const std::string_view name(_arr.node_.name());
+        size_t run_len = 1;
+        pugi::xml_node after = _arr.node_.next_sibling();
+        while (after && after.type() == pugi::node_element &&
+               std::string_view(after.name()) == name) {
+          ++run_len;
+          after = after.next_sibling();
+        }
+        if (!after) {
+          // Fast path: contiguous run reaches the end of parent's children.
+          // Zero heap allocations and no run index needed.
+          if constexpr (requires { _array_reader.reserve(run_len); }) {
+            if (auto err = _array_reader.reserve(run_len)) {
+              return err;
+            }
+          }
+          auto node = _arr.node_;
+          for (size_t i = 0; i < run_len; ++i, node = node.next_sibling()) {
+            auto err = _array_reader.read(InputVarType(node));
+            if (err) {
+              return err;
+            }
+          }
+          ctx->state = 1;
+          return std::nullopt;
+        }
+        // Build the lazy run index once for this object starting from
+        // `_arr.node_` through all remaining siblings.
+        ctx->index = build_lazy_run_index(_arr.node_, run_len, after);
+        ctx->state = 2;
+        ctx->current_run_idx = 0;
+      }
+
+      if (ctx->current_run_idx >= 0) {
+        auto& index = *ctx->index;
+        const size_t start_idx = static_cast<size_t>(ctx->current_run_idx);
+        size_t total_count = 0;
+        for (int ri = static_cast<int>(start_idx); ri >= 0;
+             ri = index.at(static_cast<size_t>(ri)).next_same) {
+          total_count += index.at(static_cast<size_t>(ri)).count;
+        }
+        if constexpr (requires { _array_reader.reserve(total_count); }) {
+          if (auto err = _array_reader.reserve(total_count)) {
+            return err;
+          }
+        }
+        for (int ri = static_cast<int>(start_idx); ri >= 0;
+             ri = index.at(static_cast<size_t>(ri)).next_same) {
+          const auto& run = index.at(static_cast<size_t>(ri));
+          auto node = run.first;
+          for (size_t i = 0; i < run.count; ++i, node = node.next_sibling()) {
+            auto err = _array_reader.read(InputVarType(node));
+            if (err) {
+              return err;
+            }
+          }
+        }
+        for (int ri = static_cast<int>(start_idx); ri >= 0;
+             ri = index.at(static_cast<size_t>(ri)).next_same) {
+          index.at(static_cast<size_t>(ri)).consumed = true;
+        }
+        ctx->consumed_as_array = true;
+        return std::nullopt;
+      }
+    }
+
     const auto name = _arr.node_.name();
     for (auto node = _arr.node_; node; node = node.next_sibling(name)) {
       auto err = _array_reader.read(InputVarType(node));
@@ -190,9 +277,18 @@ struct Reader {
   template <class ObjectReader>
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    const InputObjectType& _obj) const noexcept {
+    ArrayScanContext ctx;
+
     for (auto child = _obj.node_.first_child(); child;
          child = child.next_sibling()) {
-      _object_reader.read(std::string_view(child.name()), InputVarType(child));
+      _object_reader.read(std::string_view(child.name()),
+                          InputVarType(child, &ctx));
+      if (ctx.state != 0) [[unlikely]] {
+        if (ctx.state == 2) {
+          read_object_remaining_runs(_object_reader, &ctx);
+        }
+        break;
+      }
     }
 
     for (auto attr = _obj.node_.first_attribute(); attr;
@@ -213,7 +309,7 @@ struct Reader {
   /// @param _var The XML value to convert
   /// @return Result containing the object, or an error if value is an attribute
   rfl::Result<InputObjectType> to_object(
-      const InputVarType _var) const noexcept {
+      const InputVarType& _var) const noexcept {
     const auto wrap = [](const auto& _node) { return InputObjectType(_node); };
     return std::visit(cast_as_node, _var.node_or_attribute_).transform(wrap);
   }
@@ -224,12 +320,172 @@ struct Reader {
   /// @param _var The XML value to deserialize from
   /// @return Error indicating this feature is not yet implemented
   template <class T>
-  rfl::Result<T> use_custom_constructor(
-      const InputVarType _var) const noexcept {
+  rfl::Result<T> use_custom_constructor(const InputVarType&) const noexcept {
     return error("TODO");
   }
 
  private:
+  struct SiblingRun {
+    std::string_view name{};
+    pugi::xml_node first{};
+    size_t count = 0;
+    int next_same = -1;
+    bool is_element = false;
+    bool consumed = false;
+  };
+
+  struct LazyRunIndex {
+    static constexpr size_t kInlineCap = 24;
+    static constexpr size_t kLinearCap = 16;
+
+    std::array<SiblingRun, kInlineCap> inline_runs_{};
+    std::vector<SiblingRun> heap_runs_{};
+    std::unordered_map<std::string_view, int> tag_tail_{};
+    size_t count_ = 0;
+
+    size_t size() const noexcept { return count_; }
+
+    SiblingRun& at(const size_t _idx) noexcept {
+      return heap_runs_.empty() ? inline_runs_[_idx] : heap_runs_[_idx];
+    }
+
+    const SiblingRun& at(const size_t _idx) const noexcept {
+      return heap_runs_.empty() ? inline_runs_[_idx] : heap_runs_[_idx];
+    }
+
+    int push_run(const SiblingRun& _run) {
+      const int idx = static_cast<int>(count_);
+      if (heap_runs_.empty()) {
+        if (count_ < kInlineCap) {
+          inline_runs_[count_++] = _run;
+          return idx;
+        }
+        heap_runs_.reserve(kInlineCap * 2);
+        heap_runs_.insert(heap_runs_.end(), inline_runs_.begin(),
+                          inline_runs_.end());
+      }
+      heap_runs_.push_back(_run);
+      ++count_;
+      return idx;
+    }
+
+    void link_tag(const std::string_view _name, const int _new_idx) {
+      if (!tag_tail_.empty()) {
+        auto [it, inserted] = tag_tail_.try_emplace(_name, _new_idx);
+        if (!inserted) {
+          at(static_cast<size_t>(it->second)).next_same = _new_idx;
+          it->second = _new_idx;
+        }
+        return;
+      }
+      for (int i = _new_idx - 1; i >= 0; --i) {
+        auto& prev = at(static_cast<size_t>(i));
+        if (prev.is_element && prev.name == _name) {
+          prev.next_same = _new_idx;
+          return;
+        }
+      }
+      if (count_ > kLinearCap) {
+        tag_tail_.reserve(count_ * 2);
+        for (size_t i = 0; i < count_; ++i) {
+          const auto& r = at(i);
+          if (r.is_element) {
+            tag_tail_[r.name] = static_cast<int>(i);
+          }
+        }
+      }
+    }
+
+    void build(pugi::xml_node _first, const size_t _first_count,
+               pugi::xml_node _after_first) {
+      const std::string_view first_name(_first.name());
+      push_run(SiblingRun{.name = first_name,
+                          .first = _first,
+                          .count = _first_count,
+                          .next_same = -1,
+                          .is_element = true,
+                          .consumed = false});
+
+      for (auto cur = _after_first; cur;) {
+        if (cur.type() != pugi::node_element) {
+          auto nxt = cur.next_sibling();
+          push_run(SiblingRun{.name = {},
+                              .first = cur,
+                              .count = 1,
+                              .next_same = -1,
+                              .is_element = false,
+                              .consumed = false});
+          cur = nxt;
+          continue;
+        }
+        const std::string_view name(cur.name());
+        size_t len = 1;
+        auto nxt = cur.next_sibling();
+        while (nxt && nxt.type() == pugi::node_element &&
+               std::string_view(nxt.name()) == name) {
+          ++len;
+          nxt = nxt.next_sibling();
+        }
+        const int idx = push_run(SiblingRun{.name = name,
+                                            .first = cur,
+                                            .count = len,
+                                            .next_same = -1,
+                                            .is_element = true,
+                                            .consumed = false});
+        link_tag(name, idx);
+        cur = nxt;
+      }
+    }
+  };
+
+  struct ArrayScanContext {
+    std::unique_ptr<LazyRunIndex> index{};
+    int current_run_idx = -1;
+    unsigned char state = 0;  // 0 = normal, 1 = consumed-to-end, 2 = indexed
+    bool consumed_as_array = false;
+  };
+
+  static RFL_COLD std::unique_ptr<LazyRunIndex> build_lazy_run_index(
+      pugi::xml_node _first, const size_t _first_count,
+      pugi::xml_node _after_first) {
+    auto index = std::make_unique<LazyRunIndex>();
+    index->build(_first, _first_count, _after_first);
+    return index;
+  }
+
+  template <class ObjectReader>
+  static RFL_COLD void read_object_remaining_runs(
+      const ObjectReader& _object_reader, ArrayScanContext* _ctx) noexcept {
+    auto& index = *_ctx->index;
+    if (!_ctx->consumed_as_array) {
+      const auto& run0 = index.at(0);
+      auto node = run0.first.next_sibling();
+      for (size_t k = 1; k < run0.count; ++k, node = node.next_sibling()) {
+        _object_reader.read(run0.name, InputVarType(node));
+      }
+    }
+    for (size_t ri = 1; ri < index.size(); ++ri) {
+      const auto& run = index.at(ri);
+      if (run.consumed) {
+        continue;
+      }
+      if (!run.is_element) {
+        _object_reader.read(std::string_view(run.first.name()),
+                            InputVarType(run.first));
+        continue;
+      }
+      _ctx->consumed_as_array = false;
+      _ctx->current_run_idx = static_cast<int>(ri);
+      _object_reader.read(run.name, InputVarType(run.first, _ctx));
+      if (!_ctx->consumed_as_array && run.count > 1) {
+        auto node = run.first.next_sibling();
+        for (size_t k = 1; k < run.count; ++k, node = node.next_sibling()) {
+          _object_reader.read(run.name, InputVarType(node));
+        }
+      }
+    }
+  }
+
   /// XML-only helper function. This is needed because XML distinguishes between
   /// nodes and attributes.
   static rfl::Result<pugi::xml_node> cast_as_node(
