@@ -249,6 +249,9 @@ struct Parser {
     } else if constexpr (R::template has_custom_constructor<T>) {
       return _r.template use_custom_constructor<T>(_var);
 
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, Generic>) {
+      return ParserGeneric<R, W, ProcessorsType>::read(_r, _var);
+
     } else {
       if constexpr (internal::has_reflection_type_v<T>) {
         using ReflectionType = std::remove_cvref_t<typename T::ReflectionType>;

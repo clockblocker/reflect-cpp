@@ -119,6 +119,12 @@ struct RFL_API Reader {
   rfl::Result<InputObjectType> to_object(
       const InputVarType& _var) const noexcept;
 
+  /// Directly returns a copy of the Generic value without probing
+  /// Generic::ReflectionType alternatives.
+  rfl::Result<Generic> read_generic(const InputVarType& _var) const noexcept {
+    return _var;
+  }
+
   /// Custom constructors are not supported for generic types.
   /// @tparam T The type to construct (unused)
   /// @param _var The Generic value (unused)
