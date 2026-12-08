@@ -43,6 +43,28 @@ class RFL_API Writer {
   struct BSONOutputArray {
     BSONOutputArray(bson_array_builder_t* _val, ParentType _parent)
         : parent_(_parent), val_(_val) {}
+    BSONOutputArray(const BSONOutputArray&) = delete;
+    BSONOutputArray& operator=(const BSONOutputArray&) = delete;
+    BSONOutputArray(BSONOutputArray&& _other) noexcept
+        : parent_(_other.parent_), val_(_other.val_) {
+      _other.val_ = nullptr;
+    }
+    BSONOutputArray& operator=(BSONOutputArray&& _other) noexcept {
+      if (this != &_other) {
+        if (val_ != nullptr) {
+          bson_array_builder_destroy(val_);
+        }
+        parent_ = _other.parent_;
+        val_ = _other.val_;
+        _other.val_ = nullptr;
+      }
+      return *this;
+    }
+    ~BSONOutputArray() {
+      if (val_ != nullptr) {
+        bson_array_builder_destroy(val_);
+      }
+    }
     ParentType parent_;
     bson_array_builder_t* val_;
   };
