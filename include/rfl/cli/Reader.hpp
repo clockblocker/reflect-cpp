@@ -12,6 +12,10 @@
 #include <type_traits>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
+
 #include "../Result.hpp"
 #include "../always_false.hpp"
 
