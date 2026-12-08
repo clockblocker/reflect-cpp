@@ -31,6 +31,9 @@ SOFTWARE.
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
 
 #include "rfl/capnproto/is_named_type.hpp"
 #include "rfl/capnproto/schema/CapnProtoTypes.hpp"
@@ -41,31 +44,54 @@ SOFTWARE.
 
 namespace rfl::capnproto {
 
+namespace {
+
+struct ActiveReferenceGuard {
+  std::unordered_set<std::string_view>* set_;
+  std::string_view name_;
+  bool inserted_;
+
+  ActiveReferenceGuard(std::unordered_set<std::string_view>* _set,
+                       const std::string_view _name)
+      : set_(_set), name_(_name), inserted_(_set->insert(_name).second) {}
+
+  ~ActiveReferenceGuard() {
+    if (inserted_) {
+      set_->erase(name_);
+    }
+  }
+};
+
+}  // namespace
+
 enum struct Parent { is_top_level, is_a_struct, is_not_a_struct };
 
 schema::Type type_to_capnproto_schema_type(
     const parsing::schema::Type& _type,
     const std::map<std::string, parsing::schema::Type>& _definitions,
-    const Parent _parent, schema::CapnProtoTypes* _cnp_types);
+    const Parent _parent, schema::CapnProtoTypes* _cnp_types,
+    std::unordered_set<std::string_view>* _in_progress);
 
 schema::Type any_of_to_capnproto_schema_type(
     const parsing::schema::Type::AnyOf& _any_of,
     const std::map<std::string, parsing::schema::Type>& _definitions,
-    const Parent _parent, schema::CapnProtoTypes* _cnp_types) {
+    const Parent _parent, schema::CapnProtoTypes* _cnp_types,
+    std::unordered_set<std::string_view>* _in_progress) {
   auto value = schema::Type::Union{};
+  value.fields.reserve(_any_of.types_.size());
   size_t i = 1;
   for (const auto& type : _any_of.types_) {
-    value.fields.push_back(
-        std::make_pair(std::string("Opt" + std::to_string(i++)),
-                       type_to_capnproto_schema_type(type, _definitions,
-                                                     _parent, _cnp_types)));
+    value.fields.push_back(std::make_pair(
+        std::string("Opt" + std::to_string(i++)),
+        type_to_capnproto_schema_type(type, _definitions, _parent, _cnp_types,
+                                      _in_progress)));
   }
   if (_parent == Parent::is_a_struct) {
-    return schema::Type{.value = value};
+    return schema::Type{.value = std::move(value)};
   } else {
     const auto name =
         std::string("Union") + std::to_string(_cnp_types->unions_.size() + 1);
-    _cnp_types->unions_[name] = schema::Type{.value = value};
+    _cnp_types->unions_[name] = schema::Type{.value = std::move(value)};
     return schema::Type{.value = schema::Type::Reference{name}};
   }
 }
@@ -74,13 +100,13 @@ schema::Type literal_to_capnproto_schema_type(
     const parsing::schema::Type::Literal& _literal,
     const std::map<std::string, parsing::schema::Type>& /*_definitions*/,
     const Parent _parent, schema::CapnProtoTypes* _cnp_types) {
-  const auto enum_schema = schema::Type::Enum{.fields = _literal.values_};
+  auto enum_schema = schema::Type::Enum{.fields = _literal.values_};
   if (_parent == Parent::is_top_level) {
-    return schema::Type{.value = enum_schema};
+    return schema::Type{.value = std::move(enum_schema)};
   } else {
     const auto name =
         std::string("Enum") + std::to_string(_cnp_types->enums_.size() + 1);
-    _cnp_types->enums_[name] = schema::Type{.value = enum_schema};
+    _cnp_types->enums_[name] = schema::Type{.value = std::move(enum_schema)};
     return schema::Type{.value = schema::Type::Reference{name}};
   }
 }
@@ -88,19 +114,21 @@ schema::Type literal_to_capnproto_schema_type(
 schema::Type object_to_capnproto_schema_type(
     const parsing::schema::Type::Object& _obj,
     const std::map<std::string, parsing::schema::Type>& _definitions,
-    const Parent _parent, schema::CapnProtoTypes* _cnp_types) {
+    const Parent _parent, schema::CapnProtoTypes* _cnp_types,
+    std::unordered_set<std::string_view>* _in_progress) {
   schema::Type::Struct struct_schema;
+  struct_schema.fields.reserve(_obj.types_.size());
   for (const auto& [k, v] : _obj.types_) {
     struct_schema.fields.push_back(std::make_pair(
         k, type_to_capnproto_schema_type(v, _definitions, Parent::is_a_struct,
-                                         _cnp_types)));
+                                         _cnp_types, _in_progress)));
   }
   if (_parent == Parent::is_top_level) {
-    return schema::Type{.value = struct_schema};
+    return schema::Type{.value = std::move(struct_schema)};
   } else {
     const auto name =
         std::string("Tuple") + std::to_string(_cnp_types->tuples_.size() + 1);
-    _cnp_types->tuples_[name] = schema::Type{.value = struct_schema};
+    _cnp_types->tuples_[name] = schema::Type{.value = std::move(struct_schema)};
     return schema::Type{.value = schema::Type::Reference{name}};
   }
 }
@@ -108,21 +136,22 @@ schema::Type object_to_capnproto_schema_type(
 schema::Type optional_to_capnproto_schema_type(
     const parsing::schema::Type::Optional& _optional,
     const std::map<std::string, parsing::schema::Type>& _definitions,
-    const Parent _parent, schema::CapnProtoTypes* _cnp_types) {
-  const auto value = schema::Type::Union{
+    const Parent _parent, schema::CapnProtoTypes* _cnp_types,
+    std::unordered_set<std::string_view>* _in_progress) {
+  auto value = schema::Type::Union{
       .fields =
           std::vector({std::make_pair(std::string("Some"),
                                       type_to_capnproto_schema_type(
                                           *_optional.type_, _definitions,
-                                          _parent, _cnp_types)),
+                                          _parent, _cnp_types, _in_progress)),
                        std::make_pair(std::string("None"),
                                       schema::Type{schema::Type::Void{}})})};
   if (_parent == Parent::is_a_struct) {
-    return schema::Type{.value = value};
+    return schema::Type{.value = std::move(value)};
   } else {
     const auto name =
         std::string("Union") + std::to_string(_cnp_types->unions_.size() + 1);
-    _cnp_types->unions_[name] = schema::Type{.value = value};
+    _cnp_types->unions_[name] = schema::Type{.value = std::move(value)};
     return schema::Type{.value = schema::Type::Reference{name}};
   }
 }
@@ -130,14 +159,20 @@ schema::Type optional_to_capnproto_schema_type(
 schema::Type reference_to_capnproto_schema_type(
     const parsing::schema::Type::Reference& _reference,
     const std::map<std::string, parsing::schema::Type>& _definitions,
-    const Parent _parent, schema::CapnProtoTypes* _cnp_types) {
+    const Parent _parent, schema::CapnProtoTypes* _cnp_types,
+    std::unordered_set<std::string_view>* _in_progress) {
   const auto it = _definitions.find(_reference.name_);
   if (it == _definitions.end() || is_named_type(it->second)) {
     return schema::Type{
         .value = schema::Type::Reference{.type_name = _reference.name_}};
   } else {
+    const ActiveReferenceGuard guard(_in_progress, it->first);
+    if (!guard.inserted_) {
+      return schema::Type{
+          .value = schema::Type::Reference{.type_name = _reference.name_}};
+    }
     return type_to_capnproto_schema_type(it->second, _definitions, _parent,
-                                         _cnp_types);
+                                         _cnp_types, _in_progress);
   }
 }
 
@@ -156,9 +191,11 @@ inline bool is_literal_type(const parsing::schema::Type& _type) {
 schema::Type string_map_to_capnproto_schema_type(
     const parsing::schema::Type::StringMap& _map,
     const std::map<std::string, parsing::schema::Type>& _definitions,
-    schema::CapnProtoTypes* _cnp_types) {
+    schema::CapnProtoTypes* _cnp_types,
+    std::unordered_set<std::string_view>* _in_progress) {
   auto value_type = type_to_capnproto_schema_type(
-      *_map.value_type_, _definitions, Parent::is_not_a_struct, _cnp_types);
+      *_map.value_type_, _definitions, Parent::is_not_a_struct, _cnp_types,
+      _in_progress);
   const bool is_scalar = value_type.reflection().visit([&](const auto& _value) {
     using T = std::remove_cvref_t<decltype(_value)>;
     using Type = schema::Type;
@@ -190,7 +227,8 @@ schema::Type string_map_to_capnproto_schema_type(
 schema::Type type_to_capnproto_schema_type(
     const parsing::schema::Type& _type,
     const std::map<std::string, parsing::schema::Type>& _definitions,
-    const Parent _parent, schema::CapnProtoTypes* _cnp_types) {
+    const Parent _parent, schema::CapnProtoTypes* _cnp_types,
+    std::unordered_set<std::string_view>* _in_progress) {
   auto handle_variant = [&](const auto& _t) -> schema::Type {
     using T = std::remove_cvref_t<decltype(_t)>;
     using Type = parsing::schema::Type;
@@ -239,22 +277,22 @@ schema::Type type_to_capnproto_schema_type(
 
     } else if constexpr (std::is_same<T, Type::AnyOf>()) {
       return any_of_to_capnproto_schema_type(_t, _definitions, _parent,
-                                             _cnp_types);
+                                             _cnp_types, _in_progress);
 
     } else if constexpr (std::is_same<T, Type::Deprecated>()) {
       return type_to_capnproto_schema_type(*_t.type_, _definitions, _parent,
-                                           _cnp_types);
+                                           _cnp_types, _in_progress);
 
     } else if constexpr (std::is_same<T, Type::Description>()) {
       return type_to_capnproto_schema_type(*_t.type_, _definitions, _parent,
-                                           _cnp_types);
+                                           _cnp_types, _in_progress);
 
     } else if constexpr (std::is_same<T, Type::FixedSizeTypedArray>()) {
       return schema::Type{
           .value = schema::Type::List{
               .type = Ref<schema::Type>::make(type_to_capnproto_schema_type(
-                  *_t.type_, _definitions, Parent::is_not_a_struct,
-                  _cnp_types))}};
+                  *_t.type_, _definitions, Parent::is_not_a_struct, _cnp_types,
+                  _in_progress))}};
 
     } else if constexpr (std::is_same<T, Type::Literal>()) {
       return literal_to_capnproto_schema_type(_t, _definitions, _parent,
@@ -262,47 +300,50 @@ schema::Type type_to_capnproto_schema_type(
 
     } else if constexpr (std::is_same<T, Type::DescribedLiteral>()) {
       auto values = std::vector<std::string>();
+      values.reserve(_t.values_.size());
       for (const auto& v : _t.values_) {
         values.push_back(v.value_);
       }
       return literal_to_capnproto_schema_type(
-          Type::Literal{.values_ = values}, _definitions, _parent, _cnp_types);
+          Type::Literal{.values_ = std::move(values)}, _definitions, _parent,
+          _cnp_types);
 
     } else if constexpr (std::is_same<T, Type::Object>()) {
       return object_to_capnproto_schema_type(_t, _definitions, _parent,
-                                             _cnp_types);
+                                             _cnp_types, _in_progress);
 
     } else if constexpr (std::is_same<T, Type::DefaultVal>()) {
       return type_to_capnproto_schema_type(*_t.type_, _definitions, _parent,
-                                           _cnp_types);
+                                           _cnp_types, _in_progress);
 
     } else if constexpr (std::is_same<T, Type::Optional>()) {
       return optional_to_capnproto_schema_type(_t, _definitions, _parent,
-                                               _cnp_types);
+                                               _cnp_types, _in_progress);
 
     } else if constexpr (std::is_same<T, Type::Reference>()) {
       return reference_to_capnproto_schema_type(_t, _definitions, _parent,
-                                                _cnp_types);
+                                                _cnp_types, _in_progress);
 
     } else if constexpr (std::is_same<T, Type::StringMap>()) {
-      return string_map_to_capnproto_schema_type(_t, _definitions, _cnp_types);
+      return string_map_to_capnproto_schema_type(_t, _definitions, _cnp_types,
+                                                 _in_progress);
 
     } else if constexpr (std::is_same<T, Type::Tuple>()) {
       return type_to_capnproto_schema_type(
           Type{parsing::schemaful::tuple_to_object(_t)}, _definitions, _parent,
-          _cnp_types);
+          _cnp_types, _in_progress);
 
     } else if constexpr (std::is_same<T, Type::TypedArray>()) {
       return schema::Type{
           .value = schema::Type::List{
               .type = Ref<schema::Type>::make(type_to_capnproto_schema_type(
-                  *_t.type_, _definitions, Parent::is_not_a_struct,
-                  _cnp_types))}};
+                  *_t.type_, _definitions, Parent::is_not_a_struct, _cnp_types,
+                  _in_progress))}};
 
     } else if constexpr (std::is_same<T, Type::Validated>()) {
       // Cap'n Proto knows no validation.
       return type_to_capnproto_schema_type(*_t.type_, _definitions, _parent,
-                                           _cnp_types);
+                                           _cnp_types, _in_progress);
     } else {
       static_assert(rfl::always_false_v<T>, "Not all cases were covered.");
     }
@@ -314,12 +355,14 @@ schema::Type type_to_capnproto_schema_type(
 std::string to_string_representation(
     const parsing::schema::Definition& _internal_schema) {
   schema::CapnProtoTypes cnp_types;
+  std::unordered_set<std::string_view> in_progress;
   for (const auto& [name, def] : _internal_schema.definitions_) {
     if (!is_named_type(def)) {
       continue;
     }
     cnp_types.structs_[name] = type_to_capnproto_schema_type(
-        def, _internal_schema.definitions_, Parent::is_top_level, &cnp_types);
+        def, _internal_schema.definitions_, Parent::is_top_level, &cnp_types,
+        &in_progress);
   }
 
   std::stringstream sstream;
