@@ -75,4 +75,23 @@ Type& Type::operator=(const Type& _other) = default;
 
 Type& Type::operator=(Type&& _other) noexcept = default;
 
+void set_default_value(Generic _default, Type* _schema) {
+  if (auto* def = rfl::get_if<Type::DefaultVal>(&_schema->variant_)) {
+    def->default_value_ = std::move(_default);
+  }
+}
+
+Type wrap_description(Type _inner, std::string _description) {
+  return Type{Type::Description{.description_ = std::move(_description),
+                                .type_ = Ref<Type>::make(std::move(_inner))}};
+}
+
+Type wrap_deprecated(Type _inner, std::string _deprecation_message,
+                     std::string _description) {
+  return Type{Type::Deprecated{
+      .deprecation_message_ = std::move(_deprecation_message),
+      .description_ = std::move(_description),
+      .type_ = Ref<Type>::make(std::move(_inner))}};
+}
+
 }  // namespace rfl::parsing::schema
