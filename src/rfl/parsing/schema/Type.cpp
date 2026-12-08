@@ -39,6 +39,32 @@ Type::Type(const VariantType& _variant) : variant_(_variant) {}
 
 Type::Type(VariantType&& _variant) noexcept : variant_(std::move(_variant)) {}
 
+Type::Type(Boolean _v) noexcept : variant_(_v) {}
+Type::Type(Bytestring _v) noexcept : variant_(_v) {}
+Type::Type(Vectorstring _v) noexcept : variant_(_v) {}
+Type::Type(Int32 _v) noexcept : variant_(_v) {}
+Type::Type(Int64 _v) noexcept : variant_(_v) {}
+Type::Type(UInt32 _v) noexcept : variant_(_v) {}
+Type::Type(UInt64 _v) noexcept : variant_(_v) {}
+Type::Type(Integer _v) noexcept : variant_(_v) {}
+Type::Type(Float _v) noexcept : variant_(_v) {}
+Type::Type(Double _v) noexcept : variant_(_v) {}
+Type::Type(String _v) noexcept : variant_(_v) {}
+Type::Type(AnyOf _v) : variant_(std::move(_v)) {}
+Type::Type(DefaultVal _v) : variant_(std::move(_v)) {}
+Type::Type(Deprecated _v) : variant_(std::move(_v)) {}
+Type::Type(Description _v) : variant_(std::move(_v)) {}
+Type::Type(DescribedLiteral _v) : variant_(std::move(_v)) {}
+Type::Type(FixedSizeTypedArray _v) : variant_(std::move(_v)) {}
+Type::Type(Literal _v) : variant_(std::move(_v)) {}
+Type::Type(Object _v) : variant_(std::move(_v)) {}
+Type::Type(Optional _v) : variant_(std::move(_v)) {}
+Type::Type(Reference _v) : variant_(std::move(_v)) {}
+Type::Type(StringMap _v) : variant_(std::move(_v)) {}
+Type::Type(Tuple _v) : variant_(std::move(_v)) {}
+Type::Type(TypedArray _v) : variant_(std::move(_v)) {}
+Type::Type(Validated _v) : variant_(std::move(_v)) {}
+
 Type::Type(const Type& _other) = default;
 
 Type::Type(Type&& _other) noexcept = default;
