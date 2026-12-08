@@ -2,7 +2,8 @@
 #define RFL_PARSING_VIEWREADER_HPP_
 
 #include <array>
-#include <sstream>
+#include <cstddef>
+#include <new>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -14,6 +15,7 @@
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "wrap_error.hpp"
 
@@ -91,15 +93,6 @@ class ViewReader {
   template <int i, class FieldType>
   static bool is_matching(const std::string_view& _current_name) {
     return _current_name == FieldType::name();
-  }
-
-  static ErrorDetail::PathSegment to_path_segment(const int _current_index) {
-    return static_cast<size_t>(_current_index);
-  }
-
-  static ErrorDetail::PathSegment to_path_segment(
-      const std::string_view& _current_name) {
-    return std::string(_current_name);
   }
 
   template <int i>
@@ -190,10 +183,11 @@ class ViewReader {
           "Passing rfl::NoExtraFields to a schemaful format does not make "
           "sense, because schemaful formats cannot have extra fields.");
       if (!already_assigned) {
-        std::stringstream stream;
-        stream << "Value named '" << _current_name_or_index << "' not used.";
-        _errors->emplace_back(make_nested_error(
-            to_path_segment(_current_name_or_index), stream.str()));
+        if constexpr (std::is_integral_v<decltype(_current_name_or_index)>) {
+          _errors->emplace_back(make_unused_index_error(_current_name_or_index));
+        } else {
+          _errors->emplace_back(make_unused_field_error(_current_name_or_index));
+        }
       }
     }
   }
