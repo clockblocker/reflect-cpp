@@ -1,8 +1,9 @@
 #ifndef RFL_PARSING_TUPLEREADER_HPP_
 #define RFL_PARSING_TUPLEREADER_HPP_
 
+#include <cstddef>
 #include <exception>
-#include <sstream>
+#include <optional>
 #include <string>
 #include <type_traits>
 
@@ -12,6 +13,7 @@
 #include "../internal/is_array.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 #include "is_required.hpp"
 #include "wrap_error.hpp"
 
@@ -64,9 +66,7 @@ class TupleReader {
    */
   std::optional<Error> read(const InputVarType& _var) const {
     if (num_set_ == size_) {
-      std::stringstream stream;
-      stream << "Expected " << size_ << " fields, but got at least one more.";
-      return Error(stream.str());
+      return make_tuple_too_many_fields_error(size_);
     }
     std::optional<Error> err;
     [&]<size_t... _is>(std::integer_sequence<size_t, _is...>) {
@@ -94,9 +94,7 @@ class TupleReader {
 
       if constexpr (_all_required ||
                     is_required<CurrentType, _ignore_empty_containers>()) {
-        *_err = make_nested_error(
-            static_cast<size_t>(_i),
-            "Field " + std::to_string(_i) + " was required, but missing.");
+        *_err = make_tuple_missing_required_error(static_cast<std::size_t>(_i));
         return;
       } else if constexpr (std::is_nothrow_default_constructible_v<
                                CurrentType>) {
@@ -108,13 +106,13 @@ class TupleReader {
         try {
           ::new (&(rfl::get<_i>(*tuple_))) CurrentType();
           ++num_set_;
-        } catch (std::exception& e) {
-          *_err = make_nested_error(
-              static_cast<size_t>(_i),
-              "Field " + std::to_string(_i) +
-                  " was missing, and its default value could not be "
-                  "constructed: " +
-                  e.what());
+        } catch (const std::exception& e) {
+          *_err = make_tuple_default_ctor_error(static_cast<std::size_t>(_i),
+                                                e.what());
+          return;
+        } catch (...) {
+          *_err = make_tuple_default_ctor_error(static_cast<std::size_t>(_i),
+                                                "unknown exception.");
           return;
         }
       }
@@ -136,8 +134,7 @@ class TupleReader {
     if (res) {
       move_to(&(rfl::get<_i>(*_tuple_reader.tuple_)), &(*res));
     } else {
-      *_err = wrap_error("Failed to parse field " + std::to_string(_i) + ": ",
-                         _i, std::move(res).error());
+      *_err = make_tuple_element_parse_error(_i, std::move(res).error());
     }
     return;
   }

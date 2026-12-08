@@ -2,9 +2,9 @@
 #define RFL_PARSING_VIEWREADERWITHDEFAULTANDSTRIPPEDFIELDNAMES_HPP_
 
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <type_traits>
 #include <utility>
 
@@ -13,6 +13,7 @@
 #include "../internal/is_array.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -58,11 +59,8 @@ class ViewReaderWithDefaultAndStrippedFieldNames {
    */
   std::optional<Error> read(const InputVarType& _var) const {
     if (should_stop_on_field_error<ProcessorsType>(*errors_)) return std::nullopt;
-    if (i_ == size_) {
-      std::stringstream stream;
-      stream << "Expected a maximum of " << std::to_string(size_)
-             << " fields, but got at least one more.";
-      return Error(stream.str());
+    if (static_cast<std::size_t>(i_) == size_) {
+      return make_default_stripped_view_too_many_fields_error(size_);
     }
     assign_to_field_i(_var, std::make_integer_sequence<int, size_>());
     ++i_;

@@ -2,7 +2,8 @@
 #define RFL_PARSING_PARSER_TAGGED_UNION_HPP_
 
 #include <map>
-#include <sstream>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -10,11 +11,11 @@
 #include "../TaggedUnion.hpp"
 #include "../always_false.hpp"
 #include "../internal/no_field_names_v.hpp"
-#include "../internal/strings/strings.hpp"
 #include "../named_tuple_t.hpp"
 #include "../visit.hpp"
 #include "Parser_base.hpp"
 #include "TaggedUnionWrapper.hpp"
+#include "cold_errors.hpp"
 #include "is_tagged_union_wrapper.hpp"
 #include "schema/Type.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
@@ -153,12 +154,8 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       return res;
     } else {
       const auto names = PossibleTags::names();
-      std::stringstream stream;
-      stream << "Could not parse tagged union, could not match "
-             << _discriminator.str() << " '" << _disc_value
-             << "'. The following tags are allowed: "
-             << internal::strings::join(", ", names);
-      return error(stream.str());
+      return error(make_tagged_union_unknown_tag_error(
+          _discriminator.string_view(), _disc_value, no_field_names_, names));
     }
   }
 
@@ -186,11 +183,8 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       };
 
       const auto embellish_error = [&](Error _e) {
-        std::stringstream stream;
-        stream << "Could not parse tagged union with "
-                  "discriminator "
-               << _discriminator.str() << " '" << _disc_value << "': ";
-        return wrap_error(stream.str(), std::move(_e));
+        return make_tagged_union_alternative_error(
+            _discriminator.string_view(), _disc_value, std::move(_e));
       };
 
       using T = tagged_union_wrapper_no_ptr_t<decltype(
@@ -214,10 +208,8 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
     };
 
     const auto embellish_error = [](const auto&) {
-      std::stringstream stream;
-      stream << "Could not parse tagged union: Could not find field '"
-             << _discriminator.str() << "' or type of field was not a string.";
-      return Error(stream.str());
+      return make_tagged_union_missing_discriminator_error(
+          _discriminator.string_view(), no_field_names_);
     };
 
     if constexpr (no_field_names_) {

@@ -1,12 +1,14 @@
 #ifndef RFL_PARSING_SCHEMAFUL_VARIANTREADER_HPP_
 #define RFL_PARSING_SCHEMAFUL_VARIANTREADER_HPP_
 
+#include <cstddef>
 #include <type_traits>
 #include <utility>
 
 #include "../../Result.hpp"
 #include "../../internal/nth_element_t.hpp"
 #include "../Parser_base.hpp"
+#include "../cold_errors.hpp"
 
 namespace rfl::parsing::schemaful {
 
@@ -27,7 +29,7 @@ class VariantReader {
       const typename R::InputVarType& _var) noexcept {
     return [&]<size_t... _is>(std::integer_sequence<size_t, _is...>) {
       Result<VariantType> result =
-          error("Could not parse union: Index out of bounds.");
+          error(make_union_index_out_of_bounds_error());
       (try_one_type<_is>(_r, _index, _var, &result), ...);
       return result;
     }(std::make_integer_sequence<size_t, sizeof...(AlternativeTypes)>());

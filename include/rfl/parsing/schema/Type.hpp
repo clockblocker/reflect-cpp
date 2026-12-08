@@ -142,6 +142,16 @@ struct RFL_API Type {
   VariantType variant_;
 };
 
+/// Sets the default value of the DefaultVal node in `_schema`.
+RFL_API void set_default_value(Generic _default, Type* _schema);
+
+/// Wraps `_inner` in a `Type::Description` node.
+RFL_API Type wrap_description(Type _inner, std::string _description);
+
+/// Wraps `_inner` in a `Type::Deprecated` node.
+RFL_API Type wrap_deprecated(Type _inner, std::string _deprecation_message,
+                             std::string _description);
+
 }  // namespace rfl::parsing::schema
 
 #endif
