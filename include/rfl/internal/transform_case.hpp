@@ -1,8 +1,8 @@
 #ifndef RFL_INTERNAL_TRANSFORMSNAKECASE_HPP_
 #define RFL_INTERNAL_TRANSFORMSNAKECASE_HPP_
 
-#include <algorithm>
-#include <ranges>
+#include <array>
+#include <cstddef>
 
 #include "StringLiteral.hpp"
 
@@ -33,13 +33,19 @@ consteval auto to_all_caps() {
 template <internal::StringLiteral _name, bool _capitalize>
 consteval auto transform_snake_case() {
   constexpr auto src = _name.string_view();
-  constexpr auto len = src.size() - std::ranges::count(src, '_');
+  constexpr auto len = [&]() {
+    std::size_t n = src.size();
+    for (const char c : src) {
+      if (c == '_') --n;
+    }
+    return n;
+  }();
 
   auto result = std::array<char, len + 1>{};
   if constexpr (len == 0) return StringLiteral<len + 1>(result);
   result[0] = _capitalize ? to_upper(src[0]) : to_lower(src[0]);
-  size_t shift = 1;
-  for (size_t i = 1; i < src.size(); ++i) {
+  std::size_t shift = 1;
+  for (std::size_t i = 1; i < src.size(); ++i) {
     if (src[i] == '_') continue;
     result[shift] = src[i - 1] == '_' ? to_upper(src[i]) : src[i];
     ++shift;
@@ -51,11 +57,18 @@ consteval auto transform_snake_case() {
 template <internal::StringLiteral _name>
 consteval auto transform_camel_case() {
   constexpr auto src = _name.string_view();
-  constexpr auto len = src.size() + std::ranges::count_if(src, is_upper);
+  constexpr auto len = [&]() {
+    std::size_t n = src.size();
+    for (const char c : src) {
+      if (is_upper(c)) ++n;
+    }
+    return n;
+  }();
 
   auto result = std::array<char, len + 1>{};
-  size_t shift = len;
-  for (const char c : src | std::views::reverse) {
+  std::size_t shift = len;
+  for (std::size_t i = src.size(); i > 0; --i) {
+    const char c = src[i - 1];
     result[--shift] = to_lower(c);
     if (is_upper(c)) result[--shift] = '_';
   }
