@@ -1,8 +1,12 @@
 #ifndef RFL_PARSING_MAPREADER_HPP_
 #define RFL_PARSING_MAPREADER_HPP_
 
+#include <charconv>
+#include <exception>
+#include <limits>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -11,6 +15,7 @@
 #include "../always_false.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/is_validator.hpp"
+#include "FieldErrors.hpp"
 #include "Parser_base.hpp"
 #include "wrap_error.hpp"
 
@@ -30,9 +35,9 @@ class MapReader {
    *
    * @param _r The reader to use.
    * @param _map The map to write to.
-   * @param _errors The vector to collect errors in.
+   * @param _errors The error collector.
    */
-  MapReader(const R* _r, MapType* _map, std::vector<Error>* _errors)
+  MapReader(const R* _r, MapType* _map, FieldErrors<ProcessorsType>* _errors)
       : r_(_r), map_(_map), errors_(_errors) {}
 
   ~MapReader() = default;
@@ -45,6 +50,7 @@ class MapReader {
    */
   void read(const std::string_view& _name,
             const InputVarType& _var) const noexcept {
+    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
     auto res = get_pair(_name, _var);
     if (res) {
       if constexpr (requires(MapType& _map,
@@ -62,28 +68,99 @@ class MapReader {
   }
 
  private:
+  static bool is_ascii_space(const char _c) noexcept {
+    return _c == ' ' || _c == '\t' || _c == '\n' || _c == '\r' || _c == '\f' ||
+           _c == '\v';
+  }
+
+  static std::string_view trim_numeric_key(std::string_view _sv) noexcept {
+    while (!_sv.empty() && is_ascii_space(_sv.front())) {
+      _sv.remove_prefix(1);
+    }
+    while (!_sv.empty() && is_ascii_space(_sv.back())) {
+      _sv.remove_suffix(1);
+    }
+    if (_sv.size() >= 2 && _sv[0] == '+' && _sv[1] != '-' && _sv[1] != '+' &&
+        !is_ascii_space(_sv[1])) {
+      _sv.remove_prefix(1);
+    }
+    return _sv;
+  }
+
   template <class T>
-  Result<T> key_to_numeric(auto& _pair) const noexcept {
-    try {
-      if constexpr (std::is_integral_v<T> && std::is_signed_v<T>) {
-        return static_cast<T>(std::stoll(_pair.first));
-      } else if constexpr (std::is_integral_v<T> && std::is_unsigned_v<T>) {
-        return static_cast<T>(std::stoull(_pair.first));
-      } else if constexpr (std::is_floating_point_v<T>) {
-        return static_cast<T>(std::stod(_pair.first));
-      } else {
-        static_assert(always_false_v<T>, "Unsupported type");
+  Result<T> key_to_numeric(const std::string_view _name) const noexcept {
+    const std::string_view sv = trim_numeric_key(_name);
+    if (sv.empty()) {
+      return error("Could not parse numeric map key '" + std::string(_name) +
+                   "'.");
+    }
+    const char* begin = sv.data();
+    const char* end = begin + sv.size();
+    if constexpr (std::is_same_v<T, bool>) {
+      unsigned long long val = 0;
+      const auto [ptr, ec] = std::from_chars(begin, end, val);
+      if (ec != std::errc{} || ptr != end) {
+        return error("Could not parse numeric map key '" + std::string(_name) +
+                     "'.");
       }
-    } catch (const std::exception& e) {
-      return error(e.what());
-    } catch (...) {
-      return error("Unknown exception while parsing map key.");
+      return val != 0;
+    } else if constexpr (std::is_integral_v<T>) {
+      if constexpr (requires(const char* b, const char* e, T& v) {
+                      std::from_chars(b, e, v);
+                    }) {
+        T val{};
+        const auto [ptr, ec] = std::from_chars(begin, end, val);
+        if (ec != std::errc{} || ptr != end) {
+          return error("Could not parse numeric map key '" +
+                       std::string(_name) + "'.");
+        }
+        return val;
+      } else {
+        using Wide = std::conditional_t<std::is_signed_v<T>, long long,
+                                        unsigned long long>;
+        Wide val{};
+        const auto [ptr, ec] = std::from_chars(begin, end, val);
+        if (ec != std::errc{} || ptr != end ||
+            val < static_cast<Wide>(std::numeric_limits<T>::min()) ||
+            val > static_cast<Wide>(std::numeric_limits<T>::max())) {
+          return error("Could not parse numeric map key '" +
+                       std::string(_name) + "'.");
+        }
+        return static_cast<T>(val);
+      }
+    } else if constexpr (std::is_floating_point_v<T>) {
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L && \
+    !defined(__APPLE__)
+      T val{};
+      const auto [ptr, ec] = std::from_chars(begin, end, val);
+      if (ec != std::errc{} || ptr != end) {
+        return error("Could not parse numeric map key '" + std::string(_name) +
+                     "'.");
+      }
+      return val;
+#else
+      try {
+        const auto s = std::string(sv);
+        std::size_t idx = 0;
+        const auto val = std::stod(s, &idx);
+        if (idx != s.size()) {
+          return error("Could not parse numeric map key '" +
+                       std::string(_name) + "'.");
+        }
+        return static_cast<T>(val);
+      } catch (const std::exception& e) {
+        return error(e.what());
+      } catch (...) {
+        return error("Unknown exception while parsing map key.");
+      }
+#endif
+    } else {
+      static_assert(always_false_v<T>, "Unsupported type");
     }
   }
 
-  Result<std::pair<KeyType, ValueType>> make_key(auto&& _pair) const noexcept {
-    static_assert(std::is_rvalue_reference_v<decltype(_pair)>,
-                  "Expected an rvalue");
+  Result<std::pair<KeyType, ValueType>> make_key(
+      const std::string_view _name, ValueType&& _val) const noexcept {
     const auto to_pair =
         [&](auto&& _key) -> Result<std::pair<KeyType, ValueType>> {
       using K = decltype(_key);
@@ -91,8 +168,7 @@ class MapReader {
         try {
           return KeyType::from_value(std::forward<K>(_key))
               .transform([&](KeyType&& _validated) {
-                return std::make_pair(std::move(_validated),
-                                      std::move(_pair.second));
+                return std::make_pair(std::move(_validated), std::move(_val));
               });
         } catch (const std::exception& e) {
           return error(e.what());
@@ -102,7 +178,7 @@ class MapReader {
       } else {
         try {
           return std::make_pair(KeyType(std::forward<K>(_key)),
-                                std::move(_pair.second));
+                                std::move(_val));
         } catch (const std::exception& e) {
           return error(e.what());
         } catch (...) {
@@ -113,28 +189,27 @@ class MapReader {
 
     if constexpr (std::is_integral_v<KeyType> ||
                   std::is_floating_point_v<KeyType>) {
-      return key_to_numeric<KeyType>(_pair).and_then(to_pair);
+      return key_to_numeric<KeyType>(_name).and_then(to_pair);
 
     } else if constexpr (internal::has_reflection_type_v<KeyType>) {
       using ReflT = typename KeyType::ReflectionType;
 
       if constexpr (std::is_integral_v<ReflT> ||
                     std::is_floating_point_v<ReflT>) {
-        return key_to_numeric<ReflT>(_pair).and_then(to_pair);
+        return key_to_numeric<ReflT>(_name).and_then(to_pair);
       } else {
-        return to_pair(std::move(_pair.first));
+        return to_pair(std::string(_name));
       }
 
     } else {
-      return std::move(_pair);
+      return std::make_pair(std::string(_name), std::move(_val));
     }
   }
 
   Result<std::pair<KeyType, ValueType>> get_pair(
       const std::string_view& _name, const InputVarType& _var) const noexcept {
     const auto to_pair = [&](ValueType&& _val) {
-      auto pair = std::make_pair(std::string(_name), std::move(_val));
-      return make_key(std::move(pair));
+      return make_key(_name, std::move(_val));
     };
     return Parser<R, W, std::remove_cvref_t<ValueType>, ProcessorsType>::read(
                *r_, _var)
@@ -149,7 +224,7 @@ class MapReader {
   MapType* map_;
 
   /// Collects any errors we may have come across.
-  std::vector<Error>* errors_;
+  FieldErrors<ProcessorsType>* errors_;
 };
 
 }  // namespace rfl::parsing
