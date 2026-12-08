@@ -22,6 +22,8 @@
 #include "../../Processors.hpp"
 #include "../../Result.hpp"
 #include "../../always_false.hpp"
+#include "../../enums.hpp"
+#include "../../internal/StringLiteral.hpp"
 #include "../../internal/DirectFieldNames.hpp"
 #include "../../internal/always_inline.hpp"
 #include "../../internal/bind_to_tuple.hpp"
@@ -62,6 +64,8 @@
 #include "table_vm.hpp"
 
 namespace rfl {
+template <internal::StringLiteral... fields_>
+class Literal;
 struct DefaultIfMissing;
 struct NoExtraFields;
 struct NoFieldNames;
@@ -384,6 +388,23 @@ consteval bool is_simple_json_key(const std::string_view _name) noexcept {
   return true;
 }
 
+template <class T>
+struct single_literal_info {
+  static constexpr bool is_single_literal = false;
+};
+
+template <rfl::internal::StringLiteral _name>
+struct single_literal_info<rfl::Literal<_name>> {
+  static constexpr bool is_single_literal =
+      sizeof(rfl::Literal<_name>) == 1 &&
+      std::is_trivially_copyable_v<rfl::Literal<_name>> &&
+      std::is_trivially_destructible_v<rfl::Literal<_name>>;
+  static constexpr auto kName = _name;
+  static constexpr JsonSingleLiteralDesc kDesc{
+      kName.arr_.data(), kName.string_view().size(),
+      is_simple_json_key(kName.string_view())};
+};
+
 /// True when a transparent wrapper (`Rename`, `Description`, `Deprecated`,
 /// `Short`) wrapping a fundamental scalar is trivially-copyable and
 /// standard-layout with matching size/align, so `std::memcpy` into raw storage
@@ -450,8 +471,13 @@ consteval FieldKind classify_field_kind() noexcept {
   if constexpr (rfl::internal::is_extra_fields_v<CleanF> ||
                 (_mode == VmDescMode::ReadDefault && std::is_const_v<RawT>) ||
                 (_mode == VmDescMode::ReadUninit && is_peeled_read &&
-                 !is_implicit_lifetime_peeled_scalar_v<CleanF, U>) ||
-                !has_primary_json_parser_v<U, ProcessorsType>) {
+                 !is_implicit_lifetime_peeled_scalar_v<CleanF, U>)) {
+    return FieldKind::Fallback;
+  } else if constexpr (single_literal_info<U>::is_single_literal &&
+                       !rfl::internal::has_read_reflector<U> &&
+                       !rfl::internal::has_write_reflector<U>) {
+    return FieldKind::SingleLiteral;
+  } else if constexpr (!has_primary_json_parser_v<U, ProcessorsType>) {
     return FieldKind::Fallback;
   } else if constexpr (std::is_same_v<U, bool>) {
     return FieldKind::Bool;
@@ -484,7 +510,11 @@ consteval FieldKind classify_field_kind() noexcept {
     }
   } else if constexpr (std_vector_elem<U>::is_std_vector) {
     using E = typename std_vector_elem<U>::elem_type;
-    if constexpr (!has_primary_json_parser_v<E, ProcessorsType>) {
+    if constexpr (std::is_same_v<
+                      U, std::vector<std::vector<std::tuple<double, double>>>> &&
+                  has_primary_json_parser_v<double, ProcessorsType>) {
+      return FieldKind::VecVecTupleF64F64;
+    } else if constexpr (!has_primary_json_parser_v<E, ProcessorsType>) {
       return FieldKind::Fallback;
     } else if constexpr (exact_vec_kind<E>() != FieldKind::Fallback) {
       return exact_vec_kind<E>();
@@ -645,10 +675,62 @@ void fallback_destroy_erased(void* _field_dst) noexcept {
   parsing::destroy_field_if_set(true, static_cast<CleanT*>(_field_dst));
 }
 
+template <class E, class ProcessorsType>
+inline constexpr bool is_fast_string_enum_write_v =
+    std::is_enum_v<E> && !rfl::internal::has_write_reflector<E> &&
+    !rfl::internal::underlying_enums_v<ProcessorsType> &&
+    !rfl::internal::enums::is_flag_enum<E> &&
+    has_primary_json_parser_v<E, ProcessorsType>;
+
 template <bool _all_required, class ProcessorsType, class CoreT>
 void fallback_write_obj_erased(const void* _writer,
                                const std::string_view _name,
                                const void* _field_src, void* _out_obj) {
+#if defined(YYJSON_VERSION_HEX) && YYJSON_VERSION_HEX >= 0x000A00
+  if constexpr (is_fast_string_enum_write_v<CoreT, ProcessorsType>) {
+    const auto& w = *static_cast<const Writer*>(_writer);
+    if (auto* db = w.direct_buf()) [[likely]] {
+      constexpr auto kTransform =
+          rfl::internal::enum_name_transform_v<ProcessorsType>;
+      const auto e = *static_cast<const CoreT*>(_field_src);
+      if (const auto sv =
+              rfl::internal::lookup_enum_single_wire_name<CoreT, kTransform>(e);
+          sv.has_value()) [[likely]] {
+        auto* out_obj = static_cast<Writer::OutputObjectType*>(_out_obj);
+        db->write_key(_name, out_obj->has_elem_);
+        out_obj->has_elem_ = true;
+        db->write_string(sv->data(), sv->size());
+        return;
+      }
+    }
+  } else if constexpr (parsing::is_optional_v<CoreT>) {
+    using E = typename CoreT::value_type;
+    if constexpr (is_fast_string_enum_write_v<E, ProcessorsType>) {
+      const auto& opt = *static_cast<const CoreT*>(_field_src);
+      if (!opt.has_value()) {
+        if constexpr (!_all_required) {
+          return;
+        }
+      } else {
+        const auto& w = *static_cast<const Writer*>(_writer);
+        if (auto* db = w.direct_buf()) [[likely]] {
+          constexpr auto kTransform =
+              rfl::internal::enum_name_transform_v<ProcessorsType>;
+          if (const auto sv =
+                  rfl::internal::lookup_enum_single_wire_name<E, kTransform>(
+                      *opt);
+              sv.has_value()) [[likely]] {
+            auto* out_obj = static_cast<Writer::OutputObjectType*>(_out_obj);
+            db->write_key(_name, out_obj->has_elem_);
+            out_obj->has_elem_ = true;
+            db->write_string(sv->data(), sv->size());
+            return;
+          }
+        }
+      }
+    }
+  }
+#endif
   parsing::write_named_tuple_field<Reader, Writer, false, _all_required, false,
                                    ProcessorsType>(
       *static_cast<const Writer*>(_writer), _name,
@@ -737,6 +819,10 @@ struct VecStructOpsStorage {
     v->resize(_n);
     return static_cast<void*>(v->data());
   }
+  static void* emplace_default(void* _d) {
+    return static_cast<void*>(
+        &std::launder(reinterpret_cast<Vec*>(_d))->emplace_back());
+  }
   static void push_move(void* _d, void* _src) {
     std::launder(reinterpret_cast<Vec*>(_d))
         ->emplace_back(std::move(*std::launder(reinterpret_cast<Sub*>(_src))));
@@ -750,17 +836,17 @@ struct VecStructOpsStorage {
   static constexpr JsonVecStructOps kOps = []() consteval {
     if constexpr (_mode == VmDescMode::Write) {
       return JsonVecStructOps{&get_desc, nullptr, nullptr, nullptr,
-                              nullptr,   nullptr, &data_and_size};
+                              nullptr,   nullptr, nullptr, &data_and_size};
     } else if constexpr (_can_inplace) {
       return JsonVecStructOps{&get_desc,        &construct_empty,
                               &destroy,         &clear_and_reserve,
-                              &resize_default,  nullptr,
-                              &data_and_size};
+                              &resize_default,  &emplace_default,
+                              nullptr,          &data_and_size};
     } else {
       return JsonVecStructOps{&get_desc,        &construct_empty,
                               &destroy,         &clear_and_reserve,
-                              nullptr,          &push_move,
-                              &data_and_size};
+                              nullptr,          nullptr,
+                              &push_move,       &data_and_size};
     }
   }();
 };
@@ -1041,7 +1127,7 @@ struct JsonStructDescBuilder {
   static consteval bool compute_can_inplace_read(
       rfl::internal::MemberTypeList<Fields...>) noexcept {
     return pos_extra_fields_ < 0 &&
-           std::is_nothrow_default_constructible_v<CleanT> &&
+           std::is_default_constructible_v<CleanT> &&
            (true && ... && field_can_inplace_read<Fields>());
   }
 
@@ -1066,6 +1152,67 @@ struct JsonStructDescBuilder {
   }
 
   template <class FieldT>
+  static consteval bool is_opt_fallback_field() noexcept {
+    if constexpr (_mode != VmDescMode::Write || size_ > 64) {
+      return false;
+    } else {
+      using CleanF = std::remove_cvref_t<FieldT>;
+      using CoreW = parsing::peeled_type_t<CleanF>;
+      return field_kind_of<FieldT>() == FieldKind::Fallback &&
+             !rfl::internal::is_extra_fields_v<CleanF> &&
+             parsing::is_optional_v<CoreW> &&
+             !parsing::is_required<CoreW, false>();
+    }
+  }
+
+  template <class... Fields>
+  static consteval std::size_t count_opt_fallback_fields(
+      rfl::internal::MemberTypeList<Fields...>) noexcept {
+    return (std::size_t{0} + ... +
+            (is_opt_fallback_field<Fields>() ? std::size_t{1} : std::size_t{0}));
+  }
+
+  static constexpr std::size_t kOptFallbackCount =
+      count_opt_fallback_fields(FieldList{});
+
+  template <class FieldT>
+  static RFL_ALWAYS_INLINE std::uint64_t opt_fb_bit(
+      const void* _ptr, const std::size_t _idx) noexcept {
+    if constexpr (is_opt_fallback_field<FieldT>()) {
+      using CoreW = parsing::peeled_type_t<std::remove_cvref_t<FieldT>>;
+      return static_cast<const CoreW*>(_ptr)->has_value()
+                 ? (std::uint64_t{1} << _idx)
+                 : std::uint64_t{0};
+    } else {
+      return 0;
+    }
+  }
+
+  template <class... Fields, std::size_t... _is>
+  static RFL_ALWAYS_INLINE std::uint64_t compute_opt_fb_mask(
+      rfl::internal::MemberTypeList<Fields...>,
+      const std::array<const void*, size_>& _ptrs,
+      std::index_sequence<_is...>) noexcept {
+    return (std::uint64_t{0} | ... | opt_fb_bit<Fields>(_ptrs[_is], _is));
+  }
+
+  static std::uint64_t opt_fallback_mask_erased(const void* _src) noexcept {
+    const auto& obj = *static_cast<const CleanT*>(_src);
+    const auto ptrs = collect_flattened_ptrs(
+        obj, [](const auto& _ref) noexcept { return peel_const_void_ptr(_ref); });
+    return compute_opt_fb_mask(FieldList{}, ptrs,
+                               std::make_index_sequence<size_>{});
+  }
+
+  static consteval OptFallbackMaskFn make_opt_fallback_mask_fn() noexcept {
+    if constexpr (kOptFallbackCount >= 2) {
+      return &opt_fallback_mask_erased;
+    } else {
+      return nullptr;
+    }
+  }
+
+  template <class FieldT>
   static consteval std::uint8_t make_field_flags(
       const std::string_view _name) noexcept {
     using CleanF = std::remove_cvref_t<FieldT>;
@@ -1075,6 +1222,9 @@ struct JsonStructDescBuilder {
     if constexpr (rfl::internal::is_default_val_v<CleanF>) flags |= VmFieldFlag::kDefaultVal;
     if constexpr (rfl::internal::is_extra_fields_v<CleanF>) flags |= VmFieldFlag::kExtraFields;
     if (is_simple_json_key(_name)) flags |= VmFieldFlag::kNameSimple;
+    if constexpr (kOptFallbackCount >= 2 && is_opt_fallback_field<FieldT>()) {
+      flags |= VmFieldFlag::kOptFallback;
+    }
     return flags;
   }
 
@@ -1100,6 +1250,8 @@ struct JsonStructDescBuilder {
           (_mode != VmDescMode::Write) &&
           JsonStructDescBuilder<ValT, ProcessorsType, _mode>::kCanInplaceRead;
       return &MapStructOpsStorage<ValT, ProcessorsType, _mode, ci>::kOps;
+    } else if constexpr (k == FieldKind::SingleLiteral) {
+      return &single_literal_info<CoreT>::kDesc;
     } else if constexpr (k == FieldKind::Fallback) {
       if constexpr (_mode == VmDescMode::Write &&
                     !rfl::internal::is_extra_fields_v<CleanF>) {
@@ -1167,6 +1319,7 @@ struct JsonStructDescBuilder {
         (size_ > 8) ? Names::sorted_indices_.data() : nullptr,
         make_extra_ops(),
         make_destroy_struct_fn(),
+        make_opt_fallback_mask_fn(),
     };
     return &kDesc;
   }
@@ -1278,10 +1431,10 @@ struct JsonVmStructParser {
                         nullptr);
     } else if constexpr (std::is_same_v<CleanP, typename ParentType::Object>) {
       write_vm_json_dom(&_w, &_val, desc, kProcFlags, VmDomParentKind::Object,
-                        _parent.name_, _parent.obj_->val_);
+                        _parent.name_, _parent.obj_);
     } else if constexpr (std::is_same_v<CleanP, typename ParentType::Array>) {
       write_vm_json_dom(&_w, &_val, desc, kProcFlags, VmDomParentKind::Array,
-                        {}, _parent.arr_->val_);
+                        {}, _parent.arr_);
     } else {
       static_assert(rfl::always_false_v<CleanP>, "Unsupported parent type.");
     }

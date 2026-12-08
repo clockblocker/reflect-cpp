@@ -54,6 +54,8 @@ enum class FieldKind : std::uint8_t {
   NestedStruct,
   VecNestedStruct,
   MapStrNestedStruct,
+  SingleLiteral,
+  VecVecTupleF64F64,
   Fallback,
 };
 
@@ -73,6 +75,7 @@ inline constexpr std::uint8_t kConst = 1u << 1;
 inline constexpr std::uint8_t kDefaultVal = 1u << 2;
 inline constexpr std::uint8_t kExtraFields = 1u << 3;
 inline constexpr std::uint8_t kNameSimple = 1u << 4;
+inline constexpr std::uint8_t kOptFallback = 1u << 5;
 }  // namespace VmFieldFlag
 
 enum class FastBufMode : std::uint8_t {
@@ -123,6 +126,8 @@ using ExtraWriteObjFn = void (*)(const void* _writer, const void* _extra_src,
 
 using DestroyStructFn = void (*)(void* _struct_dst) noexcept;
 
+using OptFallbackMaskFn = std::uint64_t (*)(const void* _struct_src) noexcept;
+
 struct JsonFallbackOps {
   FallbackReadUninitFn read_uninit;
   FallbackReadDefaultFn read_default;
@@ -132,12 +137,19 @@ struct JsonFallbackOps {
   FallbackWriteArrFn write_arr;
 };
 
+struct JsonSingleLiteralDesc {
+  const char* str;
+  std::size_t len;
+  bool simple;
+};
+
 struct JsonVecStructOps {
   const JsonStructDesc* (*get_desc)() noexcept;
   void (*construct_empty)(void* _vec_dst) noexcept;
   void (*destroy)(void* _vec_dst) noexcept;
   void (*clear_and_reserve)(void* _vec_dst, std::size_t _n);
   void* (*resize_default)(void* _vec_dst, std::size_t _n);
+  void* (*emplace_default)(void* _vec_dst);
   void (*push_move)(void* _vec_dst, void* _elem_src);
   const void* (*data_and_size)(const void* _vec_src,
                                std::size_t* _out_size) noexcept;
@@ -192,6 +204,7 @@ struct JsonStructDesc {
   const std::uint32_t* sorted_indices;
   const JsonExtraOps* extra_ops;
   DestroyStructFn destroy_struct;
+  OptFallbackMaskFn opt_fallback_mask;
 };
 
 /// Parses a JSON string into uninitialized struct storage `_dst` using an
