@@ -3,11 +3,13 @@
 
 #include <flatbuffers/flexbuffers.h>
 
+#include <cstdint>
 #include <ostream>
+#include <type_traits>
 #include <vector>
 
 #include "../Processors.hpp"
-//#include "../Ref.hpp"
+#include "../Ref.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "../parsing/Parent.hpp"
 #include "Parser.hpp"
@@ -39,7 +41,13 @@ std::vector<uint8_t> to_buffer(const auto& _obj) {
 /// @return A vector of chars containing the FlexBuffers binary representation
 template <class... Ps>
 std::vector<char> write(const auto& _obj) {
-  const auto buffer = to_buffer<Ps...>(_obj);
+  using T = std::remove_cvref_t<decltype(_obj)>;
+  using ParentType = parsing::Parent<Writer>;
+  const auto fbb = Ref<flexbuffers::Builder>::make();
+  auto w = Writer(fbb);
+  Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
+  fbb->Finish();
+  const auto& buffer = fbb->GetBuffer();
   const auto data = internal::ptr_cast<const char*>(buffer.data());
   return std::vector<char>(data, data + buffer.size());
 }
@@ -52,9 +60,15 @@ std::vector<char> write(const auto& _obj) {
 /// @return The output stream (for chaining)
 template <class... Ps>
 std::ostream& write(const auto& _obj, std::ostream& _stream) {
-  const auto buffer = to_buffer<Ps...>(_obj);
+  using T = std::remove_cvref_t<decltype(_obj)>;
+  using ParentType = parsing::Parent<Writer>;
+  const auto fbb = Ref<flexbuffers::Builder>::make();
+  auto w = Writer(fbb);
+  Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
+  fbb->Finish();
+  const auto& buffer = fbb->GetBuffer();
   const auto data = internal::ptr_cast<const char*>(buffer.data());
-  _stream.write(data, buffer.size());
+  _stream.write(data, static_cast<std::streamsize>(buffer.size()));
   return _stream;
 }
 
