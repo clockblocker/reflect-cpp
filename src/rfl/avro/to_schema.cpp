@@ -28,12 +28,43 @@ SOFTWARE.
 
 #include <cstdint>
 #include <limits>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
 
 #include "rfl/avro/schema/Type.hpp"
 #include "rfl/json.hpp"
 #include "rfl/parsing/schemaful/tuple_to_object.hpp"
 
 namespace rfl::avro {
+
+namespace {
+
+struct ActiveReferenceGuard {
+  std::unordered_set<std::string_view>* set_;
+  std::string_view name_;
+  bool inserted_;
+
+  ActiveReferenceGuard(std::unordered_set<std::string_view>* _set,
+                       const std::string_view _name)
+      : set_(_set), name_(_name), inserted_(_set->insert(_name).second) {}
+
+  ~ActiveReferenceGuard() {
+    if (inserted_) {
+      set_->erase(name_);
+    }
+  }
+};
+
+void set_name_in_place(schema::Type* _type, const std::string& _name) {
+  if (auto* rec = rfl::get_if<schema::Type::Record>(&_type->value)) {
+    rec->name = _name;
+  } else if (auto* en = rfl::get_if<schema::Type::Enum>(&_type->value)) {
+    en->name = _name;
+  }
+}
+
+}  // namespace
 
 inline bool is_named_type(const parsing::schema::Type& _type) {
   return _type.variant_.visit([&](const auto& _v) -> bool {
@@ -51,7 +82,8 @@ inline bool is_named_type(const parsing::schema::Type& _type) {
 schema::Type type_to_avro_schema_type(
     const parsing::schema::Type& _type,
     const std::map<std::string, parsing::schema::Type>& _definitions,
-    std::set<std::string>* _already_known, size_t* _num_unnamed) {
+    std::set<std::string>* _already_known,
+    std::unordered_set<std::string_view>* _in_progress, size_t* _num_unnamed) {
   auto handle_variant = [&](const auto& _t) -> schema::Type {
     using T = std::remove_cvref_t<decltype(_t)>;
     using Type = parsing::schema::Type;
@@ -90,26 +122,28 @@ schema::Type type_to_avro_schema_type(
 
     } else if constexpr (std::is_same<T, Type::AnyOf>()) {
       auto any_of = std::vector<schema::Type>();
+      any_of.reserve(_t.types_.size());
       for (const auto& t : _t.types_) {
         any_of.emplace_back(type_to_avro_schema_type(
-            t, _definitions, _already_known, _num_unnamed));
+            t, _definitions, _already_known, _in_progress, _num_unnamed));
       }
-      return schema::Type{.value = any_of};
+      return schema::Type{.value = std::move(any_of)};
 
     } else if constexpr (std::is_same<T, Type::Deprecated>()) {
       return type_to_avro_schema_type(*_t.type_, _definitions, _already_known,
-                                      _num_unnamed);
+                                      _in_progress, _num_unnamed);
 
     } else if constexpr (std::is_same<T, Type::Description>()) {
       // TODO: Return descriptions
       return type_to_avro_schema_type(*_t.type_, _definitions, _already_known,
-                                      _num_unnamed);
+                                      _in_progress, _num_unnamed);
 
     } else if constexpr (std::is_same<T, Type::FixedSizeTypedArray>()) {
       return schema::Type{
           .value = schema::Type::Array{
               .items = Ref<schema::Type>::make(type_to_avro_schema_type(
-                  *_t.type_, _definitions, _already_known, _num_unnamed))}};
+                  *_t.type_, _definitions, _already_known, _in_progress,
+                  _num_unnamed))}};
 
     } else if constexpr (std::is_same<T, Type::Literal>()) {
       return schema::Type{
@@ -119,75 +153,87 @@ schema::Type type_to_avro_schema_type(
 
     } else if constexpr (std::is_same<T, Type::DescribedLiteral>()) {
       auto symbols = std::vector<std::string>();
+      symbols.reserve(_t.values_.size());
       for (const auto& v : _t.values_) {
         symbols.push_back(v.value_);
       }
       return schema::Type{
           .value = schema::Type::Enum{.name = std::string("unnamed_") +
                                               std::to_string(++(*_num_unnamed)),
-                                      .symbols = symbols}};
+                                      .symbols = std::move(symbols)}};
 
     } else if constexpr (std::is_same<T, Type::Object>()) {
       auto record = schema::Type::Record{
           .name = std::string("unnamed_") + std::to_string(++(*_num_unnamed))};
+      record.fields.reserve(_t.types_.size());
       for (const auto& [k, v] : _t.types_) {
         record.fields.push_back(schema::Type::RecordField{
             .name = k,
             .type = Ref<schema::Type>::make(type_to_avro_schema_type(
-                v, _definitions, _already_known, _num_unnamed))});
+                v, _definitions, _already_known, _in_progress, _num_unnamed))});
       }
-      return schema::Type{.value = record};
+      return schema::Type{.value = std::move(record)};
 
     } else if constexpr (std::is_same<T, Type::DefaultVal>()) {
       return type_to_avro_schema_type(*_t.type_, _definitions, _already_known,
-                                      _num_unnamed);
+                                      _in_progress, _num_unnamed);
 
     } else if constexpr (std::is_same<T, Type::Optional>()) {
       return schema::Type{
           .value = std::vector<schema::Type>(
               {type_to_avro_schema_type(*_t.type_, _definitions, _already_known,
-                                        _num_unnamed),
+                                        _in_progress, _num_unnamed),
                schema::Type{schema::Type::Null{}}})};
 
     } else if constexpr (std::is_same<T, Type::Reference>()) {
-      if (_definitions.find(_t.name_) != _definitions.end() &&
-          !is_named_type(_definitions.at(_t.name_))) {
-        return type_to_avro_schema_type(_definitions.at(_t.name_), _definitions,
-                                        _already_known, _num_unnamed);
+      const auto it = _definitions.find(_t.name_);
+      if (it != _definitions.end() && !is_named_type(it->second)) {
+        const ActiveReferenceGuard guard(_in_progress, it->first);
+        if (!guard.inserted_) {
+          return schema::Type{
+              .value = schema::Type::Reference{.type = _t.name_}};
+        }
+        return type_to_avro_schema_type(it->second, _definitions,
+                                        _already_known, _in_progress,
+                                        _num_unnamed);
 
-      } else if (_already_known->find(_t.name_) != _already_known->end() ||
-                 _definitions.find(_t.name_) == _definitions.end()) {
+      } else if (it == _definitions.end() ||
+                 _already_known->find(_t.name_) != _already_known->end()) {
         return schema::Type{.value = schema::Type::Reference{.type = _t.name_}};
 
       } else {
         _already_known->insert(_t.name_);
-        return type_to_avro_schema_type(_definitions.at(_t.name_), _definitions,
-                                        _already_known, _num_unnamed)
-            .with_name(_t.name_);
+        std::unordered_set<std::string_view> nested_in_progress;
+        auto res = type_to_avro_schema_type(it->second, _definitions,
+                                            _already_known, &nested_in_progress,
+                                            _num_unnamed);
+        set_name_in_place(&res, _t.name_);
+        return res;
       }
 
     } else if constexpr (std::is_same<T, Type::StringMap>()) {
       return schema::Type{
           .value = schema::Type::Map{
-              .values = Ref<schema::Type>::make(
-                  type_to_avro_schema_type(*_t.value_type_, _definitions,
-                                           _already_known, _num_unnamed))}};
+              .values = Ref<schema::Type>::make(type_to_avro_schema_type(
+                  *_t.value_type_, _definitions, _already_known, _in_progress,
+                  _num_unnamed))}};
 
     } else if constexpr (std::is_same<T, Type::Tuple>()) {
       return type_to_avro_schema_type(
           Type{parsing::schemaful::tuple_to_object(_t)}, _definitions,
-          _already_known, _num_unnamed);
+          _already_known, _in_progress, _num_unnamed);
 
     } else if constexpr (std::is_same<T, Type::TypedArray>()) {
       return schema::Type{
           .value = schema::Type::Array{
               .items = Ref<schema::Type>::make(type_to_avro_schema_type(
-                  *_t.type_, _definitions, _already_known, _num_unnamed))}};
+                  *_t.type_, _definitions, _already_known, _in_progress,
+                  _num_unnamed))}};
 
     } else if constexpr (std::is_same<T, Type::Validated>()) {
       // Avro knows no validation.
       return type_to_avro_schema_type(*_t.type_, _definitions, _already_known,
-                                      _num_unnamed);
+                                      _in_progress, _num_unnamed);
 
     } else {
       static_assert(rfl::always_false_v<T>, "Not all cases were covered.");
@@ -200,10 +246,11 @@ schema::Type type_to_avro_schema_type(
 std::string to_json_representation(
     const parsing::schema::Definition& _internal_schema) {
   std::set<std::string> already_known;
+  std::unordered_set<std::string_view> in_progress;
   size_t num_unnamed = 0;
   const auto avro_schema = type_to_avro_schema_type(
       _internal_schema.root_, _internal_schema.definitions_, &already_known,
-      &num_unnamed);
+      &in_progress, &num_unnamed);
   return rfl::json::write(avro_schema);
 }
 
