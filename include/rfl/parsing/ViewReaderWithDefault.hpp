@@ -21,6 +21,8 @@
 #include "peel_transparent_wrappers.hpp"
 #include "wrap_error.hpp"
 
+#include "variant_probe_state.hpp"
+
 namespace rfl::parsing {
 
 /// Move-assigns a parsed field value into an already-constructed struct field.
@@ -57,6 +59,10 @@ void move_assign_field(Target* _t, Source* _s) {
 template <class FieldErrorsType>
 RFL_COLD void record_default_field_error(const std::string_view _name,
                                          Error _err, FieldErrorsType* _errors) {
+  if (variant_probe_suppress_errors()) [[unlikely]] {
+    _errors->mark_suppressed_failure();
+    return;
+  }
   _errors->emplace_back(wrap_field_error(_name, std::move(_err)));
 }
 
@@ -182,8 +188,12 @@ void assign_extra_default_field(
       std::remove_pointer_t<typename ExtraFieldsType::Type>>;
   auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
-    _errors->emplace_back(
-        wrap_field_error(_current_name, std::move(res).error()));
+    if (variant_probe_suppress_errors()) [[unlikely]] {
+      _errors->mark_suppressed_failure();
+    } else {
+      _errors->emplace_back(
+          wrap_field_error(_current_name, std::move(res).error()));
+    }
     return;
   }
   _extra_fields->emplace(std::string(_current_name), std::move(*res));
@@ -350,6 +360,10 @@ class ViewReaderWithDefault {
   static RFL_COLD void handle_no_extra_fields_error(
       const std::string_view _current_name,
       FieldErrors<ProcessorsType>* _errors) {
+    if (variant_probe_suppress_errors()) [[unlikely]] {
+      _errors->mark_suppressed_failure();
+      return;
+    }
     _errors->emplace_back(
         make_unused_field_with_default_error(_current_name));
   }

@@ -40,22 +40,45 @@ RFL_ALWAYS_INLINE bool construct_variant_from_optional(
   return false;
 }
 
-/// Attempts to read a single variant alternative. Parameterized only by
-/// `(R, W, AltType, ProcessorsType)` — never the enclosing variant's
-/// `AlternativeTypes...` pack — so symbols and debug info stay O(1) per
-/// alternative and are shared across `std::variant` and `rfl::Variant`.
+/// Maximum number of per-alternative error messages formatted when an untagged
+/// variant fails to match any alternative.
+inline constexpr std::size_t variant_error_limit = 32;
+
+/// Attempts to read a single variant alternative without collecting errors.
+/// Used on Pass 1 of untagged variant probing under VariantProbeGuard.
 template <class R, class W, class AltType, class ProcessorsType>
-inline std::optional<std::remove_cvref_t<AltType>> try_read_variant_alternative(
-    const R& _r, const typename R::InputVarType& _var,
-    std::vector<std::string>* _errors,
-    const std::size_t _num_alternatives) noexcept {
+inline std::optional<std::remove_cvref_t<AltType>>
+try_read_variant_alternative_fast(
+    const R& _r, const typename R::InputVarType& _var) noexcept {
   using CleanAltType = std::remove_cvref_t<AltType>;
   auto res = Parser<R, W, CleanAltType, ProcessorsType>::read(_r, _var);
   if (res) {
     return std::optional<CleanAltType>(std::in_place, std::move(*res));
   }
-  record_variant_alternative_error(std::move(res).error(), _errors,
-                                   _num_alternatives);
+  return std::nullopt;
+}
+
+/// Attempts to read a single variant alternative. Parameterized only by
+/// `(R, W, AltType, ProcessorsType)` — never the enclosing variant's
+/// `AlternativeTypes...` pack — so symbols and debug info stay O(1) per
+/// alternative and are shared across `std::variant` and `rfl::Variant`.
+/// When `_max_stored_errors` is non-zero, the alternative is still attempted
+/// (so nested >32-alt variants match properly during diagnostic passes), while
+/// stored error strings are capped at `_max_stored_errors`.
+template <class R, class W, class AltType, class ProcessorsType>
+inline std::optional<std::remove_cvref_t<AltType>> try_read_variant_alternative(
+    const R& _r, const typename R::InputVarType& _var,
+    std::vector<std::string>* _errors, const std::size_t _num_alternatives,
+    const std::size_t _max_stored_errors = 0) noexcept {
+  using CleanAltType = std::remove_cvref_t<AltType>;
+  auto res = Parser<R, W, CleanAltType, ProcessorsType>::read(_r, _var);
+  if (res) {
+    return std::optional<CleanAltType>(std::in_place, std::move(*res));
+  }
+  if (_max_stored_errors == 0 || _errors->size() < _max_stored_errors) {
+    record_variant_alternative_error(std::move(res).error(), _errors,
+                                     _num_alternatives);
+  }
   return std::nullopt;
 }
 

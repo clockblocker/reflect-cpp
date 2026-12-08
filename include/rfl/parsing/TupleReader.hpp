@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "../Result.hpp"
+#include "variant_probe_state.hpp"
 #include "../Tuple.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
@@ -57,6 +58,8 @@ RFL_ALWAYS_INLINE void read_tuple_element_inline(
   auto res = Parser<R, W, CurrentType, ProcessorsType>::read(_r, _var);
   if (res) [[likely]] {
     placement_move_tuple_element(_slot, &(*res));
+  } else if (variant_probe_suppress_errors()) [[unlikely]] {
+    _err->emplace();
   } else {
     *_err = make_tuple_element_parse_error(_index, std::move(res).error());
   }
@@ -84,7 +87,11 @@ inline bool handle_missing_tuple_element(const std::size_t _index,
   using CurrentType = std::remove_cvref_t<Target>;
   if constexpr (_all_required ||
                 is_required<CurrentType, _ignore_empty_containers>()) {
-    *_err = make_tuple_missing_required_error(_index);
+    if (variant_probe_suppress_errors()) [[unlikely]] {
+      _err->emplace();
+    } else {
+      *_err = make_tuple_missing_required_error(_index);
+    }
     return true;
   } else if constexpr (std::is_nothrow_default_constructible_v<CurrentType>) {
     ::new (const_cast<CurrentType*>(_slot)) CurrentType();
@@ -156,6 +163,9 @@ class TupleReader {
    */
   std::optional<Error> read(const InputVarType& _var) const {
     if (num_set_ == size_) [[unlikely]] {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return Error();
+      }
       return make_tuple_too_many_fields_error(size_);
     }
     if constexpr (size_ == 0) {

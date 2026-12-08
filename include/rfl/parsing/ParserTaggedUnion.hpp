@@ -13,6 +13,7 @@
 
 #include "../Literal.hpp"
 #include "../Result.hpp"
+#include "variant_probe_state.hpp"
 #include "../TaggedUnion.hpp"
 #include "../internal/StringLiteral.hpp"
 #include "../internal/always_inline.hpp"
@@ -154,11 +155,17 @@ inline Result<std::string> get_tagged_union_discriminator(
     }
     auto field = _r.get_field_from_array(0, *arr);
     if (!field) [[unlikely]] {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
+      }
       return error(make_tagged_union_missing_discriminator_error(
           _discriminator.string_view(), true));
     }
     auto disc = _r.template to_basic_type<std::string>(*field);
     if (!disc) [[unlikely]] {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
+      }
       return error(make_tagged_union_missing_discriminator_error(
           _discriminator.string_view(), true));
     }
@@ -170,11 +177,17 @@ inline Result<std::string> get_tagged_union_discriminator(
     }
     auto field = _r.get_field_from_object(_discriminator.str(), *obj);
     if (!field) [[unlikely]] {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
+      }
       return error(make_tagged_union_missing_discriminator_error(
           _discriminator.string_view(), false));
     }
     auto disc = _r.template to_basic_type<std::string>(*field);
     if (!disc) [[unlikely]] {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
+      }
       return error(make_tagged_union_missing_discriminator_error(
           _discriminator.string_view(), false));
     }
@@ -219,8 +232,12 @@ read_tagged_union_alternative(const R& _r, const std::string_view _disc_value,
       typename tagged_union_wrapped_type<_discriminator, CleanAltType>::Type>;
   auto res = Parser<R, W, WrappedType, ProcessorsType>::read(_r, _var);
   if (!res) [[unlikely]] {
-    _err->emplace(make_tagged_union_alternative_error(
-        _discriminator.string_view(), _disc_value, std::move(res).error()));
+    if (variant_probe_suppress_errors()) [[unlikely]] {
+      _err->emplace();
+    } else {
+      _err->emplace(make_tagged_union_alternative_error(
+          _discriminator.string_view(), _disc_value, std::move(res).error()));
+    }
     return std::nullopt;
   }
   if constexpr (is_tagged_union_wrapper_v<WrappedType>) {
@@ -413,6 +430,9 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
     }
     if (err) [[unlikely]] {
       return error(std::move(*err));
+    }
+    if (variant_probe_suppress_errors()) [[unlikely]] {
+      return error(Error());
     }
     return error(TagLookup::make_unknown_tag_error(_discriminator.string_view(),
                                                    _disc_value,
