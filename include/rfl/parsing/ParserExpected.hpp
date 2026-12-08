@@ -3,6 +3,7 @@
 
 #include <map>
 #include <type_traits>
+#include <version>
 
 #include "../Field.hpp"
 #include "../NamedTuple.hpp"
@@ -11,7 +12,8 @@
 #include "Parser_base.hpp"
 #include "schema/Type.hpp"
 
-#if __has_include(<expected>)
+#if defined(__cpp_lib_expected) && __cpp_lib_expected >= 202202L && \
+    __has_include(<expected>)
 #include <expected>
 #endif
 
