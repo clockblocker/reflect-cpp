@@ -11,6 +11,7 @@
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../common.hpp"
+#include "../generic/PtrReader.hpp"
 #include "../generic/Reader.hpp"
 #include "../generic/Writer.hpp"
 #include "../parsing/AreReaderAndWriter.hpp"
@@ -139,6 +140,37 @@ struct Parser<generic::Reader, generic::Writer, json::Raw, ProcessorsType> {
   static Result<json::Raw> read(const generic::Reader&,
                                 const InputVarType& _var) noexcept {
     return json::Raw::from_generic(_var);
+  }
+
+  template <class P>
+  static void write(const generic::Writer& _w, const json::Raw& _raw,
+                    const P& _parent) {
+    const auto g = _raw.to_generic().value();
+    Parser<generic::Reader, generic::Writer, Generic, ProcessorsType>::write(
+        _w, g, _parent);
+  }
+
+  static schema::Type to_schema(
+      std::map<std::string, schema::Type>* _definitions) {
+    return Parser<generic::Reader, generic::Writer, Generic,
+                  ProcessorsType>::to_schema(_definitions);
+  }
+};
+
+template <class ProcessorsType>
+  requires AreReaderAndWriter<internal::generic::PtrReader, generic::Writer,
+                              json::Raw>
+struct Parser<internal::generic::PtrReader, generic::Writer, json::Raw,
+              ProcessorsType> {
+ public:
+  using InputVarType = typename internal::generic::PtrReader::InputVarType;
+
+  static Result<json::Raw> read(const internal::generic::PtrReader&,
+                                const InputVarType& _var) noexcept {
+    if (!_var) {
+      return error("Cannot construct rfl::json::Raw from null Generic value.");
+    }
+    return json::Raw::from_generic(*_var);
   }
 
   template <class P>

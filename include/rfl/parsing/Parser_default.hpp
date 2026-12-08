@@ -85,9 +85,23 @@ template <class R, class W, class T, class ProcessorsType>
   requires AreReaderAndWriter<R, W, T>
 struct Parser {
  public:
+  using rfl_default_parser_tag_ = void;
+
   using InputVarType = typename R::InputVarType;
 
   using ParentType = Parent<W>;
+
+  static consteval bool use_generic_ptr_fallback() {
+    if constexpr (requires { typename R::rfl_generic_ptr_reader_tag_; }) {
+      using FallbackR = typename R::FallbackReaderType;
+      return !requires {
+        typename Parser<FallbackR, W, T, ProcessorsType>::
+            rfl_default_parser_tag_;
+      };
+    } else {
+      return false;
+    }
+  }
 
   /**
    * @brief Reads a value from the input.
@@ -97,7 +111,17 @@ struct Parser {
    * @return A Result containing the parsed value or an error.
    */
   static RFL_ALWAYS_INLINE auto read(const R& _r, const InputVarType& _var) {
-    if constexpr (internal::is_basic_type_v<T>) {
+    if constexpr (use_generic_ptr_fallback()) {
+      using FallbackR = typename R::FallbackReaderType;
+      using ReturnType =
+          decltype(Parser<FallbackR, W, T, ProcessorsType>::read(FallbackR{},
+                                                                 *_var));
+      if (_var == nullptr) {
+        return ReturnType(error("Generic input pointer is null."));
+      }
+      return Parser<FallbackR, W, T, ProcessorsType>::read(FallbackR{}, *_var);
+
+    } else if constexpr (internal::is_basic_type_v<T>) {
       return ParserBasicType<R, W, T, ProcessorsType>::read(_r, _var);
 
     } else if constexpr (is_bytestring_v<T>) {
