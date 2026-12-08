@@ -1,6 +1,7 @@
 #ifndef RFL_INTERNAL_BIND_TO_TUPLE_HPP_
 #define RFL_INTERNAL_BIND_TO_TUPLE_HPP_
 
+#include <type_traits>
 #include <utility>
 
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
@@ -12,13 +13,31 @@
 namespace rfl::internal {
 
 template <class T, class F>
-decltype(auto) apply_to_fields(T& _t, F&& _f) {
+constexpr decltype(auto) apply_to_fields(T& _t, F&& _f) {
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
   return cpp20::apply_to_fields(_t, std::forward<F>(_f));
 #else
   return cpp26::apply_to_fields(_t, std::forward<F>(_f));
 #endif
 }
+
+template <class... Fields>
+struct MemberTypeList {};
+
+struct MemberTypeListVisitor {
+  template <class... Fields>
+  constexpr auto operator()(Fields&...) const noexcept
+      -> MemberTypeList<Fields...> {
+    return {};
+  }
+};
+
+/// Single shared field-type-list extraction per aggregate type `T` (preserving
+/// cv-qualifiers on `T` and its members), avoiding redundant `apply_to_fields`
+/// instantiations across callers such as `HasDefaultVal`.
+template <class T>
+using member_type_list_t = decltype(rfl::internal::apply_to_fields(
+    std::declval<std::remove_reference_t<T>&>(), MemberTypeListVisitor{}));
 
 template <class T>
 auto bind_to_tuple(T& _t) {
