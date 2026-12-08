@@ -1,6 +1,9 @@
 #ifndef RFL_PARSING_MAKETYPENAME_HPP_
 #define RFL_PARSING_MAKETYPENAME_HPP_
 
+#include <cctype>
+#include <string>
+
 #include "../type_name_t.hpp"
 #include "is_tagged_union_wrapper.hpp"
 
@@ -14,7 +17,7 @@ namespace rfl::parsing {
  */
 inline std::string replace_non_alphanumeric(std::string _str) {
   for (auto& ch : _str) {
-    ch = std::isalnum(ch) ? ch : '_';
+    ch = std::isalnum(static_cast<unsigned char>(ch)) ? ch : '_';
   }
   return _str;
 }
