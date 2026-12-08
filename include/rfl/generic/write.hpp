@@ -1,6 +1,8 @@
 #ifndef GENERIC_WRITE_HPP_
 #define GENERIC_WRITE_HPP_
 
+#include <utility>
+
 #include "../Generic.hpp"
 #include "../parsing/Parent.hpp"
 #include "Parser.hpp"
@@ -20,7 +22,7 @@ Generic write(const auto& _t) {
   using ParentType = parsing::Parent<Writer>;
   auto w = Writer();
   Parser<T, Processors<Ps...>>::write(w, _t, typename ParentType::Root{});
-  return w.root();
+  return std::move(w.root());
 }
 
 }  // namespace generic
