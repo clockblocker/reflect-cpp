@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "../Generic.hpp"
+#include "../Processors.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/HasFromReflectionMethod.hpp"
@@ -18,6 +19,7 @@
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/has_reflector.hpp"
+#include "../internal/integer_bounds_v.hpp"
 #include "../internal/is_basic_type.hpp"
 #include "../internal/is_deprecated.hpp"
 #include "../internal/is_description.hpp"
@@ -98,13 +100,13 @@ struct Parser {
    */
   static RFL_ALWAYS_INLINE auto read(const R& _r, const InputVarType& _var) {
     if constexpr (internal::is_basic_type_v<T>) {
-      return ParserBasicType<R, W, T, ProcessorsType>::read(_r, _var);
+      return ParserBasicType<R, W, T, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_bytestring_v<T>) {
-      return ParserBytestring<R, W, ProcessorsType>::read(_r, _var);
+      return ParserBytestring<R, W, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_vectorstring_v<T>) {
-      return ParserVectorstring<R, W, ProcessorsType>::read(_r, _var);
+      return ParserVectorstring<R, W, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_string_map_v<T>) {
       return MapParser<R, W, T, ProcessorsType>::read(_r, _var);
@@ -158,7 +160,7 @@ struct Parser {
                             ProcessorsType>::read(_r, _var);
 
     } else if constexpr (is_filepath_v<T>) {
-      return ParserFilepath<R, W, ProcessorsType>::read(_r, _var);
+      return ParserFilepath<R, W, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_skip_v<T>) {
       using U = std::remove_cvref_t<T>;
@@ -172,7 +174,7 @@ struct Parser {
 
     } else if constexpr (is_time_point_v<T>) {
       return ParserTimePoint<R, W, typename std::remove_cvref_t<T>::duration,
-                             ProcessorsType>::read(_r, _var);
+                             Processors<>>::read(_r, _var);
 
     } else if constexpr (is_default_val_v<T>) {
       return ParserDefaultVal<R, W, T, ProcessorsType>::read(_r, _var);
@@ -210,7 +212,7 @@ struct Parser {
       return ParserEnum<R, W, T, ProcessorsType>::read(_r, _var);
 
     } else if constexpr (is_wstring_v<T>) {
-      return ParserWString<R, W, ProcessorsType>::read(_r, _var);
+      return ParserWString<R, W, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_string_view_v<T>) {
       return ParserStringView<R, W, ProcessorsType>::read(_r, _var);
@@ -305,13 +307,13 @@ struct Parser {
   template <class P>
   static void write(const W& _w, const T& _var, const P& _parent) {
     if constexpr (internal::is_basic_type_v<T>) {
-      ParserBasicType<R, W, T, ProcessorsType>::write(_w, _var, _parent);
+      ParserBasicType<R, W, T, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_bytestring_v<T>) {
-      ParserBytestring<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserBytestring<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_vectorstring_v<T>) {
-      ParserVectorstring<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserVectorstring<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_string_map_v<T>) {
       return MapParser<R, W, T, ProcessorsType>::write(_w, _var, _parent);
@@ -365,7 +367,7 @@ struct Parser {
                      ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (is_filepath_v<T>) {
-      ParserFilepath<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserFilepath<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_skip_v<T>) {
       using U = std::remove_cvref_t<T>;
@@ -379,7 +381,7 @@ struct Parser {
 
     } else if constexpr (is_time_point_v<T>) {
       ParserTimePoint<R, W, typename std::remove_cvref_t<T>::duration,
-                      ProcessorsType>::write(_w, _var, _parent);
+                      Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_default_val_v<T>) {
       ParserDefaultVal<R, W, T, ProcessorsType>::write(_w, _var, _parent);
@@ -417,10 +419,10 @@ struct Parser {
       ParserEnum<R, W, T, ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (is_wstring_v<T>) {
-      ParserWString<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserWString<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_string_view_v<T>) {
-      ParserStringView<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserStringView<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_commented_v<T>) {
       ParserCommented<R, W, T, ProcessorsType>::write(_w, _var, _parent);
@@ -438,7 +440,7 @@ struct Parser {
       ParserAtomic<R, W, T, ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (is_atomic_flag_v<T>) {
-      ParserAtomicFlag<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserAtomicFlag<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (internal::has_write_reflector<T>) {
       Parser<R, W, typename Reflector<T>::ReflType, ProcessorsType>::write(
@@ -488,13 +490,16 @@ struct Parser {
     using Type = schema::Type;
 
     if constexpr (internal::is_basic_type_v<U>) {
-      return ParserBasicType<R, W, U, ProcessorsType>::to_schema(_definitions);
+      using BasicProcs =
+          std::conditional_t<internal::integer_bounds_v<ProcessorsType>,
+                             ProcessorsType, Processors<>>;
+      return ParserBasicType<R, W, U, BasicProcs>::to_schema(_definitions);
 
     } else if constexpr (is_bytestring_v<U>) {
-      return ParserBytestring<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserBytestring<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_vectorstring_v<U>) {
-      return ParserVectorstring<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserVectorstring<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_string_map_v<U>) {
       return MapParser<R, W, U, ProcessorsType>::to_schema(_definitions);
@@ -548,7 +553,7 @@ struct Parser {
                             ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_filepath_v<U>) {
-      return ParserFilepath<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserFilepath<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_skip_v<U>) {
       return ParserSkip<R, W, typename U::Type, U::skip_serialization_,
@@ -561,7 +566,7 @@ struct Parser {
 
     } else if constexpr (is_time_point_v<U>) {
       return ParserTimePoint<R, W, typename U::duration,
-                             ProcessorsType>::to_schema(_definitions);
+                             Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_default_val_v<U>) {
       return ParserDefaultVal<R, W, U, ProcessorsType>::to_schema(_definitions);
@@ -598,10 +603,10 @@ struct Parser {
       return ParserEnum<R, W, U, ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_wstring_v<U>) {
-      return ParserWString<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserWString<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_string_view_v<U>) {
-      return ParserStringView<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserStringView<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_commented_v<U>) {
       return ParserCommented<R, W, U, ProcessorsType>::to_schema(_definitions);
@@ -619,7 +624,7 @@ struct Parser {
       return ParserAtomic<R, W, U, ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_atomic_flag_v<T>) {
-      return ParserAtomicFlag<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserAtomicFlag<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (rfl::internal::is_description_v<U>) {
       return make_description<U>(_definitions);
