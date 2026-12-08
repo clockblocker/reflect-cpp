@@ -1,10 +1,11 @@
 #ifndef RFL_OBJECT_HPP_
 #define RFL_OBJECT_HPP_
 
-#include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -49,7 +50,10 @@ class Object {
 
   /// Move constructor.
   /// @param _f The object to move from
-  Object(Object<T>&& _f) noexcept = default;
+  Object(Object<T>&& _f) noexcept
+      : data_(std::move(_f.data_)), i_(_f.i_) {
+    _f.i_ = 0;
+  }
 
   /// Destructor.
   ~Object() = default;
@@ -110,7 +114,14 @@ class Object {
   /// Move assignment operator.
   /// @param _f The object to move from
   /// @return Reference to this object
-  Object<T>& operator=(Object<T>&& _f) = default;
+  Object<T>& operator=(Object<T>&& _f) noexcept {
+    if (this != &_f) {
+      data_ = std::move(_f.data_);
+      i_ = _f.i_;
+      _f.i_ = 0;
+    }
+    return *this;
+  }
 
   /// Whether the object is empty.
   /// @return true if the object contains no elements
@@ -123,7 +134,17 @@ class Object {
   /// Counts occurrences of a key (0 or 1 since keys should be unique).
   /// @param key The key to count
   /// @return The number of elements with the specified key (typically 0 or 1)
-  std::size_t count(const key_type& key) const { return std::count_if(cbegin(), cend(), [&](const auto& p) { return p.first == key; }); }
+  std::size_t count(const key_type& key) const {
+    return count_sv(std::string_view(key));
+  }
+
+  /// Counts occurrences of a key without allocating a std::string.
+  template <class K>
+    requires(!std::same_as<std::remove_cvref_t<K>, key_type> &&
+             std::convertible_to<const K&, std::string_view>)
+  std::size_t count(const K& key) const {
+    return count_sv(std::string_view(key));
+  }
 
   /// The maximum possible size of the object.
   /// @return The maximum number of elements that can be stored
@@ -230,13 +251,7 @@ class Object {
   /// @param _key The key to look up or create
   /// @return Reference to the value associated with the key
   T& operator[](const std::string& _key) {
-    const auto i = find(_key);
-    if (i != size()) {
-      return data_[i].second;
-    }
-    data_.emplace_back(std::make_pair(_key, T()));
-    i_ = 0;
-    return data_.back().second;
+    return subscript_sv(std::string_view(_key));
   }
 
   /// Returns the element signified by the key or creates a new one (move version).
@@ -244,13 +259,24 @@ class Object {
   /// @param _key The key to look up or create (will be moved)
   /// @return Reference to the value associated with the key
   T& operator[](std::string&& _key) {
-    const auto i = find(_key);
+    const auto i = find(std::string_view(_key));
     if (i != size()) {
       return data_[i].second;
     }
-    data_.emplace_back(std::make_pair(std::move(_key), T()));
+    data_.emplace_back(std::move(_key), T());
     i_ = 0;
     return data_.back().second;
+  }
+
+  /// Returns the element signified by the key or creates a new one.
+  /// Avoids allocating a std::string when the key already exists.
+  /// @param _key The key to look up or create
+  /// @return Reference to the value associated with the key
+  template <class K>
+    requires(!std::same_as<std::remove_cvref_t<K>, std::string> &&
+             std::convertible_to<const K&, std::string_view>)
+  T& operator[](const K& _key) {
+    return subscript_sv(std::string_view(_key));
   }
 
   /// Deletes all elements from the object.
@@ -263,12 +289,14 @@ class Object {
   /// @param _key The key to look up
   /// @return Reference to the value associated with the key
   /// @throws std::runtime_error if the key is not found
-  T& at(const std::string& _key) {
-    const auto i = find(_key);
-    if (i == size()) {
-      throw std::runtime_error("Key named '" + _key + "' not found.");
-    }
-    return data_[i].second;
+  T& at(const std::string& _key) { return at_sv(std::string_view(_key)); }
+
+  /// Returns the element signified by the key or throws an exception.
+  template <class K>
+    requires(!std::same_as<std::remove_cvref_t<K>, std::string> &&
+             std::convertible_to<const K&, std::string_view>)
+  T& at(const K& _key) {
+    return at_sv(std::string_view(_key));
   }
 
   /// Returns the element signified by the key or throws an exception (const version).
@@ -276,11 +304,15 @@ class Object {
   /// @return Const reference to the value associated with the key
   /// @throws std::runtime_error if the key is not found
   const T& at(const std::string& _key) const {
-    const auto i = find(_key);
-    if (i == size()) {
-      throw std::runtime_error("Key named '" + _key + "' not found.");
-    }
-    return data_[i].second;
+    return at_sv(std::string_view(_key));
+  }
+
+  /// Returns the element signified by the key or throws an exception (const version).
+  template <class K>
+    requires(!std::same_as<std::remove_cvref_t<K>, std::string> &&
+             std::convertible_to<const K&, std::string_view>)
+  const T& at(const K& _key) const {
+    return at_sv(std::string_view(_key));
   }
 
   /// Returns a result wrapping the element signified by the key.
@@ -288,11 +320,15 @@ class Object {
   /// @param _key The key to look up
   /// @return Result containing the value if found, or an error if not found
   Result<T> get(const std::string& _key) const noexcept {
-    const auto i = find(_key);
-    if (i == size()) {
-      return error("Key named '" + _key + "' not found.");
-    }
-    return data_[i].second;
+    return get_sv(std::string_view(_key));
+  }
+
+  /// Returns a result wrapping the element signified by the key.
+  template <class K>
+    requires(!std::same_as<std::remove_cvref_t<K>, std::string> &&
+             std::convertible_to<const K&, std::string_view>)
+  Result<T> get(const K& _key) const noexcept {
+    return get_sv(std::string_view(_key));
   }
 
   /// Equality comparison. Two objects are equal if they contain the same
@@ -308,24 +344,72 @@ class Object {
   }
 
  private:
+  std::size_t count_sv(const std::string_view _key) const {
+    std::size_t n = 0;
+    for (const auto& p : data_) {
+      if (p.first == _key) {
+        ++n;
+      }
+    }
+    return n;
+  }
+
+  T& subscript_sv(const std::string_view _key) {
+    const auto i = find(_key);
+    if (i != size()) {
+      return data_[i].second;
+    }
+    data_.emplace_back(std::string(_key), T());
+    i_ = 0;
+    return data_.back().second;
+  }
+
+  T& at_sv(const std::string_view _key) {
+    const auto i = find(_key);
+    if (i == size()) {
+      throw std::runtime_error("Key named '" + std::string(_key) +
+                               "' not found.");
+    }
+    return data_[i].second;
+  }
+
+  const T& at_sv(const std::string_view _key) const {
+    const auto i = find(_key);
+    if (i == size()) {
+      throw std::runtime_error("Key named '" + std::string(_key) +
+                               "' not found.");
+    }
+    return data_[i].second;
+  }
+
+  Result<T> get_sv(const std::string_view _key) const noexcept {
+    const auto i = find(_key);
+    if (i == size()) {
+      return error("Key named '" + std::string(_key) + "' not found.");
+    }
+    return data_[i].second;
+  }
+
   /// Finds the index of a key in the data vector.
   /// Uses a rotating search pattern starting from i_ for better cache locality.
   /// @param _key The key to find
   /// @return The index of the key, or size() if not found
-  size_t find(const std::string& _key) const {
-    for (size_t i = i_; i < size(); ++i) {
+  std::size_t find(const std::string_view _key) const {
+    const std::size_t n = data_.size();
+    const std::size_t start = i_ < n ? i_ : 0;
+    for (std::size_t i = start; i < n; ++i) {
       if (data_[i].first == _key) {
-        i_ = i + 1;
+        i_ = (i + 1 < n) ? (i + 1) : 0;
         return i;
       }
     }
-    for (size_t i = 0; i < i_; ++i) {
+    for (std::size_t i = 0; i < start; ++i) {
       if (data_[i].first == _key) {
-        i_ = i + 1;
+        i_ = (i + 1 < n) ? (i + 1) : 0;
         return i;
       }
     }
-    return size();
+    return n;
   }
 
  private:
@@ -333,7 +417,7 @@ class Object {
   DataType data_;
 
   /// Allows faster access by remembering the last accessed position
-  mutable size_t i_;
+  mutable std::size_t i_;
 };
 
 }  // namespace rfl
