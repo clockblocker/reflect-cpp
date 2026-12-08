@@ -5,6 +5,7 @@
 #include <sstream>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "../Result.hpp"
 #include "../TaggedUnion.hpp"
@@ -129,10 +130,14 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       return Parser<R, W, Variant<AlternativeTypes...>,
                     ProcessorsType>::to_schema(_definitions);
     } else {
-      using VariantType = std::variant<decltype(
-          wrap_if_necessary<AlternativeTypes>(std::declval<AlternativeTypes>()))
-                                           ...>;
-      return Parser<R, W, VariantType, ProcessorsType>::to_schema(_definitions);
+      // The tags are unique, so a value can match at most one alternative.
+      return schema::Type{schema::Type::AnyOf{
+          .types_ = std::vector<schema::Type>(
+              {Parser<R, W,
+                      decltype(wrap_if_necessary<AlternativeTypes>(
+                          std::declval<AlternativeTypes>())),
+                      ProcessorsType>::to_schema(_definitions)...}),
+          .mutually_exclusive_ = true}};
     }
   }
 
