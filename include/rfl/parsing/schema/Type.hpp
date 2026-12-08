@@ -140,6 +140,35 @@ struct RFL_API Type {
    */
   Type(VariantType&& _variant) noexcept;
 
+  /// Out-of-line per-alternative constructors so callers constructing
+  /// `Type{Type::Foo{...}}` do not instantiate `Variant<25>` constructors or
+  /// `~Variant<25>()` inline in every `to_schema` translation unit.
+  Type(Boolean _v) noexcept;
+  Type(Bytestring _v) noexcept;
+  Type(Vectorstring _v) noexcept;
+  Type(Int32 _v) noexcept;
+  Type(Int64 _v) noexcept;
+  Type(UInt32 _v) noexcept;
+  Type(UInt64 _v) noexcept;
+  Type(Integer _v) noexcept;
+  Type(Float _v) noexcept;
+  Type(Double _v) noexcept;
+  Type(String _v) noexcept;
+  Type(AnyOf _v);
+  Type(DefaultVal _v);
+  Type(Deprecated _v);
+  Type(Description _v);
+  Type(DescribedLiteral _v);
+  Type(FixedSizeTypedArray _v);
+  Type(Literal _v);
+  Type(Object _v);
+  Type(Optional _v);
+  Type(Reference _v);
+  Type(StringMap _v);
+  Type(Tuple _v);
+  Type(TypedArray _v);
+  Type(Validated _v);
+
   /**
    * @brief Copy constructor.
    */
