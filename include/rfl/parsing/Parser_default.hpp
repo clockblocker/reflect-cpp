@@ -623,24 +623,19 @@ struct Parser {
   template <class U>
   static schema::Type make_deprecated(
       std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
-    return Type{Type::Deprecated{
-        .deprecation_message_ = typename U::DeprecationMessage().str(),
-        .description_ = typename U::Content().str(),
-        .type_ =
-            Ref<Type>::make(Parser<R, W, std::remove_cvref_t<typename U::Type>,
-                                   ProcessorsType>::to_schema(_definitions))}};
+    return schema::wrap_deprecated(
+        Parser<R, W, std::remove_cvref_t<typename U::Type>,
+               ProcessorsType>::to_schema(_definitions),
+        typename U::DeprecationMessage().str(), typename U::Content().str());
   }
 
   template <class U>
   static schema::Type make_description(
       std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
-    return Type{Type::Description{
-        .description_ = typename U::Content().str(),
-        .type_ =
-            Ref<Type>::make(Parser<R, W, std::remove_cvref_t<typename U::Type>,
-                                   ProcessorsType>::to_schema(_definitions))}};
+    return schema::wrap_description(
+        Parser<R, W, std::remove_cvref_t<typename U::Type>,
+               ProcessorsType>::to_schema(_definitions),
+        typename U::Content().str());
   }
 
   template <class U>
