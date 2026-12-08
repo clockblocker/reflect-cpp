@@ -1,5 +1,5 @@
-#ifndef RFL_INTERNAL_PTR_NAMED_TUPLE_T_HPP_
-#define RFL_INTERNAL_PTR_NAMED_TUPLE_T_HPP_
+#ifndef RFL_INTERNAL_PTR_FIELD_TUPLE_T_HPP_
+#define RFL_INTERNAL_PTR_FIELD_TUPLE_T_HPP_
 
 #include "to_ptr_field_tuple.hpp"
 
