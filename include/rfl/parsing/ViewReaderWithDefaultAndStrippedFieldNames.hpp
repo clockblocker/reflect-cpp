@@ -3,28 +3,33 @@
 
 #include <array>
 #include <cstddef>
-#include <memory>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
-#include "../Result.hpp"
 #include "../Tuple.hpp"
-#include "../internal/is_array.hpp"
 #include "FieldErrors.hpp"
-#include "Parser_base.hpp"
+#include "ViewReaderWithDefault.hpp"
 #include "cold_errors.hpp"
-#include "wrap_error.hpp"
+
+namespace rfl {
+template <class... FieldTypes>
+class NamedTuple;
+}  // namespace rfl
 
 namespace rfl::parsing {
 
 template <class R, class W, class _ViewType, class ProcessorsType>
-class ViewReaderWithDefaultAndStrippedFieldNames {
+class ViewReaderWithDefaultAndStrippedFieldNames;
+
+template <class R, class W, class... FieldTypes, class ProcessorsType>
+class ViewReaderWithDefaultAndStrippedFieldNames<R, W, NamedTuple<FieldTypes...>,
+                                                 ProcessorsType> {
  public:
   using InputVarType = typename R::InputVarType;
-  using ViewType = _ViewType;
+  using ViewType = NamedTuple<FieldTypes...>;
 
-  static constexpr std::size_t size_ = ViewType::size();
+  static constexpr std::size_t size_ = sizeof...(FieldTypes);
 
   /**
    * @brief Constructor.
@@ -33,8 +38,8 @@ class ViewReaderWithDefaultAndStrippedFieldNames {
    * @param _view The view to read into.
    * @param _errors The field error collector.
    */
-  ViewReaderWithDefaultAndStrippedFieldNames(const R* _r, ViewType* _view,
-                                             FieldErrors<ProcessorsType>* _errors)
+  ViewReaderWithDefaultAndStrippedFieldNames(
+      const R* _r, ViewType* _view, FieldErrors<ProcessorsType>* _errors)
       : i_(0), r_(_r), view_(_view), errors_(_errors) {}
 
   ~ViewReaderWithDefaultAndStrippedFieldNames() = default;
@@ -61,11 +66,16 @@ class ViewReaderWithDefaultAndStrippedFieldNames {
    * @return An optional error.
    */
   std::optional<Error> read(const InputVarType& _var) const {
-    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return std::nullopt;
+    if (should_stop_on_field_error<ProcessorsType>(*errors_)) {
+      return std::nullopt;
+    }
     if (static_cast<std::size_t>(i_) == size_) {
       return make_default_stripped_view_too_many_fields_error(size_);
     }
-    assign_to_field_i(_var, std::make_integer_sequence<int, size_>());
+    if constexpr (size_ > 0) {
+      assign_to_field_i(*r_, i_, _var, view_, errors_,
+                        std::make_integer_sequence<int, size_>());
+    }
     ++i_;
     return std::nullopt;
   }
@@ -78,74 +88,43 @@ class ViewReaderWithDefaultAndStrippedFieldNames {
   static constexpr std::size_t size() { return size_; }
 
  private:
-  template <int i>
-  static void assign_if_field_is_field_i(const R& _r, const auto& _var,
-                                         auto* _view, auto* _errors, int _i) {
-    using FieldType = tuple_element_t<i, typename ViewType::Fields>;
-    using OriginalType = typename FieldType::Type;
-    using T =
-        std::remove_cvref_t<std::remove_pointer_t<typename FieldType::Type>>;
-    constexpr auto name = FieldType::name();
-    if (_i == i) {
-      auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
-      if (!res) {
-        _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
-        return;
-      }
-      using Values = typename ViewType::Values;
-      auto& slot = internal::tuple::element_at<OriginalType>(
-          internal::tuple::StorageAccess<Values>::data(_view->values()),
-          internal::tuple::StorageAccess<Values>::positions
-              [static_cast<std::size_t>(i)]);
-      if constexpr (std::is_pointer_v<OriginalType>) {
-        move_to(slot, &(*res));
-      } else {
-        slot = std::move(*res);
-      }
-    }
-  }
-
   template <int... is>
-  void assign_to_field_i(const InputVarType& _var,
-                         std::integer_sequence<int, is...>) const {
-    using ReadField = void (*)(
-        const ViewReaderWithDefaultAndStrippedFieldNames*, const InputVarType&);
-    static constexpr std::array<ReadField, sizeof...(is)> readers{
-        +[](const ViewReaderWithDefaultAndStrippedFieldNames* self,
-            const InputVarType& var) {
-          assign_if_field_is_field_i<is>(*self->r_, var, self->view_,
-                                         self->errors_, is);
-        }...};
-    readers[i_](this, _var);
-  }
-
-  // TODO: Unnecessary code duplication.
-  template <class Target, class Source>
-  static void move_to(Target* _t, Source* _s) {
-    if constexpr (!rfl::internal::is_array_v<Source> &&
-                  !std::is_array_v<Target>) {
-      if constexpr (std::is_const_v<Target>) {
-        // The struct was default-constructed, so *_t is a live const object
-        // and must not be assigned to. Re-create it in place instead. If the
-        // constructor throws, we are inside a noexcept function, so it cannot
-        // be destroyed twice.
-        using NonConstTarget = std::remove_const_t<Target>;
-        auto* const ptr = const_cast<NonConstTarget*>(_t);
-        std::destroy_at(ptr);
-        ::new (ptr) NonConstTarget(std::move(*_s));
-      } else {
-        *_t = Target(std::move(*_s));
-      }
-    } else if constexpr (rfl::internal::is_array_v<Source>) {
-      static_assert(std::is_array_v<Target>,
-                    "Expected target to be a c-array.");
-      for (size_t i = 0; i < _s->arr_.size(); ++i) {
-        move_to(&((*_t)[i]), &(_s->arr_[i]));
-      }
+  static void assign_to_field_i(const R& _r, const int _idx,
+                                const InputVarType& _var, ViewType* _view,
+                                FieldErrors<ProcessorsType>* _errors,
+                                std::integer_sequence<int, is...>) {
+    using Values = typename ViewType::Values;
+    auto* const data =
+        internal::tuple::StorageAccess<Values>::data(_view->values());
+    constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
+    if constexpr (size_ <= 4) {
+      static_cast<void>(
+          ((_idx == is
+                ? (assign_default_view_field_inline<
+                       R, W, typename std::remove_cvref_t<FieldTypes>::Type,
+                       ProcessorsType>(
+                       _r, _var, std::remove_cvref_t<FieldTypes>::name(),
+                       internal::tuple::element_at<
+                           typename std::remove_cvref_t<FieldTypes>::Type>(
+                           data, pos[static_cast<std::size_t>(is)]),
+                       _errors),
+                   true)
+                : false) ||
+           ...));
     } else {
-      for (size_t i = 0; i < _s->size(); ++i) {
-        move_to(&((*_t)[i]), &((*_s)[i]));
-      }
+      static_cast<void>(
+          ((_idx == is
+                ? (assign_default_view_field<
+                       R, W, typename std::remove_cvref_t<FieldTypes>::Type,
+                       ProcessorsType>(
+                       _r, _var, std::remove_cvref_t<FieldTypes>::name(),
+                       internal::tuple::element_at<
+                           typename std::remove_cvref_t<FieldTypes>::Type>(
+                           data, pos[static_cast<std::size_t>(is)]),
+                       _errors),
+                   true)
+                : false) ||
+           ...));
     }
   }
 
