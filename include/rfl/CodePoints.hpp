@@ -1,7 +1,9 @@
 #ifndef RFL_CODEPOINTS_HPP_
 #define RFL_CODEPOINTS_HPP_
 
+#include <concepts>
 #include <cstddef>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -25,13 +27,9 @@ namespace rfl {
 /// counts every byte that is not a UTF-8 continuation byte (10xxxxxx).
 template <class V>
 struct CodePoints {
-  /// Validates that the number of code points in the string satisfies the
-  /// validator V.
-  /// @tparam T The type of the string to validate
-  /// @param _t The string whose code point count will be validated
-  /// @return The string if validation passes, otherwise an error
+  /// Checks the UTF-8 code point count without copying the string.
   template <class T>
-  static rfl::Result<T> validate(T _t) {
+  static std::optional<Error> rfl_check(const T& _t) {
     const auto view = std::string_view(_t);
     std::size_t n = 0;
     for (const char c : view) {
@@ -39,10 +37,32 @@ struct CodePoints {
         ++n;
       }
     }
-    auto res = V::validate(n);
-    if (!res) {
-      return error("Code point count validation failed: " +
-                   res.error().what());
+    if constexpr (requires {
+                    { V::rfl_check(n) } -> std::same_as<std::optional<Error>>;
+                  }) {
+      if (auto err = V::rfl_check(n)) {
+        return Error("Code point count validation failed: " + err->what());
+      }
+      return std::nullopt;
+    } else {
+      auto res = V::validate(n);
+      if (!res) {
+        return Error("Code point count validation failed: " +
+                     res.error().what());
+      }
+      return std::nullopt;
+    }
+  }
+
+  /// Validates that the number of code points in the string satisfies the
+  /// validator V.
+  /// @tparam T The type of the string to validate
+  /// @param _t The string whose code point count will be validated
+  /// @return The string if validation passes, otherwise an error
+  template <class T>
+  static rfl::Result<T> validate(T _t) {
+    if (auto err = rfl_check(_t)) {
+      return error(std::move(*err));
     }
     return std::move(_t);
   }

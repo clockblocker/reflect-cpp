@@ -3,8 +3,10 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #include "Result.hpp"
 #include "parsing/schema/ValidationType.hpp"
@@ -53,6 +55,16 @@ std::string comparison_error_message(const char* _prefix, const T& _threshold,
 
 template <auto _threshold>
 struct EqualTo {
+  template <class T>
+  static std::optional<Error> rfl_check(const T& _value) noexcept {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    if (_value != threshold) {
+      return Error(internal::comparison_error_message(
+          "Value expected to be equal to ", threshold, _value));
+    }
+    return std::nullopt;
+  }
+
   /// @brief Validates that the given value is equal to the threshold.
   /// @tparam T The type of the value to validate.
   /// @param _value The value to validate.
@@ -62,12 +74,10 @@ struct EqualTo {
   /// message.
   template <class T>
   static Result<T> validate(T _value) noexcept {
-    constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value != threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be equal to ", threshold, _value));
+    if (auto err = rfl_check(_value)) {
+      return error(std::move(*err));
     }
-    return _value;
+    return std::move(_value);
   }
 
   /// @brief Converts the validation rule to a schema representation.
@@ -89,6 +99,16 @@ struct EqualTo {
 
 template <auto _threshold>
 struct Minimum {
+  template <class T>
+  static std::optional<Error> rfl_check(const T& _value) noexcept {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    if (_value < threshold) {
+      return Error(internal::comparison_error_message(
+          "Value expected to be greater than or equal to ", threshold, _value));
+    }
+    return std::nullopt;
+  }
+
   /// @brief Validates that the given value is greater than or equal to the
   /// threshold.
   /// @tparam T The type of the value to validate.
@@ -99,12 +119,10 @@ struct Minimum {
   /// message.
   template <class T>
   static Result<T> validate(T _value) noexcept {
-    constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value < threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be greater than or equal to ", threshold, _value));
+    if (auto err = rfl_check(_value)) {
+      return error(std::move(*err));
     }
-    return _value;
+    return std::move(_value);
   }
 
   /// @brief Converts the validation rule to a schema representation.
@@ -126,6 +144,16 @@ struct Minimum {
 
 template <auto _threshold>
 struct ExclusiveMinimum {
+  template <class T>
+  static std::optional<Error> rfl_check(const T& _value) noexcept {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    if (_value <= threshold) {
+      return Error(internal::comparison_error_message(
+          "Value expected to be greater than ", threshold, _value));
+    }
+    return std::nullopt;
+  }
+
   /// @brief Validates that the given value is strictly greater than the
   /// threshold.
   /// @tparam T The type of the value to validate.
@@ -136,12 +164,10 @@ struct ExclusiveMinimum {
   /// message.
   template <class T>
   static Result<T> validate(T _value) noexcept {
-    constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value <= threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be greater than ", threshold, _value));
+    if (auto err = rfl_check(_value)) {
+      return error(std::move(*err));
     }
-    return _value;
+    return std::move(_value);
   }
 
   /// @brief Converts the validation rule to a schema representation.
@@ -163,6 +189,16 @@ struct ExclusiveMinimum {
 
 template <auto _threshold>
 struct Maximum {
+  template <class T>
+  static std::optional<Error> rfl_check(const T& _value) noexcept {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    if (_value > threshold) {
+      return Error(internal::comparison_error_message(
+          "Value expected to be less than or equal to ", threshold, _value));
+    }
+    return std::nullopt;
+  }
+
   /// @brief Validates that the given value is less than or equal to the
   /// threshold.
   /// @tparam T The type of the value to validate.
@@ -173,12 +209,10 @@ struct Maximum {
   /// message.
   template <class T>
   static Result<T> validate(T _value) noexcept {
-    constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value > threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be less than or equal to ", threshold, _value));
+    if (auto err = rfl_check(_value)) {
+      return error(std::move(*err));
     }
-    return _value;
+    return std::move(_value);
   }
 
   /// @brief Converts the validation rule to a schema representation.
@@ -200,6 +234,16 @@ struct Maximum {
 
 template <auto _threshold>
 struct ExclusiveMaximum {
+  template <class T>
+  static std::optional<Error> rfl_check(const T& _value) noexcept {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    if (_value >= threshold) {
+      return Error(internal::comparison_error_message(
+          "Value expected to be less than ", threshold, _value));
+    }
+    return std::nullopt;
+  }
+
   /// @brief Validates that the given value is strictly less than the threshold.
   /// @tparam T The type of the value to validate.
   /// @param _value The value to validate.
@@ -209,12 +253,10 @@ struct ExclusiveMaximum {
   /// message.
   template <class T>
   static Result<T> validate(T _value) noexcept {
-    constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value >= threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be less than ", threshold, _value));
+    if (auto err = rfl_check(_value)) {
+      return error(std::move(*err));
     }
-    return _value;
+    return std::move(_value);
   }
 
   /// @brief Converts the validation rule to a schema representation.
@@ -236,6 +278,16 @@ struct ExclusiveMaximum {
 
 template <auto _threshold>
 struct NotEqualTo {
+  template <class T>
+  static std::optional<Error> rfl_check(const T& _value) noexcept {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    if (_value == threshold) {
+      return Error(internal::comparison_error_message(
+          "Value expected not to be equal to ", threshold, _value));
+    }
+    return std::nullopt;
+  }
+
   /// @brief Validates that the given value is not equal to the threshold.
   /// @tparam T The type of the value to validate.
   /// @param _value The value to validate.
@@ -245,12 +297,10 @@ struct NotEqualTo {
   /// message.
   template <class T>
   static Result<T> validate(T _value) noexcept {
-    constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value == threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected not to be equal to ", threshold, _value));
+    if (auto err = rfl_check(_value)) {
+      return error(std::move(*err));
     }
-    return _value;
+    return std::move(_value);
   }
 
   /// @brief Converts the validation rule to a schema representation.
