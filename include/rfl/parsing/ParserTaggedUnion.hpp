@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_PARSER_TAGGED_UNION_HPP_
 #define RFL_PARSING_PARSER_TAGGED_UNION_HPP_
 
+#include <cstddef>
 #include <map>
 #include <sstream>
 #include <type_traits>
@@ -137,6 +138,14 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
   }
 
  private:
+  static ErrorDetail::PathSegment discriminator_segment() {
+    if constexpr (no_field_names_) {
+      return ErrorDetail::PathSegment(std::size_t{0});
+    } else {
+      return ErrorDetail::PathSegment(_discriminator.str());
+    }
+  }
+
   template <int... _is>
   static ResultType find_matching_alternative(
       const R& _r, const std::string& _disc_value, const InputVarType& _var,
@@ -158,7 +167,7 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
              << _discriminator.str() << " '" << _disc_value
              << "'. The following tags are allowed: "
              << internal::strings::join(", ", names);
-      return error(stream.str());
+      return error(make_nested_error(discriminator_segment(), stream.str()));
     }
   }
 
@@ -217,7 +226,7 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       std::stringstream stream;
       stream << "Could not parse tagged union: Could not find field '"
              << _discriminator.str() << "' or type of field was not a string.";
-      return Error(stream.str());
+      return make_nested_error(discriminator_segment(), stream.str());
     };
 
     if constexpr (no_field_names_) {
