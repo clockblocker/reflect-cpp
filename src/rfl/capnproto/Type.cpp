@@ -28,10 +28,65 @@ SOFTWARE.
 
 #include <functional>
 #include <type_traits>
+#include <unordered_set>
 
 #include "rfl/internal/strings/strings.hpp"
 
 namespace rfl::capnproto::schema {
+
+namespace {
+
+bool is_ascii_alpha(const unsigned char _ch) noexcept {
+  return (_ch >= 'a' && _ch <= 'z') || (_ch >= 'A' && _ch <= 'Z');
+}
+
+bool is_ascii_alnum(const unsigned char _ch) noexcept {
+  return is_ascii_alpha(_ch) || (_ch >= '0' && _ch <= '9');
+}
+
+char ascii_to_lower(const char _ch) noexcept {
+  return (_ch >= 'A' && _ch <= 'Z') ? static_cast<char>(_ch + ('a' - 'A'))
+                                    : _ch;
+}
+
+char ascii_to_upper(const char _ch) noexcept {
+  return (_ch >= 'a' && _ch <= 'z') ? static_cast<char>(_ch + ('A' - 'a'))
+                                    : _ch;
+}
+
+/// Converts an arbitrary literal value into a valid Cap'n Proto enumerant
+/// identifier matching `[a-z][a-zA-Z0-9]*`. Valid ASCII identifier inputs keep
+/// the exact same camelCase output as `to_camel_case`.
+std::string sanitize_enum_field_name(const std::string& _raw,
+                                     const size_t _index) {
+  std::string result;
+  result.reserve(_raw.size() + 1);
+  bool capitalize = false;
+  for (const char ch : _raw) {
+    const auto u = static_cast<unsigned char>(ch);
+    if (!is_ascii_alnum(u)) {
+      if (!result.empty()) {
+        capitalize = true;
+      }
+    } else if (capitalize) {
+      result.push_back(ascii_to_upper(ch));
+      capitalize = false;
+    } else {
+      result.push_back(ch);
+    }
+  }
+  if (result.empty()) {
+    return "v" + std::to_string(_index);
+  }
+  if (!is_ascii_alpha(static_cast<unsigned char>(result[0]))) {
+    result.insert(result.begin(), 'v');
+  } else {
+    result[0] = ascii_to_lower(result[0]);
+  }
+  return result;
+}
+
+}  // namespace
 
 /// Cap'n proto has a somewhat weird way of handling union fields, please refer
 /// to the schema for further explanation. This is a workaround that ensures
@@ -153,9 +208,19 @@ std::ostream& operator<<(std::ostream& _os, const Type::Data&) {
 
 std::ostream& operator<<(std::ostream& _os, const Type::Enum& _e) {
   _os << "enum " << _e.name << " {" << std::endl;
+  std::unordered_set<std::string> used;
+  used.reserve(_e.fields.size());
   for (size_t i = 0; i < _e.fields.size(); ++i) {
-    _os << "  " << internal::strings::to_camel_case(_e.fields[i]) << " @" << i
-        << ";" << std::endl;
+    std::string name = sanitize_enum_field_name(_e.fields[i], i);
+    if (!used.insert(name).second) {
+      size_t suffix = i;
+      std::string candidate;
+      do {
+        candidate = name + "V" + std::to_string(suffix++);
+      } while (!used.insert(candidate).second);
+      name = std::move(candidate);
+    }
+    _os << "  " << name << " @" << i << ";" << std::endl;
   }
   return _os << "}" << std::endl;
 }
