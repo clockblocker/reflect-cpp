@@ -12,6 +12,7 @@
 #include "../Processors.hpp"
 #include "../internal/default_if_missing_v.hpp"
 #include "../parsing/schema/make.hpp"
+#include "Parser.hpp"
 #include "Reader.hpp"
 #include "Writer.hpp"
 #include "internal/to_schema_impl.hpp"

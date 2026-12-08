@@ -65,10 +65,15 @@ inline constexpr yyjson_write_flag newline_at_end = YYJSON_WRITE_NEWLINE_AT_END;
 template <class... Ps>
 std::string write(const auto& _obj, const yyjson_write_flag _flag = 0) {
   using T = std::remove_cvref_t<decltype(_obj)>;
-  using ParentType = parsing::Parent<Writer>;
-  auto w = Writer();
-  Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
-  return rfl::json::internal::write_doc_to_string(w.doc(), _flag);
+  if constexpr (internal::is_json_vm_struct_v<T, Processors<Ps...>>) {
+    return internal::JsonVmStructParser<T, Processors<Ps...>>::write_str(_obj,
+                                                                         _flag);
+  } else {
+    using ParentType = parsing::Parent<Writer>;
+    auto w = Writer();
+    Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
+    return rfl::json::internal::write_doc_to_string(w.doc(), _flag);
+  }
 }
 
 /// Writes a JSON representation into an ostream.
@@ -83,10 +88,16 @@ template <class... Ps>
 std::ostream& write(const auto& _obj, std::ostream& _stream,
                     const yyjson_write_flag _flag = 0) {
   using T = std::remove_cvref_t<decltype(_obj)>;
-  using ParentType = parsing::Parent<Writer>;
-  auto w = Writer();
-  Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
-  return rfl::json::internal::write_doc_to_ostream(w.doc(), _stream, _flag);
+  if constexpr (internal::is_json_vm_struct_v<T, Processors<Ps...>>) {
+    internal::JsonVmStructParser<T, Processors<Ps...>>::write_stream(
+        _obj, _flag, _stream);
+    return _stream;
+  } else {
+    using ParentType = parsing::Parent<Writer>;
+    auto w = Writer();
+    Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
+    return rfl::json::internal::write_doc_to_ostream(w.doc(), _stream, _flag);
+  }
 }
 
 }  // namespace json

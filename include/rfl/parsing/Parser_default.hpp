@@ -82,11 +82,21 @@
 
 namespace rfl::parsing {
 
+/// Optional format-specific struct parser hook. Formats (such as JSON via
+/// `rfl/json/internal/JsonVmStructParser.hpp`) may specialize this template
+/// with `enabled = true` to handle eligible aggregate structs directly.
+template <class R, class W, class T, class ProcessorsType>
+struct FormatStructParser {
+  static constexpr bool enabled = false;
+};
+
 /// Default case - anything that cannot be explicitly matched.
 template <class R, class W, class T, class ProcessorsType>
   requires AreReaderAndWriter<R, W, T>
 struct Parser {
  public:
+  using rfl_is_primary_parser_t_ = void;
+
   using InputVarType = typename R::InputVarType;
 
   using ParentType = Parent<W>;
@@ -473,11 +483,17 @@ struct Parser {
                     "rfl::Reflector<std::byte>.");
 
     } else {
-      const auto ptr_named_tuple = ProcessorsType::template process<T>(
-          internal::to_ptr_named_tuple(_var));
-      using PtrNamedTupleType = std::remove_cvref_t<decltype(ptr_named_tuple)>;
-      Parser<R, W, PtrNamedTupleType, ProcessorsType>::write(
-          _w, ptr_named_tuple, _parent);
+      if constexpr (FormatStructParser<R, W, std::remove_cvref_t<T>,
+                                       ProcessorsType>::enabled) {
+        FormatStructParser<R, W, std::remove_cvref_t<T>, ProcessorsType>::write(
+            _w, _var, _parent);
+      } else {
+        const auto ptr_named_tuple = ProcessorsType::template process<T>(
+            internal::to_ptr_named_tuple(_var));
+        using PtrNamedTupleType = std::remove_cvref_t<decltype(ptr_named_tuple)>;
+        Parser<R, W, PtrNamedTupleType, ProcessorsType>::write(
+            _w, ptr_named_tuple, _parent);
+      }
     }
   }
 
@@ -709,27 +725,48 @@ struct Parser {
                                        ProcessorsType>::to_schema(_definitions);
 
       } else {
-        using NamedTupleType = internal::processed_t<U, ProcessorsType>;
         // The schema takes the default values of rfl::DefaultVal fields from
         // a default-constructed instance. A tagged union wrapper holds its
         // alternative through a pointer that U{} leaves null, so we construct
         // the wrapper that holds the alternative by value instead.
         using DefaultsType = tagged_union_wrapper_no_ptr_t<U>;
-        if constexpr (internal::has_default_val_v<U>) {
-          static_assert(requires { DefaultsType{}; },
-                        "A struct with rfl::DefaultVal fields must be "
-                        "default-constructible, because the default values "
-                        "come from a default-constructed instance.");
-          auto defaults = DefaultsType{};
-          auto view = ProcessorsType::template process<DefaultsType>(
-              to_view(defaults));
-          (*_definitions)[name] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
-                  _definitions, &view);
+        using SchemaTarget =
+            std::conditional_t<internal::has_default_val_v<U>, DefaultsType, U>;
+        if constexpr (FormatStructParser<R, W, SchemaTarget,
+                                         ProcessorsType>::enabled) {
+          if constexpr (internal::has_default_val_v<U>) {
+            static_assert(requires { DefaultsType{}; },
+                          "A struct with rfl::DefaultVal fields must be "
+                          "default-constructible, because the default values "
+                          "come from a default-constructed instance.");
+            auto defaults = DefaultsType{};
+            (*_definitions)[name] =
+                FormatStructParser<R, W, DefaultsType,
+                                   ProcessorsType>::to_schema(_definitions,
+                                                              &defaults);
+          } else {
+            (*_definitions)[name] =
+                FormatStructParser<R, W, U, ProcessorsType>::to_schema(
+                    _definitions);
+          }
         } else {
-          (*_definitions)[name] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
-                  _definitions);
+          using NamedTupleType = internal::processed_t<U, ProcessorsType>;
+          if constexpr (internal::has_default_val_v<U>) {
+            static_assert(requires { DefaultsType{}; },
+                          "A struct with rfl::DefaultVal fields must be "
+                          "default-constructible, because the default values "
+                          "come from a default-constructed instance.");
+            auto defaults = DefaultsType{};
+            auto view = ProcessorsType::template process<DefaultsType>(
+                to_view(defaults));
+            (*_definitions)[name] =
+                Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
+                    _definitions, &view);
+          } else {
+            (*_definitions)[name] =
+                Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
+                    _definitions);
+          }
         }
       }
     }
@@ -755,20 +792,26 @@ struct Parser {
   /// might not be default-constructible.
   static RFL_ALWAYS_INLINE Result<T> read_struct(const R& _r,
                                                  const InputVarType& _var) {
-    alignas(T) unsigned char buf[sizeof(T)]{};
-    auto ptr = internal::ptr_cast<T*>(&buf);
-    auto raw_view = to_view(*ptr);
-    auto view = ProcessorsType::template process<T>(std::move(raw_view));
-    using ViewType = std::remove_cvref_t<decltype(view)>;
-    auto [set, err] =
-        Parser<R, W, ViewType, ProcessorsType>::read_view(_r, _var, &view);
-    if (err) [[unlikely]] {
+    if constexpr (FormatStructParser<R, W, std::remove_cvref_t<T>,
+                                     ProcessorsType>::enabled) {
+      return FormatStructParser<R, W, std::remove_cvref_t<T>,
+                                ProcessorsType>::read(_r, _var);
+    } else {
+      alignas(T) unsigned char buf[sizeof(T)]{};
+      auto ptr = internal::ptr_cast<T*>(&buf);
+      auto raw_view = to_view(*ptr);
+      auto view = ProcessorsType::template process<T>(std::move(raw_view));
+      using ViewType = std::remove_cvref_t<decltype(view)>;
+      auto [set, err] =
+          Parser<R, W, ViewType, ProcessorsType>::read_view(_r, _var, &view);
+      if (err) [[unlikely]] {
+        call_destructors_where_necessary(set, &view);
+        return error(std::move(*err));
+      }
+      auto res = Result<T>(std::move(*ptr));
       call_destructors_where_necessary(set, &view);
-      return error(std::move(*err));
+      return res;
     }
-    auto res = Result<T>(std::move(*ptr));
-    call_destructors_where_necessary(set, &view);
-    return res;
   }
 
   /// This is actually more straight-forward than the standard case - we
@@ -786,15 +829,27 @@ struct Parser {
       // satisfy its validator. The outer handler is for this line only.
       auto t = T{};
       try {
-        auto view = ProcessorsType::template process<T>(to_view(t));
-        using ViewType = decltype(view);
-        auto err =
-            Parser<R, W, ViewType, ProcessorsType>::read_view_with_default(
-                _r, _var, &view);
-        if (err) [[unlikely]] {
-          return error(std::move(*err));
+        if constexpr (FormatStructParser<R, W, std::remove_cvref_t<T>,
+                                         ProcessorsType>::enabled) {
+          auto err = FormatStructParser<R, W, std::remove_cvref_t<T>,
+                                        ProcessorsType>::read_with_default(_r,
+                                                                           _var,
+                                                                           &t);
+          if (err) [[unlikely]] {
+            return error(std::move(*err));
+          }
+          return t;
+        } else {
+          auto view = ProcessorsType::template process<T>(to_view(t));
+          using ViewType = decltype(view);
+          auto err =
+              Parser<R, W, ViewType, ProcessorsType>::read_view_with_default(
+                  _r, _var, &view);
+          if (err) [[unlikely]] {
+            return error(std::move(*err));
+          }
+          return t;
         }
-        return t;
       } catch (const std::exception& e) {
         return error(e.what());
       } catch (...) {
