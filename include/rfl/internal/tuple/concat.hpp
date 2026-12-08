@@ -41,7 +41,7 @@ auto operator+(TupleWrapper<Types1...>&& _t1, TupleWrapper<Types2...>&& _t2) {
 
 template <class Head, class... Tail>
 auto concat(const Head& _head, const Tail&... _tail) {
-  return (wrap_tuple(_head) + ... + wrap_tuple(_tail));
+  return (wrap_tuple(_head) + ... + wrap_tuple(_tail)).tuple_;
 }
 
 template <class Head, class... Tail>
