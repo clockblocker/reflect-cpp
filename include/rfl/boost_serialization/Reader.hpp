@@ -182,8 +182,17 @@ struct Reader {
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    const InputObjectType& _obj) const noexcept {
     if constexpr (requires {
-                    std::make_integer_sequence<int, ObjectReader::size()>{};
+                    ObjectReader::size();
+                    _object_reader.read_positional(InputVarType{_obj.ar});
                   }) {
+      if (_obj.size == ObjectReader::size()) {
+        _object_reader.read_positional(InputVarType{_obj.ar});
+        return std::nullopt;
+      }
+    } else if constexpr (requires {
+                           std::make_integer_sequence<int,
+                                                      ObjectReader::size()>{};
+                         }) {
       if (_obj.size == ObjectReader::size()) {
         [&]<int... Is>(std::integer_sequence<int, Is...>) {
           (_object_reader.read(std::integral_constant<int, Is>{},
