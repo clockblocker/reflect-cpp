@@ -3,21 +3,16 @@
 
 #include <string>
 
-#include "../Literal.hpp"
 #include "../Processors.hpp"
 #include "../Result.hpp"
 #include "../SnakeCaseToCamelCase.hpp"
-#include "../Variant.hpp"
 #include "../common.hpp"
-#include "../json.hpp"
-#include "../parsing/schema/Type.hpp"
-#include "../parsing/schema/ValidationType.hpp"
+#include "../parsing/schema/Definition.hpp"
 #include "../parsing/schema/make.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
 #include "Schema.hpp"
 #include "Writer.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::capnproto {
 

@@ -3,8 +3,10 @@
 
 #include <cstring>
 #include <ctime>
+#if defined(_MSC_VER) || defined(__MINGW32__)
 #include <iomanip>
 #include <sstream>
+#endif
 #include <stdexcept>
 #include <string>
 
