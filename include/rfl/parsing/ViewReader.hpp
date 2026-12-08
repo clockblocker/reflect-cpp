@@ -103,6 +103,12 @@ class ViewReader {
   }
 
   template <int i>
+    requires(i == ViewType::pos_extra_fields())
+  static RFL_ALWAYS_INLINE void assign_if_field_matches(
+      const R&, const auto, const auto&, auto*, auto*, auto*, auto*, bool*) {}
+
+  template <int i>
+    requires(i != ViewType::pos_extra_fields())
   static RFL_ALWAYS_INLINE void assign_if_field_matches(
       const R& _r, const auto _current_name_or_index, const auto& _var,
       auto* _view, auto* _errors, auto* _found, auto* _set,

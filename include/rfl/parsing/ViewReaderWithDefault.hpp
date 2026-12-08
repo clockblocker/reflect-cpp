@@ -69,6 +69,13 @@ class ViewReaderWithDefault {
 
  private:
   template <int i>
+    requires(i == ViewType::pos_extra_fields())
+  static void assign_if_field_matches(const R&, const std::string_view&,
+                                      const auto&, auto*, auto*, auto*,
+                                      bool*) {}
+
+  template <int i>
+    requires(i != ViewType::pos_extra_fields())
   static void assign_if_field_matches(const R& _r,
                                       const std::string_view& _current_name,
                                       const auto& _var, auto* _view,
