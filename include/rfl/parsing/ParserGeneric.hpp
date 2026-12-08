@@ -1,20 +1,23 @@
 #ifndef RFL_PARSING_PARSER_GENERIC_HPP_
 #define RFL_PARSING_PARSER_GENERIC_HPP_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <variant>
 
 #include "../Generic.hpp"
-#include "../Variant.hpp"
 #include "../internal/add_tags_to_variants_v.hpp"
+#include "../internal/no_duplicate_field_names.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
 #include "VariantAlternativeWrapper.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
+#include "variant_alternative_helpers.hpp"
 
 namespace rfl::parsing {
 
@@ -70,24 +73,32 @@ struct ParserGeneric {
                              ProcessorsType>) {
       constexpr bool remove_namespaces =
           internal::add_tags_to_variants_v<ProcessorsType>;
-      using FieldVariantType = rfl::Variant<
-          VariantAlternativeWrapper<const bool*, remove_namespaces>,
-          VariantAlternativeWrapper<const int64_t*, remove_namespaces>,
-          VariantAlternativeWrapper<const double*, remove_namespaces>,
-          VariantAlternativeWrapper<const std::string*, remove_namespaces>,
-          VariantAlternativeWrapper<const Generic::Object*, remove_namespaces>,
-          VariantAlternativeWrapper<const Generic::Array*, remove_namespaces>>;
+      static_assert(
+          internal::has_no_duplicate_names<6>(std::array<std::string_view, 6>{
+              {vaw::GetName<vaw::tag_t<bool, remove_namespaces>>::name_
+                   .string_view(),
+               vaw::GetName<vaw::tag_t<int64_t, remove_namespaces>>::name_
+                   .string_view(),
+               vaw::GetName<vaw::tag_t<double, remove_namespaces>>::name_
+                   .string_view(),
+               vaw::GetName<vaw::tag_t<std::string, remove_namespaces>>::name_
+                   .string_view(),
+               vaw::GetName<
+                   vaw::tag_t<Generic::Object, remove_namespaces>>::name_
+                   .string_view(),
+               vaw::GetName<
+                   vaw::tag_t<Generic::Array, remove_namespaces>>::name_
+                   .string_view()}}),
+          "Externally tagged variants cannot have duplicate field names.");
       std::visit(
           [&](const auto& _v) {
             using Type = std::remove_cvref_t<decltype(_v)>;
             if constexpr (std::is_same_v<Type, std::nullopt_t>) {
               ParentType::add_null(_w, _parent);
             } else {
-              const auto wrapped = FieldVariantType(
-                  VariantAlternativeWrapper<const Type*, remove_namespaces>(
-                      &_v));
-              Parser<R, W, FieldVariantType, ProcessorsType>::write(
-                  _w, wrapped, _parent);
+              TaggedVariantAlternativeWriter<R, W, ProcessorsType, P,
+                                             remove_namespaces>{_w, _parent}(
+                  _v);
             }
           },
           _var.variant());
