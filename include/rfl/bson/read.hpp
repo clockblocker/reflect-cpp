@@ -44,7 +44,7 @@ Result<internal::wrap_in_rfl_array_t<T>> read(const InputVarType& _obj) {
 /// @return Result containing the parsed object (or array of objects)
 template <class T, class... Ps>
 auto read(const concepts::ByteLike auto* _bytes, const size_t _size) {
-  bson_value_t val;
+  bson_value_t val{};
   val.value.v_doc.data_len = static_cast<uint32_t>(_size);
   val.value.v_doc.data =
       const_cast<uint8_t*>(internal::ptr_cast<const uint8_t*>(_bytes));
