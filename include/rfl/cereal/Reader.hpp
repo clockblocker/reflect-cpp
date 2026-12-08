@@ -180,10 +180,18 @@ struct Reader {
       const ObjectReader& _object_reader,
       const InputObjectType& _obj) const noexcept {
     try {
-      [&]<int... Is>(std::integer_sequence<int, Is...>) {
-        (_object_reader.read(std::integral_constant<int, Is>{},
-                             InputVarType{_obj.archive_}), ...);
-      }(std::make_integer_sequence<int, ObjectReader::size()>{});
+      if constexpr (requires {
+                      _object_reader.read_positional(
+                          InputVarType{_obj.archive_});
+                    }) {
+        _object_reader.read_positional(InputVarType{_obj.archive_});
+      } else {
+        [&]<int... Is>(std::integer_sequence<int, Is...>) {
+          (_object_reader.read(std::integral_constant<int, Is>{},
+                               InputVarType{_obj.archive_}),
+           ...);
+        }(std::make_integer_sequence<int, ObjectReader::size()>{});
+      }
       return std::nullopt;
     } catch (std::exception& e) {
       return Error(std::string("Cereal object read error: ") + e.what());

@@ -225,14 +225,32 @@ class RFL_API Reader {
     }
   }
 
+  struct PositionalFieldGetter {
+    const capnp::DynamicStruct::Reader* obj_;
+    capnp::StructSchema::FieldList fields_;
+
+    InputVarType operator()(const std::size_t _i) const {
+      return InputVarType{obj_->get(fields_[static_cast<unsigned int>(_i)])};
+    }
+  };
+
   template <class ObjectReader>
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    const InputObjectType& _obj) const noexcept {
     try {
       const auto fields = _obj.val_.getSchema().getFields();
-      if constexpr (requires {
-                      std::make_integer_sequence<int, ObjectReader::size()>{};
+      if constexpr (requires(const PositionalFieldGetter& _getter) {
+                      ObjectReader::size();
+                      _object_reader.read_positional(_getter);
                     }) {
+        if (fields.size() == ObjectReader::size()) {
+          const PositionalFieldGetter getter{&_obj.val_, fields};
+          return _object_reader.read_positional(getter);
+        }
+      } else if constexpr (requires {
+                             std::make_integer_sequence<
+                                 int, ObjectReader::size()>{};
+                           }) {
         if (fields.size() == ObjectReader::size()) {
           [&]<int... Is>(std::integer_sequence<int, Is...>) {
             (_object_reader.read(std::integral_constant<int, Is>{},
