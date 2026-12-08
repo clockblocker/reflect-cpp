@@ -22,6 +22,7 @@
 #include "../../Processors.hpp"
 #include "../../Result.hpp"
 #include "../../always_false.hpp"
+#include "../../enums.hpp"
 #include "../../internal/StringLiteral.hpp"
 #include "../../internal/DirectFieldNames.hpp"
 #include "../../internal/always_inline.hpp"
@@ -674,10 +675,62 @@ void fallback_destroy_erased(void* _field_dst) noexcept {
   parsing::destroy_field_if_set(true, static_cast<CleanT*>(_field_dst));
 }
 
+template <class E, class ProcessorsType>
+inline constexpr bool is_fast_string_enum_write_v =
+    std::is_enum_v<E> && !rfl::internal::has_write_reflector<E> &&
+    !rfl::internal::underlying_enums_v<ProcessorsType> &&
+    !rfl::internal::enums::is_flag_enum<E> &&
+    has_primary_json_parser_v<E, ProcessorsType>;
+
 template <bool _all_required, class ProcessorsType, class CoreT>
 void fallback_write_obj_erased(const void* _writer,
                                const std::string_view _name,
                                const void* _field_src, void* _out_obj) {
+#if defined(YYJSON_VERSION_HEX) && YYJSON_VERSION_HEX >= 0x000A00
+  if constexpr (is_fast_string_enum_write_v<CoreT, ProcessorsType>) {
+    const auto& w = *static_cast<const Writer*>(_writer);
+    if (auto* db = w.direct_buf()) [[likely]] {
+      constexpr auto kTransform =
+          rfl::internal::enum_name_transform_v<ProcessorsType>;
+      const auto e = *static_cast<const CoreT*>(_field_src);
+      if (const auto sv =
+              rfl::internal::lookup_enum_single_wire_name<CoreT, kTransform>(e);
+          sv.has_value()) [[likely]] {
+        auto* out_obj = static_cast<Writer::OutputObjectType*>(_out_obj);
+        db->write_key(_name, out_obj->has_elem_);
+        out_obj->has_elem_ = true;
+        db->write_string(sv->data(), sv->size());
+        return;
+      }
+    }
+  } else if constexpr (parsing::is_optional_v<CoreT>) {
+    using E = typename CoreT::value_type;
+    if constexpr (is_fast_string_enum_write_v<E, ProcessorsType>) {
+      const auto& opt = *static_cast<const CoreT*>(_field_src);
+      if (!opt.has_value()) {
+        if constexpr (!_all_required) {
+          return;
+        }
+      } else {
+        const auto& w = *static_cast<const Writer*>(_writer);
+        if (auto* db = w.direct_buf()) [[likely]] {
+          constexpr auto kTransform =
+              rfl::internal::enum_name_transform_v<ProcessorsType>;
+          if (const auto sv =
+                  rfl::internal::lookup_enum_single_wire_name<E, kTransform>(
+                      *opt);
+              sv.has_value()) [[likely]] {
+            auto* out_obj = static_cast<Writer::OutputObjectType*>(_out_obj);
+            db->write_key(_name, out_obj->has_elem_);
+            out_obj->has_elem_ = true;
+            db->write_string(sv->data(), sv->size());
+            return;
+          }
+        }
+      }
+    }
+  }
+#endif
   parsing::write_named_tuple_field<Reader, Writer, false, _all_required, false,
                                    ProcessorsType>(
       *static_cast<const Writer*>(_writer), _name,
@@ -1099,6 +1152,67 @@ struct JsonStructDescBuilder {
   }
 
   template <class FieldT>
+  static consteval bool is_opt_fallback_field() noexcept {
+    if constexpr (_mode != VmDescMode::Write || size_ > 64) {
+      return false;
+    } else {
+      using CleanF = std::remove_cvref_t<FieldT>;
+      using CoreW = parsing::peeled_type_t<CleanF>;
+      return field_kind_of<FieldT>() == FieldKind::Fallback &&
+             !rfl::internal::is_extra_fields_v<CleanF> &&
+             parsing::is_optional_v<CoreW> &&
+             !parsing::is_required<CoreW, false>();
+    }
+  }
+
+  template <class... Fields>
+  static consteval std::size_t count_opt_fallback_fields(
+      rfl::internal::MemberTypeList<Fields...>) noexcept {
+    return (std::size_t{0} + ... +
+            (is_opt_fallback_field<Fields>() ? std::size_t{1} : std::size_t{0}));
+  }
+
+  static constexpr std::size_t kOptFallbackCount =
+      count_opt_fallback_fields(FieldList{});
+
+  template <class FieldT>
+  static RFL_ALWAYS_INLINE std::uint64_t opt_fb_bit(
+      const void* _ptr, const std::size_t _idx) noexcept {
+    if constexpr (is_opt_fallback_field<FieldT>()) {
+      using CoreW = parsing::peeled_type_t<std::remove_cvref_t<FieldT>>;
+      return static_cast<const CoreW*>(_ptr)->has_value()
+                 ? (std::uint64_t{1} << _idx)
+                 : std::uint64_t{0};
+    } else {
+      return 0;
+    }
+  }
+
+  template <class... Fields, std::size_t... _is>
+  static RFL_ALWAYS_INLINE std::uint64_t compute_opt_fb_mask(
+      rfl::internal::MemberTypeList<Fields...>,
+      const std::array<const void*, size_>& _ptrs,
+      std::index_sequence<_is...>) noexcept {
+    return (std::uint64_t{0} | ... | opt_fb_bit<Fields>(_ptrs[_is], _is));
+  }
+
+  static std::uint64_t opt_fallback_mask_erased(const void* _src) noexcept {
+    const auto& obj = *static_cast<const CleanT*>(_src);
+    const auto ptrs = collect_flattened_ptrs(
+        obj, [](const auto& _ref) noexcept { return peel_const_void_ptr(_ref); });
+    return compute_opt_fb_mask(FieldList{}, ptrs,
+                               std::make_index_sequence<size_>{});
+  }
+
+  static consteval OptFallbackMaskFn make_opt_fallback_mask_fn() noexcept {
+    if constexpr (kOptFallbackCount >= 2) {
+      return &opt_fallback_mask_erased;
+    } else {
+      return nullptr;
+    }
+  }
+
+  template <class FieldT>
   static consteval std::uint8_t make_field_flags(
       const std::string_view _name) noexcept {
     using CleanF = std::remove_cvref_t<FieldT>;
@@ -1108,6 +1222,9 @@ struct JsonStructDescBuilder {
     if constexpr (rfl::internal::is_default_val_v<CleanF>) flags |= VmFieldFlag::kDefaultVal;
     if constexpr (rfl::internal::is_extra_fields_v<CleanF>) flags |= VmFieldFlag::kExtraFields;
     if (is_simple_json_key(_name)) flags |= VmFieldFlag::kNameSimple;
+    if constexpr (kOptFallbackCount >= 2 && is_opt_fallback_field<FieldT>()) {
+      flags |= VmFieldFlag::kOptFallback;
+    }
     return flags;
   }
 
@@ -1202,6 +1319,7 @@ struct JsonStructDescBuilder {
         (size_ > 8) ? Names::sorted_indices_.data() : nullptr,
         make_extra_ops(),
         make_destroy_struct_fn(),
+        make_opt_fallback_mask_fn(),
     };
     return &kDesc;
   }

@@ -1633,24 +1633,124 @@ bool read_struct_impl(yyjson_val* _root, void* _dst,
 
 #if defined(YYJSON_VERSION_HEX) && YYJSON_VERSION_HEX >= 0x000A00
 
-RFL_ALWAYS_INLINE void fastbuf_write_double_inline(DirectJsonBuf& _out,
-                                                   const double _v) {
+RFL_ALWAYS_INLINE char* fastbuf_write_double_ptr(char* _p, const double _v) {
+  if (_v >= -9007199254740991.0 && _v <= 9007199254740991.0) {
+    const std::int64_t iv = static_cast<std::int64_t>(_v);
+    if (static_cast<double>(iv) == _v) {
+      std::uint64_t u;
+      if (iv < 0) {
+        *_p++ = '-';
+        u = static_cast<std::uint64_t>(-iv);
+      } else {
+        if (iv == 0 && std::signbit(_v)) [[unlikely]] *_p++ = '-';
+        u = static_cast<std::uint64_t>(iv);
+      }
+      _p = DirectJsonBuf::write_u64_raw(_p, u);
+      *_p++ = '.';
+      *_p++ = '0';
+      return _p;
+    }
+  }
   if (!std::isfinite(_v)) [[unlikely]] {
     throw std::runtime_error(
         "An error occured while writing to JSON: nan or inf number is not "
         "allowed");
   }
-  _out.ensure(48);
   yyjson_val jv;
   jv.tag = static_cast<std::uint64_t>(YYJSON_TYPE_NUM) |
            static_cast<std::uint64_t>(YYJSON_SUBTYPE_REAL);
   jv.uni.f64 = _v;
-  char* next = yyjson_write_number(&jv, _out.ptr);
+  char* next = yyjson_write_number(&jv, _p);
   if (!next) [[unlikely]] {
     throw std::runtime_error(
         "An error occured while writing to JSON: failed to format number");
   }
-  _out.ptr = next;
+  return next;
+}
+
+RFL_ALWAYS_INLINE void fastbuf_write_double_inline(DirectJsonBuf& _out,
+                                                   const double _v) {
+  _out.ensure(48);
+  _out.ptr = fastbuf_write_double_ptr(_out.ptr, _v);
+}
+
+RFL_ALWAYS_INLINE char* fastbuf_write_num_ptr(char* _p, const char* _fsrc,
+                                              const FieldKind _kind) {
+  switch (_kind) {
+    case FieldKind::Bool: {
+      bool b = false;
+      std::memcpy(&b, _fsrc, sizeof(b));
+      if (b) {
+        std::memcpy(_p, "true", 4);
+        return _p + 4;
+      }
+      std::memcpy(_p, "false", 5);
+      return _p + 5;
+    }
+    case FieldKind::I8:
+    case FieldKind::I16:
+    case FieldKind::I32:
+    case FieldKind::I64: {
+      std::int64_t v = 0;
+      if (_kind == FieldKind::I64) {
+        std::memcpy(&v, _fsrc, 8);
+      } else if (_kind == FieldKind::I32) {
+        std::int32_t t = 0;
+        std::memcpy(&t, _fsrc, 4);
+        v = t;
+      } else if (_kind == FieldKind::I16) {
+        std::int16_t t = 0;
+        std::memcpy(&t, _fsrc, 2);
+        v = t;
+      } else {
+        std::int8_t t = 0;
+        std::memcpy(&t, _fsrc, 1);
+        v = t;
+      }
+      std::uint64_t u;
+      if (v < 0) {
+        *_p++ = '-';
+        u = static_cast<std::uint64_t>(-(v + 1)) + 1u;
+      } else {
+        u = static_cast<std::uint64_t>(v);
+      }
+      return DirectJsonBuf::write_u64_raw(_p, u);
+    }
+    case FieldKind::U8:
+    case FieldKind::U16:
+    case FieldKind::U32:
+    case FieldKind::U64: {
+      std::uint64_t u = 0;
+      if (_kind == FieldKind::U64) {
+        std::memcpy(&u, _fsrc, 8);
+      } else if (_kind == FieldKind::U32) {
+        std::uint32_t t = 0;
+        std::memcpy(&t, _fsrc, 4);
+        u = t;
+      } else if (_kind == FieldKind::U16) {
+        std::uint16_t t = 0;
+        std::memcpy(&t, _fsrc, 2);
+        u = t;
+      } else {
+        std::uint8_t t = 0;
+        std::memcpy(&t, _fsrc, 1);
+        u = t;
+      }
+      return DirectJsonBuf::write_u64_raw(_p, u);
+    }
+    case FieldKind::F32: {
+      float f = 0.0f;
+      std::memcpy(&f, _fsrc, 4);
+      return fastbuf_write_double_ptr(_p, static_cast<double>(f));
+    }
+    case FieldKind::F64: {
+      double d = 0.0;
+      std::memcpy(&d, _fsrc, 8);
+      return fastbuf_write_double_ptr(_p, d);
+    }
+    default:
+      return _p;
+  }
 }
 
 RFL_ALWAYS_INLINE void fastbuf_write_key(DirectJsonBuf& _out,
@@ -1852,6 +1952,10 @@ void write_struct_fastbuf(DirectJsonBuf& _out, const Writer* _w,
   const bool no_field_names = (_proc_flags & VmProcFlag::kNoFieldNames) != 0;
   const bool omit_null_opt =
       !no_field_names && (_proc_flags & VmProcFlag::kAllRequired) == 0;
+  const std::uint64_t opt_fb_mask =
+      (omit_null_opt && _desc->opt_fallback_mask != nullptr)
+          ? _desc->opt_fallback_mask(_src)
+          : ~std::uint64_t{0};
 
   _out.put(no_field_names ? '[' : '{');
   const char* const base = static_cast<const char*>(_src);
@@ -1905,10 +2009,64 @@ void write_struct_fastbuf(DirectJsonBuf& _out, const Writer* _w,
       const char* elem_base =
           static_cast<const char*>(ops->data_and_size(fsrc, &n));
       const std::size_t stride = static_cast<std::size_t>(sub->struct_size);
-      for (std::size_t j = 0; j < n; ++j) {
-        if (j != 0) _out.put(',');
-        write_struct_fastbuf(_out, _w, elem_base + j * stride, sub,
-                             _proc_flags);
+      if (n > 0) {
+        const JsonFieldDesc* const sub_fields = sub->fields;
+        const std::uint32_t sub_nf = sub->num_fields;
+        bool all_simple_nums = !no_field_names && sub_nf > 0;
+        std::size_t est_per_elem = 3;
+        std::size_t max_elem_bytes = 3;
+        for (std::uint32_t fi = 0; fi < sub_nf; ++fi) {
+          const JsonFieldDesc& sf = sub_fields[fi];
+          const bool is_num = sf.kind <= FieldKind::F64;
+          if (!is_num || (sf.flags & VmFieldFlag::kNameSimple) == 0) {
+            all_simple_nums = false;
+          }
+          if ((sf.flags & VmFieldFlag::kOptional) == 0) {
+            est_per_elem += sf.name_len + (no_field_names ? 5 : 9);
+          }
+          if (all_simple_nums) {
+            max_elem_bytes += sf.name_len + 4 + 48;
+          }
+        }
+        if (est_per_elem <= (std::size_t{1} << 27) / n) {
+          _out.ensure(n * est_per_elem + 2);
+        }
+        if (all_simple_nums) {
+          char* p = _out.ptr;
+          char* end = _out.end;
+          for (std::size_t j = 0; j < n; ++j) {
+            if (static_cast<std::size_t>(end - p) < max_elem_bytes)
+                [[unlikely]] {
+              _out.ptr = p;
+              _out.ensure(max_elem_bytes);
+              p = _out.ptr;
+              end = _out.end;
+            }
+            if (j != 0) *p++ = ',';
+            *p++ = '{';
+            const char* const elem = elem_base + j * stride;
+            for (std::uint32_t fi = 0; fi < sub_nf; ++fi) {
+              if (fi != 0) *p++ = ',';
+              const JsonFieldDesc& sf = sub_fields[fi];
+              *p++ = '"';
+              if (sf.name_len > 0) {
+                std::memcpy(p, sf.name_data, sf.name_len);
+                p += sf.name_len;
+              }
+              *p++ = '"';
+              *p++ = ':';
+              p = fastbuf_write_num_ptr(p, elem + sf.offset, sf.kind);
+            }
+            *p++ = '}';
+          }
+          _out.ptr = p;
+        } else {
+          for (std::size_t j = 0; j < n; ++j) {
+            if (j != 0) _out.put(',');
+            write_struct_fastbuf(_out, _w, elem_base + j * stride, sub,
+                                 _proc_flags);
+          }
+        }
       }
       _out.put(']');
     } else if (fld.kind == FieldKind::MapStrNestedStruct) {
@@ -1977,6 +2135,10 @@ void write_struct_fastbuf(DirectJsonBuf& _out, const Writer* _w,
       }
       _out.put(']');
     } else if (fld.kind == FieldKind::Fallback) {
+      if ((fld.flags & VmFieldFlag::kOptFallback) != 0 && omit_null_opt &&
+          (opt_fb_mask & (std::uint64_t{1} << i)) == 0) {
+        continue;
+      }
       if ((fld.flags & VmFieldFlag::kExtraFields) != 0) {
         Writer::OutputObjectType out_obj(nullptr);
         out_obj.has_elem_ = !first;
@@ -2144,6 +2306,10 @@ void write_struct_dom_into(const Writer* _w, yyjson_mut_doc* _doc,
   const bool no_field_names = (_proc_flags & VmProcFlag::kNoFieldNames) != 0;
   const bool omit_null_opt =
       !no_field_names && (_proc_flags & VmProcFlag::kAllRequired) == 0;
+  const std::uint64_t opt_fb_mask =
+      (omit_null_opt && _desc->opt_fallback_mask != nullptr)
+          ? _desc->opt_fallback_mask(_src)
+          : ~std::uint64_t{0};
 
   const char* const base = static_cast<const char*>(_src);
   const JsonFieldDesc* const fields = _desc->fields;
@@ -2221,6 +2387,10 @@ void write_struct_dom_into(const Writer* _w, yyjson_mut_doc* _doc,
         }
       }
     } else if (fld.kind == FieldKind::Fallback) {
+      if ((fld.flags & VmFieldFlag::kOptFallback) != 0 && omit_null_opt &&
+          (opt_fb_mask & (std::uint64_t{1} << i)) == 0) {
+        continue;
+      }
       if ((fld.flags & VmFieldFlag::kExtraFields) != 0) {
         Writer::OutputObjectType out_obj(_container);
         _desc->extra_ops->write_obj(static_cast<const void*>(_w), fsrc,

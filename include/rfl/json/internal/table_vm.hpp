@@ -75,6 +75,7 @@ inline constexpr std::uint8_t kConst = 1u << 1;
 inline constexpr std::uint8_t kDefaultVal = 1u << 2;
 inline constexpr std::uint8_t kExtraFields = 1u << 3;
 inline constexpr std::uint8_t kNameSimple = 1u << 4;
+inline constexpr std::uint8_t kOptFallback = 1u << 5;
 }  // namespace VmFieldFlag
 
 enum class FastBufMode : std::uint8_t {
@@ -124,6 +125,8 @@ using ExtraWriteObjFn = void (*)(const void* _writer, const void* _extra_src,
                                  void* _out_obj);
 
 using DestroyStructFn = void (*)(void* _struct_dst) noexcept;
+
+using OptFallbackMaskFn = std::uint64_t (*)(const void* _struct_src) noexcept;
 
 struct JsonFallbackOps {
   FallbackReadUninitFn read_uninit;
@@ -201,6 +204,7 @@ struct JsonStructDesc {
   const std::uint32_t* sorted_indices;
   const JsonExtraOps* extra_ops;
   DestroyStructFn destroy_struct;
+  OptFallbackMaskFn opt_fallback_mask;
 };
 
 /// Parses a JSON string into uninitialized struct storage `_dst` using an
