@@ -7,8 +7,17 @@ if (MSVC)
     # mis-decoded, breaking the wstring/filepath round-trip tests. See PR #668.
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std:c++20 /utf-8")
 else()
-	set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -Wall -Werror -ggdb -ftemplate-backtrace-limit=0")
+    # Leave optimization and debug-info flags to CMAKE_BUILD_TYPE / CMAKE_CXX_FLAGS_<CONFIG>.
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Werror -ftemplate-backtrace-limit=0")
 endif()
+
+if (CMAKE_UNITY_BUILD)
+    if (MSVC)
+        add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/bigobj>)
+    elseif (MINGW)
+        add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wa,-mbig-obj>)
+    endif ()
+endif ()
 
 if (REFLECTCPP_JSON)
     add_subdirectory(generic)

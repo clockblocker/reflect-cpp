@@ -3,6 +3,8 @@
 
 #include "../check_fail_fast.hpp"
 
+namespace test_fail_fast_json {
+
 TEST(json, test_fail_fast_round_trip) {
   test_fail_fast::check_round_trip(
       [](const auto& input) { return rfl::json::write(input); },
@@ -11,7 +13,6 @@ TEST(json, test_fail_fast_round_trip) {
       });
 }
 
-namespace {
 struct TwoFields {
   int first;
   int second;
@@ -36,7 +37,6 @@ struct OwningRecord {
   int invalid;
   Counted skipped;
 };
-}  // namespace
 
 TEST(json, test_fail_fast_first_error) {
   const auto result = rfl::json::read<TwoFields, rfl::FailFast>(
@@ -142,3 +142,5 @@ TEST(json, test_fail_fast_named_tuple) {
   EXPECT_EQ(result.error().what(),
             "Failed to parse field 'first': Could not cast to int.");
 }
+
+}  // namespace test_fail_fast_json
