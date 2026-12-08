@@ -5,14 +5,12 @@
 #include <capnp/message.h>
 #include <capnp/schema-parser.h>
 #include <capnp/schema.h>
-#include <capnp/serialize-packed.h>
-#include <kj/io.h>
-
 #include <ostream>
 #include <type_traits>
+#include <vector>
 
 #include "../SnakeCaseToCamelCase.hpp"
-#include "../internal/ptr_cast.hpp"
+#include "../common.hpp"
 //#include "../internal/strings/strings.hpp"
 #include "../parsing/Parent.hpp"
 #include "Parser.hpp"
@@ -20,6 +18,13 @@
 #include "Writer.hpp"
 #include "get_root_name.hpp"
 #include "to_schema.hpp"
+
+namespace rfl::internal::capnproto {
+
+RFL_API std::vector<char> write_packed_to_vector(
+    capnp::MessageBuilder& _message_builder);
+
+}  // namespace rfl::internal::capnproto
 
 namespace rfl::capnproto {
 
@@ -39,11 +44,7 @@ std::vector<char> write(const auto& _obj, const auto& _schema) {
   const auto writer = Writer(&root);
   Parser<T, Processors<SnakeCaseToCamelCase, Ps...>>::write(
       writer, _obj, typename ParentType::Root{});
-  kj::VectorOutputStream output_stream;
-  capnp::writePackedMessage(output_stream, message_builder);
-  auto arr_ptr = output_stream.getArray();
-  return std::vector<char>(internal::ptr_cast<char*>(arr_ptr.begin()),
-                           internal::ptr_cast<char*>(arr_ptr.end()));
+  return internal::capnproto::write_packed_to_vector(message_builder);
 }
 
 /// Returns CAPNPROTO bytes.
@@ -58,14 +59,14 @@ std::vector<char> write(const auto& _obj) {
 template <class... Ps>
 std::ostream& write(const auto& _obj, std::ostream& _stream) {
   auto buffer = write<Ps...>(_obj);
-  _stream.write(buffer.data(), buffer.size());
+  _stream.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
   return _stream;
 }
 
 template <class... Ps>
 std::ostream& write(const auto& _obj, const auto& _schema, std::ostream& _stream) {
   auto buffer = write<Ps...>(_obj, _schema);
-  _stream.write(buffer.data(), buffer.size());
+  _stream.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
   return _stream;
 }
 
