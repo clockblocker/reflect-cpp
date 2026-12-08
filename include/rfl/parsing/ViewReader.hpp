@@ -18,6 +18,7 @@
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
 #include "cold_errors.hpp"
+#include "find_field_index.hpp"
 #include "peel_transparent_wrappers.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "wrap_error.hpp"
@@ -264,7 +265,8 @@ template <class R, class W, class _ViewType, class ProcessorsType>
 class ViewReader;
 
 template <class R, class W, class... FieldTypes, class ProcessorsType>
-class ViewReader<R, W, NamedTuple<FieldTypes...>, ProcessorsType> {
+class ViewReader<R, W, NamedTuple<FieldTypes...>, ProcessorsType>
+    : private FieldLookupCursor<(sizeof...(FieldTypes) > 4)> {
  public:
   using InputVarType = typename R::InputVarType;
   using ViewType = NamedTuple<FieldTypes...>;
@@ -309,8 +311,23 @@ class ViewReader<R, W, NamedTuple<FieldTypes...>, ProcessorsType> {
                                     set_,
                                     std::make_integer_sequence<int, size_>());
     } else {
-      assign_to_matching_name(*r_, _name, _var, view_, errors_, found_, set_,
-                              std::make_integer_sequence<int, size_>());
+      if (const int idx = FieldNameLookup<
+              typename ViewType::Names,
+              ViewType::pos_extra_fields()>::find_with_hint(_name,
+                                                            this->next_idx_);
+          idx >= 0) [[likely]] {
+        if (!(*found_)[static_cast<std::size_t>(idx)]) [[likely]] {
+          (*found_)[static_cast<std::size_t>(idx)] = true;
+          assign_by_index_wide(idx, _var,
+                               std::make_integer_sequence<int, size_>());
+          return;
+        }
+      }
+      if constexpr (ViewType::pos_extra_fields() != -1) {
+        handle_extra_field_name(*r_, _name, _var, view_, errors_, found_, set_);
+      } else if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
+        handle_no_extra_fields_error(_name, errors_);
+      }
     }
   }
 
@@ -526,25 +543,31 @@ class ViewReader<R, W, NamedTuple<FieldTypes...>, ProcessorsType> {
     auto* const data =
         internal::tuple::StorageAccess<Values>::data(_view->values());
     constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
-    const bool matched =
+    // Short-circuit as soon as a field name matches even when it was already
+    // seen: the first occurrence wins for the struct field while leaving
+    // `matched == false` so duplicate keys follow the same policy as `size_ > 4`
+    // (routed to ExtraFields, rejected under NoExtraFields, or ignored).
+    bool matched = false;
+    static_cast<void>(
         (((is != ViewType::pos_extra_fields() &&
            _current_name == std::remove_cvref_t<FieldTypes>::name())
-              ? (!(*_found)[static_cast<std::size_t>(is)]
-                     ? ((*_found)[static_cast<std::size_t>(is)] = true,
-                        assign_uninitialized_view_field_inline<
-                            R, W,
-                            typename std::remove_cvref_t<FieldTypes>::Type,
-                            ProcessorsType>(
-                            _r, _var, std::remove_cvref_t<FieldTypes>::name(),
-                            internal::tuple::element_at<
-                                typename std::remove_cvref_t<FieldTypes>::Type>(
-                                data, pos[static_cast<std::size_t>(is)]),
-                            (*_set)[static_cast<std::size_t>(is)], _errors,
-                            size_),
-                        true)
-                     : false)
+              ? ((!(*_found)[static_cast<std::size_t>(is)]
+                      ? ((*_found)[static_cast<std::size_t>(is)] = true,
+                         assign_uninitialized_view_field_inline<
+                             R, W,
+                             typename std::remove_cvref_t<FieldTypes>::Type,
+                             ProcessorsType>(
+                             _r, _var, std::remove_cvref_t<FieldTypes>::name(),
+                             internal::tuple::element_at<
+                                 typename std::remove_cvref_t<FieldTypes>::Type>(
+                                 data, pos[static_cast<std::size_t>(is)]),
+                             (*_set)[static_cast<std::size_t>(is)], _errors,
+                             size_),
+                         matched = true)
+                      : false),
+                 true)
               : false) ||
-         ...);
+         ...));
     if constexpr (ViewType::pos_extra_fields() != -1) {
       if (!matched) {
         handle_extra_field_name(_r, _current_name, _var, _view, _errors, _found,
@@ -560,46 +583,31 @@ class ViewReader<R, W, NamedTuple<FieldTypes...>, ProcessorsType> {
   }
 
   template <int... is>
-  static void assign_to_matching_name(
-      const R& _r, const std::string_view _current_name,
-      const InputVarType& _var, ViewType* _view,
-      FieldErrors<ProcessorsType>* _errors, std::array<bool, size_>* _found,
-      std::array<bool, size_>* _set, std::integer_sequence<int, is...>) {
+  inline void assign_by_index_wide(const int _idx, const InputVarType& _var,
+                                   std::integer_sequence<int, is...>) const {
     using Values = typename ViewType::Values;
+    const auto uidx = static_cast<std::size_t>(_idx);
+    const auto field_name =
+        FieldNameLookup<typename ViewType::Names,
+                        ViewType::pos_extra_fields()>::names_data()[uidx];
     auto* const data =
-        internal::tuple::StorageAccess<Values>::data(_view->values());
+        internal::tuple::StorageAccess<Values>::data(view_->values());
     constexpr auto& pos = internal::tuple::StorageAccess<Values>::positions;
-    const bool matched =
-        (((is != ViewType::pos_extra_fields() &&
-           _current_name == std::remove_cvref_t<FieldTypes>::name())
-              ? (!(*_found)[static_cast<std::size_t>(is)]
-                     ? ((*_found)[static_cast<std::size_t>(is)] = true,
-                        assign_uninitialized_view_field<
-                            R, W,
-                            typename std::remove_cvref_t<FieldTypes>::Type,
-                            ProcessorsType>(
-                            _r, _var, std::remove_cvref_t<FieldTypes>::name(),
-                            internal::tuple::element_at<
-                                typename std::remove_cvref_t<FieldTypes>::Type>(
-                                data, pos[static_cast<std::size_t>(is)]),
-                            (*_set)[static_cast<std::size_t>(is)], _errors,
-                            size_),
-                        true)
-                     : false)
+    const auto field_offset = pos[uidx];
+    bool& is_set = (*set_)[uidx];
+    static_cast<void>(
+        (((is != ViewType::pos_extra_fields() && _idx == is)
+              ? (assign_uninitialized_view_field<
+                     R, W, typename std::remove_cvref_t<FieldTypes>::Type,
+                     ProcessorsType>(
+                     *r_, _var, field_name,
+                     internal::tuple::element_at<
+                         typename std::remove_cvref_t<FieldTypes>::Type>(
+                         data, field_offset),
+                     is_set, errors_, size_),
+                 true)
               : false) ||
-         ...);
-    if constexpr (ViewType::pos_extra_fields() != -1) {
-      if (!matched) {
-        handle_extra_field_name(_r, _current_name, _var, _view, _errors, _found,
-                                _set);
-      }
-    } else if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
-      if (!matched) {
-        handle_no_extra_fields_error(_current_name, _errors);
-      }
-    } else {
-      static_cast<void>(matched);
-    }
+         ...));
   }
 
   static void handle_extra_field_name(const R& _r,
