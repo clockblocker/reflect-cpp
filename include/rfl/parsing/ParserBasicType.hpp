@@ -2,31 +2,13 @@
 #define RFL_PARSING_PARSER_BASIC_TYPE_HPP_
 
 #include <map>
+#include <string>
 #include <type_traits>
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
-#include "../enums.hpp"
-#include "../from_named_tuple.hpp"
 #include "../internal/always_inline.hpp"
-#include "../internal/has_default_val_v.hpp"
-#include "../internal/has_reflection_method_v.hpp"
-#include "../internal/has_reflection_type_v.hpp"
-#include "../internal/has_reflector.hpp"
-#include "../internal/is_basic_type.hpp"
-#include "../internal/is_description.hpp"
-#include "../internal/is_literal.hpp"
-#include "../internal/is_validator.hpp"
-#include "../internal/processed_t.hpp"
-#include "../internal/ptr_cast.hpp"
-#include "../internal/to_ptr_named_tuple.hpp"
-#include "../to_view.hpp"
-#include "AreReaderAndWriter.hpp"
 #include "Parent.hpp"
-#include "Parser_base.hpp"
-#include "call_destructors_where_necessary.hpp"
-#include "is_tagged_union_wrapper.hpp"
-#include "make_type_name.hpp"
 #include "schema/Type.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
