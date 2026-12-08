@@ -1,6 +1,7 @@
 #ifndef RFL_ALLOF_HPP_
 #define RFL_ALLOF_HPP_
 
+#include <exception>
 #include <new>
 #include <optional>
 #include <type_traits>
@@ -35,27 +36,33 @@ struct AllOf {
   /// @return The value if all constraints pass, otherwise an error
   template <class T>
   static rfl::Result<T> validate(T _value) noexcept {
-    if constexpr (sizeof...(Cs) == 0) {
-      return C::validate(std::move(_value));
-    } else if constexpr (std::is_move_assignable_v<T> &&
-                         std::is_nothrow_move_constructible_v<Error>) {
-      alignas(Error) unsigned char err_buf[sizeof(Error)];
-      if (internal::all_of_step<C>(_value, err_buf) &&
-          (internal::all_of_step<Cs>(_value, err_buf) && ...)) {
-        return std::move(_value);
+    try {
+      if constexpr (sizeof...(Cs) == 0) {
+        return C::validate(std::move(_value));
+      } else if constexpr (std::is_move_assignable_v<T> &&
+                           std::is_nothrow_move_constructible_v<Error>) {
+        alignas(Error) unsigned char err_buf[sizeof(Error)];
+        if (internal::all_of_step<C>(_value, err_buf) &&
+            (internal::all_of_step<Cs>(_value, err_buf) && ...)) {
+          return std::move(_value);
+        }
+        auto* ep = std::launder(reinterpret_cast<Error*>(err_buf));
+        rfl::Result<T> out = error(std::move(*ep));
+        ep->~Error();
+        return out;
+      } else {
+        std::optional<rfl::Result<T>> cur(C::validate(std::move(_value)));
+        if (*cur) {
+          (void)(((cur.emplace(Cs::validate(std::move(**cur)))),
+                  static_cast<bool>(*cur)) &&
+                 ...);
+        }
+        return std::move(*cur);
       }
-      auto* ep = std::launder(reinterpret_cast<Error*>(err_buf));
-      rfl::Result<T> out = error(std::move(*ep));
-      ep->~Error();
-      return out;
-    } else {
-      std::optional<rfl::Result<T>> cur(C::validate(std::move(_value)));
-      if (*cur) {
-        (void)(((cur.emplace(Cs::validate(std::move(**cur)))),
-                static_cast<bool>(*cur)) &&
-               ...);
-      }
-      return std::move(*cur);
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown exception during validation.");
     }
   }
 
