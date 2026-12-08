@@ -163,7 +163,10 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
              << _discriminator.str() << " '" << _disc_value
              << "'. The following tags are allowed: "
              << internal::strings::join(", ", names);
-      return error(stream.str());
+      const ErrorDetail::PathSegment seg =
+          no_field_names_ ? ErrorDetail::PathSegment(size_t{0})
+                          : ErrorDetail::PathSegment(_discriminator.str());
+      return error(make_nested_error(seg, stream.str()));
     }
   }
 
@@ -222,7 +225,10 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       std::stringstream stream;
       stream << "Could not parse tagged union: Could not find field '"
              << _discriminator.str() << "' or type of field was not a string.";
-      return Error(stream.str());
+      const ErrorDetail::PathSegment seg =
+          no_field_names_ ? ErrorDetail::PathSegment(size_t{0})
+                          : ErrorDetail::PathSegment(_discriminator.str());
+      return make_nested_error(seg, stream.str());
     };
 
     if constexpr (no_field_names_) {
