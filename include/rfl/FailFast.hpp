@@ -9,6 +9,8 @@ namespace rfl {
 /// For example: rfl::json::read<MyStruct, rfl::FailFast>(input).
 /// Readers may still traverse the input after a field error.
 struct FailFast {
+  static constexpr bool is_marker_processor = true;
+
   template <class StructType>
   static auto process(auto&& _named_tuple) {
     return std::forward<decltype(_named_tuple)>(_named_tuple);

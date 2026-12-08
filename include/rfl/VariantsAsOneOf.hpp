@@ -17,6 +17,8 @@ namespace rfl {
 /// Usage: rfl::json::to_schema<MyStruct, VariantsAsOneOf>()
 struct VariantsAsOneOf {
  public:
+  static constexpr bool is_marker_processor = true;
+
   /// Identity process function - returns the named tuple unchanged.
   /// The actual change happens in the schema generation, not here.
   /// @tparam StructType The struct type being processed

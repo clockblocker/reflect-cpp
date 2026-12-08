@@ -10,6 +10,8 @@ namespace rfl {
 /// `int`, `long`, `long long`, and their unsigned counterparts; excludes
 /// `bool` and character types whose signedness is platform-dependent).
 struct IntegerBounds {
+  static constexpr bool is_marker_processor = true;
+
   template <class StructType>
   static auto process(auto&& _named_tuple) {
     return std::forward<decltype(_named_tuple)>(_named_tuple);
