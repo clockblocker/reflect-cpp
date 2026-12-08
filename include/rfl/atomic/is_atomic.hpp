@@ -3,14 +3,100 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <type_traits>
+#include <utility>
 
 #include "../NamedTuple.hpp"
 #include "../Tuple.hpp"
+#include "../internal/bind_to_tuple.hpp"
+#include "../internal/is_field.hpp"
+#include "../internal/is_flatten_field.hpp"
 #include "../named_tuple_t.hpp"
 #include "../to_view.hpp"
 
 namespace rfl::atomic {
+
+namespace internal {
+
+template <class T>
+struct is_named_tuple_spec : std::false_type {};
+
+template <class... Fields>
+struct is_named_tuple_spec<NamedTuple<Fields...>> : std::true_type {};
+
+template <class T>
+struct IsAtomicValue {
+  static constexpr bool value = false;
+};
+
+template <class T>
+struct IsAtomicValue<std::atomic<T>> {
+  static constexpr bool value = true;
+};
+
+template <>
+struct IsAtomicValue<std::atomic_flag> {
+  static constexpr bool value = true;
+};
+
+template <class T, std::size_t N>
+struct IsAtomicValue<std::array<T, N>>
+    : IsAtomicValue<std::remove_cvref_t<T>> {};
+
+template <class T, std::size_t N>
+struct IsAtomicValue<T[N]> : IsAtomicValue<std::remove_cvref_t<T>> {};
+
+template <class... Fields>
+struct IsAtomicValue<NamedTuple<Fields...>> {
+  static constexpr bool value =
+      (false || ... || IsAtomicValue<typename Fields::Type>::value);
+};
+
+template <class T>
+struct IsAtomicFlattened : IsAtomicValue<T> {};
+
+template <class... Fields>
+struct IsAtomicFlattened<NamedTuple<Fields...>> {
+  static constexpr bool value =
+      (false || ... ||
+       IsAtomicValue<std::remove_cvref_t<typename Fields::Type>>::value);
+};
+
+template <class T>
+constexpr bool is_atomic_field() {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (rfl::internal::is_field<U>::value) {
+    return IsAtomicValue<std::remove_cvref_t<typename U::Type>>::value;
+  } else if constexpr (rfl::internal::is_flatten_field<U>::value) {
+    return IsAtomicFlattened<std::remove_cvref_t<
+        std::remove_pointer_t<typename U::Type>>>::value;
+  } else if constexpr (std::is_array_v<U>) {
+    // named_tuple_t<S> wraps C-array struct members into rfl::internal::Array,
+    // which is not an aggregate and has no is_atomic specialization.
+    return false;
+  } else {
+    return IsAtomicValue<U>::value;
+  }
+}
+
+struct IsAtomicVisitor {
+  template <class... Fields>
+  constexpr auto operator()(Fields&...) const noexcept
+      -> std::bool_constant<(false || ... || is_atomic_field<Fields>())> {
+    return {};
+  }
+};
+
+template <class T>
+  requires(!is_named_tuple_spec<std::remove_cvref_t<T>>::value &&
+           std::is_class_v<T> && std::is_aggregate_v<T>)
+struct IsAtomicValue<T> {
+  static constexpr bool value = decltype(rfl::internal::apply_to_fields(
+      std::declval<std::remove_cvref_t<T>&>(), IsAtomicVisitor{}))::value;
+};
+
+}  // namespace internal
 
 template <class T>
 struct is_atomic;
@@ -77,19 +163,39 @@ struct is_atomic<T[N]> {
 template <class... Fields>
 struct is_atomic<NamedTuple<Fields...>> {
   static constexpr bool value =
-      (is_atomic<typename Fields::Type>::value || ...);
+      (false || ... || is_atomic<typename Fields::Type>::value);
 
   using RemoveAtomicT = NamedTuple<
       rfl::Field<Fields::name_,
                  typename is_atomic<typename Fields::Type>::RemoveAtomicT>...>;
 
   static void set(RemoveAtomicT&& val, NamedTuple<Fields...>* _t) {
-    (is_atomic<typename Fields::Type>::set(
-         std::forward<typename is_atomic<
-             std::remove_cvref_t<typename Fields::Type>>::RemoveAtomicT>(
-             val.template get<Fields::name_>()),
-         &(_t->template get<Fields::name_>())),
-     ...);
+    if constexpr (sizeof...(Fields) > 0) {
+      using ValValues = typename RemoveAtomicT::Values;
+      using TargetValues = typename NamedTuple<Fields...>::Values;
+      auto* const val_data =
+          rfl::internal::tuple::StorageAccess<ValValues>::data(val.values());
+      constexpr auto& val_pos =
+          rfl::internal::tuple::StorageAccess<ValValues>::positions;
+      auto* const target_data =
+          rfl::internal::tuple::StorageAccess<TargetValues>::data(_t->values());
+      constexpr auto& target_pos =
+          rfl::internal::tuple::StorageAccess<TargetValues>::positions;
+      [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+        (is_atomic<typename Fields::Type>::set(
+             std::forward<typename is_atomic<
+                 std::remove_cvref_t<typename Fields::Type>>::RemoveAtomicT>(
+                 rfl::internal::tuple::element_at<
+                     typename is_atomic<typename Fields::Type>::RemoveAtomicT>(
+                     val_data, val_pos[_is])),
+             &rfl::internal::tuple::element_at<typename Fields::Type>(
+                 target_data, target_pos[_is])),
+         ...);
+      }(std::make_index_sequence<sizeof...(Fields)>{});
+    } else {
+      static_cast<void>(val);
+      static_cast<void>(_t);
+    }
   }
 };
 
@@ -101,30 +207,47 @@ struct is_atomic<T> {
   using RemoveAtomicT = typename is_atomic<named_tuple_t<T>>::RemoveAtomicT;
 
   static void set(RemoveAtomicT&& val, T* _t) {
-    using Fields = typename named_tuple_t<T>::Fields;
+    using NT = named_tuple_t<T>;
+    auto view = to_view(*_t);
+    set_fields(std::move(val), view, static_cast<NT*>(nullptr));
+  }
 
-    const auto view = to_view(*_t);
-
-    const auto set_field = [&]<size_t _i>(std::integral_constant<size_t, _i>) {
-      using FieldType = typename rfl::tuple_element_t<_i, Fields>::Type;
-      using FieldRemoveAtomicT =
-          typename is_atomic<std::remove_cvref_t<FieldType>>::RemoveAtomicT;
-
-      is_atomic<std::remove_cvref_t<FieldType>>::set(
-          std::forward<FieldRemoveAtomicT>(val.template get<_i>()),
-          view.template get<_i>());
-    };
-
-    constexpr size_t num_fields = std::remove_cvref_t<decltype(view)>::size();
-
-    [&]<size_t... _is>(std::index_sequence<_is...>) {
-      (set_field(std::integral_constant<size_t, _is>{}), ...);
-    }(std::make_index_sequence<num_fields>{});
+ private:
+  template <class... ValFields, class... ViewFields, class... NTFields>
+  static void set_fields(NamedTuple<ValFields...>&& _val,
+                         NamedTuple<ViewFields...>& _view,
+                         NamedTuple<NTFields...>*) {
+    if constexpr (sizeof...(NTFields) > 0) {
+      using ValValues = typename NamedTuple<ValFields...>::Values;
+      using ViewValues = typename NamedTuple<ViewFields...>::Values;
+      auto* const val_data =
+          rfl::internal::tuple::StorageAccess<ValValues>::data(_val.values());
+      constexpr auto& val_pos =
+          rfl::internal::tuple::StorageAccess<ValValues>::positions;
+      auto* const view_data =
+          rfl::internal::tuple::StorageAccess<ViewValues>::data(_view.values());
+      constexpr auto& view_pos =
+          rfl::internal::tuple::StorageAccess<ViewValues>::positions;
+      [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+        (is_atomic<std::remove_cvref_t<typename NTFields::Type>>::set(
+             std::forward<typename ValFields::Type>(
+                 rfl::internal::tuple::element_at<typename ValFields::Type>(
+                     val_data, val_pos[_is])),
+             rfl::internal::tuple::element_at<
+                 typename std::remove_cvref_t<ViewFields>::Type>(
+                 view_data, view_pos[_is])),
+         ...);
+      }(std::make_index_sequence<sizeof...(NTFields)>{});
+    } else {
+      static_cast<void>(_val);
+      static_cast<void>(_view);
+    }
   }
 };
 
 template <class T>
-constexpr bool is_atomic_v = is_atomic<std::remove_cvref_t<T>>::value;
+constexpr bool is_atomic_v =
+    internal::IsAtomicValue<std::remove_cvref_t<T>>::value;
 
 }  // namespace rfl::atomic
 
