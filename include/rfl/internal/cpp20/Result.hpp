@@ -2,7 +2,6 @@
 #define RFL_INTERNAL_CPP20_RESULT_HPP_
 
 #include <array>
-#include <functional>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -60,7 +59,9 @@ template <class T>
 class Result {
   static_assert(!std::is_same<T, Error>(), "The result type cannot be Error.");
 
-  using TOrErr = std::array<unsigned char, std::max(sizeof(T), sizeof(Error))>;
+  using TOrErr =
+      std::array<unsigned char,
+                 (sizeof(T) > sizeof(Error) ? sizeof(T) : sizeof(Error))>;
 
  public:
   using value_type = T;
@@ -154,7 +155,7 @@ class Result {
   template <class F>
   auto and_then(const F& _f) && {
     /// Result_U is expected to be of type Result<U>.
-    using Result_U = typename std::invoke_result<F, T>::type;
+    using Result_U = decltype(_f(std::move(*this).get_t()));
     if (success_) {
       return Result_U(_f(std::move(*this).get_t()));
     } else {
@@ -178,7 +179,7 @@ class Result {
   template <class F>
   auto and_then(const F& _f) const& {
     /// Result_U is expected to be of type Result<U>.
-    using Result_U = typename std::invoke_result<F, T>::type;
+    using Result_U = decltype(_f(get_t()));
     if (success_) {
       return Result_U(_f(get_t()));
     } else {
@@ -250,7 +251,7 @@ class Result {
   Result<T>& operator=(Unexpected<Error>&& _err) noexcept {
     destroy();
     success_ = false;
-    new (&get_err()) Error(_err.error());
+    new (&get_err()) Error(std::move(_err.error()));
     return *this;
   }
 
@@ -335,7 +336,7 @@ class Result {
   template <class F>
   RFL_ALWAYS_INLINE auto transform(const F& _f) && {
     /// Result_U is expected to be of type Result<U>.
-    using U = decltype(std::declval<F>()(std::declval<T>()));
+    using U = decltype(_f(std::move(*this).get_t()));
     if (success_) {
       return Result<U>(_f(std::move(*this).get_t()));
     } else {
@@ -355,7 +356,7 @@ class Result {
   template <class F>
   auto transform(const F& _f) const& {
     /// Result_U is expected to be of type Result<U>.
-    using U = typename std::invoke_result<F, T>::type;
+    using U = decltype(_f(get_t()));
     if (success_) {
       return Result<U>(_f(get_t()));
     } else {
@@ -555,7 +556,7 @@ class Result {
          std::is_same<decltype(std::declval<F>()(std::declval<Error>())), Error>(),
          "A function passed to transform_error must return an error.");
     if (!has_value()) {
-      return Result<T>{std::invoke(f, std::move(*this).get_err())};
+      return Result<T>{std::forward<F>(f)(std::move(*this).get_err())};
     } else {
       return Result<T>{std::move(*this).value()};
     }
@@ -584,7 +585,7 @@ class Result {
          std::is_same<decltype(std::declval<F>()(std::declval<Error>())), Error>(),
          "A function passed to transform_error must return an error.");
     if (!has_value()) {
-      return Result<T>{std::invoke(f, get_err())};
+      return Result<T>{std::forward<F>(f)(get_err())};
     } else {
       return Result<T>{value()};
     }
@@ -681,7 +682,8 @@ class Result {
   bool success_;
 
   /// The underlying data, can either be T or Error.
-  alignas(std::max(alignof(T), alignof(Error))) TOrErr t_or_err_;
+  alignas((alignof(T) > alignof(Error) ? alignof(T)
+                                       : alignof(Error))) TOrErr t_or_err_;
 };
 
 }  // namespace rfl::internal::cpp20

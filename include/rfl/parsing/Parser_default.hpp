@@ -5,6 +5,8 @@
 #include <string>
 #include <type_traits>
 
+#include "../Generic.hpp"
+#include "../Processors.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/HasFromReflectionMethod.hpp"
@@ -23,6 +25,7 @@
 #include "../internal/processed_t.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "../internal/to_ptr_named_tuple.hpp"
+#include "../internal/variants_as_one_of_v.hpp"
 #include "../to_view.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "MapParser.hpp"
@@ -40,6 +43,7 @@
 #include "ParserEnum.hpp"
 #include "ParserExpected.hpp"
 #include "ParserFilepath.hpp"
+#include "ParserGeneric.hpp"
 #include "ParserOptional.hpp"
 #include "ParserPair.hpp"
 #include "ParserPositional.hpp"
@@ -93,13 +97,13 @@ struct Parser {
    */
   static RFL_ALWAYS_INLINE auto read(const R& _r, const InputVarType& _var) {
     if constexpr (internal::is_basic_type_v<T>) {
-      return ParserBasicType<R, W, T, ProcessorsType>::read(_r, _var);
+      return ParserBasicType<R, W, T, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_bytestring_v<T>) {
-      return ParserBytestring<R, W, ProcessorsType>::read(_r, _var);
+      return ParserBytestring<R, W, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_vectorstring_v<T>) {
-      return ParserVectorstring<R, W, ProcessorsType>::read(_r, _var);
+      return ParserVectorstring<R, W, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_string_map_v<T>) {
       return MapParser<R, W, T, ProcessorsType>::read(_r, _var);
@@ -153,7 +157,7 @@ struct Parser {
                             ProcessorsType>::read(_r, _var);
 
     } else if constexpr (is_filepath_v<T>) {
-      return ParserFilepath<R, W, ProcessorsType>::read(_r, _var);
+      return ParserFilepath<R, W, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_skip_v<T>) {
       using U = std::remove_cvref_t<T>;
@@ -167,7 +171,7 @@ struct Parser {
 
     } else if constexpr (is_time_point_v<T>) {
       return ParserTimePoint<R, W, typename std::remove_cvref_t<T>::duration,
-                             ProcessorsType>::read(_r, _var);
+                             Processors<>>::read(_r, _var);
 
     } else if constexpr (is_default_val_v<T>) {
       return ParserDefaultVal<R, W, T, ProcessorsType>::read(_r, _var);
@@ -200,11 +204,12 @@ struct Parser {
     } else if constexpr (is_pair_v<T>) {
       return ParserPair<R, W, T, ProcessorsType>::read(_r, _var);
 
-    } else if constexpr (std::is_enum_v<T>) {
+    } else if constexpr (internal::enums::is_non_byte_enum<
+                             std::remove_cvref_t<T>>) {
       return ParserEnum<R, W, T, ProcessorsType>::read(_r, _var);
 
     } else if constexpr (is_wstring_v<T>) {
-      return ParserWString<R, W, ProcessorsType>::read(_r, _var);
+      return ParserWString<R, W, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_string_view_v<T>) {
       return ParserStringView<R, W, ProcessorsType>::read(_r, _var);
@@ -226,8 +231,10 @@ struct Parser {
         try {
           using NT = decltype(_named_tuple);
           return Reflector<T>::to(std::forward<NT>(_named_tuple));
-        } catch (std::exception& e) {
+        } catch (const std::exception& e) {
           return error(e.what());
+        } catch (...) {
+          return error("Unknown exception in Reflector::to.");
         }
       };
       return Parser<R, W, typename Reflector<T>::ReflType,
@@ -260,12 +267,21 @@ struct Parser {
             } else {
               return T{std::forward<NT>(_named_tuple)};
             }
-          } catch (std::exception& e) {
+          } catch (const std::exception& e) {
             return error(e.what());
+          } catch (...) {
+            return error("Unknown exception while constructing reflected type.");
           }
         };
         return Parser<R, W, ReflectionType, ProcessorsType>::read(_r, _var)
             .and_then(wrap_in_t);
+
+      } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, std::byte>) {
+        static_assert(always_false_v<T>,
+                      "std::byte is not directly serializable as an enum; use "
+                      "rfl::Bytestring (std::vector<std::byte>) or specialize "
+                      "rfl::Reflector<std::byte>.");
+        return Result<T>(error("Unsupported type."));
 
       } else if constexpr (internal::default_if_missing_v<ProcessorsType> ||
                            internal::has_default_val_v<T>) {
@@ -288,13 +304,13 @@ struct Parser {
   template <class P>
   static void write(const W& _w, const T& _var, const P& _parent) {
     if constexpr (internal::is_basic_type_v<T>) {
-      ParserBasicType<R, W, T, ProcessorsType>::write(_w, _var, _parent);
+      ParserBasicType<R, W, T, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_bytestring_v<T>) {
-      ParserBytestring<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserBytestring<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_vectorstring_v<T>) {
-      ParserVectorstring<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserVectorstring<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_string_map_v<T>) {
       return MapParser<R, W, T, ProcessorsType>::write(_w, _var, _parent);
@@ -348,7 +364,7 @@ struct Parser {
                      ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (is_filepath_v<T>) {
-      ParserFilepath<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserFilepath<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_skip_v<T>) {
       using U = std::remove_cvref_t<T>;
@@ -362,7 +378,7 @@ struct Parser {
 
     } else if constexpr (is_time_point_v<T>) {
       ParserTimePoint<R, W, typename std::remove_cvref_t<T>::duration,
-                      ProcessorsType>::write(_w, _var, _parent);
+                      Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_default_val_v<T>) {
       ParserDefaultVal<R, W, T, ProcessorsType>::write(_w, _var, _parent);
@@ -395,14 +411,15 @@ struct Parser {
     } else if constexpr (is_pair_v<T>) {
       ParserPair<R, W, T, ProcessorsType>::write(_w, _var, _parent);
 
-    } else if constexpr (std::is_enum_v<T>) {
+    } else if constexpr (internal::enums::is_non_byte_enum<
+                             std::remove_cvref_t<T>>) {
       ParserEnum<R, W, T, ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (is_wstring_v<T>) {
-      ParserWString<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserWString<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_string_view_v<T>) {
-      ParserStringView<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserStringView<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_commented_v<T>) {
       ParserCommented<R, W, T, ProcessorsType>::write(_w, _var, _parent);
@@ -420,7 +437,7 @@ struct Parser {
       ParserAtomic<R, W, T, ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (is_atomic_flag_v<T>) {
-      ParserAtomicFlag<R, W, ProcessorsType>::write(_w, _var, _parent);
+      ParserAtomicFlag<R, W, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (internal::has_write_reflector<T>) {
       Parser<R, W, typename Reflector<T>::ReflType, ProcessorsType>::write(
@@ -429,6 +446,9 @@ struct Parser {
     } else if constexpr (schemaful::IsSchemafulWriter<W> &&
                          internal::is_literal_v<T>) {
       ParentType::add_value(_w, _var, _parent);
+
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, Generic>) {
+      ParserGeneric<R, W, ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (internal::has_reflection_type_v<T>) {
       using ReflectionType = std::remove_cvref_t<typename T::ReflectionType>;
@@ -439,6 +459,12 @@ struct Parser {
         const auto& [r] = _var;
         Parser<R, W, ReflectionType, ProcessorsType>::write(_w, r, _parent);
       }
+
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, std::byte>) {
+      static_assert(always_false_v<T>,
+                    "std::byte is not directly serializable as an enum; use "
+                    "rfl::Bytestring (std::vector<std::byte>) or specialize "
+                    "rfl::Reflector<std::byte>.");
 
     } else {
       const auto ptr_named_tuple = ProcessorsType::template process<T>(
@@ -461,13 +487,16 @@ struct Parser {
     using Type = schema::Type;
 
     if constexpr (internal::is_basic_type_v<U>) {
-      return ParserBasicType<R, W, U, ProcessorsType>::to_schema(_definitions);
+      using BasicProcessors =
+          std::conditional_t<internal::integer_bounds_v<ProcessorsType>,
+                             Processors<IntegerBounds>, Processors<>>;
+      return ParserBasicType<R, W, U, BasicProcessors>::to_schema(_definitions);
 
     } else if constexpr (is_bytestring_v<U>) {
-      return ParserBytestring<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserBytestring<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_vectorstring_v<U>) {
-      return ParserVectorstring<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserVectorstring<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_string_map_v<U>) {
       return MapParser<R, W, U, ProcessorsType>::to_schema(_definitions);
@@ -521,7 +550,7 @@ struct Parser {
                             ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_filepath_v<U>) {
-      return ParserFilepath<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserFilepath<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_skip_v<U>) {
       return ParserSkip<R, W, typename U::Type, U::skip_serialization_,
@@ -534,7 +563,7 @@ struct Parser {
 
     } else if constexpr (is_time_point_v<U>) {
       return ParserTimePoint<R, W, typename U::duration,
-                             ProcessorsType>::to_schema(_definitions);
+                             Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_default_val_v<U>) {
       return ParserDefaultVal<R, W, U, ProcessorsType>::to_schema(_definitions);
@@ -567,14 +596,14 @@ struct Parser {
     } else if constexpr (is_pair_v<U>) {
       return ParserPair<R, W, U, ProcessorsType>::to_schema(_definitions);
 
-    } else if constexpr (std::is_enum_v<U>) {
+    } else if constexpr (internal::enums::is_non_byte_enum<U>) {
       return ParserEnum<R, W, U, ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_wstring_v<U>) {
-      return ParserWString<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserWString<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_string_view_v<U>) {
-      return ParserStringView<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserStringView<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_commented_v<U>) {
       return ParserCommented<R, W, U, ProcessorsType>::to_schema(_definitions);
@@ -592,7 +621,7 @@ struct Parser {
       return ParserAtomic<R, W, U, ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_atomic_flag_v<T>) {
-      return ParserAtomicFlag<R, W, ProcessorsType>::to_schema(_definitions);
+      return ParserAtomicFlag<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (rfl::internal::is_description_v<U>) {
       return make_description<U>(_definitions);
@@ -609,10 +638,25 @@ struct Parser {
     } else if constexpr (internal::is_validator_v<U>) {
       return make_validated<U>(_definitions);
 
+    } else if constexpr (std::is_same_v<U, Generic> &&
+                         internal::variants_as_one_of_v<ProcessorsType>) {
+      // rfl::Generic's alternatives overlap (1 is both an integer and a
+      // number), so its schema stays anyOf even under VariantsAsOneOf.
+      return Parser<R, W, Generic,
+                    internal::remove_variants_as_one_of_t<ProcessorsType>>::
+          to_schema(_definitions);
+
     } else if constexpr (internal::has_reflection_type_v<U> ||
                          internal::has_read_reflector<U> ||
                          internal::has_write_reflector<U>) {
       return make_reference<U>(_definitions);
+
+    } else if constexpr (std::is_same_v<U, std::byte>) {
+      static_assert(always_false_v<U>,
+                    "std::byte is not directly serializable as an enum; use "
+                    "rfl::Bytestring (std::vector<std::byte>) or specialize "
+                    "rfl::Reflector<std::byte>.");
+      return Type{};
 
     } else {
       static_assert(rfl::always_false_v<U>, "Unsupported type.");
@@ -623,24 +667,19 @@ struct Parser {
   template <class U>
   static schema::Type make_deprecated(
       std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
-    return Type{Type::Deprecated{
-        .deprecation_message_ = typename U::DeprecationMessage().str(),
-        .description_ = typename U::Content().str(),
-        .type_ =
-            Ref<Type>::make(Parser<R, W, std::remove_cvref_t<typename U::Type>,
-                                   ProcessorsType>::to_schema(_definitions))}};
+    return schema::wrap_deprecated(
+        Parser<R, W, std::remove_cvref_t<typename U::Type>,
+               ProcessorsType>::to_schema(_definitions),
+        typename U::DeprecationMessage().str(), typename U::Content().str());
   }
 
   template <class U>
   static schema::Type make_description(
       std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
-    return Type{Type::Description{
-        .description_ = typename U::Content().str(),
-        .type_ =
-            Ref<Type>::make(Parser<R, W, std::remove_cvref_t<typename U::Type>,
-                                   ProcessorsType>::to_schema(_definitions))}};
+    return schema::wrap_description(
+        Parser<R, W, std::remove_cvref_t<typename U::Type>,
+               ProcessorsType>::to_schema(_definitions),
+        typename U::Content().str());
   }
 
   template <class U>
@@ -750,11 +789,15 @@ struct Parser {
           return error(std::move(*err));
         }
         return t;
-      } catch (std::exception& e) {
+      } catch (const std::exception& e) {
         return error(e.what());
+      } catch (...) {
+        return error("Unknown exception while reading struct with defaults.");
       }
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(default_construction_error(e.what()));
+    } catch (...) {
+      return error(default_construction_error("unknown exception"));
     }
   }
 

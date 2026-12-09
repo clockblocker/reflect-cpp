@@ -1,13 +1,10 @@
 #ifndef RFL_BINARY_HPP_
 #define RFL_BINARY_HPP_
 
-#include <algorithm>
 #include <bitset>
-#include <sstream>
 #include <string>
-#include <string_view>
-#include <tuple>
 #include <type_traits>
+#include <utility>
 
 namespace rfl {
 

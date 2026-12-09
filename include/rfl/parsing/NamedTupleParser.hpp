@@ -2,15 +2,20 @@
 #define RFL_PARSING_NAMEDTUPLEPARSER_HPP_
 
 #include <array>
+#include <cstddef>
 #include <exception>
 #include <map>
-#include <sstream>
+#include <new>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
 #include "../internal/always_inline.hpp"
+#include "../internal/cold.hpp"
 #include "../internal/default_if_missing_v.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
@@ -33,6 +38,7 @@
 #include "ViewReaderWithDefaultAndStrippedFieldNames.hpp"
 #include "ViewReaderWithStrippedFieldNames.hpp"
 #include "call_destructors_where_necessary.hpp"
+#include "cold_errors.hpp"
 #include "is_empty.hpp"
 #include "is_required.hpp"
 #include "schema/Type.hpp"
@@ -77,6 +83,25 @@ concept CanEmitDefault =
 }  // namespace rfl
 
 namespace rfl::parsing {
+
+template <class FieldErrorsType>
+RFL_COLD inline void record_missing_required_field(
+    FieldErrorsType* _errors, const std::string_view _name) noexcept {
+  if constexpr (std::is_same_v<FieldErrorsType, FirstFieldError>) {
+    if (_errors->should_stop()) return;
+  }
+  _errors->emplace_back(make_field_not_found_error(_name));
+}
+
+template <class FieldErrorsType>
+RFL_COLD inline void record_missing_default_ctor_error(
+    FieldErrorsType* _errors, const std::string_view _name,
+    const char* _what) noexcept {
+  if constexpr (std::is_same_v<FieldErrorsType, FirstFieldError>) {
+    if (_errors->should_stop()) return;
+  }
+  _errors->emplace_back(make_field_default_ctor_error(_name, _what));
+}
 
 template <class R, class W, bool _ignore_empty_containers, bool _all_required,
           bool _no_field_names, class ProcessorsType, class... FieldTypes>
@@ -168,16 +193,26 @@ struct NamedTupleParser {
         auto set = std::array<bool, NamedTupleType::size()>{};
         return std::make_pair(set, arr.error());
       }
-      return read_object_or_array(_r, *arr, _view,
-                                  _value_initialize_default_vals);
+      if constexpr (size_ <= 4) {
+        return read_object_or_array_small(_r, *arr, _view,
+                                          _value_initialize_default_vals);
+      } else {
+        return read_object_or_array(_r, *arr, _view,
+                                    _value_initialize_default_vals);
+      }
     } else {
       auto obj = _r.to_object(_var);
       if (!obj) [[unlikely]] {
         auto set = std::array<bool, NamedTupleType::size()>{};
         return std::make_pair(set, obj.error());
       }
-      return read_object_or_array(_r, *obj, _view,
-                                  _value_initialize_default_vals);
+      if constexpr (size_ <= 4) {
+        return read_object_or_array_small(_r, *obj, _view,
+                                          _value_initialize_default_vals);
+      } else {
+        return read_object_or_array(_r, *obj, _view,
+                                    _value_initialize_default_vals);
+      }
     }
   }
 
@@ -240,9 +275,19 @@ struct NamedTupleParser {
       std::map<std::string, schema::Type>* _definitions,
       View* _view = nullptr) noexcept {
     SchemaType schema;
+    constexpr size_t num_schema_fields =
+        (static_cast<size_t>(
+             !internal::is_skip_v<
+                 std::remove_cvref_t<typename FieldTypes::Type>> &&
+             !internal::is_extra_fields_v<
+                 std::remove_cvref_t<typename FieldTypes::Type>>) +
+         ... + size_t{0});
+    if constexpr (num_schema_fields > 0) {
+      schema.types_.reserve(num_schema_fields);
+    }
     build_schema(_definitions, &schema, _view,
                  std::make_integer_sequence<int, size_>());
-    return schema::Type{schema};
+    return schema::Type{std::move(schema)};
   }
 
  private:
@@ -294,21 +339,16 @@ struct NamedTupleParser {
       // Add default value here
       auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
       if constexpr (!std::is_same_v<View, void> && internal::CanEmitDefault<U>) {
-        s.variant_.visit([&](auto& value) {
-          if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>,
-                                       schema::Type::DefaultVal>) {
-            value.default_value_ =
-                rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get());
-          }
-        });
+        schema::set_default_value(
+            rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get()), &s);
       }
       if constexpr (_no_field_names) {
         _schema->types_.emplace_back(std::move(s));
       } else {
-        _schema->types_[std::string(F::name())] = std::move(s);
+        _schema->types_.insert(std::string(F::name()), std::move(s));
       }
     }
-  };
+  }
 
   template <int... _is>
   static void build_object(const W& _w, const NamedTuple<FieldTypes...>& _tup,
@@ -337,23 +377,41 @@ struct NamedTupleParser {
     }
   }
 
+  static RFL_ALWAYS_INLINE bool all_fields_found(
+      const std::array<bool, size_>& _found) noexcept {
+    for (std::size_t i = 0; i < size_; ++i) {
+      if (!_found[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Generates error messages for when fields are missing.
   template <int _i>
   static RFL_ALWAYS_INLINE void handle_one_missing_field(
       const std::array<bool, size_>& _found, const NamedTupleType& _view,
       std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors,
       const bool _value_initialize_default_vals) noexcept {
-    if (should_stop_on_field_error<ProcessorsType>(*_errors)) return;
     using FieldType = internal::nth_element_t<_i, FieldTypes...>;
     using ValueType = std::remove_reference_t<
         std::remove_pointer_t<typename FieldType::Type>>;
+    constexpr bool is_default_val_field =
+        internal::is_default_val_v<ValueType>;
+    constexpr bool is_required_field =
+        !is_default_val_field && !internal::is_extra_fields_v<ValueType> &&
+        (_all_required || is_required<ValueType, _ignore_empty_containers>());
+
+    if constexpr (is_required_field) {
+      if (!std::get<_i>(_found)) [[unlikely]] {
+        record_missing_required_field(
+            _errors, internal::nth_element_t<_i, FieldTypes...>::name());
+      }
+      return;
+    }
 
     if (!std::get<_i>(_found)) {
-      constexpr bool is_default_val_field =
-          internal::is_default_val_v<ValueType>;
-      constexpr bool is_required_field =
-          !is_default_val_field && !internal::is_extra_fields_v<ValueType> &&
-          (_all_required || is_required<ValueType, _ignore_empty_containers>());
+      if (should_stop_on_field_error<ProcessorsType>(*_errors)) return;
 
       // Without _set, the struct was default-constructed before it was read,
       // so the field already holds its default value. With _set, the fields
@@ -368,34 +426,33 @@ struct NamedTupleParser {
           if (_value_initialize_default_vals && !defaults_constructed) {
             // The value's constructor can throw, for instance a Validator
             // whose zero value is invalid.
-            try {
+            if constexpr (std::is_nothrow_default_constructible_v<ValueType>) {
               ::new (rfl::get<_i>(_view)) ValueType();
-            } catch (std::exception& e) {
-              constexpr auto current_name =
-                  internal::nth_element_t<_i, FieldTypes...>::name();
-              _errors->emplace_back(make_nested_error(
-                  std::string(current_name),
-                  "Field named '" + std::string(current_name) +
-                      "' not found, and its default value could not be "
-                      "constructed: " +
-                      e.what()));
-              return;
+            } else {
+              try {
+                ::new (rfl::get<_i>(_view)) ValueType();
+              } catch (const std::exception& e) {
+                record_missing_default_ctor_error(
+                    _errors,
+                    internal::nth_element_t<_i, FieldTypes...>::name(),
+                    e.what());
+                return;
+              } catch (...) {
+                record_missing_default_ctor_error(
+                    _errors,
+                    internal::nth_element_t<_i, FieldTypes...>::name(),
+                    "unknown exception.");
+                return;
+              }
             }
             std::get<_i>(*_set) = true;
             return;
           }
         }
-      }
-
-      if (is_required_field ||
-          (is_default_val_field && !defaults_constructed)) {
-        constexpr auto current_name =
-            internal::nth_element_t<_i, FieldTypes...>::name();
-        std::stringstream stream;
-        stream << "Field named '" << std::string(current_name)
-               << "' not found.";
-        _errors->emplace_back(
-            make_nested_error(std::string(current_name), stream.str()));
+        if (!defaults_constructed) {
+          record_missing_required_field(
+              _errors, internal::nth_element_t<_i, FieldTypes...>::name());
+        }
         return;
       }
 
@@ -412,15 +469,15 @@ struct NamedTupleParser {
           // default value is invalid.
           try {
             ::new (ptr) NonConstT();
-          } catch (std::exception& e) {
-            constexpr auto current_name =
-                internal::nth_element_t<_i, FieldTypes...>::name();
-            _errors->emplace_back(make_nested_error(
-                std::string(current_name),
-                "Field named '" + std::string(current_name) +
-                    "' not found, and its default value could not be "
-                    "constructed: " +
-                    e.what()));
+          } catch (const std::exception& e) {
+            record_missing_default_ctor_error(
+                _errors, internal::nth_element_t<_i, FieldTypes...>::name(),
+                e.what());
+            return;
+          } catch (...) {
+            record_missing_default_ctor_error(
+                _errors, internal::nth_element_t<_i, FieldTypes...>::name(),
+                "unknown exception.");
             return;
           }
         }
@@ -441,7 +498,18 @@ struct NamedTupleParser {
 
   /// Generates error messages for when fields are missing.
   template <int... _is>
-  static RFL_ALWAYS_INLINE void handle_missing_fields(
+  static RFL_ALWAYS_INLINE void handle_missing_fields_small(
+      const std::array<bool, size_>& _found, const NamedTupleType& _view,
+      std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors,
+      const bool _value_initialize_default_vals,
+      std::integer_sequence<int, _is...>) noexcept {
+    (handle_one_missing_field<_is>(_found, _view, _set, _errors,
+                                   _value_initialize_default_vals),
+     ...);
+  }
+
+  template <int... _is>
+  static void handle_missing_fields(
       const std::array<bool, size_>& _found, const NamedTupleType& _view,
       std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors,
       const bool _value_initialize_default_vals,
@@ -462,10 +530,10 @@ struct NamedTupleParser {
 
   static RFL_ALWAYS_INLINE
       std::pair<std::array<bool, NamedTupleType::size()>, std::optional<Error>>
-      read_object_or_array(const R& _r,
-                           const InputObjectOrArrayType& _obj_or_arr,
-                           NamedTupleType* _view,
-                           const bool _value_initialize_default_vals) noexcept {
+      read_object_or_array_small(
+          const R& _r, const InputObjectOrArrayType& _obj_or_arr,
+          NamedTupleType* _view,
+          const bool _value_initialize_default_vals) noexcept {
     auto found = std::array<bool, NamedTupleType::size()>();
     found.fill(false);
     auto set = std::array<bool, NamedTupleType::size()>();
@@ -484,9 +552,15 @@ struct NamedTupleParser {
       }
     }
     if (!should_stop_on_field_error<ProcessorsType>(errors)) {
-      handle_missing_fields(found, *_view, &set, &errors,
-                            _value_initialize_default_vals,
-                            std::make_integer_sequence<int, size_>());
+      if constexpr (size_ <= 4) {
+        handle_missing_fields_small(found, *_view, &set, &errors,
+                                    _value_initialize_default_vals,
+                                    std::make_integer_sequence<int, size_>());
+      } else if (!all_fields_found(found)) {
+        handle_missing_fields(found, *_view, &set, &errors,
+                              _value_initialize_default_vals,
+                              std::make_integer_sequence<int, size_>());
+      }
     }
     if constexpr (internal::fail_fast_v<ProcessorsType>) {
       return std::make_pair(set, std::move(errors).error());
@@ -496,6 +570,15 @@ struct NamedTupleParser {
       }
       return std::make_pair(set, std::optional<Error>());
     }
+  }
+
+  static std::pair<std::array<bool, NamedTupleType::size()>,
+                   std::optional<Error>>
+  read_object_or_array(const R& _r, const InputObjectOrArrayType& _obj_or_arr,
+                       NamedTupleType* _view,
+                       const bool _value_initialize_default_vals) noexcept {
+    return read_object_or_array_small(_r, _obj_or_arr, _view,
+                                      _value_initialize_default_vals);
   }
 
   static std::optional<Error> read_object_or_array_with_default(
@@ -517,9 +600,16 @@ struct NamedTupleParser {
     if constexpr (internal::has_default_val_v<NamedTupleType> &&
                   !internal::default_if_missing_v<ProcessorsType>) {
       if (!should_stop_on_field_error<ProcessorsType>(errors)) {
-        handle_missing_fields(reader.found(), *_view, nullptr, &errors,
-                              /*_value_initialize_default_vals=*/false,
-                              std::make_integer_sequence<int, size_>());
+        if constexpr (size_ <= 4) {
+          handle_missing_fields_small(
+              reader.found(), *_view, nullptr, &errors,
+              /*_value_initialize_default_vals=*/false,
+              std::make_integer_sequence<int, size_>());
+        } else if (!all_fields_found(reader.found())) {
+          handle_missing_fields(reader.found(), *_view, nullptr, &errors,
+                                /*_value_initialize_default_vals=*/false,
+                                std::make_integer_sequence<int, size_>());
+        }
       }
     }
     if constexpr (internal::fail_fast_v<ProcessorsType>) {

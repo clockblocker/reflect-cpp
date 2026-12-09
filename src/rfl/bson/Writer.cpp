@@ -24,7 +24,7 @@ Writer::OutputVarType Writer::null_as_root() const noexcept {
 
 Writer::OutputArrayType Writer::add_array_to_array(
     const size_t /*_size*/, OutputArrayType* _parent) const {
-  bson_array_builder_t* val;
+  bson_array_builder_t* val = nullptr;
   const bool ok =
       bson_array_builder_append_array_builder_begin(_parent->val_, &val);
   if (!ok) {
@@ -36,7 +36,7 @@ Writer::OutputArrayType Writer::add_array_to_array(
 Writer::OutputArrayType Writer::add_array_to_object(
     const std::string_view& _name, const size_t /*_size*/,
     OutputObjectType* _parent) const {
-  bson_array_builder_t* val;
+  bson_array_builder_t* val = nullptr;
   const bool ok = bson_append_array_builder_begin(
       _parent->val_, _name.data(), static_cast<int>(_name.size()), &val);
   if (!ok) {
@@ -47,26 +47,28 @@ Writer::OutputArrayType Writer::add_array_to_object(
 
 Writer::OutputObjectType Writer::add_object_to_array(
     const size_t /*_size*/, OutputArrayType* _parent) const {
-  subdocs_->emplace_back(rfl::Box<BSONType>());
+  subdocs_->emplace_back();
   const bool ok = bson_array_builder_append_document_begin(
-      _parent->val_, &(subdocs_->back()->val_));
+      _parent->val_, &(subdocs_->back().val_));
   if (!ok) {
+    subdocs_->pop_back();
     throw std::runtime_error("Could not object to array.");
   }
-  return OutputObjectType(&subdocs_->back()->val_, IsArray{_parent->val_});
+  return OutputObjectType(&subdocs_->back().val_, IsArray{_parent->val_});
 }
 
 Writer::OutputObjectType Writer::add_object_to_object(
     const std::string_view& _name, const size_t /*_size*/,
     OutputObjectType* _parent) const {
-  subdocs_->emplace_back(rfl::Box<BSONType>());
+  subdocs_->emplace_back();
   const bool ok = bson_append_document_begin(_parent->val_, _name.data(),
                                              static_cast<int>(_name.size()),
-                                             &(subdocs_->back()->val_));
+                                             &(subdocs_->back().val_));
   if (!ok) {
+    subdocs_->pop_back();
     throw std::runtime_error("Could not add object to object.");
   }
-  return OutputObjectType(&subdocs_->back()->val_, IsObject{_parent->val_});
+  return OutputObjectType(&subdocs_->back().val_, IsObject{_parent->val_});
 }
 
 Writer::OutputVarType Writer::add_null_to_array(
@@ -89,23 +91,35 @@ Writer::OutputVarType Writer::add_null_to_object(
 }
 
 void Writer::end_array(OutputArrayType* _arr) const {
+  if (_arr->val_ == nullptr) {
+    throw std::runtime_error("Could not end array.");
+  }
   const auto handle = [&](const auto _parent) {
     using Type = std::remove_cvref_t<decltype(_parent)>;
+    bson_array_builder_t* const arr_builder = _arr->val_;
+    _arr->val_ = nullptr;
     if constexpr (std::is_same<Type, IsArray>()) {
-      const bool ok =
-          bson_array_builder_append_array_builder_end(_parent.ptr_, _arr->val_);
+      const bool ok = bson_array_builder_append_array_builder_end(
+          _parent.ptr_, arr_builder);
       if (!ok) {
         throw std::runtime_error("Could not end array.");
       }
 
     } else if constexpr (std::is_same<Type, IsObject>()) {
-      const bool ok = bson_append_array_builder_end(_parent.ptr_, _arr->val_);
+      const bool ok = bson_append_array_builder_end(_parent.ptr_, arr_builder);
       if (!ok) {
         throw std::runtime_error("Could not end array.");
       }
 
     } else if constexpr (std::is_same<Type, IsRoot>()) {
-      const bool ok = bson_array_builder_build(_arr->val_, doc_);
+      bson_t arr_doc;
+      const bool built = bson_array_builder_build(arr_builder, &arr_doc);
+      bson_array_builder_destroy(arr_builder);
+      if (!built) {
+        throw std::runtime_error("Could not end array.");
+      }
+      const bool ok = bson_concat(doc_, &arr_doc);
+      bson_destroy(&arr_doc);
       if (!ok) {
         throw std::runtime_error("Could not end array.");
       }
@@ -123,12 +137,14 @@ void Writer::end_object(OutputObjectType* _obj) const {
     if constexpr (std::is_same<Type, IsArray>()) {
       const bool ok =
           bson_array_builder_append_document_end(_parent.ptr_, _obj->val_);
+      subdocs_->pop_back();
       if (!ok) {
         throw std::runtime_error("Could not end object.");
       }
 
     } else if constexpr (std::is_same<Type, IsObject>()) {
       const bool ok = bson_append_document_end(_parent.ptr_, _obj->val_);
+      subdocs_->pop_back();
       if (!ok) {
         throw std::runtime_error("Could not end object.");
       }

@@ -2,9 +2,9 @@
 #define RFL_PARSING_VIEWREADERWITHDEFAULTANDSTRIPPEDFIELDNAMES_HPP_
 
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <type_traits>
 #include <utility>
 
@@ -13,6 +13,7 @@
 #include "../internal/is_array.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -23,7 +24,7 @@ class ViewReaderWithDefaultAndStrippedFieldNames {
   using InputVarType = typename R::InputVarType;
   using ViewType = _ViewType;
 
-  static constexpr size_t size_ = ViewType::size();
+  static constexpr std::size_t size_ = ViewType::size();
 
   /**
    * @brief Constructor.
@@ -44,9 +45,12 @@ class ViewReaderWithDefaultAndStrippedFieldNames {
    * @return The boolean array.
    */
   std::array<bool, size_> found() const {
-    std::array<bool, size_> f;
-    std::fill(f.begin(), f.begin() + i_, true);
-    std::fill(f.begin() + i_, f.end(), false);
+    std::array<bool, size_> f{};
+    if constexpr (size_ > 0) {
+      for (int j = 0; j < i_; ++j) {
+        f[static_cast<std::size_t>(j)] = true;
+      }
+    }
     return f;
   }
 
@@ -58,11 +62,8 @@ class ViewReaderWithDefaultAndStrippedFieldNames {
    */
   std::optional<Error> read(const InputVarType& _var) const {
     if (should_stop_on_field_error<ProcessorsType>(*errors_)) return std::nullopt;
-    if (i_ == size_) {
-      std::stringstream stream;
-      stream << "Expected a maximum of " << std::to_string(size_)
-             << " fields, but got at least one more.";
-      return Error(stream.str());
+    if (static_cast<std::size_t>(i_) == size_) {
+      return make_default_stripped_view_too_many_fields_error(size_);
     }
     assign_to_field_i(_var, std::make_integer_sequence<int, size_>());
     ++i_;
@@ -74,7 +75,7 @@ class ViewReaderWithDefaultAndStrippedFieldNames {
    *
    * @return The size of the view.
    */
-  static constexpr size_t size() { return size_; }
+  static constexpr std::size_t size() { return size_; }
 
  private:
   template <int i>
