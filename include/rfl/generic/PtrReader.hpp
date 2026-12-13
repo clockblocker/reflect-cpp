@@ -13,6 +13,7 @@
 #include "../Generic.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../parsing/variant_probe_state.hpp"
 #include "Reader.hpp"
 
 namespace rfl::internal::generic {
@@ -35,6 +36,9 @@ struct PtrReader {
   rfl::Result<InputVarType> get_field_from_array(
       const std::size_t _idx, const InputArrayType _arr) const noexcept {
     if (!_arr || _idx >= _arr->size()) {
+      if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
+      }
       return error("Index " + std::to_string(_idx) + " of of bounds.");
     }
     return &(*_arr)[_idx];
@@ -43,10 +47,16 @@ struct PtrReader {
   rfl::Result<InputVarType> get_field_from_object(
       const std::string& _name, const InputObjectType _obj) const noexcept {
     if (!_obj) {
+      if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
+      }
       return error("Key named '" + _name + "' not found.");
     }
     if (const auto* found = _obj->find_ptr(std::string_view(_name))) {
       return found;
+    }
+    if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
+      return error(Error());
     }
     return error("Key named '" + _name + "' not found.");
   }
@@ -58,16 +68,22 @@ struct PtrReader {
   template <class T>
   rfl::Result<T> to_basic_type(const InputVarType _var) const noexcept {
     if (!_var) {
-      return error("Could not cast null Generic to basic type.");
+      return parsing::probe_error("Could not cast null Generic to basic type.");
     }
     if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>()) {
       if (const auto* s = std::get_if<std::string>(&_var->variant())) {
         return *s;
       }
+      if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
+      }
       return _var->to_string();
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, bool>()) {
       if (const auto* b = std::get_if<bool>(&_var->variant())) {
         return *b;
+      }
+      if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
       }
       return _var->to_bool();
     } else if constexpr (std::is_floating_point<std::remove_cvref_t<T>>()) {
@@ -76,6 +92,9 @@ struct PtrReader {
       }
       if (const auto* i = std::get_if<std::int64_t>(&_var->variant())) {
         return static_cast<T>(*i);
+      }
+      if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
       }
       return _var->to_double().transform(
           [](const auto& _v) { return static_cast<T>(_v); });
@@ -86,6 +105,9 @@ struct PtrReader {
         } else {
           return static_cast<T>(static_cast<int>(*i));
         }
+      }
+      if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
       }
       if constexpr (sizeof(T) > sizeof(int)) {
         return _var->to_int64().transform(
@@ -133,14 +155,14 @@ struct PtrReader {
 
   rfl::Result<InputArrayType> to_array(const InputVarType _var) const noexcept {
     if (!_var) {
-      return error(
+      return parsing::probe_error(
           "rfl::Generic: Could not cast the underlying value to an "
           "rfl::Generic::Array.");
     }
     if (const auto* ptr = std::get_if<Generic::Array>(&_var->variant())) {
       return ptr;
     }
-    return error(
+    return parsing::probe_error(
         "rfl::Generic: Could not cast the underlying value to an "
         "rfl::Generic::Array.");
   }
@@ -148,14 +170,14 @@ struct PtrReader {
   rfl::Result<InputObjectType> to_object(
       const InputVarType _var) const noexcept {
     if (!_var) {
-      return error(
+      return parsing::probe_error(
           "rfl::Generic: Could not cast the underlying value to an "
           "rfl::Generic::Object.");
     }
     if (const auto* ptr = std::get_if<Generic::Object>(&_var->variant())) {
       return ptr;
     }
-    return error(
+    return parsing::probe_error(
         "rfl::Generic: Could not cast the underlying value to an "
         "rfl::Generic::Object.");
   }

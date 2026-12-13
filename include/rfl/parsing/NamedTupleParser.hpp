@@ -87,8 +87,10 @@ namespace rfl::parsing {
 template <class FieldErrorsType>
 RFL_COLD inline void record_missing_required_field(
     FieldErrorsType* _errors, const std::string_view _name) noexcept {
-  if constexpr (std::is_same_v<FieldErrorsType, FirstFieldError>) {
-    if (_errors->should_stop()) return;
+  if (_errors->should_stop()) return;
+  if (variant_probe_suppress_errors()) [[unlikely]] {
+    _errors->mark_suppressed_failure();
+    return;
   }
   _errors->emplace_back(make_field_not_found_error(_name));
 }
@@ -97,8 +99,10 @@ template <class FieldErrorsType>
 RFL_COLD inline void record_missing_default_ctor_error(
     FieldErrorsType* _errors, const std::string_view _name,
     const char* _what) noexcept {
-  if constexpr (std::is_same_v<FieldErrorsType, FirstFieldError>) {
-    if (_errors->should_stop()) return;
+  if (_errors->should_stop()) return;
+  if (variant_probe_suppress_errors()) [[unlikely]] {
+    _errors->mark_suppressed_failure();
+    return;
   }
   _errors->emplace_back(make_field_default_ctor_error(_name, _what));
 }
@@ -565,10 +569,7 @@ struct NamedTupleParser {
     if constexpr (internal::fail_fast_v<ProcessorsType>) {
       return std::make_pair(set, std::move(errors).error());
     } else {
-      if (errors.size() != 0) [[unlikely]] {
-        return std::make_pair(set, to_single_error(std::move(errors)));
-      }
-      return std::make_pair(set, std::optional<Error>());
+      return std::make_pair(set, std::move(errors).to_optional_error());
     }
   }
 
@@ -615,10 +616,7 @@ struct NamedTupleParser {
     if constexpr (internal::fail_fast_v<ProcessorsType>) {
       return std::move(errors).error();
     } else {
-      if (errors.size() != 0) [[unlikely]] {
-        return to_single_error(std::move(errors));
-      }
-      return std::nullopt;
+      return std::move(errors).to_optional_error();
     }
   }
 };

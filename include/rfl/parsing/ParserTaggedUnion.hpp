@@ -22,6 +22,7 @@
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "tagged_union_wrapper_no_ptr.hpp"
+#include "variant_probe_state.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -158,6 +159,9 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
     if (match_found) [[likely]] {
       return res;
     } else {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return error(Error());
+      }
       const auto names = PossibleTags::names();
       return error(make_tagged_union_unknown_tag_error(
           _discriminator.string_view(), _disc_value, no_field_names_, names));
@@ -188,6 +192,9 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       };
 
       const auto embellish_error = [&](Error _e) {
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          return Error();
+        }
         return make_tagged_union_alternative_error(
             _discriminator.string_view(), _disc_value, std::move(_e));
       };
@@ -213,6 +220,9 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
     };
 
     const auto embellish_error = [](const auto&) {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return Error();
+      }
       return make_tagged_union_missing_discriminator_error(
           _discriminator.string_view(), no_field_names_);
     };

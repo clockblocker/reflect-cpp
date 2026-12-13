@@ -95,7 +95,11 @@ class ViewReaderWithDefault {
       *_already_assigned = true;
       auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
       if (!res) {
-        _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          _errors->mark_suppressed_failure();
+        } else {
+          _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
+        }
         return;
       }
       if constexpr (std::is_pointer_v<OriginalType>) {
@@ -118,8 +122,12 @@ class ViewReaderWithDefault {
         std::remove_pointer_t<typename ExtraFieldsType::Type>>;
     auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
     if (!res) {
-      _errors->emplace_back(
-          wrap_field_error(_current_name, std::move(res).error()));
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        _errors->mark_suppressed_failure();
+      } else {
+        _errors->emplace_back(
+            wrap_field_error(_current_name, std::move(res).error()));
+      }
       return;
     }
     extra_fields->emplace(std::string(_current_name), std::move(*res));
@@ -144,8 +152,12 @@ class ViewReaderWithDefault {
       }
     } else if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
       if (!already_assigned) {
-        _errors->emplace_back(
-            make_unused_field_with_default_error(_current_name));
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          _errors->mark_suppressed_failure();
+        } else {
+          _errors->emplace_back(
+              make_unused_field_with_default_error(_current_name));
+        }
       }
     }
   }

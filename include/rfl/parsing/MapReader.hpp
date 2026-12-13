@@ -64,7 +64,11 @@ class MapReader {
         map_->emplace(std::move(*res));
       }
     } else {
-      errors_->emplace_back(wrap_field_error(_name, std::move(res).error()));
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        errors_->mark_suppressed_failure();
+      } else {
+        errors_->emplace_back(wrap_field_error(_name, std::move(res).error()));
+      }
     }
   }
 

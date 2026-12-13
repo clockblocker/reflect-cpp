@@ -119,8 +119,12 @@ class ViewReader {
         constexpr auto name = FieldType::name();
         // Reserve lazily to avoid error-vector reallocations while keeping
         // successful reads allocation-free.
-        _errors->reserve(size_);
-        _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          _errors->mark_suppressed_failure();
+        } else {
+          _errors->reserve(size_);
+          _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
+        }
         return;
       }
       if constexpr (std::is_pointer_v<OriginalType>) {
@@ -149,8 +153,12 @@ class ViewReader {
     }
     auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
     if (!res) [[unlikely]] {
-      _errors->emplace_back(
-          wrap_field_error(_current_name, std::move(res).error()));
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        _errors->mark_suppressed_failure();
+      } else {
+        _errors->emplace_back(
+            wrap_field_error(_current_name, std::move(res).error()));
+      }
       return;
     }
     extra_fields->emplace(std::string(_current_name), std::move(*res));

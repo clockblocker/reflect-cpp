@@ -11,6 +11,7 @@
 #include "../Variant.hpp"
 #include "../internal/add_tags_to_variants_v.hpp"
 #include "../internal/all_fields.hpp"
+#include "../internal/cold.hpp"
 #include "../internal/to_ptr_field.hpp"
 #include "../internal/variants_as_one_of_v.hpp"
 #include "../visit.hpp"
@@ -23,6 +24,7 @@
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "schemaful/VariantReader.hpp"
 #include "to_single_error_message.hpp"
+#include "variant_probe_state.hpp"
 
 namespace rfl::parsing {
 
@@ -115,21 +117,9 @@ class ParserVariant<R, W, std::variant<AlternativeTypes...>, ProcessorsType> {
           });
 
     } else {
-      std::optional<std::variant<AlternativeTypes...>> result;
-      std::vector<std::string> errors;
-      read_variant(
-          _r, _var, &result, &errors,
-          std::make_integer_sequence<int, sizeof...(AlternativeTypes)>());
-      if (result) {
-        return std::move(*result);
-      } else {
-        return error(
-            to_single_error_message(errors,
-                                    "Could not parse the variant. Each of the "
-                                    "possible alternatives failed "
-                                    "for the following reasons: ",
-                                    100000));
-      }
+      return read_untagged_variant(
+          _r, _var,
+          std::make_index_sequence<sizeof...(AlternativeTypes)>());
     }
   }
 
@@ -259,42 +249,91 @@ class ParserVariant<R, W, std::variant<AlternativeTypes...>, ProcessorsType> {
    * @param _result The result pointer to store the parsed alternative.
    * @param _errors The vector of errors to add parsing errors to.
    */
-  template <int _i>
-  static void read_one_alternative(
+  static constexpr std::size_t kVariantErrorLimit = 32;
+
+  template <std::size_t _i>
+  static bool probe_one_alternative(
       const R& _r, const InputVarType& _var,
-      std::optional<std::variant<AlternativeTypes...>>* _result,
-      std::vector<std::string>* _errors) noexcept {
-    if (!*_result) {
-      using AltType =
-          std::remove_cvref_t<internal::nth_element_t<_i, AlternativeTypes...>>;
-      auto res = Parser<R, W, AltType, ProcessorsType>::read(_r, _var);
-      if (res) {
-        _result->emplace(std::move(*res));
-      } else {
-        // Reserve lazily, so that reading an alternative that matches
-        // does not allocate.
-        _errors->reserve(sizeof...(AlternativeTypes));
-        _errors->emplace_back(std::move(res).error().what());
-      }
+      std::optional<std::variant<AlternativeTypes...>>* _result) noexcept {
+    using AltType =
+        std::remove_cvref_t<internal::nth_element_t<_i, AlternativeTypes...>>;
+    auto res = Parser<R, W, AltType, ProcessorsType>::read(_r, _var);
+    if (res) {
+      _result->emplace(std::in_place_index<_i>, std::move(*res));
+      return true;
     }
+    return false;
   }
 
-  /**
-   * @brief Reads the variant from the input by trying each alternative.
-   *
-   * @tparam _is The indices of the alternatives.
-   * @param _r The reader to use.
-   * @param _var The input variable to read from.
-   * @param _result The result pointer to store the parsed alternative.
-   * @param _errors The vector of errors to add parsing errors to.
-   */
-  template <int... _is>
-  static void read_variant(
+  template <std::size_t _i>
+  static bool diagnose_one_alternative(
       const R& _r, const InputVarType& _var,
       std::optional<std::variant<AlternativeTypes...>>* _result,
-      std::vector<std::string>* _errors,
-      std::integer_sequence<int, _is...>) noexcept {
-    (read_one_alternative<_is>(_r, _var, _result, _errors), ...);
+      std::vector<std::string>* _errors, const std::size_t _reserve_count,
+      const std::size_t _max_stored) noexcept {
+    using AltType =
+        std::remove_cvref_t<internal::nth_element_t<_i, AlternativeTypes...>>;
+    auto res = Parser<R, W, AltType, ProcessorsType>::read(_r, _var);
+    if (res) {
+      _result->emplace(std::in_place_index<_i>, std::move(*res));
+      return true;
+    }
+    if (_errors->size() < _max_stored) {
+      _errors->reserve(_reserve_count);
+      _errors->emplace_back(std::move(res).error().what());
+    }
+    return false;
+  }
+
+  template <std::size_t... _is>
+  static Result<std::variant<AlternativeTypes...>> read_untagged_variant(
+      const R& _r, const InputVarType& _var,
+      std::index_sequence<_is...>) noexcept {
+    if constexpr (sizeof...(AlternativeTypes) > 1) {
+      if (!variant_probe_is_diagnosing()) [[likely]] {
+        std::optional<std::variant<AlternativeTypes...>> result;
+        bool matched = false;
+        {
+          const VariantProbeGuard probe_guard;
+          matched = (probe_one_alternative<_is>(_r, _var, &result) || ...);
+        }
+        if (matched && result) [[likely]] {
+          return std::move(*result);
+        }
+        // When nested inside an outer variant probe, avoid diagnostic retries
+        // (preventing O(2^D) blowup on nested failing variants).
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          return error(Error());
+        }
+      }
+    }
+    return diagnose_untagged_variant(_r, _var, std::index_sequence<_is...>());
+  }
+
+  template <std::size_t... _is>
+  static RFL_COLD Result<std::variant<AlternativeTypes...>>
+  diagnose_untagged_variant(const R& _r, const InputVarType& _var,
+                            std::index_sequence<_is...>) noexcept {
+    const VariantDiagnosticGuard diagnostic_guard;
+    constexpr std::size_t max_stored = kVariantErrorLimit + 1;
+    constexpr std::size_t reserve_count =
+        sizeof...(AlternativeTypes) < max_stored ? sizeof...(AlternativeTypes)
+                                                 : max_stored;
+    std::optional<std::variant<AlternativeTypes...>> result;
+    std::vector<std::string> errors;
+    const bool matched =
+        (diagnose_one_alternative<_is>(_r, _var, &result, &errors,
+                                       reserve_count, max_stored) ||
+         ...);
+    if (matched && result) [[unlikely]] {
+      return std::move(*result);
+    }
+    return error(to_single_error_message(
+        std::move(errors),
+        "Could not parse the variant. Each of the "
+        "possible alternatives failed "
+        "for the following reasons: ",
+        kVariantErrorLimit));
   }
 };
 
