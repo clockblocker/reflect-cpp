@@ -2,6 +2,7 @@
 #define RFL_PARSING_SCHEMA_TYPE_HPP_
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -32,6 +33,11 @@ struct RFL_API Type {
   struct UInt64 {};
 
   struct Integer {};
+
+  struct BoundedInteger {
+    std::int64_t minimum_;
+    std::uint64_t maximum_;
+  };
 
   struct Float {};
 
@@ -116,8 +122,8 @@ struct RFL_API Type {
 
   using VariantType =
       rfl::Variant<Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
-                   UInt64, Integer, Float, Double, String, AnyOf, DefaultVal,
-                   Deprecated, Description, DescribedLiteral,
+                   UInt64, Integer, BoundedInteger, Float, Double, String,
+                   AnyOf, DefaultVal, Deprecated, Description, DescribedLiteral,
                    FixedSizeTypedArray, Literal, Object, Optional, Reference,
                    StringMap, Tuple, TypedArray, Validated>;
 
