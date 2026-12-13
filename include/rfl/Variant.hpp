@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
@@ -86,6 +87,24 @@ class Variant {
     requires internal::variant::is_alternative_type_v<T, AlternativeTypes...>
   Variant(T&& _t) noexcept : index_(IndexType()), data_(DataType()) {
     move_from_type(std::forward<T>(_t));
+  }
+
+  /// @brief Constructs the Variant in-place at alternative index `_i`.
+  template <std::size_t _i, class... Args>
+    requires(_i < sizeof...(AlternativeTypes) &&
+             std::is_constructible_v<
+                 std::remove_cvref_t<
+                     internal::nth_element_t<_i, AlternativeTypes...>>,
+                 Args...>)
+  explicit Variant(std::in_place_index_t<_i>, Args&&... _args) noexcept(
+      std::is_nothrow_constructible_v<
+          std::remove_cvref_t<internal::nth_element_t<_i, AlternativeTypes...>>,
+          Args...>)
+      : index_(static_cast<IndexType>(_i)) {
+    using CurrentType =
+        std::remove_cvref_t<internal::nth_element_t<_i, AlternativeTypes...>>;
+    ::new (static_cast<void*>(data_.data()))
+        CurrentType(std::forward<Args>(_args)...);
   }
 
   /// @brief Destroys the contained value if necessary.
