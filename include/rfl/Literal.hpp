@@ -62,7 +62,7 @@ class Literal {
   Literal(const std::string& _str) : value_(find_value(_str).value()) {}
 
   /// Default constructor - initializes to the first value (index 0).
-  constexpr Literal() : value_(0) {}
+  constexpr Literal() noexcept : value_(0) {}
 
   /// Destructor.
   ~Literal() = default;
