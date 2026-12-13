@@ -4,8 +4,11 @@
 #include <utility>
 
 #include "../Generic.hpp"
+#include "../Processors.hpp"
 #include "../parsing/Parent.hpp"
+#include "FastWriter.hpp"
 #include "Parser.hpp"
+#include "PtrReader.hpp"
 
 namespace rfl {
 namespace generic {
@@ -19,9 +22,11 @@ namespace generic {
 template <class... Ps>
 Generic write(const auto& _t) {
   using T = std::remove_cvref_t<decltype(_t)>;
-  using ParentType = parsing::Parent<Writer>;
-  auto w = Writer();
-  Parser<T, Processors<Ps...>>::write(w, _t, typename ParentType::Root{});
+  using FastW = internal::generic::FastWriter;
+  using ParentType = parsing::Parent<FastW>;
+  auto w = FastW();
+  parsing::Parser<internal::generic::PtrReader, FastW, T,
+                  Processors<Ps...>>::write(w, _t, typename ParentType::Root{});
   return std::move(w.root());
 }
 

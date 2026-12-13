@@ -79,14 +79,64 @@
 
 namespace rfl::parsing {
 
+template <class X>
+struct fallback_generic_reader {
+  using type = X;
+};
+
+template <class X>
+  requires requires { typename X::rfl_generic_ptr_reader_tag_; }
+struct fallback_generic_reader<X> {
+  using type = typename X::FallbackReaderType;
+};
+
+template <class X>
+struct fallback_generic_writer {
+  using type = X;
+};
+
+template <class X>
+  requires requires { typename X::rfl_generic_fast_writer_tag_; }
+struct fallback_generic_writer<X> {
+  using type = typename X::FallbackWriterType;
+};
+
 /// Default case - anything that cannot be explicitly matched.
 template <class R, class W, class T, class ProcessorsType>
   requires AreReaderAndWriter<R, W, T>
 struct Parser {
  public:
+  using rfl_is_primary_parser_t_ = void;
+
   using InputVarType = typename R::InputVarType;
 
   using ParentType = Parent<W>;
+
+  static consteval bool use_generic_ptr_fallback() {
+    if constexpr (requires { typename R::rfl_generic_ptr_reader_tag_; }) {
+      using FallbackR = typename fallback_generic_reader<R>::type;
+      using FallbackW = typename fallback_generic_writer<W>::type;
+      return !requires {
+        typename Parser<FallbackR, FallbackW, T, ProcessorsType>::
+            rfl_is_primary_parser_t_;
+      };
+    } else {
+      return false;
+    }
+  }
+
+  static consteval bool use_generic_fast_writer_fallback() {
+    if constexpr (requires { typename W::rfl_generic_fast_writer_tag_; }) {
+      using FallbackR = typename fallback_generic_reader<R>::type;
+      using FallbackW = typename fallback_generic_writer<W>::type;
+      return !requires {
+        typename Parser<FallbackR, FallbackW, T, ProcessorsType>::
+            rfl_is_primary_parser_t_;
+      };
+    } else {
+      return false;
+    }
+  }
 
   /**
    * @brief Reads a value from the input.
@@ -96,7 +146,16 @@ struct Parser {
    * @return A Result containing the parsed value or an error.
    */
   static RFL_ALWAYS_INLINE auto read(const R& _r, const InputVarType& _var) {
-    if constexpr (internal::is_basic_type_v<T>) {
+    if constexpr (use_generic_ptr_fallback()) {
+      using FallbackR = typename fallback_generic_reader<R>::type;
+      using FallbackW = typename fallback_generic_writer<W>::type;
+      if (!_var) {
+        return Result<T>(error("rfl::Generic: Input pointer is null."));
+      }
+      return Parser<FallbackR, FallbackW, T, ProcessorsType>::read(FallbackR{},
+                                                                   *_var);
+
+    } else if constexpr (internal::is_basic_type_v<T>) {
       return ParserBasicType<R, W, T, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_bytestring_v<T>) {
@@ -303,7 +362,15 @@ struct Parser {
    */
   template <class P>
   static void write(const W& _w, const T& _var, const P& _parent) {
-    if constexpr (internal::is_basic_type_v<T>) {
+    if constexpr (use_generic_fast_writer_fallback()) {
+      using FallbackR = typename fallback_generic_reader<R>::type;
+      using FallbackW = typename fallback_generic_writer<W>::type;
+      FallbackW fw{};
+      Parser<FallbackR, FallbackW, T, ProcessorsType>::write(
+          fw, _var, typename Parent<FallbackW>::Root{});
+      ParentType::add_value(_w, std::move(fw.root()), _parent);
+
+    } else if constexpr (internal::is_basic_type_v<T>) {
       ParserBasicType<R, W, T, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_bytestring_v<T>) {
