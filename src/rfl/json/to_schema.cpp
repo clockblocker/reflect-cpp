@@ -125,6 +125,89 @@ struct SizeBounds {
   std::optional<size_t> max_size{};
 };
 
+struct EmitContext {
+  bool no_required = false;
+  bool unwrap_optionals = false;
+  bool omit_empty_required = false;
+};
+
+const std::string* peel_root_reference(const parsing::schema::Type& _type,
+                                       Annotations& _ann) {
+  using Type = parsing::schema::Type;
+  return _type.variant_.visit([&](const auto& _t) -> const std::string* {
+    using T = std::remove_cvref_t<decltype(_t)>;
+    if constexpr (std::is_same_v<T, Type::Reference>) {
+      return &_t.name_;
+    } else if constexpr (std::is_same_v<T, Type::DefaultVal>) {
+      if (_ann.default_value == nullptr && _t.default_value_.has_value()) {
+        _ann.default_value = &*_t.default_value_;
+      }
+      return peel_root_reference(*_t.type_, _ann);
+    } else if constexpr (std::is_same_v<T, Type::Deprecated>) {
+      if (_ann.description == nullptr) {
+        _ann.description = &_t.description_;
+      }
+      _ann.deprecated = true;
+      if (_ann.deprecation_message == nullptr) {
+        _ann.deprecation_message = &_t.deprecation_message_;
+      }
+      return peel_root_reference(*_t.type_, _ann);
+    } else if constexpr (std::is_same_v<T, Type::Description>) {
+      if (_ann.description == nullptr) {
+        _ann.description = &_t.description_;
+      }
+      return peel_root_reference(*_t.type_, _ann);
+    } else {
+      return nullptr;
+    }
+  });
+}
+
+bool type_references_name(const parsing::schema::Type& _type,
+                          const std::string_view _name) {
+  using Type = parsing::schema::Type;
+  return _type.variant_.visit([&](const auto& _t) -> bool {
+    using T = std::remove_cvref_t<decltype(_t)>;
+    if constexpr (std::is_same_v<T, Type::Reference>) {
+      return _t.name_ == _name;
+    } else if constexpr (std::is_same_v<T, Type::AnyOf> ||
+                         std::is_same_v<T, Type::Tuple>) {
+      for (const auto& elem : _t.types_) {
+        if (type_references_name(elem, _name)) {
+          return true;
+        }
+      }
+      return false;
+    } else if constexpr (std::is_same_v<T, Type::DefaultVal> ||
+                         std::is_same_v<T, Type::Deprecated> ||
+                         std::is_same_v<T, Type::Description> ||
+                         std::is_same_v<T, Type::FixedSizeTypedArray> ||
+                         std::is_same_v<T, Type::Optional> ||
+                         std::is_same_v<T, Type::TypedArray> ||
+                         std::is_same_v<T, Type::Validated>) {
+      return type_references_name(*_t.type_, _name);
+    } else if constexpr (std::is_same_v<T, Type::StringMap>) {
+      return type_references_name(*_t.value_type_, _name);
+    } else if constexpr (std::is_same_v<T, Type::Object>) {
+      for (const auto& [_, v] : _t.types_) {
+        if (type_references_name(v, _name)) {
+          return true;
+        }
+      }
+      return _t.additional_properties_.visit([&](const auto& _a) -> bool {
+        using A = std::remove_cvref_t<decltype(_a)>;
+        if constexpr (std::is_same_v<A, std::shared_ptr<Type>>) {
+          return _a && type_references_name(*_a, _name);
+        } else {
+          return false;
+        }
+      });
+    } else {
+      return false;
+    }
+  });
+}
+
 yyjson_mut_val* make_obj(yyjson_mut_doc* _doc) {
   yyjson_mut_val* obj = yyjson_mut_obj(_doc);
   if (!obj) {
@@ -273,26 +356,26 @@ bool supports_size_validation(const parsing::schema::Type& _type) {
 
 void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
                       const parsing::schema::Type& _type,
-                      const bool _no_required, const Annotations& _ann,
+                      const EmitContext& _ctx, const Annotations& _ann,
                       const SizeBounds& _bounds);
 
 yyjson_mut_val* emit_type_object(yyjson_mut_doc* _doc,
                                  const parsing::schema::Type& _type,
-                                 const bool _no_required,
+                                 const EmitContext& _ctx,
                                  const Annotations& _ann,
                                  const SizeBounds& _bounds) {
   yyjson_mut_val* obj = make_obj(_doc);
-  emit_type_fields(_doc, obj, _type, _no_required, _ann, _bounds);
+  emit_type_fields(_doc, obj, _type, _ctx, _ann, _bounds);
   return obj;
 }
 
 void emit_size_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
                       const parsing::schema::Type& _type,
                       const parsing::schema::ValidationType& _size_limit,
-                      const bool _no_required, const Annotations& _ann,
+                      const EmitContext& _ctx, const Annotations& _ann,
                       const SizeBounds& _bounds) {
   if (!supports_size_validation(_type)) {
-    emit_type_fields(_doc, _obj, _type, _no_required, _ann, _bounds);
+    emit_type_fields(_doc, _obj, _type, _ctx, _ann, _bounds);
     return;
   }
   using ValidationType = parsing::schema::ValidationType;
@@ -303,14 +386,14 @@ void emit_size_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       if (!next.min_size.has_value()) {
         next.min_size = variant_num_to_size(_lim.value_);
       }
-      emit_type_fields(_doc, _obj, _type, _no_required, _ann, next);
+      emit_type_fields(_doc, _obj, _type, _ctx, _ann, next);
 
     } else if constexpr (std::is_same_v<V, ValidationType::Maximum>) {
       SizeBounds next = _bounds;
       if (!next.max_size.has_value()) {
         next.max_size = variant_num_to_size(_lim.value_);
       }
-      emit_type_fields(_doc, _obj, _type, _no_required, _ann, next);
+      emit_type_fields(_doc, _obj, _type, _ctx, _ann, next);
 
     } else if constexpr (std::is_same_v<V, ValidationType::EqualTo>) {
       SizeBounds next = _bounds;
@@ -321,14 +404,14 @@ void emit_size_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       if (!next.max_size.has_value()) {
         next.max_size = s;
       }
-      emit_type_fields(_doc, _obj, _type, _no_required, _ann, next);
+      emit_type_fields(_doc, _obj, _type, _ctx, _ann, next);
 
     } else if constexpr (std::is_same_v<V, ValidationType::AnyOf>) {
       emit_annotations(_doc, _obj, _ann);
       yyjson_mut_val* arr = make_arr(_doc);
       for (const auto& limiter : _lim.types_) {
         yyjson_mut_val* item = make_obj(_doc);
-        emit_size_fields(_doc, item, _type, limiter, _no_required, {}, {});
+        emit_size_fields(_doc, item, _type, limiter, _ctx, {}, {});
         add_arr_val(arr, item);
       }
       add_field(_doc, _obj, "anyOf", arr);
@@ -338,13 +421,13 @@ void emit_size_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       yyjson_mut_val* arr = make_arr(_doc);
       for (const auto& limiter : _lim.types_) {
         yyjson_mut_val* item = make_obj(_doc);
-        emit_size_fields(_doc, item, _type, limiter, _no_required, {}, {});
+        emit_size_fields(_doc, item, _type, limiter, _ctx, {}, {});
         add_arr_val(arr, item);
       }
       add_field(_doc, _obj, "allOf", arr);
 
     } else {
-      emit_type_fields(_doc, _obj, _type, _no_required, _ann, _bounds);
+      emit_type_fields(_doc, _obj, _type, _ctx, _ann, _bounds);
     }
   });
 }
@@ -353,16 +436,16 @@ void emit_validation_fields(
     yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
     const parsing::schema::Type& _type,
     const parsing::schema::ValidationType& _validation_type,
-    const bool _no_required, const Annotations& _ann,
+    const EmitContext& _ctx, const Annotations& _ann,
     const SizeBounds& _bounds);
 
 yyjson_mut_val* emit_validation_object(
     yyjson_mut_doc* _doc, const parsing::schema::Type& _type,
     const parsing::schema::ValidationType& _validation_type,
-    const bool _no_required, const Annotations& _ann,
+    const EmitContext& _ctx, const Annotations& _ann,
     const SizeBounds& _bounds) {
   yyjson_mut_val* obj = make_obj(_doc);
-  emit_validation_fields(_doc, obj, _type, _validation_type, _no_required, _ann,
+  emit_validation_fields(_doc, obj, _type, _validation_type, _ctx, _ann,
                          _bounds);
   return obj;
 }
@@ -371,7 +454,7 @@ void emit_validation_fields(
     yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
     const parsing::schema::Type& _type,
     const parsing::schema::ValidationType& _validation_type,
-    const bool _no_required, const Annotations& _ann,
+    const EmitContext& _ctx, const Annotations& _ann,
     const SizeBounds& _bounds) {
   using ValidationType = parsing::schema::ValidationType;
   _validation_type.variant_.visit([&](const auto& _v) {
@@ -380,8 +463,7 @@ void emit_validation_fields(
       emit_annotations(_doc, _obj, _ann);
       yyjson_mut_val* arr = make_arr(_doc);
       for (const auto& t : _v.types_) {
-        add_arr_val(
-            arr, emit_validation_object(_doc, _type, t, _no_required, {}, {}));
+        add_arr_val(arr, emit_validation_object(_doc, _type, t, _ctx, {}, {}));
       }
       add_field(_doc, _obj, "allOf", arr);
 
@@ -389,8 +471,7 @@ void emit_validation_fields(
       emit_annotations(_doc, _obj, _ann);
       yyjson_mut_val* arr = make_arr(_doc);
       for (const auto& t : _v.types_) {
-        add_arr_val(
-            arr, emit_validation_object(_doc, _type, t, _no_required, {}, {}));
+        add_arr_val(arr, emit_validation_object(_doc, _type, t, _ctx, {}, {}));
       }
       add_field(_doc, _obj, "anyOf", arr);
 
@@ -398,8 +479,7 @@ void emit_validation_fields(
       emit_annotations(_doc, _obj, _ann);
       yyjson_mut_val* arr = make_arr(_doc);
       for (const auto& t : _v.types_) {
-        add_arr_val(
-            arr, emit_validation_object(_doc, _type, t, _no_required, {}, {}));
+        add_arr_val(arr, emit_validation_object(_doc, _type, t, _ctx, {}, {}));
       }
       add_field(_doc, _obj, "oneOf", arr);
 
@@ -409,8 +489,7 @@ void emit_validation_fields(
       add_str_field(_doc, _obj, "pattern", _v.pattern_);
 
     } else if constexpr (std::is_same_v<T, ValidationType::Size>) {
-      emit_size_fields(_doc, _obj, _type, *_v.size_limit_, _no_required, _ann,
-                       _bounds);
+      emit_size_fields(_doc, _obj, _type, *_v.size_limit_, _ctx, _ann, _bounds);
 
     } else if constexpr (std::is_same_v<T, ValidationType::ExclusiveMaximum>) {
       const auto num_type = numeric_type_to_string(_type);
@@ -484,7 +563,7 @@ void emit_validation_fields(
 
 void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
                       const parsing::schema::Type& _type,
-                      const bool _no_required, const Annotations& _ann,
+                      const EmitContext& _ctx, const Annotations& _ann,
                       const SizeBounds& _bounds) {
   using Type = parsing::schema::Type;
   _type.variant_.visit([&](const auto& _t) {
@@ -530,7 +609,7 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       emit_annotations(_doc, _obj, _ann);
       yyjson_mut_val* arr = make_arr(_doc);
       for (const auto& t : _t.types_) {
-        add_arr_val(arr, emit_type_object(_doc, t, _no_required, {}, {}));
+        add_arr_val(arr, emit_type_object(_doc, t, _ctx, {}, {}));
       }
       add_field(_doc, _obj, "anyOf", arr);
 
@@ -539,7 +618,7 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       if (next.default_value == nullptr && _t.default_value_.has_value()) {
         next.default_value = &*_t.default_value_;
       }
-      emit_type_fields(_doc, _obj, *_t.type_, _no_required, next, _bounds);
+      emit_type_fields(_doc, _obj, *_t.type_, _ctx, next, _bounds);
 
     } else if constexpr (std::is_same_v<T, Type::Deprecated>) {
       Annotations next = _ann;
@@ -550,20 +629,20 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       if (next.deprecation_message == nullptr) {
         next.deprecation_message = &_t.deprecation_message_;
       }
-      emit_type_fields(_doc, _obj, *_t.type_, _no_required, next, _bounds);
+      emit_type_fields(_doc, _obj, *_t.type_, _ctx, next, _bounds);
 
     } else if constexpr (std::is_same_v<T, Type::Description>) {
       Annotations next = _ann;
       if (next.description == nullptr) {
         next.description = &_t.description_;
       }
-      emit_type_fields(_doc, _obj, *_t.type_, _no_required, next, _bounds);
+      emit_type_fields(_doc, _obj, *_t.type_, _ctx, next, _bounds);
 
     } else if constexpr (std::is_same_v<T, Type::FixedSizeTypedArray>) {
       add_lit_field(_doc, _obj, "type", "array");
       emit_annotations(_doc, _obj, _ann);
       add_field(_doc, _obj, "items",
-                emit_type_object(_doc, *_t.type_, _no_required, {}, {}));
+                emit_type_object(_doc, *_t.type_, _ctx, {}, {}));
       add_field(_doc, _obj, "minItems",
                 yyjson_mut_uint(_doc, static_cast<uint64_t>(_t.size_)));
       add_field(_doc, _obj, "maxItems",
@@ -597,14 +676,15 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       yyjson_mut_val* props = make_obj(_doc);
       yyjson_mut_val* req = make_arr(_doc);
       for (const auto& [k, v] : _t.types_) {
-        add_dyn_field(_doc, props, k,
-                      emit_type_object(_doc, v, _no_required, {}, {}));
-        if (!is_optional(v) && !_no_required) {
+        add_dyn_field(_doc, props, k, emit_type_object(_doc, v, _ctx, {}, {}));
+        if (!is_optional(v) && !_ctx.no_required) {
           add_arr_val(req, make_str(_doc, k));
         }
       }
       add_field(_doc, _obj, "properties", props);
-      add_field(_doc, _obj, "required", req);
+      if (!_ctx.omit_empty_required || yyjson_mut_arr_size(req) > 0) {
+        add_field(_doc, _obj, "required", req);
+      }
       _t.additional_properties_.visit([&](const auto& _a) {
         using A = std::remove_cvref_t<decltype(_a)>;
         if constexpr (std::is_same_v<A, bool>) {
@@ -613,21 +693,25 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
         } else {
           if (_a) {
             add_field(_doc, _obj, "additionalProperties",
-                      emit_type_object(_doc, *_a, _no_required, {}, {}));
+                      emit_type_object(_doc, *_a, _ctx, {}, {}));
           }
         }
       });
 
     } else if constexpr (std::is_same_v<T, Type::Optional>) {
-      yyjson_mut_val* inner =
-          emit_type_object(_doc, *_t.type_, _no_required, {}, {});
-      emit_annotations(_doc, _obj, _ann);
-      yyjson_mut_val* arr = make_arr(_doc);
-      add_arr_val(arr, inner);
-      yyjson_mut_val* null_obj = make_obj(_doc);
-      add_lit_field(_doc, null_obj, "type", "null");
-      add_arr_val(arr, null_obj);
-      add_field(_doc, _obj, "anyOf", arr);
+      if (_ctx.unwrap_optionals) {
+        emit_type_fields(_doc, _obj, *_t.type_, _ctx, _ann, _bounds);
+      } else {
+        yyjson_mut_val* inner =
+            emit_type_object(_doc, *_t.type_, _ctx, {}, {});
+        emit_annotations(_doc, _obj, _ann);
+        yyjson_mut_val* arr = make_arr(_doc);
+        add_arr_val(arr, inner);
+        yyjson_mut_val* null_obj = make_obj(_doc);
+        add_lit_field(_doc, null_obj, "type", "null");
+        add_arr_val(arr, null_obj);
+        add_field(_doc, _obj, "anyOf", arr);
+      }
 
     } else if constexpr (std::is_same_v<T, Type::Reference>) {
       const std::string ref_str = "#/$defs/" + _t.name_;
@@ -638,14 +722,14 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       add_lit_field(_doc, _obj, "type", "object");
       emit_annotations(_doc, _obj, _ann);
       add_field(_doc, _obj, "additionalProperties",
-                emit_type_object(_doc, *_t.value_type_, _no_required, {}, {}));
+                emit_type_object(_doc, *_t.value_type_, _ctx, {}, {}));
 
     } else if constexpr (std::is_same_v<T, Type::Tuple>) {
       add_lit_field(_doc, _obj, "type", "array");
       emit_annotations(_doc, _obj, _ann);
       yyjson_mut_val* items = make_arr(_doc);
       for (const auto& t : _t.types_) {
-        add_arr_val(items, emit_type_object(_doc, t, _no_required, {}, {}));
+        add_arr_val(items, emit_type_object(_doc, t, _ctx, {}, {}));
       }
       add_field(_doc, _obj, "prefixItems", items);
       add_field(_doc, _obj, "items", yyjson_mut_bool(_doc, false));
@@ -654,7 +738,7 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       add_lit_field(_doc, _obj, "type", "array");
       emit_annotations(_doc, _obj, _ann);
       add_field(_doc, _obj, "items",
-                emit_type_object(_doc, *_t.type_, _no_required, {}, {}));
+                emit_type_object(_doc, *_t.type_, _ctx, {}, {}));
       if (_bounds.min_size.has_value()) {
         add_field(_doc, _obj, "minItems",
                   yyjson_mut_uint(_doc,
@@ -667,8 +751,8 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       }
 
     } else if constexpr (std::is_same_v<T, Type::Validated>) {
-      emit_validation_fields(_doc, _obj, *_t.type_, _t.validation_,
-                             _no_required, _ann, _bounds);
+      emit_validation_fields(_doc, _obj, *_t.type_, _t.validation_, _ctx, _ann,
+                             _bounds);
 
     } else {
       static_assert(rfl::always_false_v<T>, "Not all cases were covered.");
@@ -681,9 +765,8 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
 }  // namespace internal
 
 std::string to_schema_internal_schema(
-    const parsing::schema::Definition& internal_schema,
-    const yyjson_write_flag _flag, const bool _no_required,
-    const std::string& comment) {
+    const parsing::schema::Definition& internal_schema, const bool _no_required,
+    const SchemaOptions& _options) {
   std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)> doc(
       yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
   if (!doc) {
@@ -692,24 +775,70 @@ std::string to_schema_internal_schema(
   yyjson_mut_val* root_obj = internal::make_obj(doc.get());
   yyjson_mut_doc_set_root(doc.get(), root_obj);
 
-  internal::add_lit_field(doc.get(), root_obj, "$schema",
-                          "https://json-schema.org/draft/2020-12/schema");
-  if (!comment.empty()) {
-    internal::add_str_field(doc.get(), root_obj, "$comment", comment);
+  if (!_options.omit_schema_keyword) {
+    internal::add_lit_field(doc.get(), root_obj, "$schema",
+                            "https://json-schema.org/draft/2020-12/schema");
+  }
+  if (!_options.comment.empty()) {
+    internal::add_str_field(doc.get(), root_obj, "$comment", _options.comment);
   }
 
-  internal::emit_type_fields(doc.get(), root_obj, internal_schema.root_,
-                             _no_required, {}, {});
+  const internal::EmitContext ctx{
+      .no_required = _no_required,
+      .unwrap_optionals = _options.unwrap_optionals,
+      .omit_empty_required = _options.omit_empty_required,
+  };
+
+  const std::string* inlined_root_name = nullptr;
+  bool keep_inlined_root_def = false;
+  if (_options.inline_root) {
+    internal::Annotations root_ann{};
+    if (const auto* ref_name =
+            internal::peel_root_reference(internal_schema.root_, root_ann)) {
+      if (const auto it = internal_schema.definitions_.find(*ref_name);
+          it != internal_schema.definitions_.end()) {
+        inlined_root_name = ref_name;
+        for (const auto& [_, def_type] : internal_schema.definitions_) {
+          if (internal::type_references_name(def_type, *ref_name)) {
+            keep_inlined_root_def = true;
+            break;
+          }
+        }
+        internal::emit_type_fields(doc.get(), root_obj, it->second, ctx,
+                                   root_ann, {});
+      }
+    }
+  }
+
+  if (inlined_root_name == nullptr) {
+    internal::emit_type_fields(doc.get(), root_obj, internal_schema.root_, ctx,
+                               {}, {});
+  }
 
   yyjson_mut_val* defs = internal::make_obj(doc.get());
   for (const auto& [k, v] : internal_schema.definitions_) {
+    if (inlined_root_name != nullptr && !keep_inlined_root_def &&
+        k == *inlined_root_name) {
+      continue;
+    }
     internal::add_dyn_field(
         doc.get(), defs, k,
-        internal::emit_type_object(doc.get(), v, _no_required, {}, {}));
+        internal::emit_type_object(doc.get(), v, ctx, {}, {}));
   }
-  internal::add_field(doc.get(), root_obj, "$defs", defs);
+  if (!_options.omit_empty_defs || yyjson_mut_obj_size(defs) > 0) {
+    internal::add_field(doc.get(), root_obj, "$defs", defs);
+  }
 
-  return internal::write_schema_doc_to_string(doc.get(), _flag);
+  return internal::write_schema_doc_to_string(doc.get(), _options.flag);
+}
+
+std::string to_schema_internal_schema(
+    const parsing::schema::Definition& internal_schema,
+    const yyjson_write_flag _flag, const bool _no_required,
+    const std::string& comment) {
+  return to_schema_internal_schema(
+      internal_schema, _no_required,
+      SchemaOptions{.flag = _flag, .comment = comment});
 }
 
 }  // namespace rfl::json

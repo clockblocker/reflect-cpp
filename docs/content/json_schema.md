@@ -244,3 +244,36 @@ const std::string json_schema = rfl::json::to_schema<Person>(rfl::json::pretty);
 ```
 
 `rfl::Deprecated` behaves like a thin wrapper around the underlying type, just like `rfl::Description`. You can access the underlying value using `.get()`, `.value()`, `operator()()`, `operator*()`, `operator->()`, or the assignment operator.
+
+## Inline / flat tool schemas (`rfl::json::SchemaOptions`)
+
+By default `rfl::json::to_schema` emits a JSON Schema Draft 2020-12 envelope with `"$schema"`, a root `"$ref"` into `"$defs"`, and `std::optional<T>` wrapped in `{"anyOf":[T,{"type":"null"}]}`.
+
+Consumers such as MCP `tools/list`, OpenAI function calling, and Anthropic `input_schema` expect a flat inline object schema at the root. Pass `rfl::json::SchemaOptions` (or the `SchemaOptions::flat()` preset) to control those options without post-processing:
+
+```cpp
+struct WebSearchArgs {
+  rfl::Description<"Search query.", std::string> query;
+  rfl::Description<"Max results.", std::optional<rfl::Validator<int, rfl::Minimum<1>>>> max_results;
+};
+
+const std::string tool_schema =
+    rfl::json::to_schema<WebSearchArgs, rfl::NoExtraFields>(
+        rfl::json::SchemaOptions::flat());
+```
+
+Produces:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "query": { "type": "string", "description": "Search query." },
+    "max_results": { "description": "Max results.", "minimum": 1, "type": "integer" }
+  },
+  "required": ["query"],
+  "additionalProperties": false
+}
+```
+
+Each flag (`inline_root`, `omit_schema_keyword`, `omit_empty_defs`, `unwrap_optionals`, `omit_empty_required`, plus `flag` and `comment`) can also be configured individually via designated initializers. Recursive root structs stay valid: the root object is inlined while its `$defs` entry is retained so internal `$ref` links resolve.
