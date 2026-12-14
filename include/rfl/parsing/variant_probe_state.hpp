@@ -51,9 +51,7 @@ class VariantProbeGuard {
 
 class VariantDiagnosticGuard {
  public:
-  VariantDiagnosticGuard() noexcept {
-    ++variant_probe_state_.diagnostic_depth;
-  }
+  VariantDiagnosticGuard() noexcept { ++variant_probe_state_.diagnostic_depth; }
 
   ~VariantDiagnosticGuard() noexcept {
     --variant_probe_state_.diagnostic_depth;
