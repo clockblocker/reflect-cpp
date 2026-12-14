@@ -27,13 +27,15 @@ struct PatternValidator {
   using Name = Literal<_name>;
   using Regex = Literal<_regex>;
 
-  /// Validates that a string matches the regex pattern.
+  /// Validates that a string matches the regex pattern using unanchored search,
+  /// matching JSON Schema Draft 2020-12 `pattern` (ECMA-262) semantics. Add
+  /// explicit `^` and `$` anchors for full-string matches.
   /// @param _str The string to validate
   /// @return Result containing the string if it matches, or an error if it doesn't
   static Result<std::string> validate(std::string _str) noexcept {
-    if (ctre::match<ctll::fixed_string<_regex.length>{
+    if (ctre::search<ctll::fixed_string<_regex.length>{
             ctll::construct_from_pointer, _regex.arr_.data()}>(_str)) {
-      return std::move(_str);
+      return _str;
     } else {
       std::stringstream stream;
       stream << "String '" << _str << "' did not match format '" << _name.str()
