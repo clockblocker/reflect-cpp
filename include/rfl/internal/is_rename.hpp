@@ -3,10 +3,13 @@
 
 #include <type_traits>
 
-#include "../Rename.hpp"
 #include "StringLiteral.hpp"
 
 namespace rfl {
+
+template <internal::StringLiteral _name, class Type>
+struct Rename;
+
 namespace internal {
 
 template <class T>
