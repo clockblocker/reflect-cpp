@@ -1,0 +1,237 @@
+#ifndef RFL_JSON_INTERNAL_DIRECTJSONBUF_HPP_
+#define RFL_JSON_INTERNAL_DIRECTJSONBUF_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <iosfwd>
+#include <limits>
+#include <string>
+#include <string_view>
+
+#include "../../common.hpp"
+#include "../../internal/always_inline.hpp"
+#include "../../internal/cold.hpp"
+#include "../../internal/noinline.hpp"
+#include "DirectJsonPrimitives.hpp"
+
+namespace rfl::json::internal {
+
+struct DirectJsonScratchSlot;
+
+/// Contiguous stack-backed output buffer for direct compact RFC 8259 JSON
+/// serialization without building an intermediate yyjson_mut_doc DOM.
+///
+/// Small payloads (<= 4 KiB) stay on the stack; larger payloads spill into a
+/// re-entrancy-safe thread-local raw scratch buffer. For reused caller strings
+/// (`_out.size() >= sizeof(stack_)`), `bind_output(_out)` writes directly into
+/// `_out.data()`, spilling out-of-capacity growth to raw TLS scratch and
+/// finalizing once in `finish_into()` (avoiding C++23 `resize_and_overwrite`
+/// UB and C++20 multi-grow zero-fill bloat).
+struct DirectJsonBuf {
+  char* ptr;
+  char* end;
+  char* data;
+  DirectJsonScratchSlot* tls_owner_ = nullptr;
+  std::string* out_str_ = nullptr;
+  std::string* spill_target_ = nullptr;
+  bool on_heap = false;
+  alignas(64) char stack_[4096];
+
+  DirectJsonBuf() noexcept
+      : ptr(stack_), end(stack_ + sizeof(stack_)), data(stack_) {}
+
+  ~DirectJsonBuf() noexcept {
+    if (on_heap) [[unlikely]] {
+      release_heap();
+    }
+    if (out_str_) [[unlikely]] {
+      out_str_->clear();
+    } else if (spill_target_) [[unlikely]] {
+      spill_target_->clear();
+    }
+  }
+
+  RFL_ALWAYS_INLINE void bind_output(std::string& _out) noexcept {
+    out_str_ = &_out;
+    data = _out.data();
+    ptr = data;
+    end = data + _out.size();
+  }
+
+  DirectJsonBuf(const DirectJsonBuf&) = delete;
+  DirectJsonBuf& operator=(const DirectJsonBuf&) = delete;
+
+  RFL_API RFL_COLD void grow(std::size_t _need);
+  RFL_API RFL_COLD void release_heap() noexcept;
+  RFL_API RFL_COLD RFL_NOINLINE void write_u64_slow(std::uint64_t _v);
+  RFL_API RFL_COLD RFL_NOINLINE void write_i64_slow(std::int64_t _v);
+  RFL_API RFL_COLD RFL_NOINLINE void write_double_slow(double _v);
+  RFL_API void write_string_slow(const char* _s, std::size_t _len,
+                                 std::size_t _pos);
+  [[noreturn]] RFL_API RFL_COLD static void throw_non_finite_double();
+  RFL_API void write_to_ostream(std::ostream& _stream) const;
+
+  RFL_ALWAYS_INLINE void ensure(const std::size_t _n) {
+    if (static_cast<std::size_t>(end - ptr) < _n) [[unlikely]] {
+      grow(_n);
+    }
+  }
+
+  /// Speculative capacity hint: pre-reserves raw scratch on staging writes,
+  /// but is a no-op while bound directly to a caller `std::string&` so
+  /// conservative over-estimates never bloat caller capacity.
+  RFL_ALWAYS_INLINE void reserve_hint(const std::size_t _n) {
+    if (!out_str_ && static_cast<std::size_t>(end - ptr) < _n) [[unlikely]] {
+      grow(_n);
+    }
+  }
+
+  RFL_ALWAYS_INLINE void put(const char _c) {
+    ensure(1);
+    *ptr++ = _c;
+  }
+
+  RFL_ALWAYS_INLINE void append(const char* _s, const std::size_t _n) {
+    ensure(_n);
+    if (_n > 0) {
+      std::memcpy(ptr, _s, _n);
+      ptr += _n;
+    }
+  }
+
+  RFL_ALWAYS_INLINE void write_null() {
+    ensure(4);
+    std::memcpy(ptr, "null", 4);
+    ptr += 4;
+  }
+
+  RFL_ALWAYS_INLINE void write_bool(const bool _v) {
+    if (_v) {
+      ensure(4);
+      std::memcpy(ptr, "true", 4);
+      ptr += 4;
+    } else {
+      ensure(5);
+      std::memcpy(ptr, "false", 5);
+      ptr += 5;
+    }
+  }
+
+  RFL_ALWAYS_INLINE void write_u64(const std::uint64_t _v) {
+    if (static_cast<std::size_t>(end - ptr) >= 24U) [[likely]] {
+      ptr = write_u64_fast(ptr, _v);
+      return;
+    }
+    write_u64_slow(_v);
+  }
+
+  RFL_ALWAYS_INLINE void write_i64(const std::int64_t _v) {
+    if (static_cast<std::size_t>(end - ptr) >= 24U) [[likely]] {
+      ptr = write_i64_fast(ptr, _v);
+      return;
+    }
+    write_i64_slow(_v);
+  }
+
+  RFL_ALWAYS_INLINE void write_double(const double _v) {
+    if (static_cast<std::size_t>(end - ptr) >= 48U) [[likely]] {
+      char* const next = write_f64_hot(ptr, _v);
+      if (!next) [[unlikely]]
+        throw_non_finite_double();
+      ptr = next;
+      return;
+    }
+    write_double_slow(_v);
+  }
+
+  RFL_ALWAYS_INLINE void write_string_body_and_close(const char* _s,
+                                                     const std::size_t _len) {
+    const std::size_t done = copy_clean_json_ascii(ptr, _s, _len);
+    ptr += done;
+    if (done == _len) [[likely]] {
+      *ptr++ = '"';
+      return;
+    }
+    write_string_slow(_s, _len, done);
+  }
+
+  RFL_ALWAYS_INLINE void write_string(const char* _s, const std::size_t _len) {
+    if (_len > std::numeric_limits<std::size_t>::max() - 8) [[unlikely]] {
+      grow(_len);
+    }
+    ensure(_len + 2);
+    *ptr++ = '"';
+    write_string_body_and_close(_s, _len);
+  }
+
+  RFL_ALWAYS_INLINE void write_key(const std::string_view _name,
+                                   const bool _comma) {
+    const std::size_t len = _name.size();
+    if (len > std::numeric_limits<std::size_t>::max() - 8) [[unlikely]] {
+      grow(len);
+    }
+    ensure(len + 4);
+    if (_comma) *ptr++ = ',';
+    *ptr++ = '"';
+    write_string_body_and_close(_name.data(), len);
+    put(':');
+  }
+
+  RFL_ALWAYS_INLINE std::size_t size() const noexcept {
+    return static_cast<std::size_t>(ptr - data);
+  }
+
+  RFL_API std::string to_string_large() const;
+  RFL_API void to_string_into_large(std::string& _out) const;
+
+  std::string to_string() const {
+    const std::size_t n = size();
+    if (n >= 65536U) [[unlikely]] {
+      return to_string_large();
+    }
+    return std::string(data, n);
+  }
+
+  void to_string_into(std::string& _out) const {
+    const std::size_t n = size();
+    if (n >= 65536U) [[unlikely]] {
+      to_string_into_large(_out);
+      return;
+    }
+#if defined(__cpp_lib_string_resize_and_overwrite) && \
+    __cpp_lib_string_resize_and_overwrite >= 202110L
+    _out.resize_and_overwrite(
+        n, [src = data](char* _dst, const std::size_t _len) noexcept {
+          if (_len > 0) std::memcpy(_dst, src, _len);
+          return _len;
+        });
+#else
+    _out.assign(data, n);
+#endif
+  }
+
+  /// Finalizes a direct-write `bind_output(std::string&)` session.
+  /// Steady-state in-place writes trim via 2-instruction iterator-range
+  /// `erase`; spilled writes commit once via legal `resize_and_overwrite` /
+  /// `assign`.
+  RFL_ALWAYS_INLINE void finish_into() {
+    if (out_str_) [[likely]] {
+      std::string* const dst = out_str_;
+      out_str_ = nullptr;
+      const std::size_t n = size();
+      if (n < dst->size()) [[unlikely]] {
+        dst->erase(dst->begin() + static_cast<std::ptrdiff_t>(n), dst->end());
+      }
+      return;
+    }
+    if (spill_target_) [[unlikely]] {
+      to_string_into(*spill_target_);
+      spill_target_ = nullptr;
+    }
+  }
+};
+
+}  // namespace rfl::json::internal
+
+#endif

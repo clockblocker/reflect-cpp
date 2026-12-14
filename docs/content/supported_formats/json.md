@@ -38,6 +38,53 @@ If you want a "pretty" JSON representation, you can do this:
 const std::string json_string = rfl::json::write(person, rfl::json::pretty);
 ```
 
+### Reusing an output `std::string` buffer
+
+In tight serialization loops, you can pass an existing `std::string&` buffer to
+overwrite it in place while reusing its heap capacity across calls:
+
+```cpp
+std::string buffer;
+for (const auto& person : people) {
+    rfl::json::write(person, buffer);
+    send(buffer);
+}
+```
+
+The optional formatting flag overload works here as well:
+
+```cpp
+rfl::json::write(person, buffer, rfl::json::pretty);
+```
+
+On the default compact path (`flag == 0`), `rfl::json::write(obj, buffer)`
+writes directly into `buffer`'s existing storage whenever `buffer.size() >= 4096`
+and `buffer` does not directly alias `obj`, avoiding both an intermediate
+staging copy and repeated reallocations. Smaller payloads, initially empty
+buffers, non-zero flags (such as `rfl::json::pretty`), and DOM fallback paths
+stage into a stack/thread-local (or `yyjson`) buffer and assign into `buffer`,
+preserving `buffer.capacity()` across calls whenever the serialized payload
+fits.
+
+- **Aliasing:** Direct self-aliasing (`rfl::json::write(s, s)`), direct member
+  subobject aliasing (`rfl::json::write(obj, obj.member)`), and root
+  `std::string_view`, `std::span`, `std::reference_wrapper`, `std::optional`,
+  transparent `rfl::` wrappers, or root pointer / smart-pointer overlap with
+  `buffer` are detected in O(1) and safely staged. Passing a `buffer` that is
+  indirectly aliased through heap containers, nested pointers, or nested
+  `std::string_view`s inside `obj` (for example,
+  `rfl::json::write(vec, vec[0])`, `rfl::json::write(map, map["k"])`, or
+  `Holder{std::string_view(buffer)}`) violates the non-aliasing precondition —
+  use a distinct output `std::string`.
+- **Exception safety:** Basic guarantee — if serialization throws (for example,
+  on a non-finite `NaN`/`Inf` float or a throwing `Reflector`), `buffer`
+  remains a valid `std::string`. When in-place direct-bound writing had already
+  begun (`flag == 0 && buffer.size() >= 4096` with no direct aliasing),
+  `buffer` is cleared to empty (its capacity may have grown if a small tail
+  resize occurred); on staged paths (`buffer.size() < 4096`, detected aliasing,
+  non-zero flags such as `rfl::json::pretty`, or DOM fallback), `buffer`
+  retains its prior contents unchanged.
+
 ## Loading and saving
 
 You can also load and save to disc using a very similar syntax:
@@ -117,4 +164,5 @@ rfl::Result<Person> Person::from_json_obj(const JSONVar& _obj) {
 
 This will force the compiler to only compile the JSON parsing when the
 source file is compiled.
+
 
