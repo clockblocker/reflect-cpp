@@ -19,7 +19,7 @@ struct ValidationType {
   };
 
   struct EqualTo {
-    rfl::Variant<double, int> value_;
+    rfl::Variant<bool, double, int> value_;
   };
 
   struct ExclusiveMaximum {
@@ -39,7 +39,7 @@ struct ValidationType {
   };
 
   struct NotEqualTo {
-    rfl::Variant<double, int> value_;
+    rfl::Variant<bool, double, int> value_;
   };
 
   struct OneOf {

@@ -209,12 +209,14 @@ std::string_view numeric_type_to_string(const parsing::schema::Type& _type) {
   });
 }
 
-size_t variant_num_to_size(const rfl::Variant<double, int>& _val) {
+template <class... Ts>
+size_t variant_num_to_size(const rfl::Variant<Ts...>& _val) {
   return _val.visit([](const auto _v) { return static_cast<size_t>(_v); });
 }
 
+template <class... Ts>
 yyjson_mut_val* make_num_limit(yyjson_mut_doc* _doc,
-                               const rfl::Variant<double, int>& _limit) {
+                               const rfl::Variant<Ts...>& _limit) {
   return _limit.visit([&](const auto _v) -> yyjson_mut_val* {
     using T = std::remove_cvref_t<decltype(_v)>;
     if constexpr (std::is_same_v<T, double>) {
@@ -443,38 +445,50 @@ void emit_validation_fields(
                 yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
 
     } else if constexpr (std::is_same_v<T, ValidationType::EqualTo>) {
-      const auto num_type = numeric_type_to_string(_type);
-      emit_annotations(_doc, _obj, _ann);
-      yyjson_mut_val* arr = make_arr(_doc);
-      yyjson_mut_val* max_obj = make_obj(_doc);
-      add_field(_doc, max_obj, "maximum", make_num_limit(_doc, _v.value_));
-      add_field(_doc, max_obj, "type",
-                yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
-      add_arr_val(arr, max_obj);
-      yyjson_mut_val* min_obj = make_obj(_doc);
-      add_field(_doc, min_obj, "minimum", make_num_limit(_doc, _v.value_));
-      add_field(_doc, min_obj, "type",
-                yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
-      add_arr_val(arr, min_obj);
-      add_field(_doc, _obj, "allOf", arr);
+      if (const auto* b = rfl::get_if<bool>(&_v.value_)) {
+        add_lit_field(_doc, _obj, "type", "boolean");
+        emit_annotations(_doc, _obj, _ann);
+        add_field(_doc, _obj, "const", yyjson_mut_bool(_doc, *b));
+      } else {
+        const auto num_type = numeric_type_to_string(_type);
+        emit_annotations(_doc, _obj, _ann);
+        yyjson_mut_val* arr = make_arr(_doc);
+        yyjson_mut_val* max_obj = make_obj(_doc);
+        add_field(_doc, max_obj, "maximum", make_num_limit(_doc, _v.value_));
+        add_field(_doc, max_obj, "type",
+                  yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
+        add_arr_val(arr, max_obj);
+        yyjson_mut_val* min_obj = make_obj(_doc);
+        add_field(_doc, min_obj, "minimum", make_num_limit(_doc, _v.value_));
+        add_field(_doc, min_obj, "type",
+                  yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
+        add_arr_val(arr, min_obj);
+        add_field(_doc, _obj, "allOf", arr);
+      }
 
     } else if constexpr (std::is_same_v<T, ValidationType::NotEqualTo>) {
-      const auto num_type = numeric_type_to_string(_type);
-      emit_annotations(_doc, _obj, _ann);
-      yyjson_mut_val* arr = make_arr(_doc);
-      yyjson_mut_val* max_obj = make_obj(_doc);
-      add_field(_doc, max_obj, "exclusiveMaximum",
-                make_num_limit(_doc, _v.value_));
-      add_field(_doc, max_obj, "type",
-                yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
-      add_arr_val(arr, max_obj);
-      yyjson_mut_val* min_obj = make_obj(_doc);
-      add_field(_doc, min_obj, "exclusiveMinimum",
-                make_num_limit(_doc, _v.value_));
-      add_field(_doc, min_obj, "type",
-                yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
-      add_arr_val(arr, min_obj);
-      add_field(_doc, _obj, "anyOf", arr);
+      if (const auto* b = rfl::get_if<bool>(&_v.value_)) {
+        add_lit_field(_doc, _obj, "type", "boolean");
+        emit_annotations(_doc, _obj, _ann);
+        add_field(_doc, _obj, "const", yyjson_mut_bool(_doc, !(*b)));
+      } else {
+        const auto num_type = numeric_type_to_string(_type);
+        emit_annotations(_doc, _obj, _ann);
+        yyjson_mut_val* arr = make_arr(_doc);
+        yyjson_mut_val* max_obj = make_obj(_doc);
+        add_field(_doc, max_obj, "exclusiveMaximum",
+                  make_num_limit(_doc, _v.value_));
+        add_field(_doc, max_obj, "type",
+                  yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
+        add_arr_val(arr, max_obj);
+        yyjson_mut_val* min_obj = make_obj(_doc);
+        add_field(_doc, min_obj, "exclusiveMinimum",
+                  make_num_limit(_doc, _v.value_));
+        add_field(_doc, min_obj, "type",
+                  yyjson_mut_strn(_doc, num_type.data(), num_type.size()));
+        add_arr_val(arr, min_obj);
+        add_field(_doc, _obj, "anyOf", arr);
+      }
 
     } else {
       static_assert(rfl::always_false_v<T>, "Not all cases were covered.");

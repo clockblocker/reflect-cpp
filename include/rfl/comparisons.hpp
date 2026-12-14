@@ -23,6 +23,9 @@ struct EqualTo {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value != threshold) {
       std::stringstream stream;
+      if constexpr (std::is_same_v<T, bool>) {
+        stream << std::boolalpha;
+      }
       stream << "Value expected to be equal to " << threshold << ", but got "
              << _value << ".";
       return error(stream.str());
@@ -39,11 +42,19 @@ struct EqualTo {
   template <class T>
   static parsing::schema::ValidationType to_schema() {
     using ValidationType = parsing::schema::ValidationType;
-    const auto value =
-        std::is_floating_point_v<T>
-            ? rfl::Variant<double, int>(static_cast<double>(_threshold))
-            : rfl::Variant<double, int>(static_cast<int>(_threshold));
-    return ValidationType{ValidationType::EqualTo{.value_ = value}};
+    if constexpr (std::is_same_v<T, bool>) {
+      return ValidationType{ValidationType::EqualTo{
+          .value_ = rfl::Variant<bool, double, int>(
+              static_cast<bool>(_threshold))}};
+    } else if constexpr (std::is_floating_point_v<T>) {
+      return ValidationType{ValidationType::EqualTo{
+          .value_ = rfl::Variant<bool, double, int>(
+              static_cast<double>(_threshold))}};
+    } else {
+      return ValidationType{ValidationType::EqualTo{
+          .value_ = rfl::Variant<bool, double, int>(
+              static_cast<int>(_threshold))}};
+    }
   }
 };
 
@@ -216,6 +227,9 @@ struct NotEqualTo {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value == threshold) {
       std::stringstream stream;
+      if constexpr (std::is_same_v<T, bool>) {
+        stream << std::boolalpha;
+      }
       stream << "Value expected not to be equal to " << threshold
              << ", but got " << _value << ".";
       return error(stream.str());
@@ -232,11 +246,19 @@ struct NotEqualTo {
   template <class T>
   static parsing::schema::ValidationType to_schema() {
     using ValidationType = parsing::schema::ValidationType;
-    const auto value =
-        std::is_floating_point_v<T>
-            ? rfl::Variant<double, int>(static_cast<double>(_threshold))
-            : rfl::Variant<double, int>(static_cast<int>(_threshold));
-    return ValidationType{ValidationType::NotEqualTo{.value_ = value}};
+    if constexpr (std::is_same_v<T, bool>) {
+      return ValidationType{ValidationType::NotEqualTo{
+          .value_ = rfl::Variant<bool, double, int>(
+              static_cast<bool>(_threshold))}};
+    } else if constexpr (std::is_floating_point_v<T>) {
+      return ValidationType{ValidationType::NotEqualTo{
+          .value_ = rfl::Variant<bool, double, int>(
+              static_cast<double>(_threshold))}};
+    } else {
+      return ValidationType{ValidationType::NotEqualTo{
+          .value_ = rfl::Variant<bool, double, int>(
+              static_cast<int>(_threshold))}};
+    }
   }
 };
 
