@@ -49,6 +49,7 @@
 #include "../../parsing/Parser_base.hpp"
 #include "../../parsing/is_required.hpp"
 #include "../Reader.hpp"
+#include "DirectGeneric.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
 #include "DirectJsonReaderVariants.hpp"
@@ -263,6 +264,8 @@ struct DirectJsonReader {
       return read_int_direct(p, _end, _out);
     } else if constexpr (std::is_same_v<U, std::string>) {
       return scan_string_into_fast(p, _end, _out);
+    } else if constexpr (std::is_same_v<U, Generic>) {
+      return stream_read_generic_value(p, _end, _out, _depth);
     } else if constexpr (direct::is_optional_v<U>) {
       if (static_cast<std::size_t>(_end - p) >= 4 &&
           std::memcmp(p, "null", 4) == 0) {
