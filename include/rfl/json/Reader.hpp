@@ -86,7 +86,8 @@ struct Reader {
   /// found
   rfl::Result<InputVarType> get_field_from_object(
       const std::string& _name, const InputObjectType _obj) const noexcept {
-    const auto var = InputVarType(yyjson_obj_get(_obj.val_, _name.c_str()));
+    const auto var =
+        InputVarType(yyjson_obj_getn(_obj.val_, _name.data(), _name.size()));
     if (!var.val_) {
       if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
         return error(Error());
@@ -174,7 +175,7 @@ struct Reader {
       if (str == nullptr) {
         return parsing::probe_error("Could not cast to a Base64 string.");
       }
-      return internal::decode_base64(
+      return rfl::internal::decode_base64(
           std::string_view(str, yyjson_get_len(_var.val_)));
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, bool>()) {

@@ -4,7 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
-#include <new>
+#include <new>  // IWYU pragma: keep
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
@@ -28,11 +28,12 @@ class Variant {
   using DataType = std::array<unsigned char, num_bytes_>;
 
   using IndexType =
-      std::conditional_t<sizeof...(AlternativeTypes) <=
+      std::conditional_t<sizeof...(AlternativeTypes) <
                              std::numeric_limits<std::uint8_t>::max(),
                          std::uint8_t, std::uint16_t>;
 
   static constexpr IndexType size_ = sizeof...(AlternativeTypes);
+  static constexpr IndexType kValueless = size_;
 
   template <class F>
   using result_t = internal::variant::result_t<F, AlternativeTypes...>;
@@ -48,16 +49,18 @@ class Variant {
   /// alternative type.
   /// @details The first alternative type is default-constructed and stored in
   /// the variant.
-  Variant() : index_(IndexType()), data_(DataType()) {
+  Variant() noexcept(std::is_nothrow_default_constructible_v<
+                     internal::nth_element_t<0, AlternativeTypes...>>)
+      : index_(IndexType(0)), data_(DataType()) {
     using FirstAlternative = internal::nth_element_t<0, AlternativeTypes...>;
-    move_from_type(FirstAlternative());
+    new (data_.data()) FirstAlternative();
   }
 
   /// @brief Copy-constructs the Variant from another Variant.
   /// @param _other The Variant to copy from.
   /// @details The contained value is copied from the other Variant, preserving
   /// the alternative type.
-  Variant(const Variant& _other) : index_(IndexType()), data_(DataType()) {
+  Variant(const Variant& _other) : index_(kValueless), data_(DataType()) {
     copy_from_other(_other);
   }
 
@@ -65,8 +68,20 @@ class Variant {
   /// @param _other The Variant to move from.
   /// @details The contained value is moved from the other Variant, preserving
   /// the alternative type.
-  Variant(Variant&& _other) noexcept : index_(IndexType()), data_(DataType()) {
-    move_from_other(std::move(_other));
+  Variant(Variant&& _other) noexcept(
+      (true && ... && std::is_nothrow_move_constructible_v<AlternativeTypes>))
+      : index_(kValueless), data_(DataType()) {
+    if (_other.index_ == kValueless) {
+      return;
+    }
+    const auto move_one = [this](auto&& _t) {
+      using CurrentType = std::remove_cvref_t<decltype(_t)>;
+      new (this->data_.data()) CurrentType(std::move(_t));
+      this->index_ =
+          internal::element_index<CurrentType,
+                                  std::remove_cvref_t<AlternativeTypes>...>();
+    };
+    std::move(_other).visit(move_one);
   }
 
   /// @brief Constructs the Variant from a value of an alternative type (copy).
@@ -75,7 +90,7 @@ class Variant {
   /// @details Only enabled if T is one of the alternative types.
   template <class T>
     requires internal::variant::is_alternative_type_v<T, AlternativeTypes...>
-  Variant(const T& _t) : index_(IndexType()), data_(DataType()) {
+  Variant(const T& _t) : index_(kValueless), data_(DataType()) {
     copy_from_type(_t);
   }
 
@@ -85,8 +100,14 @@ class Variant {
   /// @details Only enabled if T is one of the alternative types.
   template <class T>
     requires internal::variant::is_alternative_type_v<T, AlternativeTypes...>
-  Variant(T&& _t) noexcept : index_(IndexType()), data_(DataType()) {
-    move_from_type(std::forward<T>(_t));
+  Variant(T&& _t) noexcept(
+      std::is_nothrow_constructible_v<std::remove_cvref_t<T>, T&&>)
+      : index_(internal::element_index<
+               std::remove_cvref_t<T>,
+               std::remove_cvref_t<AlternativeTypes>...>()),
+        data_(DataType()) {
+    using CurrentType = std::remove_cvref_t<T>;
+    new (data_.data()) CurrentType(std::forward<T>(_t));
   }
 
   /// @brief Constructs the Variant in-place at alternative index `_i`.
@@ -140,6 +161,12 @@ class Variant {
   /// @return The index of the contained alternative type.
   constexpr int index() const noexcept { return index_; }
 
+  /// @brief Returns true if the Variant holds no value due to a throwing
+  /// assignment, emplace, or swap.
+  constexpr bool valueless_by_exception() const noexcept {
+    return index_ == kValueless;
+  }
+
   /// @brief Assigns a value of an alternative type to the Variant (copy).
   /// @tparam T The type of the value to assign.
   /// @param _t The value to assign.
@@ -158,8 +185,22 @@ class Variant {
   /// @param _t The value to assign.
   /// @return Reference to this Variant.
   template <class T>
-    requires internal::variant::is_alternative_type_v<T, AlternativeTypes...>
-  Variant& operator=(T&& _t) noexcept {
+    requires(!std::is_lvalue_reference_v<T> &&
+             internal::variant::is_alternative_type_v<T, AlternativeTypes...>)
+  Variant& operator=(T&& _t) noexcept(
+      std::is_nothrow_constructible_v<std::remove_cvref_t<T>, T&&> &&
+      std::is_nothrow_move_constructible_v<std::remove_cvref_t<T>> &&
+      (std::is_nothrow_destructible_v<AlternativeTypes> && ...)) {
+    const auto p =
+        reinterpret_cast<std::uintptr_t>(&const_cast<const volatile char&>(
+            reinterpret_cast<const volatile char&>(_t)));
+    const auto base = reinterpret_cast<std::uintptr_t>(data_.data());
+    if (p >= base && p < base + data_.size()) {
+      auto temp = std::remove_cvref_t<T>(std::forward<T>(_t));
+      destroy_if_necessary();
+      move_from_type(std::move(temp));
+      return *this;
+    }
     destroy_if_necessary();
     move_from_type(std::forward<T>(_t));
     return *this;
@@ -172,6 +213,10 @@ class Variant {
     if (this == &_other) {
       return *this;
     }
+    if (_other.index_ == kValueless) {
+      destroy_if_necessary();
+      return *this;
+    }
     auto temp = Variant(_other);
     destroy_if_necessary();
     move_from_other(std::move(temp));
@@ -181,7 +226,9 @@ class Variant {
   /// @brief Move-assigns from another Variant.
   /// @param _other The Variant to move from.
   /// @return Reference to this Variant.
-  Variant& operator=(Variant&& _other) noexcept {
+  Variant& operator=(Variant&& _other) noexcept(
+      (std::is_nothrow_move_constructible_v<AlternativeTypes> && ...) &&
+      (std::is_nothrow_destructible_v<AlternativeTypes> && ...)) {
     if (this == &_other) {
       return *this;
     }
@@ -194,11 +241,17 @@ class Variant {
   /// @param _other The Variant to swap with.
   /// @details Exchanges the contained values and types between the two
   /// Variants.
-  void swap(Variant& _other) noexcept {
+  void swap(Variant& _other) noexcept(
+      (std::is_nothrow_move_constructible_v<AlternativeTypes> && ...) &&
+      (std::is_nothrow_destructible_v<AlternativeTypes> && ...)) {
     if (this == &_other) {
       return;
     }
+    if (index_ == kValueless && _other.index_ == kValueless) {
+      return;
+    }
     auto temp = Variant(std::move(*this));
+    destroy_if_necessary();
     move_from_other(std::move(_other));
     _other = std::move(temp);
   }
@@ -209,6 +262,9 @@ class Variant {
   /// @return The result of the visitor, or void.
   template <class F>
   result_t<F> visit(F&& _f) {
+    if (index_ == kValueless) {
+      throw std::runtime_error("Variant is valueless by exception.");
+    }
     using ResultType = result_t<F>;
     if constexpr (std::is_same_v<ResultType, void>) {
       bool visited = false;
@@ -234,6 +290,9 @@ class Variant {
   /// @return The result of the visitor, or void.
   template <class F>
   result_t<F> visit(F&& _f) const {
+    if (index_ == kValueless) {
+      throw std::runtime_error("Variant is valueless by exception.");
+    }
     using ResultType = result_t<F>;
     if constexpr (std::is_same_v<ResultType, void>) {
       bool visited = false;
@@ -256,6 +315,9 @@ class Variant {
   /// @brief Copies the value from another Variant.
   /// @param _other The Variant to copy from.
   void copy_from_other(const Variant& _other) {
+    if (_other.index_ == kValueless) {
+      return;
+    }
     const auto copy_one = [this](const auto& _t) { this->copy_from_type(_t); };
     _other.visit(copy_one);
   }
@@ -285,16 +347,21 @@ class Variant {
   /// @tparam T The type to copy from.
   /// @param _t The value to copy.
   template <class T>
-  void copy_from_type(const T& _t) noexcept {
+  void copy_from_type(const T& _t) noexcept(
+      std::is_nothrow_copy_constructible_v<std::remove_cvref_t<T>>) {
     using CurrentType = std::remove_cvref_t<decltype(_t)>;
+    new (data_.data()) CurrentType(_t);
     index_ =
         internal::element_index<CurrentType,
                                 std::remove_cvref_t<AlternativeTypes>...>();
-    new (data_.data()) CurrentType(_t);
   }
 
   /// @brief Destroys the contained value if it is destructible.
-  void destroy_if_necessary() {
+  void destroy_if_necessary() noexcept(
+      (std::is_nothrow_destructible_v<AlternativeTypes> && ...)) {
+    if (index_ == kValueless) {
+      return;
+    }
     const auto destroy_one = [](auto& _t) {
       using T = std::remove_cvref_t<decltype(_t)>;
       if constexpr (std::is_destructible_v<T>) {
@@ -302,6 +369,7 @@ class Variant {
       }
     };
     visit(destroy_one);
+    index_ = kValueless;
   }
 
   /// @brief Helper for visiting without result (non-const).
@@ -543,7 +611,11 @@ class Variant {
 
   /// @brief Moves the value from another Variant into this Variant.
   /// @param _other The Variant to move from.
-  void move_from_other(Variant&& _other) noexcept {
+  void move_from_other(Variant&& _other) noexcept(
+      (std::is_nothrow_move_constructible_v<AlternativeTypes> && ...)) {
+    if (_other.index_ == kValueless) {
+      return;
+    }
     const auto move_one = [this](auto&& _t) {
       this->move_from_type(std::forward<std::remove_cvref_t<decltype(_t)>>(_t));
     };
@@ -554,12 +626,13 @@ class Variant {
   /// @tparam T The type to move from.
   /// @param _t The value to move.
   template <class T>
-  void move_from_type(T&& _t) noexcept {
+  void move_from_type(T&& _t) noexcept(
+      std::is_nothrow_constructible_v<std::remove_cvref_t<T>, T&&>) {
     using CurrentType = std::remove_cvref_t<decltype(_t)>;
+    new (data_.data()) CurrentType(std::forward<T>(_t));
     index_ =
         internal::element_index<CurrentType,
                                 std::remove_cvref_t<AlternativeTypes>...>();
-    new (data_.data()) CurrentType(std::forward<T>(_t));
   }
 
  private:
@@ -586,6 +659,9 @@ concept VariantBased = requires(std::decay_t<V> v) {
 /// @return Pointer to the contained value or nullptr.
 template <class T, class... Types>
 constexpr T* get_if(Variant<Types...>* _v) noexcept {
+  if (!_v || _v->valueless_by_exception()) {
+    return nullptr;
+  }
   const auto get = [](auto& _v) -> T* {
     using Type = std::remove_cvref_t<decltype(_v)>;
     if constexpr (std::is_same<Type, std::remove_cvref_t<T>>()) {
@@ -605,6 +681,9 @@ constexpr T* get_if(Variant<Types...>* _v) noexcept {
 /// @return Const pointer to the contained value or nullptr.
 template <class T, class... Types>
 constexpr const T* get_if(const Variant<Types...>* _v) noexcept {
+  if (!_v || _v->valueless_by_exception()) {
+    return nullptr;
+  }
   const auto get = [](const auto& _v) -> const T* {
     using Type = std::remove_cvref_t<decltype(_v)>;
     if constexpr (std::is_same<Type, std::remove_cvref_t<T>>()) {
@@ -790,7 +869,8 @@ namespace std {
 /// @param _lhs The first Variant.
 /// @param _rhs The second Variant.
 template <class... Types>
-void swap(rfl::Variant<Types...>& _lhs, rfl::Variant<Types...>& _rhs) noexcept {
+void swap(rfl::Variant<Types...>& _lhs,
+          rfl::Variant<Types...>& _rhs) noexcept(noexcept(_lhs.swap(_rhs))) {
   _lhs.swap(_rhs);
 }
 }  // namespace std

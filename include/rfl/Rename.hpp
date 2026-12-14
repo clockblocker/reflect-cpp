@@ -26,7 +26,8 @@ struct Rename {
   using Name = rfl::Literal<_name>;
 
   /// Default constructor - creates a Rename with a default-constructed value.
-  Rename() : value_(Type()) {}
+  Rename() noexcept(std::is_nothrow_default_constructible_v<Type>)
+      : value_(Type()) {}
 
   /// Constructs from a const reference to the value.
   /// @param _value The value to store
@@ -34,11 +35,13 @@ struct Rename {
 
   /// Constructs from an rvalue reference to the value.
   /// @param _value The value to store (will be moved)
-  Rename(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Rename(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// Move constructor.
   /// @param _field The Rename to move from
-  Rename(Rename<_name, T>&& _field) noexcept = default;
+  Rename(Rename<_name, T>&& _field) noexcept(
+      std::is_nothrow_move_constructible_v<Type>) = default;
 
   /// Copy constructor.
   /// @param _field The Rename to copy from
@@ -68,7 +71,8 @@ struct Rename {
   /// @param _value The value to convert and store (will be moved)
   template <class U>
     requires std::is_convertible_v<U, Type>
-  Rename(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Rename(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
   /// Constructs from a Rename with compatible type.
   /// @tparam U Type convertible to T
@@ -134,7 +138,8 @@ struct Rename {
   /// Assigns a new value (move version).
   /// @param _value The value to assign (will be moved)
   /// @return Reference to this Rename
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }

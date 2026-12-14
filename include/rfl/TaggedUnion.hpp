@@ -9,9 +9,10 @@
 
 namespace rfl {
 
-/// A tagged union (also known as discriminated union) that serializes with an explicit discriminator field.
-/// The discriminator field is used to identify which variant alternative is active.
-/// See: https://serde.rs/enum-representations.html
+/// A tagged union (also known as discriminated union) that serializes with an
+/// explicit discriminator field. The discriminator field is used to identify
+/// which variant alternative is active. See:
+/// https://serde.rs/enum-representations.html
 template <internal::StringLiteral _discriminator, class... Ts>
 struct TaggedUnion {
   static constexpr internal::StringLiteral discriminator_ = _discriminator;
@@ -101,7 +102,8 @@ struct TaggedUnion {
   const VariantType& variant() const { return variant_; }
 
   /// Applies function _f to all underlying alternatives (mutable version).
-  /// This is the visitor pattern - the function will be called with the currently active variant alternative.
+  /// This is the visitor pattern - the function will be called with the
+  /// currently active variant alternative.
   /// @tparam F The type of the visitor function
   /// @param _f The function to apply to the active alternative
   /// @return The result of applying _f to the active alternative
@@ -112,7 +114,8 @@ struct TaggedUnion {
   }
 
   /// Applies function _f to all underlying alternatives (const version).
-  /// This is the visitor pattern - the function will be called with the currently active variant alternative.
+  /// This is the visitor pattern - the function will be called with the
+  /// currently active variant alternative.
   /// @tparam F The type of the visitor function
   /// @param _f The function to apply to the active alternative
   /// @return The result of applying _f to the active alternative
@@ -151,25 +154,32 @@ template <class T>
 using possible_tags_t = typename PossibleTags<T>::Type;
 
 /// Equality operator for TaggedUnion.
-/// Two tagged unions are equal if they hold the same alternative and the values are equal.
+/// Two tagged unions are equal if they hold the same alternative and the values
+/// are equal.
 /// @tparam _discriminator The name of the discriminator field
 /// @tparam Ts The types of the alternatives in the tagged union
 /// @param lhs The left-hand side tagged union
 /// @param rhs The right-hand side tagged union
-/// @return true if both tagged unions hold the same alternative with equal values
+/// @return true if both tagged unions hold the same alternative with equal
+/// values
 template <internal::StringLiteral _discriminator, class... Ts>
 bool operator==(const TaggedUnion<_discriminator, Ts...>& lhs,
                 const TaggedUnion<_discriminator, Ts...>& rhs) {
-  return (lhs.variant().index() == rhs.variant().index()) &&
-         lhs.variant().visit([&rhs](const auto& l) {
-           return rhs.variant().visit([&l](const auto& r) -> bool {
-             if constexpr (std::is_same_v<std::decay_t<decltype(l)>,
-                                          std::decay_t<decltype(r)>>)
-               return l == r;
-             else
-               return false;
-           });
-         });
+  if (lhs.variant().index() != rhs.variant().index()) {
+    return false;
+  }
+  if (lhs.variant().valueless_by_exception()) {
+    return true;
+  }
+  return lhs.variant().visit([&rhs](const auto& l) {
+    return rhs.variant().visit([&l](const auto& r) -> bool {
+      if constexpr (std::is_same_v<std::decay_t<decltype(l)>,
+                                   std::decay_t<decltype(r)>>)
+        return l == r;
+      else
+        return false;
+    });
+  });
 }
 
 }  // namespace rfl

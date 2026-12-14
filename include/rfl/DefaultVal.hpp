@@ -8,10 +8,11 @@
 
 namespace rfl {
 
-/// Wraps a field with a default value that will be used when the field is missing during parsing.
-/// When combined with the DefaultIfMissing processor, fields wrapped in DefaultVal will use
-/// their stored default value if not present in the input. This is more explicit than relying
-/// on default constructors.
+/// Wraps a field with a default value that will be used when the field is
+/// missing during parsing. When combined with the DefaultIfMissing processor,
+/// fields wrapped in DefaultVal will use their stored default value if not
+/// present in the input. This is more explicit than relying on default
+/// constructors.
 /// @tparam T The type of the field value
 template <class T>
 struct DefaultVal {
@@ -19,7 +20,8 @@ struct DefaultVal {
   using Type = std::remove_cvref_t<T>;
 
   /// Default constructor - initializes with default-constructed value.
-  DefaultVal() : value_(Type()) {}
+  DefaultVal() noexcept(std::is_nothrow_default_constructible_v<Type>)
+      : value_(Type()) {}
 
   /// Constructs from a const reference to the value.
   /// @param _value The value to store
@@ -27,11 +29,13 @@ struct DefaultVal {
 
   /// Constructs from an rvalue reference to the value.
   /// @param _value The value to store (will be moved)
-  DefaultVal(Type&& _value) noexcept : value_(std::move(_value)) {}
+  DefaultVal(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// Move constructor.
   /// @param _field The DefaultVal to move from
-  DefaultVal(DefaultVal&& _field) noexcept = default;
+  DefaultVal(DefaultVal&& _field) noexcept(
+      std::is_nothrow_move_constructible_v<Type>) = default;
 
   /// Copy constructor.
   /// @param _field The DefaultVal to copy from
@@ -73,7 +77,8 @@ struct DefaultVal {
     requires(std::is_convertible_v<U, Type>)
   DefaultVal(const DefaultVal<U>& _field) : value_(_field.value()) {}
 
-  /// Assigns the underlying object to its default value using the Default sentinel.
+  /// Assigns the underlying object to its default value using the Default
+  /// sentinel.
   /// @tparam U The type (must be default constructible)
   /// @param The default sentinel value
   template <class U = Type>
@@ -126,7 +131,8 @@ struct DefaultVal {
   /// Assigns a new value (move version).
   /// @param _value The value to assign (will be moved)
   /// @return Reference to this DefaultVal
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }

@@ -41,7 +41,7 @@ class RFL_API Generic {
       std::variant<bool, int64_t, double, std::string, Object, Array>>;
 
   /// Default constructor - creates a Generic with null value.
-  Generic();
+  Generic() noexcept;
 
   /// Move constructor.
   /// @param _other The Generic to move from

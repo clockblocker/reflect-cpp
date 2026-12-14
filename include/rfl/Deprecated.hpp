@@ -1,9 +1,6 @@
 #ifndef RFL_DEPRECATED_HPP_
 #define RFL_DEPRECATED_HPP_
 
-#include <algorithm>
-#include <string_view>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -13,12 +10,14 @@
 
 namespace rfl {
 
-/// Marks a field as deprecated and provides deprecation information for JSON schema generation.
-/// Similar to Description, but specifically for deprecated fields. The deprecation message and
-/// description are used when generating JSON schemas but are ignored during normal serialization/
-/// deserialization. This allows you to document deprecated fields in a way that appears in
+/// Marks a field as deprecated and provides deprecation information for JSON
+/// schema generation. Similar to Description, but specifically for deprecated
+/// fields. The deprecation message and description are used when generating
+/// JSON schemas but are ignored during normal serialization/ deserialization.
+/// This allows you to document deprecated fields in a way that appears in
 /// generated schemas and warns API users.
-/// @tparam _deprecation_message The compile-time deprecation message (e.g., "use field X instead")
+/// @tparam _deprecation_message The compile-time deprecation message (e.g.,
+/// "use field X instead")
 /// @tparam _description The compile-time description of what the field does
 /// @tparam T The type of the field value
 template <internal::StringLiteral _deprecation_message,
@@ -36,7 +35,8 @@ struct Deprecated {
   using ReflectionType = Type;
 
   /// Default constructor.
-  Deprecated() : value_(Type()) {}
+  Deprecated() noexcept(std::is_nothrow_default_constructible_v<Type>)
+      : value_(Type()) {}
 
   /// Constructs from a const reference to the value.
   /// @param _value The value to store
@@ -44,11 +44,13 @@ struct Deprecated {
 
   /// Constructs from an rvalue reference to the value.
   /// @param _value The value to store (will be moved)
-  Deprecated(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Deprecated(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// Move constructor.
   /// @param _field The Deprecated to move from
-  Deprecated(Deprecated&& _field) noexcept = default;
+  Deprecated(Deprecated&& _field) noexcept(
+      std::is_nothrow_move_constructible_v<Type>) = default;
 
   /// Copy constructor.
   /// @param _field The Deprecated to copy from
@@ -82,9 +84,11 @@ struct Deprecated {
   /// @param _value The value to convert and store (will be moved)
   template <class U, typename std::enable_if<std::is_convertible_v<U, Type>,
                                              bool>::type = true>
-  Deprecated(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Deprecated(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
-  /// Assigns the underlying object to its default value using the Default sentinel.
+  /// Assigns the underlying object to its default value using the Default
+  /// sentinel.
   /// @tparam U The type (must be default constructible)
   /// @param _ The default sentinel value
   template <class U = Type,
@@ -95,7 +99,8 @@ struct Deprecated {
   /// Destructor.
   ~Deprecated() = default;
 
-  /// The deprecation message as a compile-time string literal, for internal use.
+  /// The deprecation message as a compile-time string literal, for internal
+  /// use.
   constexpr static const internal::StringLiteral deprecation_message_ =
       _deprecation_message;
 
@@ -133,7 +138,8 @@ struct Deprecated {
   /// Assigns a new value (move version).
   /// @param _value The value to assign (will be moved)
   /// @return Reference to this Deprecated
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }
@@ -171,7 +177,8 @@ struct Deprecated {
   /// @return Reference to this Deprecated
   Deprecated& operator=(Deprecated&& _field) = default;
 
-  /// Assigns from another Deprecated with same messages but compatible type (copy).
+  /// Assigns from another Deprecated with same messages but compatible type
+  /// (copy).
   /// @tparam U Type compatible with T
   /// @param _field The Deprecated to copy the value from
   /// @return Reference to this Deprecated
@@ -182,7 +189,8 @@ struct Deprecated {
     return *this;
   }
 
-  /// Assigns from another Deprecated with same messages but compatible type (move).
+  /// Assigns from another Deprecated with same messages but compatible type
+  /// (move).
   /// @tparam U Type compatible with T
   /// @param _field The Deprecated to move the value from
   /// @return Reference to this Deprecated

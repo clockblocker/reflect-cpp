@@ -74,8 +74,8 @@ class ViewReaderWithDefault {
   template <int i>
     requires(i == ViewType::pos_extra_fields())
   static void assign_if_field_matches(const R&, const std::string_view&,
-                                      const auto&, auto*, auto*, auto*,
-                                      bool*) {}
+                                      const auto&, auto*, auto*, auto*, bool*) {
+  }
 
   template <int i>
     requires(i != ViewType::pos_extra_fields())
@@ -167,14 +167,32 @@ class ViewReaderWithDefault {
     if constexpr (!rfl::internal::is_array_v<Source> &&
                   !std::is_array_v<Target>) {
       if constexpr (std::is_const_v<Target>) {
-        // The struct was default-constructed, so *_t is a live const object
-        // and must not be assigned to. Re-create it in place instead. If the
-        // constructor throws, we are inside a noexcept function, so it cannot
-        // be destroyed twice.
+        // The struct was default-constructed, so *_t is a live const field
+        // that cannot be assigned to. Re-create it in place while keeping
+        // exception unwinding safe against double-destruction.
         using NonConstTarget = std::remove_const_t<Target>;
         auto* const ptr = const_cast<NonConstTarget*>(_t);
-        std::destroy_at(ptr);
-        ::new (ptr) NonConstTarget(std::move(*_s));
+        if constexpr (std::is_nothrow_constructible_v<NonConstTarget,
+                                                      Source&&>) {
+          std::destroy_at(ptr);
+          ::new (ptr) NonConstTarget(std::move(*_s));
+        } else if constexpr (std::is_nothrow_default_constructible_v<
+                                 NonConstTarget>) {
+          std::destroy_at(ptr);
+          try {
+            ::new (ptr) NonConstTarget(std::move(*_s));
+          } catch (...) {
+            ::new (ptr) NonConstTarget();
+            throw;
+          }
+        } else {
+          // Neither move-construction nor default-restoration is noexcept;
+          // terminate rather than unwind with a destroyed sub-object.
+          [&]() noexcept {
+            std::destroy_at(ptr);
+            ::new (ptr) NonConstTarget(std::move(*_s));
+          }();
+        }
       } else {
         *_t = Target(std::move(*_s));
       }

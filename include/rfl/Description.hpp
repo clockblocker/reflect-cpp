@@ -1,8 +1,6 @@
 #ifndef RFL_DESCRIPTION_HPP_
 #define RFL_DESCRIPTION_HPP_
 
-#include <string_view>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -12,10 +10,10 @@
 
 namespace rfl {
 
-/// Used to add a description to a field for documentation and JSON schema generation.
-/// The description is used when generating JSON schemas but is ignored during normal
-/// serialization/deserialization. This allows you to document fields in a way that
-/// appears in generated schemas.
+/// Used to add a description to a field for documentation and JSON schema
+/// generation. The description is used when generating JSON schemas but is
+/// ignored during normal serialization/deserialization. This allows you to
+/// document fields in a way that appears in generated schemas.
 /// @tparam _description The compile-time string literal description text
 /// @tparam T The type of the field value
 template <internal::StringLiteral _description, class T>
@@ -29,7 +27,8 @@ struct Description {
   using ReflectionType = Type;
 
   /// Default constructor.
-  Description() : value_(Type()) {}
+  Description() noexcept(std::is_nothrow_default_constructible_v<Type>)
+      : value_(Type()) {}
 
   /// Constructs from a const reference to the value.
   /// @param _value The value to store
@@ -37,24 +36,29 @@ struct Description {
 
   /// Constructs from an rvalue reference to the value.
   /// @param _value The value to store (will be moved)
-  Description(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Description(Type&& _value) noexcept(
+      std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// Move constructor.
   /// @param _field The Description to move from
-  Description(Description&& _field) noexcept = default;
+  Description(Description&& _field) noexcept(
+      std::is_nothrow_move_constructible_v<Type>) = default;
 
   /// Copy constructor.
   /// @param _field The Description to copy from
   Description(const Description& _field) = default;
 
-  /// Copy constructor from Description with same description but compatible type.
+  /// Copy constructor from Description with same description but compatible
+  /// type.
   /// @tparam U Type compatible with T
   /// @param _field The Description to copy the value from
   template <class U>
   Description(const Description<_description, U>& _field)
       : value_(_field.get()) {}
 
-  /// Move constructor from Description with same description but compatible type.
+  /// Move constructor from Description with same description but compatible
+  /// type.
   /// @tparam U Type compatible with T
   /// @param _field The Description to move the value from
   template <class U>
@@ -72,7 +76,8 @@ struct Description {
   /// @param _value The value to convert and store (will be moved)
   template <class U>
     requires std::is_convertible_v<U, Type>
-  Description(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Description(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
   /// Constructs from a Description with compatible type.
   /// @tparam U Type convertible to T
@@ -82,7 +87,8 @@ struct Description {
   Description(const Description<_description, U>& _field)
       : value_(_field.value()) {}
 
-  /// Assigns the underlying object to its default value using the Default sentinel.
+  /// Assigns the underlying object to its default value using the Default
+  /// sentinel.
   /// @tparam U The type (must be default constructible)
   /// @param The default sentinel value
   template <class U = Type>
@@ -138,7 +144,8 @@ struct Description {
   /// Assigns a new value (move version).
   /// @param _value The value to assign (will be moved)
   /// @return Reference to this Description
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }
@@ -175,7 +182,8 @@ struct Description {
   /// @return Reference to this Description
   Description& operator=(Description&& _field) = default;
 
-  /// Assigns from another Description with same description but compatible type (copy).
+  /// Assigns from another Description with same description but compatible type
+  /// (copy).
   /// @tparam U Type compatible with T
   /// @param _field The Description to copy the value from
   /// @return Reference to this Description
@@ -185,7 +193,8 @@ struct Description {
     return *this;
   }
 
-  /// Assigns from another Description with same description but compatible type (move).
+  /// Assigns from another Description with same description but compatible type
+  /// (move).
   /// @tparam U Type compatible with T
   /// @param _field The Description to move the value from
   /// @return Reference to this Description
