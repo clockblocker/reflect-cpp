@@ -1,7 +1,6 @@
 #ifndef RFL_DESCRIPTION_HPP_
 #define RFL_DESCRIPTION_HPP_
 
-#include <algorithm>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
