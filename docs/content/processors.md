@@ -410,6 +410,39 @@ struct Person {
 In this case, `rfl::json::read<Person, rfl::NoExtraFields>(json_string)`
 will not fail, because `extra_field` would be included in `extras`.
 
+#### Speculative type probing and fail-fast dispatch
+
+`rfl::NoExtraFields` is also useful when dispatching incoming JSON messages by
+probing several candidate structs whose wire schemas have disjoint keys (for
+example, a controller protocol whose packets start with `"Command"`,
+`"Instruction"`, or `"Communication"` depending on the packet family):
+
+```cpp
+if (auto instr = rfl::json::read<InstructionResponse, rfl::NoExtraFields, rfl::FailFast>(msg)) {
+  handle_instruction(*instr);
+} else if (auto status = rfl::json::read<StatusResponse, rfl::NoExtraFields, rfl::FailFast>(msg)) {
+  handle_status(*status);
+}
+```
+
+By default, `rfl::json::read<T>` ignores unknown fields, so probing a
+non-matching struct still has to scan and skip every key/value pair in the
+object before discovering that the required fields are absent. Passing
+`rfl::NoExtraFields` alone validates the full JSON document (including syntax
+and trailing bytes) and collects every unexpected-key and missing-field error.
+Combining `rfl::NoExtraFields` with `rfl::FailFast` lets the default
+(`flag == 0`) direct JSON fast path reject an eligible root struct immediately
+on the first unexpected key without scanning the remaining payload, constructing
+a DOM, or collecting subsequent errors (any syntax error or trailing garbage
+after that first unexpected key is intentionally not inspected on that fast
+path; DOM/fallback paths, non-zero `yyjson` flags, and non-JSON formats still
+validate the full document).
+
+Prefer [`rfl::TaggedUnion`](variants_and_tagged_unions.md) when all candidate
+message types share a single discriminator key; reach for `rfl::NoExtraFields`
+(optionally paired with `rfl::FailFast`) when probing disjoint schemas or
+enforcing strict contract validation.
+
 ### `rfl::NoFieldNames`
 
 We can also remove the field names altogether:
