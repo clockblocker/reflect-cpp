@@ -79,7 +79,8 @@ struct FastWriter {
                                       const std::size_t _size,
                                       OutputObjectType* _parent) const {
     _parent->val_->insert(_name, Generic(Generic::Array{}));
-    auto* arr = get_if<Generic::Array>(&(_parent->val_->end() - 1)->second.variant());
+    auto* arr =
+        get_if<Generic::Array>(&(_parent->val_->end() - 1)->second.variant());
     if (_size > 0) {
       arr->reserve(_size);
     }

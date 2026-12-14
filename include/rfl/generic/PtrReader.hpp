@@ -131,8 +131,7 @@ struct PtrReader {
     return std::nullopt;
   }
 
-  rfl::Result<InputArrayType> to_array(
-      const InputVarType _var) const noexcept {
+  rfl::Result<InputArrayType> to_array(const InputVarType _var) const noexcept {
     if (!_var) {
       return error(
           "rfl::Generic: Could not cast the underlying value to an "
