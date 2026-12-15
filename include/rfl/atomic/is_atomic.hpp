@@ -10,6 +10,9 @@
 #include "../NamedTuple.hpp"
 #include "../Tuple.hpp"
 #include "../internal/bind_to_tuple.hpp"
+#include "../internal/has_reflection_type_v.hpp"
+#include "../internal/has_reflector.hpp"
+#include "../internal/is_extra_fields.hpp"
 #include "../internal/is_field.hpp"
 #include "../internal/is_flatten_field.hpp"
 #include "../named_tuple_t.hpp"
@@ -41,8 +44,8 @@ struct IsAtomicValue<std::atomic_flag> {
 };
 
 template <class T, std::size_t N>
-struct IsAtomicValue<std::array<T, N>>
-    : IsAtomicValue<std::remove_cvref_t<T>> {};
+struct IsAtomicValue<std::array<T, N>> : IsAtomicValue<std::remove_cvref_t<T>> {
+};
 
 template <class T, std::size_t N>
 struct IsAtomicValue<T[N]> : IsAtomicValue<std::remove_cvref_t<T>> {};
@@ -69,8 +72,8 @@ constexpr bool is_atomic_field() {
   if constexpr (rfl::internal::is_field<U>::value) {
     return IsAtomicValue<std::remove_cvref_t<typename U::Type>>::value;
   } else if constexpr (rfl::internal::is_flatten_field<U>::value) {
-    return IsAtomicFlattened<std::remove_cvref_t<
-        std::remove_pointer_t<typename U::Type>>>::value;
+    return IsAtomicFlattened<
+        std::remove_cvref_t<std::remove_pointer_t<typename U::Type>>>::value;
   } else if constexpr (std::is_array_v<U>) {
     // named_tuple_t<S> wraps C-array struct members into rfl::internal::Array,
     // which is not an aggregate and has no is_atomic specialization.
@@ -90,6 +93,10 @@ struct IsAtomicVisitor {
 
 template <class T>
   requires(!is_named_tuple_spec<std::remove_cvref_t<T>>::value &&
+           !rfl::internal::is_extra_fields_v<std::remove_cvref_t<T>> &&
+           !rfl::internal::has_reflection_type_v<std::remove_cvref_t<T>> &&
+           !rfl::internal::has_read_reflector<std::remove_cvref_t<T>> &&
+           !rfl::internal::has_write_reflector<std::remove_cvref_t<T>> &&
            std::is_class_v<T> && std::is_aggregate_v<T>)
 struct IsAtomicValue<T> {
   static constexpr bool value = decltype(rfl::internal::apply_to_fields(
@@ -187,7 +194,12 @@ struct is_atomic<NamedTuple<Fields...>> {
 };
 
 template <class T>
-  requires(std::is_class_v<T> && std::is_aggregate_v<T>)
+  requires(!internal::is_named_tuple_spec<std::remove_cvref_t<T>>::value &&
+           !rfl::internal::is_extra_fields_v<std::remove_cvref_t<T>> &&
+           !rfl::internal::has_reflection_type_v<std::remove_cvref_t<T>> &&
+           !rfl::internal::has_read_reflector<std::remove_cvref_t<T>> &&
+           !rfl::internal::has_write_reflector<std::remove_cvref_t<T>> &&
+           std::is_class_v<T> && std::is_aggregate_v<T>)
 struct is_atomic<T> {
   static constexpr bool value = is_atomic<named_tuple_t<T>>::value;
 
@@ -211,7 +223,8 @@ struct is_atomic<T> {
                  rfl::get<_is>(_val.values())),
              rfl::get<_is>(_view.values())),
          ...);
-      }(std::make_integer_sequence<int, static_cast<int>(sizeof...(NTFields))>{});
+      }(std::make_integer_sequence<int,
+                                   static_cast<int>(sizeof...(NTFields))>{});
     } else {
       static_cast<void>(_val);
       static_cast<void>(_view);
