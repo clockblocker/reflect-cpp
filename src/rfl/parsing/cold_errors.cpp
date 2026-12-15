@@ -150,9 +150,7 @@ Error make_unused_index_error(const int _index) {
 }
 
 Error make_unused_field_error(const std::string_view _name) {
-  auto name = std::string(_name);
-  auto msg = "Value named '" + name + "' not used.";
-  return make_nested_error(std::move(name), std::move(msg));
+  return Error::make_lazy_unused_field(_name);
 }
 
 Error make_unused_field_with_default_error(const std::string_view _name) {

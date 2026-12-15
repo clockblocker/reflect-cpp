@@ -385,7 +385,7 @@ class Object {
   Result<T> get_sv(const std::string_view _key) const noexcept {
     const auto i = find(_key);
     if (i == size()) {
-      return error("Key named '" + std::string(_key) + "' not found.");
+      return Unexpected<Error>(Error::make_lazy_key_not_found(_key));
     }
     return data_[i].second;
   }
