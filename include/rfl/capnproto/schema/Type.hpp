@@ -1,13 +1,12 @@
 #ifndef RFL_CAPNPROTO_SCHEMA_TYPE_HPP_
 #define RFL_CAPNPROTO_SCHEMA_TYPE_HPP_
 
-#include <iostream>
+#include <iosfwd>
 #include <string>
+#include <utility>
+#include <vector>
 
-//#include "../../Literal.hpp"
-//#include "../../Object.hpp"
 #include "../../Ref.hpp"
-//#include "../../Rename.hpp"
 #include "../../Variant.hpp"
 #include "../../common.hpp"
 

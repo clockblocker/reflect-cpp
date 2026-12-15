@@ -66,10 +66,12 @@ class Reader {
 
   rfl::Result<InputVarType> get_field_from_object(
       const std::string& _name, const InputObjectType& _obj) const noexcept {
-    for (auto& kv : _obj.val_->object_range()) {
-      if (kv.key() == _name) {
-        return InputVarType{&kv.value()};
-      };
+    if (!_obj.val_->is_object()) {
+      return error("Field name '" + _name + "' not found.");
+    }
+    const auto it = _obj.val_->find(_name);
+    if (it != _obj.val_->object_range().end()) {
+      return InputVarType{&it->value()};
     }
     return error("Field name '" + _name + "' not found.");
   }

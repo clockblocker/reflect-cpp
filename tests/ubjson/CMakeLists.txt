@@ -1,4 +1,4 @@
-project(reflect-cpp-ubjson-tests)
+project(reflect-cpp-ubjson-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 
