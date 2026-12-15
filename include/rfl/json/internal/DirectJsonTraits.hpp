@@ -72,4 +72,6 @@ inline constexpr bool is_direct_json_write_root_v =
 
 }  // namespace rfl::json::internal
 
+#include "DirectJsonLegacyHooks.hpp"  // IWYU pragma: keep
+
 #endif
