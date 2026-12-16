@@ -57,7 +57,7 @@ Writer::OutputArrayType Writer::add_array_to_object(
     OutputObjectType* _parent) const noexcept {
   _parent->val_->insert(_name, Generic(Generic::Array()));
   return OutputArrayType{
-      get_if<Generic::Array>(&_parent->val_->rbegin()->second.variant())};
+      get_if<Generic::Array>(&_parent->val_->back_value().variant())};
 }
 
 Writer::OutputObjectType Writer::add_object_to_array(
@@ -72,7 +72,7 @@ Writer::OutputObjectType Writer::add_object_to_object(
     OutputObjectType* _parent) const noexcept {
   _parent->val_->insert(_name, Generic(Generic::Object()));
   return OutputObjectType{
-      get_if<Generic::Object>(&_parent->val_->rbegin()->second.variant())};
+      get_if<Generic::Object>(&_parent->val_->back_value().variant())};
 }
 
 Writer::OutputVarType Writer::add_null_to_array(

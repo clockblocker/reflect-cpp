@@ -63,14 +63,18 @@ class Object {
 
   /// Destructor.
   ~Object() {
-    if (HashIndex* idx = index_.load(std::memory_order_relaxed)) [[unlikely]] {
+    if (HashIndex* idx = index_.load(std::memory_order_relaxed);
+        is_live_index(idx)) [[unlikely]] {
       free_index(idx);
     }
   }
 
   /// Iterator to the beginning.
   /// @return Iterator to the first element
-  auto begin() { return data_.begin(); }
+  auto begin() {
+    disable_index();
+    return data_.begin();
+  }
 
   /// Iterator to the beginning (const version).
   /// @return Const iterator to the first element
@@ -82,7 +86,10 @@ class Object {
 
   /// Iterator to the end.
   /// @return Iterator past the last element
-  auto end() { return data_.end(); }
+  auto end() {
+    disable_index();
+    return data_.end();
+  }
 
   /// Iterator to the end (const version).
   /// @return Const iterator past the last element
@@ -94,7 +101,10 @@ class Object {
 
   /// Reverse iterator to the beginning (points to last element).
   /// @return Reverse iterator to the last element
-  auto rbegin() { return data_.rbegin(); }
+  auto rbegin() {
+    disable_index();
+    return data_.rbegin();
+  }
 
   /// Reverse iterator to the beginning (const version).
   /// @return Const reverse iterator to the last element
@@ -106,7 +116,10 @@ class Object {
 
   /// Reverse iterator to the end (points before first element).
   /// @return Reverse iterator before the first element
-  auto rend() { return data_.rend(); }
+  auto rend() {
+    disable_index();
+    return data_.rend();
+  }
 
   /// Reverse iterator to the end (const version).
   /// @return Const reverse iterator before the first element
@@ -179,7 +192,7 @@ class Object {
     try {
       (data_.push_back(_values), ...);
     } catch (...) {
-      invalidate_index();
+      drop_live_index();
       throw;
     }
     on_appended(old_size);
@@ -194,7 +207,7 @@ class Object {
     try {
       (data_.emplace_back(std::move(_values)), ...);
     } catch (...) {
-      invalidate_index();
+      drop_live_index();
       throw;
     }
     on_appended(old_size);
@@ -378,6 +391,11 @@ class Object {
     return i != data_.size() ? &data_[i].second : nullptr;
   }
 
+  /// Returns a reference to the value of the most recently appended entry
+  /// without exposing its key (preserving the lazy lookup index).
+  T& back_value() noexcept { return data_.back().second; }
+  const T& back_value() const noexcept { return data_.back().second; }
+
   /// Returns a result wrapping the element signified by the key.
   /// This is a non-throwing alternative to at().
   /// @param _key The key to look up
@@ -419,9 +437,7 @@ class Object {
     std::uint32_t mask;
     std::uint32_t cap;
     bool has_duplicates;
-    Bucket* buckets() noexcept {
-      return reinterpret_cast<Bucket*>(this + 1);
-    }
+    Bucket* buckets() noexcept { return reinterpret_cast<Bucket*>(this + 1); }
     const Bucket* buckets() const noexcept {
       return reinterpret_cast<const Bucket*>(this + 1);
     }
@@ -495,6 +511,14 @@ class Object {
     return h1;
   }
 
+  static HashIndex* index_disabled_sentinel() noexcept {
+    return reinterpret_cast<HashIndex*>(static_cast<std::uintptr_t>(1));
+  }
+
+  static bool is_live_index(const HashIndex* _idx) noexcept {
+    return _idx != nullptr && _idx != index_disabled_sentinel();
+  }
+
   static HashIndex* steal_index(Object<T>& _other) noexcept {
     HashIndex* idx = _other.index_.load(std::memory_order_relaxed);
     if (idx) [[unlikely]] {
@@ -503,14 +527,36 @@ class Object {
     return idx;
   }
 
-  void invalidate_index() noexcept {
-    if (HashIndex* idx = index_.load(std::memory_order_relaxed)) [[unlikely]] {
+  void disable_index() noexcept {
+    HashIndex* idx = index_.load(std::memory_order_relaxed);
+    if (idx != index_disabled_sentinel()) {
+      index_.store(index_disabled_sentinel(), std::memory_order_relaxed);
+      if (idx) {
+        free_index(idx);
+      }
+    }
+  }
+
+  void drop_live_index() noexcept {
+    HashIndex* idx = index_.load(std::memory_order_relaxed);
+    if (is_live_index(idx)) [[unlikely]] {
       index_.store(nullptr, std::memory_order_relaxed);
       free_index(idx);
     }
   }
 
-  void insert_index_entry(HashIndex& _idx, const std::size_t _pos) const noexcept {
+  void invalidate_index() noexcept {
+    HashIndex* idx = index_.load(std::memory_order_relaxed);
+    if (idx) [[unlikely]] {
+      index_.store(nullptr, std::memory_order_relaxed);
+      if (idx != index_disabled_sentinel()) {
+        free_index(idx);
+      }
+    }
+  }
+
+  void insert_index_entry(HashIndex& _idx,
+                          const std::size_t _pos) const noexcept {
     const std::size_t mask = _idx.mask;
     Bucket* const buckets = _idx.buckets();
     const std::uint64_t h = hash_sv(data_[_pos].first);
@@ -556,7 +602,7 @@ class Object {
   /// zero-cost fast return.
   void on_appended(const std::size_t _old_size) noexcept {
     HashIndex* idx = index_.load(std::memory_order_relaxed);
-    if (!idx) [[likely]] {
+    if (!is_live_index(idx)) [[likely]] {
       return;
     }
     if (data_.size() * 2 >= idx->cap || data_.size() >= HashIndex::kEmpty) {
@@ -573,7 +619,7 @@ class Object {
   HashIndex* get_or_build_index(const std::size_t _n) const noexcept {
     HashIndex* idx = index_.load(std::memory_order_acquire);
     if (idx) [[likely]] {
-      return idx;
+      return idx == index_disabled_sentinel() ? nullptr : idx;
     }
     HashIndex* fresh = build_fresh_index(_n);
     if (!fresh) {
@@ -586,7 +632,7 @@ class Object {
       return fresh;
     }
     free_index(fresh);
-    return expected;
+    return expected == index_disabled_sentinel() ? nullptr : expected;
   }
 
   std::size_t find_in_index(const HashIndex* _idx, const std::string_view _key,
@@ -669,8 +715,9 @@ class Object {
 
   /// Finds the index of a key in the data vector.
   /// Thread-safe for concurrent const reads: uses linear scan for small objects
-  /// (< kIndexThreshold) and lazily builds a lock-free published open-addressing
-  /// hash index on first lookup for objects with >= kIndexThreshold keys.
+  /// (< kIndexThreshold) and lazily builds a lock-free published
+  /// open-addressing hash index on first lookup for objects with >=
+  /// kIndexThreshold keys.
   /// @param _key The key to find
   /// @return The index of the key, or size() if not found
   std::size_t find(const std::string_view _key) const noexcept {
