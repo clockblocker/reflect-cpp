@@ -99,6 +99,7 @@ struct DirectDiagTaggedUnionDesc {
   const DirectDiagStructDesc* const* alt_struct_descs;
   const bool* alt_owns_disc;
   const bool* alt_is_empty_struct;
+  DirectDiagFn fallback_tu_fn;
   std::size_t n_alts;
   bool no_extra_fields;
   bool with_default;
@@ -227,11 +228,15 @@ struct DirectJsonDiag {
   }
 
   template <class T>
+  static constexpr bool needs_default_check_v =
+      !rfl::internal::is_extra_fields_v<std::remove_cvref_t<T>> &&
+      std::is_default_constructible_v<std::remove_cvref_t<T>> &&
+      !std::is_nothrow_default_constructible_v<std::remove_cvref_t<T>>;
+
+  template <class T>
   static constexpr DirectDefaultCheckFn default_check_for() noexcept {
     using U = std::remove_cvref_t<T>;
-    if constexpr (rfl::internal::is_extra_fields_v<U> ||
-                  !std::is_default_constructible_v<U> ||
-                  std::is_nothrow_default_constructible_v<U>) {
+    if constexpr (!needs_default_check_v<U>) {
       return nullptr;
     } else {
       return &default_ctor_check_fn<U>;
@@ -281,9 +286,17 @@ struct DirectJsonDiag {
     constexpr std::size_t kN = M::kN;
 
     static const std::array<DirectDiagFn, kN> kFieldFns =
-        []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) {
-          return std::array<DirectDiagFn, kN>{diag_fn_for<Fs>()...};
-        }(typename M::FlatList{});
+        []<class... Fs, std::size_t... Is>(rfl::internal::MemberTypeList<Fs...>,
+                                           std::index_sequence<Is...>) {
+          auto get_fn = []<class F, std::size_t _i>() -> DirectDiagFn {
+            if constexpr (static_cast<int>(_i) == M::kPosExtra)
+              return nullptr;
+            else
+              return diag_fn_for<F>();
+          };
+          return std::array<DirectDiagFn, kN>{
+              get_fn.template operator()<Fs, Is>()...};
+        }(typename M::FlatList{}, std::make_index_sequence<kN>{});
 
     constexpr bool kAnyNonNothrowDefault =
         (!kDefaultIfMissing && !M::kHasDefaultVal) &&
@@ -291,8 +304,7 @@ struct DirectJsonDiag {
             rfl::internal::MemberTypeList<Fs...>,
             std::index_sequence<Is...>) consteval {
           return (false || ... ||
-                  (!M::kRequiredMask.test(Is) &&
-                   default_check_for<Fs>() != nullptr));
+                  (!M::kRequiredMask.test(Is) && needs_default_check_v<Fs>));
         }(typename M::FlatList{}, std::make_index_sequence<kN>{});
 
     static const DirectDefaultCheckFn* const kDefFnsPtr = []() {
@@ -301,9 +313,15 @@ struct DirectJsonDiag {
             []<class... Fs, std::size_t... Is>(
                 rfl::internal::MemberTypeList<Fs...>,
                 std::index_sequence<Is...>) {
+              auto get_def =
+                  []<class F, std::size_t _i>() -> DirectDefaultCheckFn {
+                if constexpr (!M::kRequiredMask.test(_i))
+                  return default_check_for<F>();
+                else
+                  return nullptr;
+              };
               return std::array<DirectDefaultCheckFn, kN>{
-                  (!M::kRequiredMask.test(Is) ? default_check_for<Fs>()
-                                              : nullptr)...};
+                  get_def.template operator()<Fs, Is>()...};
             }(typename M::FlatList{}, std::make_index_sequence<kN>{});
         return kDefFns.data();
       } else {
@@ -323,10 +341,13 @@ struct DirectJsonDiag {
       }
     }();
 
+    constexpr bool kNeedStructDefCheck =
+        (kDefaultIfMissing || M::kHasDefaultVal) &&
+        std::is_default_constructible_v<CleanS> &&
+        !std::is_nothrow_default_constructible_v<CleanS>;
+
     constexpr DirectDefaultCheckFn kStructDefCheck = []() consteval {
-      if constexpr ((kDefaultIfMissing || M::kHasDefaultVal) &&
-                    std::is_default_constructible_v<CleanS> &&
-                    !std::is_nothrow_default_constructible_v<CleanS>) {
+      if constexpr (kNeedStructDefCheck) {
         return &default_ctor_check_fn<CleanS>;
       } else {
         return static_cast<DirectDefaultCheckFn>(nullptr);
@@ -334,7 +355,7 @@ struct DirectJsonDiag {
     }();
 
     static constexpr auto kTypeNameHolder = []() consteval {
-      if constexpr (kStructDefCheck != nullptr) {
+      if constexpr (kNeedStructDefCheck) {
         return rfl::internal::get_type_name<CleanS>();
       } else {
         return rfl::internal::StringLiteral<1>{""};
@@ -390,12 +411,12 @@ struct DirectJsonDiag {
       return diag_double_cold(_p, _end, _ctx, _depth, _err_out);
     } else if constexpr (std::is_unsigned_v<U>) {
       return diag_unsigned_cold(
-          _p, _end, static_cast<std::uint64_t>(std::numeric_limits<U>::max()),
+          _p, _end, static_cast<std::uint64_t>((std::numeric_limits<U>::max)()),
           _ctx, _depth, _err_out);
     } else if constexpr (std::is_integral_v<U>) {
       return diag_signed_cold(
-          _p, _end, static_cast<std::int64_t>(std::numeric_limits<U>::min()),
-          static_cast<std::int64_t>(std::numeric_limits<U>::max()), _ctx,
+          _p, _end, static_cast<std::int64_t>((std::numeric_limits<U>::min)()),
+          static_cast<std::int64_t>((std::numeric_limits<U>::max)()), _ctx,
           _depth, _err_out);
     } else if constexpr (std::is_same_v<U, std::string>) {
       return diag_string_cold(_p, _end, _ctx, _depth, _err_out);
@@ -422,7 +443,7 @@ struct DirectJsonDiag {
       if constexpr (rfl::atomic::is_atomic_v<Inner>) {
         return diag_fallback_slice_fn<U>(_p, _end, _ctx, _depth, _err_out);
       } else {
-        return diag_fn_for<Inner>()(_p, _end, _ctx, _depth, _err_out);
+        return diag_fn_for<Inner>()(_p, _end, _ctx, _depth + 1, _err_out);
       }
     } else if constexpr (direct::is_wrapper_v<U> ||
                          (direct::is_skip_v<U> &&
@@ -502,53 +523,65 @@ struct DirectJsonDiag {
       if constexpr (kSz == 0U) {
         return diag_tuple_cold(_p, _end, nullptr, nullptr, 0ULL, 0ULL, 0U, _ctx,
                                _depth, _err_out);
+      } else if constexpr (kSz > direct::kMaxStructFields) {
+        return diag_fallback_slice_fn<U>(_p, _end, _ctx, _depth, _err_out);
       } else {
+        auto elem_at = []<std::size_t _i>() {
+          if constexpr (kIsRfl)
+            return std::type_identity<rfl::tuple_element_t<_i, U>>{};
+          else
+            return std::type_identity<std::tuple_element_t<_i, U>>{};
+        };
         static const std::array<DirectDiagFn, kSz> kElemFns =
-            []<std::size_t... _is>(std::index_sequence<_is...>) {
-              auto get_fn = []<std::size_t _i>() {
-                if constexpr (kIsRfl)
-                  return diag_fn_for<rfl::tuple_element_t<_i, U>>();
-                else
-                  return diag_fn_for<std::tuple_element_t<_i, U>>();
-              };
+            [&]<std::size_t... _is>(std::index_sequence<_is...>) {
               return std::array<DirectDiagFn, kSz>{
-                  get_fn.template operator()<_is>()...};
-            }(std::make_index_sequence<kSz>{});
-        static const std::array<DirectDefaultCheckFn, kSz> kDefFns =
-            []<std::size_t... _is>(std::index_sequence<_is...>) {
-              auto get_def = []<std::size_t _i>() {
-                if constexpr (kIsRfl)
-                  return default_check_for<rfl::tuple_element_t<_i, U>>();
-                else
-                  return default_check_for<std::tuple_element_t<_i, U>>();
-              };
-              return std::array<DirectDefaultCheckFn, kSz>{
-                  get_def.template operator()<_is>()...};
+                  diag_fn_for<typename decltype(elem_at.template
+                                                operator()<_is>())::type>()...};
             }(std::make_index_sequence<kSz>{});
         constexpr auto kReqMask =
-            []<std::size_t... _is>(std::index_sequence<_is...>) consteval {
+            [&]<std::size_t... _is>(std::index_sequence<_is...>) consteval {
               direct::FieldMask<kSz> m{};
               auto check_req = [&]<std::size_t _i>() {
-                if constexpr (kIsRfl) {
-                  if constexpr (parsing::is_required<
-                                    std::remove_cvref_t<
-                                        rfl::tuple_element_t<_i, U>>,
-                                    kAllRequired>()) {
-                    m.set(_i);
-                  }
-                } else {
-                  if constexpr (parsing::is_required<
-                                    std::remove_cvref_t<
-                                        std::tuple_element_t<_i, U>>,
-                                    kAllRequired>()) {
-                    m.set(_i);
-                  }
+                using ElemT = std::remove_cvref_t<
+                    typename decltype(elem_at.template operator()<_i>())::type>;
+                if constexpr (kAllRequired ||
+                              parsing::is_required<ElemT, false>()) {
+                  m.set(_i);
                 }
               };
               (check_req.template operator()<_is>(), ...);
               return m;
             }(std::make_index_sequence<kSz>{});
-        return diag_tuple_cold(_p, _end, kElemFns.data(), kDefFns.data(),
+        constexpr bool kAnyNonReqDef =
+            [&]<std::size_t... _is>(std::index_sequence<_is...>) consteval {
+              return (false || ... ||
+                      (!kReqMask.test(_is) &&
+                       needs_default_check_v<
+                           typename decltype(elem_at.template
+                                             operator()<_is>())::type>));
+            }(std::make_index_sequence<kSz>{});
+        static const DirectDefaultCheckFn* const kDefFnsPtr = [&]() {
+          if constexpr (kAnyNonReqDef) {
+            static const std::array<DirectDefaultCheckFn, kSz> kDefFns =
+                [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+                  auto get_def = [&]<std::size_t _i>() -> DirectDefaultCheckFn {
+                    if constexpr (!kReqMask.test(_i)) {
+                      using ElemT = typename decltype(elem_at.template
+                                                      operator()<_i>())::type;
+                      return default_check_for<ElemT>();
+                    } else {
+                      return nullptr;
+                    }
+                  };
+                  return std::array<DirectDefaultCheckFn, kSz>{
+                      get_def.template operator()<_is>()...};
+                }(std::make_index_sequence<kSz>{});
+            return kDefFns.data();
+          } else {
+            return static_cast<const DirectDefaultCheckFn*>(nullptr);
+          }
+        }();
+        return diag_tuple_cold(_p, _end, kElemFns.data(), kDefFnsPtr,
                                kReqMask.lo_word(), mask_hi_word(kReqMask), kSz,
                                _ctx, _depth, _err_out);
       }
@@ -583,11 +616,29 @@ struct DirectJsonDiag {
                 is_direct_struct_v<std::remove_cvref_t<Alts>,
                                    ProcessorsType>>...};
           }(typename Info::AltsList{});
+      static constexpr std::array<bool, kAlts> kIsDirectAlt =
+          []<class... Alts>(rfl::internal::MemberTypeList<Alts...>) consteval {
+            return std::array<bool, kAlts>{
+                is_direct_struct_v<std::remove_cvref_t<Alts>,
+                                   ProcessorsType>...};
+          }(typename Info::AltsList{});
       static constexpr std::array<bool, kAlts> kIsEmpty =
           []<class... Alts>(rfl::internal::MemberTypeList<Alts...>) consteval {
             return std::array<bool, kAlts>{
                 direct::is_direct_empty_struct_v<std::remove_cvref_t<Alts>>...};
           }(typename Info::AltsList{});
+      constexpr bool kNeedsFallbackAlt =
+          []<std::size_t... _is>(std::index_sequence<_is...>) consteval {
+            return (false || ... ||
+                    (!kOwnsDisc[_is] && !kIsDirectAlt[_is] && !kIsEmpty[_is]));
+          }(std::make_index_sequence<kAlts>{});
+      static const DirectDiagFn kFallbackTuFn = []() -> DirectDiagFn {
+        if constexpr (kNeedsFallbackAlt) {
+          return &diag_fallback_slice_fn<U>;
+        } else {
+          return nullptr;
+        }
+      }();
       static constexpr auto kAllowedTags = []() consteval {
         std::array<std::string_view, Lookup::total_tags_> tags{};
         std::size_t pos = 0U;
@@ -607,6 +658,7 @@ struct DirectJsonDiag {
           kAltDescs.data(),
           kOwnsDisc.data(),
           kIsEmpty.data(),
+          kFallbackTuFn,
           kAlts,
           kNoExtraFields,
           kDefaultIfMissing,
@@ -665,7 +717,7 @@ struct DirectJsonDiag {
   static constexpr DirectDiagFn diag_fn_for() noexcept {
     using U = std::remove_cvref_t<T>;
     if constexpr (rfl::internal::is_extra_fields_v<U>) {
-      return nullptr;
+      return &diag_fallback_slice_fn<U>;
     } else if constexpr (std::is_same_v<U, bool> &&
                          !direct::has_effective_read_reflector_v<U>) {
       return &diag_bool_cold;

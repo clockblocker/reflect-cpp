@@ -70,6 +70,7 @@ RFL_API const char* skip_json_value_cold(const char* _p, const char* _end,
 /// must not be retried via DOM fallback.
 struct DirectReaderTls {
   bool bailout = false;
+  bool depth_exceeded = false;
   unsigned int variant_probe_depth = 0;
   std::optional<rfl::internal::Error> definitive_error;
 };
@@ -89,6 +90,13 @@ RFL_API RFL_COLD void wrap_definitive_field_error(
 
 RFL_COLD inline std::nullptr_t signal_direct_bailout() noexcept {
   direct_reader_bailout_flag() = true;
+  return nullptr;
+}
+
+RFL_COLD inline std::nullptr_t signal_direct_depth_exceeded() noexcept {
+  auto& tls = direct_reader_tls();
+  tls.bailout = true;
+  tls.depth_exceeded = true;
   return nullptr;
 }
 
@@ -115,20 +123,24 @@ struct DirectBailoutGuard {
 struct DirectRootStateGuard {
   DirectReaderTls& tls;
   bool prev_bailout;
+  bool prev_depth_exceeded;
   unsigned int prev_probe_depth;
   std::optional<rfl::internal::Error> prev_definitive_error;
 
   RFL_ALWAYS_INLINE DirectRootStateGuard() noexcept
       : tls(direct_reader_tls()),
         prev_bailout(tls.bailout),
+        prev_depth_exceeded(tls.depth_exceeded),
         prev_probe_depth(tls.variant_probe_depth),
         prev_definitive_error(std::move(tls.definitive_error)) {
     tls.bailout = false;
+    tls.depth_exceeded = false;
     tls.variant_probe_depth = 0;
     tls.definitive_error.reset();
   }
   RFL_ALWAYS_INLINE ~DirectRootStateGuard() noexcept {
     tls.bailout = prev_bailout;
+    tls.depth_exceeded = prev_depth_exceeded;
     tls.variant_probe_depth = prev_probe_depth;
     tls.definitive_error = std::move(prev_definitive_error);
   }
@@ -140,17 +152,24 @@ struct DirectRootStateGuard {
 struct DirectVariantProbeGuard {
   DirectReaderTls& tls;
   bool prev_bailout;
+  bool prev_depth_exceeded;
   bool propagate_on_exit = false;
 
   RFL_ALWAYS_INLINE DirectVariantProbeGuard() noexcept
-      : tls(direct_reader_tls()), prev_bailout(tls.bailout) {
+      : tls(direct_reader_tls()),
+        prev_bailout(tls.bailout),
+        prev_depth_exceeded(tls.depth_exceeded) {
     tls.bailout = false;
+    tls.depth_exceeded = false;
     ++tls.variant_probe_depth;
   }
   RFL_ALWAYS_INLINE void propagate() noexcept { propagate_on_exit = true; }
   RFL_ALWAYS_INLINE ~DirectVariantProbeGuard() noexcept {
     --tls.variant_probe_depth;
-    if (!propagate_on_exit) tls.bailout = prev_bailout;
+    if (!propagate_on_exit) {
+      tls.bailout = prev_bailout;
+      tls.depth_exceeded = prev_depth_exceeded;
+    }
   }
 };
 
@@ -191,6 +210,24 @@ struct DirectAllowInfNanGuard {
     flag = _enable;
   }
   RFL_ALWAYS_INLINE ~DirectAllowInfNanGuard() noexcept { flag = prev; }
+};
+
+/// Zero-write hot-path guard ensuring strict (`_flag == 0`) nested reads inside
+/// a flagged read's user callback never inherit `allow_inf_and_nan = true`.
+struct DirectStrictInfNanGuard {
+  bool* flag = nullptr;
+  RFL_ALWAYS_INLINE DirectStrictInfNanGuard() noexcept {
+    bool& f = direct_reader_allow_inf_nan_flag();
+    if (f) [[unlikely]] {
+      f = false;
+      flag = &f;
+    }
+  }
+  RFL_ALWAYS_INLINE ~DirectStrictInfNanGuard() noexcept {
+    if (flag) [[unlikely]] {
+      *flag = true;
+    }
+  }
 };
 
 /// Preprocesses non-zero `ReadFlag` inputs (`allow_bom`, `allow_comments`,
@@ -550,7 +587,9 @@ inline const char* skip_json_value_fast(const char* p, const char* const _end,
         return skip_json_value_cold(p, _end, _depth);
       }
     } else {
-      return nullptr;
+      return direct_reader_allow_inf_nan_flag()
+                 ? skip_json_value_cold(p, _end, _depth)
+                 : nullptr;
     }
     if (q < _end && *q == '.') {
       ++q;

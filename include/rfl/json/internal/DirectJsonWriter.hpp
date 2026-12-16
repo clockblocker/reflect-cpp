@@ -72,7 +72,8 @@ struct DirectJsonWriter {
     auto w = Writer();
     parsing::Parser<Reader, Writer, U, ProcessorsType>::write(
         w, _v, typename ParentType::Root{});
-    const std::string s = write_doc_to_string(w.doc(), 0);
+    const std::string s = write_doc_to_string(
+        w.doc(), _buf.allow_inf_and_nan ? allow_inf_and_nan : 0U);
     _buf.append(s.data(), s.size());
   }
 
@@ -241,7 +242,8 @@ struct DirectJsonWriter {
         parsing::Parser<Reader, Writer, WrapperType, ProcessorsType>::write(
             w, wrapped, root);
       }
-      const std::string s = write_doc_to_string(w.doc(), 0);
+      const std::string s = write_doc_to_string(
+          w.doc(), _buf.allow_inf_and_nan ? allow_inf_and_nan : 0U);
       _buf.append(s.data(), s.size());
     }
   }
@@ -367,7 +369,7 @@ struct DirectJsonWriter {
         const std::string* const data = _v.data();
         for (std::size_t i = 0; i < n; ++i) {
           const std::size_t slen = data[i].size();
-          if (slen > std::numeric_limits<std::size_t>::max() - 8U)
+          if (slen > (std::numeric_limits<std::size_t>::max)() - 8U)
               [[unlikely]] {
             _buf.grow(slen);
           }

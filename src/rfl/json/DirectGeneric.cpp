@@ -326,7 +326,9 @@ RFL_ALWAYS_INLINE const char* read_generic_value_inline(
       _out.get().emplace<std::nullopt_t>(std::nullopt);
       return p + 4;
     }
-    return nullptr;
+    return direct_reader_allow_inf_nan_flag()
+               ? scan_generic_number(p, _end, _out)
+               : nullptr;
   }
   return scan_generic_number(p, _end, _out);
 }

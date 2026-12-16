@@ -144,7 +144,7 @@ struct Reader {
       }
       const auto value = _var.val_->as_uint();
       if (value > static_cast<std::uint64_t>(
-                      std::numeric_limits<std::remove_cvref_t<T>>::max())) {
+                      (std::numeric_limits<std::remove_cvref_t<T>>::max)())) {
         return parsing::probe_error(
             "Integer is out of range for the target type.");
       }
@@ -158,7 +158,7 @@ struct Reader {
       if (_var.val_->is_uint()) {
         const auto value = _var.val_->as_uint();
         if (value >
-            static_cast<std::uint64_t>(std::numeric_limits<Target>::max())) {
+            static_cast<std::uint64_t>((std::numeric_limits<Target>::max)())) {
           return parsing::probe_error(
               "Integer is out of range for the target type.");
         }
@@ -168,8 +168,8 @@ struct Reader {
         return parsing::probe_error("Could not cast to int.");
       }
       const auto value = _var.val_->as_sint();
-      if (value < std::numeric_limits<Target>::min() ||
-          value > std::numeric_limits<Target>::max()) {
+      if (value < (std::numeric_limits<Target>::min)() ||
+          value > (std::numeric_limits<Target>::max)()) {
         return parsing::probe_error(
             "Integer is out of range for the target type.");
       }

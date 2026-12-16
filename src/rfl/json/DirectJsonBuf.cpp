@@ -438,6 +438,23 @@ RFL_COLD void DirectJsonBuf::handle_non_finite_double(const double _v) {
   }
 }
 
+RFL_COLD char* DirectJsonBuf::write_non_finite_double_raw(
+    char* const _p, const double _v, const bool _allow_inf_nan) {
+  if (!_allow_inf_nan) {
+    throw_non_finite_double();
+  }
+  if (std::isnan(_v)) {
+    std::memcpy(_p, "NaN", 3);
+    return _p + 3;
+  }
+  if (std::signbit(_v)) {
+    std::memcpy(_p, "-Infinity", 9);
+    return _p + 9;
+  }
+  std::memcpy(_p, "Infinity", 8);
+  return _p + 8;
+}
+
 void DirectJsonBuf::write_to_ostream(std::ostream& _stream) const {
   std::size_t rem = size();
   const char* p = data;

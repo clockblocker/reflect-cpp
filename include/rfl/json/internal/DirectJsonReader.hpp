@@ -73,7 +73,7 @@ struct DirectJsonReader {
   static constexpr bool kEnumNamesOnly =
       rfl::internal::enum_names_only_v<ProcessorsType>;
   static constexpr bool kFailFast = rfl::internal::fail_fast_v<ProcessorsType>;
-  static constexpr int kMaxReadDepth = 512;
+  static constexpr int kMaxReadDepth = 1024;
 
   /// Hybrid fallback for custom Parser specializations or exotic field types:
   /// skips only the single JSON value `[p, val_end)` and parses that slice via
@@ -614,7 +614,7 @@ struct DirectJsonReader {
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
-      return signal_direct_bailout();
+      return signal_direct_depth_exceeded();
     _vec.clear();
     p = skip_ws_fast(p + 1, _end);
     if (p >= _end) [[unlikely]]
@@ -766,7 +766,7 @@ struct DirectJsonReader {
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
-      return signal_direct_bailout();
+      return signal_direct_depth_exceeded();
     constexpr bool kStatefulAssoc = []() consteval {
       if constexpr (requires { typename Container::key_compare; }) {
         if constexpr (!std::is_empty_v<typename Container::key_compare>)
@@ -830,7 +830,7 @@ struct DirectJsonReader {
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
-      return signal_direct_bailout();
+      return signal_direct_depth_exceeded();
     p = skip_ws_fast(p + 1, _end);
     if constexpr (_n == 0) {
       return (p < _end && *p == ']') ? (p + 1) : nullptr;
@@ -879,7 +879,7 @@ struct DirectJsonReader {
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
-      return signal_direct_bailout();
+      return signal_direct_depth_exceeded();
     p = skip_ws_fast(p + 1, _end);
     if constexpr (kSize == 0) {
       return (p < _end && *p == ']') ? (p + 1) : nullptr;
@@ -975,12 +975,12 @@ struct DirectJsonReader {
         return std::type_identity<ArrT>{};
       }
     }())::type;
-    using E = typename InnerArr::value_type;
+    using E = std::remove_cv_t<typename InnerArr::value_type>;
     constexpr std::size_t kN = std::tuple_size_v<InnerArr>;
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
-      return signal_direct_bailout();
+      return signal_direct_depth_exceeded();
     p = skip_ws_fast(p + 1, _end);
     if constexpr (kN == 0U) {
       if (p < _end && *p == ']') {
@@ -1023,7 +1023,7 @@ struct DirectJsonReader {
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
-      return signal_direct_bailout();
+      return signal_direct_depth_exceeded();
     p = skip_ws_fast(p + 1, _end);
     if constexpr (kSize == 0U) {
       if (p < _end && *p == ']') {
@@ -1129,7 +1129,7 @@ struct DirectJsonReader {
     if (p >= _end || *p != '{') [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
-      return signal_direct_bailout();
+      return signal_direct_depth_exceeded();
     constexpr bool kStatefulAssoc = []() consteval {
       if constexpr (requires { typename MapT::key_compare; }) {
         if constexpr (!std::is_empty_v<typename MapT::key_compare>) return true;
@@ -1644,7 +1644,7 @@ struct DirectJsonReader {
     if (p >= _end || *p != '{') [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
-      return signal_direct_bailout();
+      return signal_direct_depth_exceeded();
     p = skip_ws_fast(p + 1, _end);
     return read_struct_fields<_inplace, S>(p, _end, _target, _depth + 1,
                                            _ignore_key, _fast_err_out,
@@ -1683,7 +1683,7 @@ struct DirectJsonReader {
     const char* const end = _json_str.data() + _json_str.size();
     const char* const start_p = skip_ws_fast(_json_str.data(), end);
     const char* p = start_p;
-    auto finalize_definitive_err = [&]() -> bool {
+    auto finalize_early_err = [&]() -> bool {
       if (auto& def_err = root_guard.tls.definitive_error; def_err.has_value())
           [[unlikely]] {
         const char* const s = skip_json_value_cold(start_p, end, 0);
@@ -1693,6 +1693,13 @@ struct DirectJsonReader {
           return true;
         }
         def_err.reset();
+      } else if (root_guard.tls.depth_exceeded) [[unlikely]] {
+        const char* const s = skip_json_value_cold(start_p, end, 0);
+        if (s && skip_ws_fast(s, end) == end) {
+          _fast_err.emplace(
+              "JSON nesting depth exceeds maximum supported depth.");
+          return true;
+        }
       }
       return false;
     };
@@ -1734,7 +1741,7 @@ struct DirectJsonReader {
       }
       if (!p) [[unlikely]] {
         if constexpr (direct::is_default_init_safe<T>()) _out.reset();
-        return finalize_definitive_err();
+        return finalize_early_err();
       }
       p = skip_ws_fast(p, end);
       if (p != end) [[unlikely]] {
@@ -1767,7 +1774,7 @@ struct DirectJsonReader {
     } else {
       p = read_val_opt(p, end, _out, 0);
       if (!p) [[unlikely]]
-        return finalize_definitive_err();
+        return finalize_early_err();
       p = skip_ws_fast(p, end);
       if (p != end) [[unlikely]] {
         _out.reset();

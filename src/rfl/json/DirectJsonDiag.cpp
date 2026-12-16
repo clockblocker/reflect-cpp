@@ -30,6 +30,15 @@ namespace rfl::json::internal {
 
 namespace {
 
+inline constexpr int kMaxDiagDepth = 512;
+
+inline const char* fail_depth_exceeded(const char* _p, const char* _end,
+                                       const int _depth,
+                                       std::optional<Error>& _err_out) {
+  _err_out.emplace("JSON nesting depth exceeds maximum supported depth.");
+  return skip_json_value_cold(_p, _end, _depth);
+}
+
 inline bool bit_is_set(const std::uint64_t _lo, const std::uint64_t _hi,
                        const std::size_t _idx) noexcept {
   if (_idx < 64U) return (_lo & (std::uint64_t{1} << _idx)) != 0ULL;
@@ -142,9 +151,21 @@ RFL_COLD const char* diag_signed_cold(const char* _p, const char* _end,
   }
   std::int64_t v = 0;
   const char* const nxt = read_int_direct(_p, _end, v);
-  if (!nxt || nxt != val_end || v < _min_v || v > _max_v) {
-    _err_out.emplace("Integer is out of range for the target type.");
+  if (nxt && nxt == val_end) {
+    if (v < _min_v || v > _max_v) {
+      _err_out.emplace("Integer is out of range for the target type.");
+    }
+    return val_end;
   }
+  if (c != '-') {
+    std::uint64_t uv = 0;
+    const char* const unxt = read_int_direct(_p, _end, uv);
+    if (unxt && unxt == val_end) {
+      _err_out.emplace("Integer is out of range for the target type.");
+      return val_end;
+    }
+  }
+  _err_out.emplace("Could not cast to int.");
   return val_end;
 }
 
@@ -168,7 +189,9 @@ RFL_COLD const char* diag_unsigned_cold(const char* _p, const char* _end,
   }
   std::uint64_t v = 0;
   const char* const nxt = read_int_direct(_p, _end, v);
-  if (!nxt || nxt != val_end || v > _max_v) {
+  if (!nxt || nxt != val_end) {
+    _err_out.emplace("Could not cast to uint.");
+  } else if (v > _max_v) {
     _err_out.emplace("Integer is out of range for the target type.");
   }
   return val_end;
@@ -216,17 +239,23 @@ RFL_COLD const char* diag_nullable_cold(const char* _p, const char* _end,
                                         const DirectDiagFn _inner_fn,
                                         DirectDiagCtx& _ctx, const int _depth,
                                         std::optional<Error>& _err_out) {
+  if (_depth >= kMaxDiagDepth) {
+    return fail_depth_exceeded(_p, _end, _depth, _err_out);
+  }
   if (static_cast<std::size_t>(_end - _p) >= 4U &&
       std::memcmp(_p, "null", 4U) == 0) {
     return _p + 4;
   }
-  return _inner_fn(_p, _end, _ctx, _depth, _err_out);
+  return _inner_fn(_p, _end, _ctx, _depth + 1, _err_out);
 }
 
 RFL_COLD const char* diag_seq_cold(const char* _p, const char* _end,
                                    const DirectDiagFn _elem_fn,
                                    DirectDiagCtx& _ctx, const int _depth,
                                    std::optional<Error>& _err_out) {
+  if (_depth >= kMaxDiagDepth) {
+    return fail_depth_exceeded(_p, _end, _depth, _err_out);
+  }
   if (_p >= _end || *_p != '[') {
     return fail_and_skip(_p, _end, _depth, _err_out,
                          Error("Could not cast to array!"));
@@ -261,6 +290,9 @@ RFL_COLD const char* diag_fixed_array_cold(const char* _p, const char* _end,
                                            DirectDiagCtx& _ctx,
                                            const int _depth,
                                            std::optional<Error>& _err_out) {
+  if (_depth >= kMaxDiagDepth) {
+    return fail_depth_exceeded(_p, _end, _depth, _err_out);
+  }
   if (_p >= _end || *_p != '[') {
     return fail_and_skip(_p, _end, _depth, _err_out,
                          Error("Could not cast to array!"));
@@ -312,6 +344,9 @@ RFL_COLD const char* diag_map_cold(const char* _p, const char* _end,
                                    const DirectDiagFn _val_fn,
                                    DirectDiagCtx& _ctx, const int _depth,
                                    std::optional<Error>& _err_out) {
+  if (_depth >= kMaxDiagDepth) {
+    return fail_depth_exceeded(_p, _end, _depth, _err_out);
+  }
   if (_p >= _end || *_p != '{') {
     return fail_and_skip(_p, _end, _depth, _err_out,
                          Error("Could not cast to object!"));
@@ -360,38 +395,31 @@ RFL_COLD const char* diag_tuple_cold(
     const DirectDefaultCheckFn* const _default_fns, const std::uint64_t _req_lo,
     const std::uint64_t _req_hi, const std::size_t _n, DirectDiagCtx& _ctx,
     const int _depth, std::optional<Error>& _err_out) {
+  if (_depth >= kMaxDiagDepth) {
+    return fail_depth_exceeded(_p, _end, _depth, _err_out);
+  }
   if (_p >= _end || *_p != '[') {
     return fail_and_skip(_p, _end, _depth, _err_out,
                          Error("Could not cast to array!"));
   }
   const char* p = skip_ws_fast(_p + 1, _end);
   if (p >= _end) return nullptr;
-  std::vector<Error> errors;
   std::size_t idx = 0U;
   if (*p == ']') {
     ++p;
   } else {
     for (;;) {
       if (idx >= _n) {
-        errors.push_back(parsing::make_tuple_too_many_fields_error(_n));
-        if (_ctx.fail_fast) {
-          _err_out.emplace(std::move(errors[0]));
-          return skip_json_value_cold(_p, _end, _depth);
-        }
-        p = skip_json_value_cold(p, _end, _depth + 1);
-        if (!p) return nullptr;
-      } else {
-        std::optional<Error> elem_err;
-        p = _elem_fns[idx](p, _end, _ctx, _depth + 1, elem_err);
-        if (!p) return nullptr;
-        if (elem_err.has_value()) {
-          errors.push_back(parsing::make_tuple_element_parse_error(
-              idx, std::move(*elem_err)));
-          if (_ctx.fail_fast) {
-            _err_out.emplace(std::move(errors[0]));
-            return skip_json_value_cold(_p, _end, _depth);
-          }
-        }
+        _err_out.emplace(parsing::make_tuple_too_many_fields_error(_n));
+        return skip_json_value_cold(_p, _end, _depth);
+      }
+      std::optional<Error> elem_err;
+      p = _elem_fns[idx](p, _end, _ctx, _depth + 1, elem_err);
+      if (!p) return nullptr;
+      if (elem_err.has_value()) {
+        _err_out.emplace(
+            parsing::make_tuple_element_parse_error(idx, std::move(*elem_err)));
+        return skip_json_value_cold(_p, _end, _depth);
       }
       ++idx;
       p = skip_ws_fast(p, _end);
@@ -409,19 +437,17 @@ RFL_COLD const char* diag_tuple_cold(
   }
   for (std::size_t i = idx; i < _n; ++i) {
     if (bit_is_set(_req_lo, _req_hi, i)) {
-      errors.push_back(parsing::make_tuple_missing_required_error(i));
-      if (_ctx.fail_fast) break;
-    } else if (_default_fns && _default_fns[i]) {
+      _err_out.emplace(parsing::make_tuple_missing_required_error(i));
+      return p;
+    }
+    if (_default_fns && _default_fns[i]) {
       std::string what;
       if (!_default_fns[i](what)) {
-        errors.push_back(
+        _err_out.emplace(
             parsing::make_tuple_default_ctor_error(i, what.c_str()));
-        if (_ctx.fail_fast) break;
+        return p;
       }
     }
-  }
-  if (!errors.empty()) {
-    _err_out.emplace(parsing::to_single_error(std::move(errors)));
   }
   return p;
 }
@@ -431,6 +457,9 @@ RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
                                       const std::string_view* const _ignore_key,
                                       DirectDiagCtx& _ctx, const int _depth,
                                       std::optional<Error>& _err_out) {
+  if (_depth >= kMaxDiagDepth) {
+    return fail_depth_exceeded(_p, _end, _depth, _err_out);
+  }
   if (_p >= _end || *_p != '{') {
     return fail_and_skip(_p, _end, _depth, _err_out,
                          Error("Could not cast to object!"));
@@ -552,6 +581,9 @@ RFL_COLD const char* diag_empty_struct_cold(
     const char* _p, const char* _end, const bool _no_extra,
     const bool _with_default, const std::string_view* const _ignore_key,
     DirectDiagCtx& _ctx, const int _depth, std::optional<Error>& _err_out) {
+  if (_depth >= kMaxDiagDepth) {
+    return fail_depth_exceeded(_p, _end, _depth, _err_out);
+  }
   if (_p >= _end || *_p != '{') {
     return fail_and_skip(_p, _end, _depth, _err_out,
                          Error("Could not cast to object!"));
@@ -602,6 +634,9 @@ RFL_COLD const char* diag_empty_struct_cold(
 RFL_COLD const char* diag_tagged_union_cold(
     const char* _p, const char* _end, const DirectDiagTaggedUnionDesc& _desc,
     DirectDiagCtx& _ctx, const int _depth, std::optional<Error>& _err_out) {
+  if (_depth >= kMaxDiagDepth) {
+    return fail_depth_exceeded(_p, _end, _depth, _err_out);
+  }
   if (_p >= _end || *_p != '{') {
     return fail_and_skip(_p, _end, _depth, _err_out,
                          Error("Could not cast to object!"));
@@ -634,16 +669,16 @@ RFL_COLD const char* diag_tagged_union_cold(
   std::optional<Error> alt_err;
   const char* next = nullptr;
   if (_desc.alt_owns_disc[uidx]) {
-    next = _desc.alt_fns[uidx](_p, _end, _ctx, _depth, alt_err);
+    next = _desc.alt_fns[uidx](_p, _end, _ctx, _depth + 1, alt_err);
   } else if (_desc.alt_struct_descs[uidx]) {
     next = diag_struct_cold(_p, _end, *_desc.alt_struct_descs[uidx],
-                            &_desc.disc, _ctx, _depth, alt_err);
+                            &_desc.disc, _ctx, _depth + 1, alt_err);
   } else if (_desc.alt_is_empty_struct[uidx]) {
     next = diag_empty_struct_cold(_p, _end, _desc.no_extra_fields,
-                                  _desc.with_default, &_desc.disc, _ctx, _depth,
-                                  alt_err);
+                                  _desc.with_default, &_desc.disc, _ctx,
+                                  _depth + 1, alt_err);
   } else {
-    next = _desc.alt_fns[uidx](_p, _end, _ctx, _depth, alt_err);
+    return _desc.fallback_tu_fn(_p, _end, _ctx, _depth + 1, _err_out);
   }
   if (alt_err.has_value()) {
     _err_out.emplace(parsing::make_tagged_union_alternative_error(
@@ -657,12 +692,15 @@ RFL_COLD const char* diag_variant_cold(const char* _p, const char* _end,
                                        const std::size_t _n_alts,
                                        DirectDiagCtx& _ctx, const int _depth,
                                        std::optional<Error>& _err_out) {
+  if (_depth >= kMaxDiagDepth) {
+    return fail_depth_exceeded(_p, _end, _depth, _err_out);
+  }
   std::vector<std::string> errors;
   errors.reserve(_n_alts);
   const char* val_end = nullptr;
   for (std::size_t i = 0U; i < _n_alts; ++i) {
     std::optional<Error> alt_err;
-    const char* const nxt = _alt_fns[i](_p, _end, _ctx, _depth, alt_err);
+    const char* const nxt = _alt_fns[i](_p, _end, _ctx, _depth + 1, alt_err);
     if (!alt_err.has_value() && nxt) {
       return nxt;
     }

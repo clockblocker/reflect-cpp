@@ -72,6 +72,8 @@ struct DirectJsonBuf {
                                  std::size_t _pos);
   [[noreturn]] RFL_API RFL_COLD static void throw_non_finite_double();
   RFL_API RFL_COLD void handle_non_finite_double(double _v);
+  RFL_API RFL_COLD static char* write_non_finite_double_raw(
+      char* _p, double _v, bool _allow_inf_nan);
   RFL_API void write_to_ostream(std::ostream& _stream) const;
 
   RFL_ALWAYS_INLINE void ensure(const std::size_t _n) {
@@ -161,7 +163,7 @@ struct DirectJsonBuf {
   }
 
   RFL_ALWAYS_INLINE void write_string(const char* _s, const std::size_t _len) {
-    if (_len > std::numeric_limits<std::size_t>::max() - 8) [[unlikely]] {
+    if (_len > (std::numeric_limits<std::size_t>::max)() - 8) [[unlikely]] {
       grow(_len);
     }
     ensure(_len + 2);
@@ -172,7 +174,7 @@ struct DirectJsonBuf {
   RFL_ALWAYS_INLINE void write_key(const std::string_view _name,
                                    const bool _comma) {
     const std::size_t len = _name.size();
-    if (len > std::numeric_limits<std::size_t>::max() - 8) [[unlikely]] {
+    if (len > (std::numeric_limits<std::size_t>::max)() - 8) [[unlikely]] {
       grow(len);
     }
     ensure(len + 4);

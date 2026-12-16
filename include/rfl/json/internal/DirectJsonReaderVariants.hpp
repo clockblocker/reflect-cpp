@@ -144,7 +144,7 @@ struct DirectJsonReaderVariants {
     if (p >= _end || *p != '{') [[unlikely]]
       return nullptr;
     if (_depth >= DirectReader::kMaxReadDepth) [[unlikely]]
-      return signal_direct_bailout();
+      return signal_direct_depth_exceeded();
     const char* const obj_start = p;
     p = skip_ws_fast(p + 1, _end);
     if (p >= _end || *p == '}') [[unlikely]]
@@ -332,7 +332,14 @@ struct DirectJsonReaderVariants {
     } else {
       if (p >= _end) [[unlikely]]
         return nullptr;
-      const std::uint8_t tok = leading_char_token_mask(*p);
+      std::uint8_t tok = leading_char_token_mask(*p);
+      if ((tok == 0U || *p == 'n') && direct_reader_allow_inf_nan_flag())
+          [[unlikely]] {
+        const char c0 = *p;
+        if (c0 == 'N' || c0 == 'n' || c0 == 'I' || c0 == 'i' || c0 == '+') {
+          tok |= kTokFloat;
+        }
+      }
       if (tok == 0U) [[unlikely]]
         return nullptr;
       DirectVariantProbeGuard bailout_guard;

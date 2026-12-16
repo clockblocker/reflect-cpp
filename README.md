@@ -68,7 +68,7 @@ The following table lists the serialization formats currently supported by refle
 
 | Format              | Library                                              | Version      | License    | Remarks                                              |
 |---------------------|------------------------------------------------------|--------------|------------| -----------------------------------------------------|
-| JSON                | [yyjson](https://github.com/ibireme/yyjson)          | >= 0.8.0     | MIT        | out-of-the-box support, included in this repository  |
+| JSON                | *(built-in)*                                         | *(built-in)* | MIT        | out-of-the-box support, zero external dependencies   |
 | Avro                | [avro-c](https://avro.apache.org/docs/1.11.1/api/c/) | >= 1.11.3    | Apache 2.0 | Schemaful binary format                              |
 | Boost.Serialization | [Boost.Serialization](https://www.boost.org/doc/libs/release/libs/serialization/) | >= 1.74.0 | BSL 1.0 | Streaming binary format with archive interop |
 | BSON                | [libbson](https://github.com/mongodb/mongo-c-driver) | >= 1.25.1    | Apache 2.0 | JSON-like binary format                              |
@@ -690,7 +690,7 @@ The following compilers are supported for C++-26:
 
 ### Using CMake FetchContent
 
-JSON-only (zero external dependencies — `yyjson`, `ctre`, and `enchantum` are bundled):
+JSON-only (zero external dependencies — native built-in JSON engine; `ctre` and `enchantum` are bundled):
 
 ```cmake
 include(FetchContent)
@@ -770,8 +770,6 @@ reflect-cpp has been developed by [Munich Data Engineering](https://www.munich-d
 ## License
 
 reflect-cpp is released under the MIT License. Refer to the LICENSE file for details.
-
-reflect-cpp includes [YYJSON](https://github.com/ibireme/yyjson), the fastest JSON library currently in existence. YYJSON is written by YaoYuan and also released under the MIT License.
 
 reflect-cpp includes [compile-time-regular-expressions](https://github.com/hanickadot/compile-time-regular-expressions). CTRE is written by Hana Dusíková and released under the Apache-2.0 License with LLVM exceptions.
 

@@ -571,7 +571,7 @@ RFL_COLD bool preprocess_json_read_flags(const std::string_view _in,
         ++q;
         continue;
       }
-      if (do_comments && *q == '/' && q + 1 < end) {
+      if (do_comments && *q == '/' && end - q >= 2) {
         if (q[1] == '/') {
           q += 2;
           while (q < end && *q != '\n' && *q != '\r') ++q;
@@ -580,7 +580,7 @@ RFL_COLD bool preprocess_json_read_flags(const std::string_view _in,
         if (q[1] == '*') {
           q += 2;
           bool closed = false;
-          while (q + 1 < end) {
+          while (end - q >= 2) {
             if (q[0] == '*' && q[1] == '/') {
               q += 2;
               closed = true;
@@ -615,7 +615,7 @@ RFL_COLD bool preprocess_json_read_flags(const std::string_view _in,
       last_sig = '"';
       continue;
     }
-    if (do_comments && c == '/' && p + 1 < end &&
+    if (do_comments && c == '/' && end - p >= 2 &&
         (p[1] == '/' || p[1] == '*')) {
       if (p[1] == '/') {
         p += 2;
@@ -623,7 +623,7 @@ RFL_COLD bool preprocess_json_read_flags(const std::string_view _in,
       } else {
         p += 2;
         bool closed = false;
-        while (p + 1 < end) {
+        while (end - p >= 2) {
           if (p[0] == '*' && p[1] == '/') {
             p += 2;
             closed = true;
@@ -989,8 +989,11 @@ const char* skip_json_value_cold(const char* p, const char* const _end,
     return (rem >= 4 && std::memcmp(p, "true", 4) == 0) ? (p + 4) : nullptr;
   if (c == 'f')
     return (rem >= 5 && std::memcmp(p, "false", 5) == 0) ? (p + 5) : nullptr;
-  if (c == 'n')
-    return (rem >= 4 && std::memcmp(p, "null", 4) == 0) ? (p + 4) : nullptr;
+  if (c == 'n') {
+    if (rem >= 4 && std::memcmp(p, "null", 4) == 0) return p + 4;
+    return direct_reader_allow_inf_nan_flag() ? skip_json_number(p, _end)
+                                              : nullptr;
+  }
   return skip_json_number(p, _end);
 }
 
@@ -1028,7 +1031,13 @@ std::size_t count_json_array_elements(const char* p, const char* const _end,
     if (depth == 0) {
       if (expecting_value) {
         if (is_json_ws(c)) continue;
-        if ((leading_char_token_mask(c) & _elem_mask) == 0U) return 0;
+        std::uint8_t tok = leading_char_token_mask(c);
+        if ((tok == 0U || c == 'n') && direct_reader_allow_inf_nan_flag() &&
+            (c == 'N' || c == 'n' || c == 'I' || c == 'i' || c == '+'))
+            [[unlikely]] {
+          tok |= kTokFloat;
+        }
+        if ((tok & _elem_mask) == 0U) return 0;
         ++count;
         if (count > _max_count) return _max_count + 1U;
         expecting_value = false;

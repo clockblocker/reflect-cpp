@@ -69,6 +69,14 @@ RFL_COLD Result<T> read_direct_with_flags(const std::string_view _json_str,
   if (DirectJsonReader<ReaderProcessors>::template try_read_str<T>(
           sv, out, fast_err)) [[likely]] {
     if (fast_err.has_value()) [[unlikely]] {
+      if constexpr (rfl::internal::no_extra_fields_v<ReaderProcessors> &&
+                    rfl::internal::fail_fast_v<ReaderProcessors>) {
+        std::string syn_err;
+        if (!validate_json_syntax_cold(sv, syn_err,
+                                       _flag & allow_inf_and_nan)) {
+          return error(std::move(syn_err));
+        }
+      }
       return error(std::move(*fast_err));
     }
     return Result<T>(std::move(*out));
@@ -97,6 +105,7 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
                     Generic, Processors<Ps...>> &&
                 !rfl::internal::has_read_reflector<Generic>) {
     if (_flag == 0) [[likely]] {
+      const internal::DirectStrictInfNanGuard strict_inf_guard;
       Generic out;
       if (internal::try_read_generic_direct(_json_str, out)) [[likely]] {
         return Result<Generic>(std::move(out));
@@ -120,6 +129,7 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
                                template has_read_hook_v<T, CanonProcessors>,
                            Processors<Ps...>, CanonProcessors>;
     if (_flag == 0) [[likely]] {
+      const internal::DirectStrictInfNanGuard strict_inf_guard;
       std::optional<T> out;
       std::optional<Error> fast_err;
       if (internal::DirectJsonReader<ReaderProcessors>::template try_read_str<

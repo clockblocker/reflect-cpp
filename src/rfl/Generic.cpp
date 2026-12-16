@@ -50,7 +50,68 @@ Generic::Generic(const ReflectionType& _r) : value_(from_reflection_type(_r)) {}
 Generic::Generic(ReflectionType&& _r) noexcept
     : value_(from_reflection_type(std::move(_r))) {}
 
-Generic::~Generic() = default;
+Generic::~Generic() {
+  // Fast path: non-container leaves (Null, bool, int64, double, string) need
+  // no iterative teardown.
+  auto is_nonempty_container = [](const Generic& _g) noexcept {
+    if (const auto* obj = std::get_if<Object>(&_g.value_)) {
+      return !obj->empty();
+    }
+    if (const auto* arr = std::get_if<Array>(&_g.value_)) {
+      return !arr->empty();
+    }
+    return false;
+  };
+  if (!is_nonempty_container(*this)) {
+    return;
+  }
+  // Common 1-level container of scalar/string leaves: avoid heap worklist.
+  bool has_nested_container = false;
+  if (const auto* obj = std::get_if<Object>(&value_)) {
+    for (const auto& kv : *obj) {
+      if (is_nonempty_container(kv.second)) {
+        has_nested_container = true;
+        break;
+      }
+    }
+  } else if (const auto* arr = std::get_if<Array>(&value_)) {
+    for (const auto& elem : *arr) {
+      if (is_nonempty_container(elem)) {
+        has_nested_container = true;
+        break;
+      }
+    }
+  }
+  if (!has_nested_container) {
+    return;
+  }
+  // Iterative drain prevents call-stack overflow when destroying arbitrarily
+  // deep nested Generic trees.
+  std::vector<Generic> worklist;
+  auto drain_children = [&](Generic& _node) {
+    if (auto* obj = std::get_if<Object>(&_node.value_)) {
+      for (auto& kv : *obj) {
+        if (is_nonempty_container(kv.second)) {
+          worklist.push_back(std::move(kv.second));
+        }
+      }
+      obj->clear();
+    } else if (auto* arr = std::get_if<Array>(&_node.value_)) {
+      for (auto& elem : *arr) {
+        if (is_nonempty_container(elem)) {
+          worklist.push_back(std::move(elem));
+        }
+      }
+      arr->clear();
+    }
+  };
+  drain_children(*this);
+  while (!worklist.empty()) {
+    Generic cur = std::move(worklist.back());
+    worklist.pop_back();
+    drain_children(cur);
+  }
+}
 
 Generic::VariantType Generic::from_reflection_type(
     const ReflectionType& _r) noexcept {
