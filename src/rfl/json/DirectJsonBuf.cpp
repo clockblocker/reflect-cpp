@@ -1,6 +1,7 @@
 #include "rfl/json/internal/DirectJsonBuf.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -265,15 +266,19 @@ RFL_COLD void DirectJsonBuf::write_double_slow(const double _v) {
   if (out_str_) {
     char tmp[48];
     char* const next = write_f64_hot(tmp, _v);
-    if (!next) [[unlikely]]
-      throw_non_finite_double();
+    if (!next) [[unlikely]] {
+      handle_non_finite_double(_v);
+      return;
+    }
     append(tmp, static_cast<std::size_t>(next - tmp));
     return;
   }
   grow(48);
   char* const next = write_f64_hot(ptr, _v);
-  if (!next) [[unlikely]]
-    throw_non_finite_double();
+  if (!next) [[unlikely]] {
+    handle_non_finite_double(_v);
+    return;
+  }
   ptr = next;
 }
 
@@ -420,6 +425,36 @@ void DirectJsonBuf::write_string_slow(const char* _s, const std::size_t _len,
       "allowed");
 }
 
+RFL_COLD void DirectJsonBuf::handle_non_finite_double(const double _v) {
+  if (!allow_inf_and_nan) {
+    throw_non_finite_double();
+  }
+  if (std::isnan(_v)) {
+    append("NaN", 3);
+  } else if (std::signbit(_v)) {
+    append("-Infinity", 9);
+  } else {
+    append("Infinity", 8);
+  }
+}
+
+RFL_COLD char* DirectJsonBuf::write_non_finite_double_raw(
+    char* const _p, const double _v, const bool _allow_inf_nan) {
+  if (!_allow_inf_nan) {
+    throw_non_finite_double();
+  }
+  if (std::isnan(_v)) {
+    std::memcpy(_p, "NaN", 3);
+    return _p + 3;
+  }
+  if (std::signbit(_v)) {
+    std::memcpy(_p, "-Infinity", 9);
+    return _p + 9;
+  }
+  std::memcpy(_p, "Infinity", 8);
+  return _p + 8;
+}
+
 void DirectJsonBuf::write_to_ostream(std::ostream& _stream) const {
   std::size_t rem = size();
   const char* p = data;
@@ -437,10 +472,10 @@ namespace {
 
 inline void append_chunked_no_4k_alias(std::string& _out, const char* _src,
                                        const std::size_t _n) {
-  // Chunk large (>= 64 KiB) copies in 1 KiB slices so standard C++20
-  // `reserve + append` stays on vectorized memcpy instead of glibc's ERMS
-  // `rep movsb`, eliminating the ~10x-15x x86-64 4K-aliasing cliff whenever
-  // `(dst - src) & 4095` lands in `(0, 1024)` on brk-heap allocations.
+  // Chunk >= 2 KiB copies in 1 KiB slices so standard C++20 `reserve + append`
+  // stays on vectorized memcpy instead of glibc's ERMS `rep movsb`, eliminating
+  // the ~10x-15x x86-64 4K-aliasing cliff whenever `(dst - src) & 4095` lands
+  // in `(0, 1024)` on brk-heap allocations.
   _out.reserve(_n);
   std::size_t off = 0U;
   while (off < _n) {
@@ -461,6 +496,221 @@ std::string DirectJsonBuf::to_string_large() const {
 void DirectJsonBuf::to_string_into_large(std::string& _out) const {
   _out.clear();
   append_chunked_no_4k_alias(_out, data, size());
+}
+
+namespace {
+
+inline void append_spaces(DirectJsonBuf& _buf, std::size_t _count) {
+  static constexpr char kSpaces32[33] = "                                ";
+  while (_count >= 32U) {
+    _buf.append(kSpaces32, 32U);
+    _count -= 32U;
+  }
+  if (_count > 0U) {
+    _buf.append(kSpaces32, _count);
+  }
+}
+
+inline void append_u16_hex(DirectJsonBuf& _buf, const std::uint32_t _u) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  char tmp[6] = {'\\',
+                 'u',
+                 kHex[(_u >> 12) & 0x0FU],
+                 kHex[(_u >> 8) & 0x0FU],
+                 kHex[(_u >> 4) & 0x0FU],
+                 kHex[_u & 0x0FU]};
+  _buf.append(tmp, 6U);
+}
+
+inline std::uint32_t decode_utf8_cp(const char* _p,
+                                    const std::size_t _ulen) noexcept {
+  const auto b0 = static_cast<unsigned char>(_p[0]);
+  if (_ulen == 2U) {
+    return (static_cast<std::uint32_t>(b0 & 0x1FU) << 6) |
+           static_cast<std::uint32_t>(static_cast<unsigned char>(_p[1]) &
+                                      0x3FU);
+  }
+  if (_ulen == 3U) {
+    return (static_cast<std::uint32_t>(b0 & 0x0FU) << 12) |
+           (static_cast<std::uint32_t>(static_cast<unsigned char>(_p[1]) &
+                                       0x3FU)
+            << 6) |
+           static_cast<std::uint32_t>(static_cast<unsigned char>(_p[2]) &
+                                      0x3FU);
+  }
+  return (static_cast<std::uint32_t>(b0 & 0x07U) << 18) |
+         (static_cast<std::uint32_t>(static_cast<unsigned char>(_p[1]) & 0x3FU)
+          << 12) |
+         (static_cast<std::uint32_t>(static_cast<unsigned char>(_p[2]) & 0x3FU)
+          << 6) |
+         static_cast<std::uint32_t>(static_cast<unsigned char>(_p[3]) & 0x3FU);
+}
+
+void format_json_into_buf(DirectJsonBuf& _out, const std::string_view _compact,
+                          const WriteFlag _flag) {
+  const std::size_t indent_step =
+      (_flag & pretty_two_spaces) ? 2U : ((_flag & pretty) ? 4U : 0U);
+  const bool esc_unicode = (_flag & escape_unicode) != 0U;
+  const bool esc_slashes = (_flag & escape_slashes) != 0U;
+  const bool trailing_nl = (_flag & newline_at_end) != 0U;
+
+  if (indent_step == 0U && !esc_unicode && !esc_slashes) {
+    _out.append(_compact.data(), _compact.size());
+    if (trailing_nl) _out.put('\n');
+    return;
+  }
+
+  if (_compact.size() > 256U) {
+    _out.reserve_hint(_compact.size() + (_compact.size() >> 1));
+  }
+
+  const char* p = _compact.data();
+  const char* const end = p + _compact.size();
+  std::size_t depth = 0U;
+
+  while (p < end) {
+    const char c = *p;
+    if (c == '"') {
+      const char* const str_start = p++;
+      if (!esc_unicode && !esc_slashes) {
+        while (p < end) {
+          p = find_json_str_special(p, end);
+          if (p >= end) break;
+          if (*p == '"') {
+            ++p;
+            break;
+          }
+          if (*p == '\\') {
+            p += (end - p >= 2) ? 2 : (end - p);
+          } else {
+            const std::size_t ulen = validate_utf8_len(p, end);
+            p += (ulen > 0U) ? ulen : 1U;
+          }
+        }
+        _out.append(str_start, static_cast<std::size_t>(p - str_start));
+      } else {
+        _out.put('"');
+        while (p < end) {
+          const unsigned char uc = static_cast<unsigned char>(*p);
+          if (uc == '"') {
+            _out.put('"');
+            ++p;
+            break;
+          }
+          if (uc == '\\') {
+            if (end - p >= 2) {
+              _out.append(p, 2U);
+              p += 2;
+            } else {
+              _out.put(*p++);
+            }
+          } else if (uc == '/' && esc_slashes) {
+            _out.append("\\/", 2U);
+            ++p;
+          } else if (uc >= 0x80U && esc_unicode) {
+            const std::size_t ulen = validate_utf8_len(p, end);
+            if (ulen == 0U) {
+              _out.put(*p++);
+              continue;
+            }
+            const std::uint32_t cp = decode_utf8_cp(p, ulen);
+            p += ulen;
+            if (cp <= 0xFFFFU) {
+              append_u16_hex(_out, cp);
+            } else {
+              const std::uint32_t adj = cp - 0x10000U;
+              append_u16_hex(_out, 0xD800U + (adj >> 10));
+              append_u16_hex(_out, 0xDC00U + (adj & 0x3FFU));
+            }
+          } else {
+            _out.put(*p++);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (indent_step > 0U) {
+      if (c == '{' || c == '[') {
+        const char close_ch = (c == '{') ? '}' : ']';
+        const char* next = skip_ws_fast(p + 1, end);
+        if (next < end && *next == close_ch) {
+          char pair[2] = {c, close_ch};
+          _out.append(pair, 2U);
+          p = next + 1;
+        } else {
+          char open_nl[2] = {c, '\n'};
+          _out.append(open_nl, 2U);
+          ++depth;
+          append_spaces(_out, depth * indent_step);
+          p = next;
+        }
+        continue;
+      }
+      if (c == '}' || c == ']') {
+        if (depth > 0U) --depth;
+        _out.put('\n');
+        append_spaces(_out, depth * indent_step);
+        _out.put(c);
+        ++p;
+        continue;
+      }
+      if (c == ',') {
+        _out.append(",\n", 2U);
+        append_spaces(_out, depth * indent_step);
+        p = skip_ws_fast(p + 1, end);
+        continue;
+      }
+      if (c == ':') {
+        _out.append(": ", 2U);
+        p = skip_ws_fast(p + 1, end);
+        continue;
+      }
+      if (is_json_ws(c)) {
+        p = skip_ws_fast(p + 1, end);
+        continue;
+      }
+    }
+    _out.put(c);
+    ++p;
+  }
+
+  if (trailing_nl) {
+    _out.put('\n');
+  }
+}
+
+}  // namespace
+
+std::string DirectJsonBuf::finish_flags_str(const WriteFlag _flag) const {
+  if ((_flag & ~rfl::json::allow_inf_and_nan) == 0U) {
+    return to_string();
+  }
+  DirectJsonBuf buf;
+  format_json_into_buf(buf, std::string_view(data, size()), _flag);
+  return buf.to_string();
+}
+
+void DirectJsonBuf::finish_flags_into(const WriteFlag _flag,
+                                      std::string& _out) const {
+  if ((_flag & ~rfl::json::allow_inf_and_nan) == 0U) {
+    to_string_into(_out);
+    return;
+  }
+  DirectJsonBuf buf;
+  format_json_into_buf(buf, std::string_view(data, size()), _flag);
+  buf.to_string_into(_out);
+}
+
+void DirectJsonBuf::finish_flags_stream(std::ostream& _stream,
+                                        const WriteFlag _flag) const {
+  if ((_flag & ~rfl::json::allow_inf_and_nan) == 0U) {
+    write_to_ostream(_stream);
+    return;
+  }
+  DirectJsonBuf buf;
+  format_json_into_buf(buf, std::string_view(data, size()), _flag);
+  buf.write_to_ostream(_stream);
 }
 
 }  // namespace rfl::json::internal

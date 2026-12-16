@@ -435,7 +435,7 @@ Combining `rfl::NoExtraFields` with `rfl::FailFast` lets the default
 on the first unexpected key without scanning the remaining payload, constructing
 a DOM, or collecting subsequent errors (any syntax error or trailing garbage
 after that first unexpected key is intentionally not inspected on that fast
-path; DOM/fallback paths, non-zero `yyjson` flags, and non-JSON formats still
+path; DOM/fallback paths, non-zero `ReadFlag`s, and non-JSON formats still
 validate the full document).
 
 Prefer [`rfl::TaggedUnion`](variants_and_tagged_unions.md) when all candidate

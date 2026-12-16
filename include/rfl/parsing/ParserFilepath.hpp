@@ -1,25 +1,24 @@
 #ifndef RFL_PARSING_PARSER_FILEPATH_HPP_
 #define RFL_PARSING_PARSER_FILEPATH_HPP_
 
-#include <filesystem>
+#include <exception>
 #include <map>
 #include <string>
 #include <type_traits>
 
 #include "../Result.hpp"
+#include "../internal/direct/TypeTraits.hpp"
 #include "Parser_base.hpp"
 #include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
 template <class T>
-struct is_filepath : std::false_type {};
-
-template <>
-struct is_filepath<std::filesystem::path> : std::true_type {};
+struct is_filepath
+    : std::bool_constant<rfl::internal::direct::is_filepath_v<T>> {};
 
 template <class T>
-constexpr bool is_filepath_v = is_filepath<std::remove_cvref_t<T>>::value;
+constexpr bool is_filepath_v = rfl::internal::direct::is_filepath_v<T>;
 
 template <class R, class W, class ProcessorsType>
 struct ParserFilepath {
@@ -31,14 +30,13 @@ struct ParserFilepath {
    * @param _var The input variable to read.
    * @return A Result containing the parsed path or an error.
    */
-  static Result<std::filesystem::path> read(const R& _r,
-                                            const InputVarType& _var) noexcept {
-    const auto to_path =
-        [&](std::string&& _str) -> Result<std::filesystem::path> {
+  template <class PathType>
+  static Result<PathType> read(const R& _r, const InputVarType& _var) noexcept {
+    const auto to_path = [&](std::string&& _str) -> Result<PathType> {
       try {
         // JSON strings are UTF-8 (RFC 8259); construct the path from UTF-8
         // explicitly rather than via the locale-dependent narrow constructor.
-        return std::filesystem::path(std::u8string(
+        return PathType(std::u8string(
             reinterpret_cast<const char8_t*>(_str.data()), _str.size()));
       } catch (std::exception& e) {
         return error(e.what());
@@ -55,9 +53,8 @@ struct ParserFilepath {
    * @param _p The path to write.
    * @param _parent The parent object.
    */
-  template <class P>
-  static void write(const W& _w, const std::filesystem::path& _p,
-                    const P& _parent) {
+  template <class P, class PathType>
+  static void write(const W& _w, const PathType& _p, const P& _parent) {
     // Emit the path as UTF-8 (RFC 8259); _p.string() is locale-dependent and
     // throws / mangles on Windows for non-representable characters.
     const auto u8 = _p.u8string();

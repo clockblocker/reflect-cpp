@@ -244,7 +244,8 @@ consteval std::size_t direct_struct_flat_str_fixed_v() noexcept {
 template <class ProcessorsType>
 struct DirectJsonFastWriters {
   static constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
-  static constexpr std::size_t kMaxSz = std::numeric_limits<std::size_t>::max();
+  static constexpr std::size_t kMaxSz =
+      (std::numeric_limits<std::size_t>::max)();
 
   RFL_ALWAYS_INLINE static constexpr std::size_t add_sat_sz(
       const std::size_t _acc, const std::size_t _add) noexcept {
@@ -252,42 +253,48 @@ struct DirectJsonFastWriters {
   }
 
   template <bool _inline_f64, bool _inline_int, std::size_t _i, class U>
-  RFL_ALWAYS_INLINE static char* write_bounded_tuple_elem(char* p,
-                                                          const U& _v) {
+  RFL_ALWAYS_INLINE static char* write_bounded_tuple_elem(
+      char* p, const U& _v, const bool _allow_inf_nan) {
     if constexpr (_i > 0) *p++ = ',';
     if constexpr (direct::is_rfl_tuple_v<U>) {
-      return write_bounded_raw<_inline_f64, _inline_int>(p, rfl::get<_i>(_v));
+      return write_bounded_raw<_inline_f64, _inline_int>(p, rfl::get<_i>(_v),
+                                                         _allow_inf_nan);
     } else {
-      return write_bounded_raw<_inline_f64, _inline_int>(p, std::get<_i>(_v));
+      return write_bounded_raw<_inline_f64, _inline_int>(p, std::get<_i>(_v),
+                                                         _allow_inf_nan);
     }
   }
 
   template <bool _inline_f64, bool _inline_int, class U, std::size_t... _is>
   RFL_ALWAYS_INLINE static char* write_bounded_tuple_elems(
-      char* p, const U& _v, std::index_sequence<_is...>) {
-    ((p = write_bounded_tuple_elem<_inline_f64, _inline_int, _is>(p, _v)), ...);
+      char* p, const U& _v, const bool _allow_inf_nan,
+      std::index_sequence<_is...>) {
+    ((p = write_bounded_tuple_elem<_inline_f64, _inline_int, _is>(
+          p, _v, _allow_inf_nan)),
+     ...);
     return p;
   }
 
   template <bool _inline_f64, bool _inline_int, class Names, std::size_t _i,
             class RefsT>
   RFL_ALWAYS_INLINE static char* write_bounded_struct_field(
-      char* p, const RefsT& _refs) {
+      char* p, const RefsT& _refs, const bool _allow_inf_nan) {
     constexpr std::string_view kName = Names::names_[_i];
     constexpr auto kKey =
         make_prefixed_key_colon<(_i == 0 ? '{' : ','), kName.size()>(kName);
     std::memcpy(p, kKey.data, kKey.size);
     p += kKey.size;
     return write_bounded_raw<_inline_f64, _inline_int>(
-        p, direct::get_slot<_i>(_refs));
+        p, direct::get_slot<_i>(_refs), _allow_inf_nan);
   }
 
   template <bool _inline_f64, bool _inline_int, class Names, class RefsT,
             std::size_t... _is>
   RFL_ALWAYS_INLINE static char* write_bounded_struct_fields(
-      char* p, const RefsT& _refs, std::index_sequence<_is...>) {
+      char* p, const RefsT& _refs, const bool _allow_inf_nan,
+      std::index_sequence<_is...>) {
     ((p = write_bounded_struct_field<_inline_f64, _inline_int, Names, _is>(
-          p, _refs)),
+          p, _refs, _allow_inf_nan)),
      ...);
     return p;
   }
@@ -296,7 +303,8 @@ struct DirectJsonFastWriters {
   /// guarantees at least `direct_max_serialized_bytes<T, ProcessorsType>()`
   /// bytes of headroom at `p`.
   template <bool _inline_f64 = false, bool _inline_int = false, class T>
-  RFL_ALWAYS_INLINE static char* write_bounded_raw(char* p, const T& _v) {
+  RFL_ALWAYS_INLINE static char* write_bounded_raw(
+      char* p, const T& _v, const bool _allow_inf_nan = false) {
     using U = std::remove_cvref_t<T>;
     if constexpr (std::is_same_v<U, bool>) {
       if (_v) {
@@ -310,7 +318,8 @@ struct DirectJsonFastWriters {
                              ? write_f64_raw(p, static_cast<double>(_v))
                              : write_f64_hot(p, static_cast<double>(_v));
       if (!next) [[unlikely]] {
-        DirectJsonBuf::throw_non_finite_double();
+        return DirectJsonBuf::write_non_finite_double_raw(
+            p, static_cast<double>(_v), _allow_inf_nan);
       }
       return next;
     } else if constexpr (std::is_unsigned_v<U>) {
@@ -321,12 +330,13 @@ struct DirectJsonFastWriters {
                          : write_i64_fast(p, static_cast<std::int64_t>(_v));
     } else if constexpr (direct::is_wrapper_v<U> ||
                          rfl::internal::is_validator_v<U>) {
-      return write_bounded_raw<_inline_f64, _inline_int>(p, _v.value());
+      return write_bounded_raw<_inline_f64, _inline_int>(p, _v.value(),
+                                                         _allow_inf_nan);
     } else if constexpr (rfl::internal::enums::is_non_byte_enum<U>) {
       using Raw = std::underlying_type_t<U>;
       if constexpr (std::is_same_v<Raw, bool>) {
         return write_bounded_raw<_inline_f64, _inline_int>(
-            p, static_cast<bool>(_v));
+            p, static_cast<bool>(_v), _allow_inf_nan);
       } else if constexpr (std::is_unsigned_v<Raw>) {
         return _inline_int ? write_u64_inline(p, static_cast<std::uint64_t>(_v))
                            : write_u64_fast(p, static_cast<std::uint64_t>(_v));
@@ -339,14 +349,15 @@ struct DirectJsonFastWriters {
       constexpr std::size_t kN = direct::tuple_size_any_v<U>;
       *p++ = '[';
       p = write_bounded_tuple_elems<_inline_f64, _inline_int>(
-          p, _v, std::make_index_sequence<kN>{});
+          p, _v, _allow_inf_nan, std::make_index_sequence<kN>{});
       *p++ = ']';
       return p;
     } else if constexpr (direct::is_array_v<U>) {
       *p++ = '[';
       for (std::size_t i = 0; i < _v.size(); ++i) {
         if (i > 0) *p++ = ',';
-        p = write_bounded_raw<_inline_f64, _inline_int>(p, _v[i]);
+        p = write_bounded_raw<_inline_f64, _inline_int>(p, _v[i],
+                                                        _allow_inf_nan);
       }
       *p++ = ']';
       return p;
@@ -360,7 +371,7 @@ struct DirectJsonFastWriters {
       constexpr bool kSubInt = _inline_int && (kN <= 2);
       const auto refs = direct::tie_flattened_fields(_v);
       p = write_bounded_struct_fields<kSubF64, kSubInt, Names>(
-          p, refs, std::make_index_sequence<kN>{});
+          p, refs, _allow_inf_nan, std::make_index_sequence<kN>{});
       *p++ = '}';
       return p;
     }
@@ -372,7 +383,7 @@ struct DirectJsonFastWriters {
     constexpr std::size_t kMax =
         direct_max_serialized_bytes<T, ProcessorsType>();
     char tmp[kMax];
-    char* const end = write_bounded_raw(tmp, _v);
+    char* const end = write_bounded_raw(tmp, _v, _buf.allow_inf_and_nan);
     _buf.append(tmp, static_cast<std::size_t>(end - tmp));
   }
 
@@ -382,7 +393,7 @@ struct DirectJsonFastWriters {
     constexpr std::size_t kMax =
         direct_max_serialized_bytes<T, ProcessorsType>();
     if (static_cast<std::size_t>(_buf.end - _buf.ptr) >= kMax) [[likely]] {
-      _buf.ptr = write_bounded_raw(_buf.ptr, _v);
+      _buf.ptr = write_bounded_raw(_buf.ptr, _v, _buf.allow_inf_and_nan);
       return;
     }
     if (_buf.out_str_) [[unlikely]] {
@@ -390,7 +401,7 @@ struct DirectJsonFastWriters {
       return;
     }
     _buf.grow(kMax);
-    _buf.ptr = write_bounded_raw(_buf.ptr, _v);
+    _buf.ptr = write_bounded_raw(_buf.ptr, _v, _buf.allow_inf_and_nan);
   }
 
   /// Cold fallback for direct-bound `out_str_` reuse when remaining capacity is
@@ -402,6 +413,7 @@ struct DirectJsonFastWriters {
   RFL_COLD static void write_struct_flat_str_via_tmp(DirectJsonBuf& _buf,
                                                      const S& _s) {
     DirectJsonBuf tmp;
+    tmp.allow_inf_and_nan = _buf.allow_inf_and_nan;
     write_struct_flat_str(tmp, _s);
     _buf.append(tmp.data, static_cast<std::size_t>(tmp.ptr - tmp.data));
   }
@@ -503,7 +515,7 @@ struct DirectJsonFastWriters {
     if constexpr (constexpr std::size_t kM =
                       direct_max_serialized_bytes<V, ProcessorsType>();
                   kM > 0) {
-      return write_bounded_raw(p, _val);
+      return write_bounded_raw(p, _val, _buf.allow_inf_and_nan);
     } else if constexpr (std::is_same_v<V, std::string>) {
       return write_flat_str_field_val(_buf, _s, p, _val, _rem_fixed, _dyn_rem,
                                       _saved_off);
@@ -651,7 +663,7 @@ struct DirectJsonFastWriters {
     char tmp[kElemMax + 1U];
     char* p = tmp;
     if (_comma) *p++ = ',';
-    p = write_bounded_raw<false, false>(p, _elem);
+    p = write_bounded_raw<false, false>(p, _elem, _buf.allow_inf_and_nan);
     _buf.append(tmp, static_cast<std::size_t>(p - tmp));
   }
 
@@ -698,9 +710,11 @@ struct DirectJsonFastWriters {
         }
       }
       char* p = _buf.ptr;
+      const bool allow_inf_nan = _buf.allow_inf_and_nan;
       for (std::size_t j = 0; j < cnt; ++j, ++i) {
         if (i > 0) *p++ = ',';
-        p = write_bounded_raw<kInlineF64, kInlineInt>(p, _data[i]);
+        p = write_bounded_raw<kInlineF64, kInlineInt>(p, _data[i],
+                                                      allow_inf_nan);
       }
       _buf.ptr = p;
     }

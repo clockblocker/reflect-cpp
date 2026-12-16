@@ -12,6 +12,7 @@
 #include "../../common.hpp"
 #include "../../internal/always_inline.hpp"
 #include "../../internal/cold.hpp"
+#include "../Flags.hpp"
 #include "DirectJsonPrimitives.hpp"
 
 namespace rfl::json::internal {
@@ -19,7 +20,7 @@ namespace rfl::json::internal {
 struct DirectJsonScratchSlot;
 
 /// Contiguous stack-backed output buffer for direct compact RFC 8259 JSON
-/// serialization without building an intermediate yyjson_mut_doc DOM.
+/// serialization without building an intermediate mutable JSON DOM.
 ///
 /// Small payloads (<= 4 KiB) stay on the stack; larger payloads spill into a
 /// re-entrancy-safe thread-local raw scratch buffer. For reused caller strings
@@ -35,6 +36,7 @@ struct DirectJsonBuf {
   std::string* out_str_ = nullptr;
   std::string* spill_target_ = nullptr;
   bool on_heap = false;
+  bool allow_inf_and_nan = false;
   alignas(64) char stack_[4096];
 
   DirectJsonBuf() noexcept
@@ -69,6 +71,9 @@ struct DirectJsonBuf {
   RFL_API void write_string_slow(const char* _s, std::size_t _len,
                                  std::size_t _pos);
   [[noreturn]] RFL_API RFL_COLD static void throw_non_finite_double();
+  RFL_API RFL_COLD void handle_non_finite_double(double _v);
+  RFL_API RFL_COLD static char* write_non_finite_double_raw(
+      char* _p, double _v, bool _allow_inf_nan);
   RFL_API void write_to_ostream(std::ostream& _stream) const;
 
   RFL_ALWAYS_INLINE void ensure(const std::size_t _n) {
@@ -136,8 +141,10 @@ struct DirectJsonBuf {
   RFL_ALWAYS_INLINE void write_double(const double _v) {
     if (static_cast<std::size_t>(end - ptr) >= 48U) [[likely]] {
       char* const next = write_f64_hot(ptr, _v);
-      if (!next) [[unlikely]]
-        throw_non_finite_double();
+      if (!next) [[unlikely]] {
+        handle_non_finite_double(_v);
+        return;
+      }
       ptr = next;
       return;
     }
@@ -156,7 +163,7 @@ struct DirectJsonBuf {
   }
 
   RFL_ALWAYS_INLINE void write_string(const char* _s, const std::size_t _len) {
-    if (_len > std::numeric_limits<std::size_t>::max() - 8) [[unlikely]] {
+    if (_len > (std::numeric_limits<std::size_t>::max)() - 8) [[unlikely]] {
       grow(_len);
     }
     ensure(_len + 2);
@@ -167,7 +174,7 @@ struct DirectJsonBuf {
   RFL_ALWAYS_INLINE void write_key(const std::string_view _name,
                                    const bool _comma) {
     const std::size_t len = _name.size();
-    if (len > std::numeric_limits<std::size_t>::max() - 8) [[unlikely]] {
+    if (len > (std::numeric_limits<std::size_t>::max)() - 8) [[unlikely]] {
       grow(len);
     }
     ensure(len + 4);
@@ -186,7 +193,7 @@ struct DirectJsonBuf {
 
   std::string to_string() const {
     const std::size_t n = size();
-    if (n >= 65536U) [[unlikely]] {
+    if (n >= 2048U) [[unlikely]] {
       return to_string_large();
     }
     return std::string(data, n);
@@ -194,7 +201,7 @@ struct DirectJsonBuf {
 
   void to_string_into(std::string& _out) const {
     const std::size_t n = size();
-    if (n >= 65536U) [[unlikely]] {
+    if (n >= 2048U) [[unlikely]] {
       to_string_into_large(_out);
       return;
     }
@@ -229,6 +236,14 @@ struct DirectJsonBuf {
       spill_target_ = nullptr;
     }
   }
+
+  /// Finalizes compact buffer output with native `WriteFlag` formatting
+  /// (`pretty`, `pretty_two_spaces`, `escape_unicode`, `escape_slashes`,
+  /// `newline_at_end`). Zero external library dependency.
+  RFL_API std::string finish_flags_str(WriteFlag _flag) const;
+  RFL_API void finish_flags_into(WriteFlag _flag, std::string& _out) const;
+  RFL_API void finish_flags_stream(std::ostream& _stream,
+                                   WriteFlag _flag) const;
 };
 
 }  // namespace rfl::json::internal

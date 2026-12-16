@@ -143,8 +143,8 @@ struct DirectJsonReaderVariants {
 
     if (p >= _end || *p != '{') [[unlikely]]
       return nullptr;
-    if (_depth >= direct::kMaxDepth) [[unlikely]]
-      return signal_direct_bailout();
+    if (_depth >= DirectReader::kMaxReadDepth) [[unlikely]]
+      return signal_direct_depth_exceeded();
     const char* const obj_start = p;
     p = skip_ws_fast(p + 1, _end);
     if (p >= _end || *p == '}') [[unlikely]]
@@ -281,7 +281,25 @@ struct DirectJsonReaderVariants {
               res_end = end_obj;
             }
           } else if (!disc_was_first) {
-            res_end = signal_direct_bailout();
+            // Verify the object contains ONLY the single discriminator key.
+            std::string_view ksv;
+            std::string kscratch;
+            const char* q =
+                scan_string_view_or_unescape(p, _end, ksv, kscratch);
+            if (q && ksv == kDisc) {
+              q = skip_ws_fast(q, _end);
+              if (q < _end && *q == ':') {
+                q = skip_ws_fast(q + 1, _end);
+                q = skip_json_value_fast(q, _end, _depth);
+                if (q) {
+                  q = skip_ws_fast(q, _end);
+                  if (q < _end && *q == '}') {
+                    assign_or_emplace(CleanAlt{});
+                    res_end = q + 1;
+                  }
+                }
+              }
+            }
           }
         } else {
           res_end = DirectReader::template read_fallback_target<_in_place, TU>(
@@ -314,7 +332,14 @@ struct DirectJsonReaderVariants {
     } else {
       if (p >= _end) [[unlikely]]
         return nullptr;
-      const std::uint8_t tok = leading_char_token_mask(*p);
+      std::uint8_t tok = leading_char_token_mask(*p);
+      if ((tok == 0U || *p == 'n') && direct_reader_allow_inf_nan_flag())
+          [[unlikely]] {
+        const char c0 = *p;
+        if (c0 == 'N' || c0 == 'n' || c0 == 'I' || c0 == 'i' || c0 == '+') {
+          tok |= kTokFloat;
+        }
+      }
       if (tok == 0U) [[unlikely]]
         return nullptr;
       DirectVariantProbeGuard bailout_guard;

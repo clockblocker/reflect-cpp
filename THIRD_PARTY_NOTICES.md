@@ -4,56 +4,22 @@
 
 For out-of-the-box builds (`REFLECTCPP_USE_BUNDLED_DEPENDENCIES=ON`, the default),
 this repository vendors the third-party components listed below under
-`include/rfl/thirdparty/` and `src/yyjson.c`. When all bundled dependencies are
+`include/rfl/thirdparty/`. When all bundled dependencies are
 used, the composite SPDX license expression is:
 
 `MIT AND Apache-2.0 WITH LLVM-exception`
 
 Passing `-DREFLECTCPP_USE_BUNDLED_DEPENDENCIES=OFF` disables all bundled
 components in CMake, resolving `ctre` and `enchantum` unconditionally via
-`find_package` and resolving `yyjson` via `find_package` only when JSON, Avro,
-CBOR, or UBJSON is enabled (`CMakeLists.txt`). Note that `REFLECTCPP_INSTALL=ON`
+`find_package` (`CMakeLists.txt`). Note that `REFLECTCPP_INSTALL=ON`
 installs the entire `include/` tree, including `include/rfl/thirdparty/`.
 
 ## Vendored Components
 
 | Component | Vendored Path(s) | Version | Upstream URL | SPDX License | CMake / Feature Condition |
 |---|---|---|---|---|---|
-| **yyjson** | `include/rfl/thirdparty/yyjson.h`, `src/yyjson.c` | `0.12.0` | <https://github.com/ibireme/yyjson> | `MIT` | Compiled only when `REFLECTCPP_USE_BUNDLED_DEPENDENCIES=ON` **and** at least one of `REFLECTCPP_JSON=ON` (default), `REFLECTCPP_AVRO=ON`, `REFLECTCPP_CBOR=ON`, or `REFLECTCPP_UBJSON=ON` is enabled (`_REFLECTCPP_NEEDS_JSON_IMPL` in `CMakeLists.txt`). Not compiled when all four options are `OFF`. |
 | **CTRE** (compile-time-regular-expressions) | `include/rfl/thirdparty/ctre.hpp` | `3.10.0` | <https://github.com/hanickadot/compile-time-regular-expressions> | `Apache-2.0 WITH LLVM-exception` | Header-only; included by `include/rfl/PatternValidator.hpp`, which is unconditionally included by `include/rfl.hpp` (and transitively every format umbrella header `include/rfl/<format>.hpp` and `reflectcpp`'s precompiled header). With `REFLECTCPP_USE_BUNDLED_DEPENDENCIES=ON`, CMake adds `include/rfl/thirdparty` to `BUILD_INTERFACE` include directories so `__has_include(<ctre.hpp>)` resolves to the bundled header; installed/non-CMake builds fall back to `thirdparty/ctre.hpp` when no external `<ctre.hpp>` is on the include path. |
 | **enchantum** | `include/rfl/thirdparty/enchantum/` | Vendored from upstream `main` in reflect-cpp PR #441 (`750e67d6`, 2025-05-30; minor unused-include cleanup in PR #519 / `732e9fe8`; no embedded version macro; external installs require `>= 0.5.0` in `vcpkg.json`) | <https://github.com/ZXShady/enchantum> | `MIT` | Header-only; included by `include/rfl/internal/enums/cpp20/enchantum.hpp` for C++20 enum reflection when `REFLECTCPP_USE_CPP26_REFLECTION=OFF` (default). With `REFLECTCPP_USE_BUNDLED_DEPENDENCIES=ON`, CMake adds `include/rfl/thirdparty` to `BUILD_INTERFACE` include directories so `__has_include(<enchantum/enchantum.hpp>)` resolves to the bundled copy (installed/non-CMake builds fall back to `thirdparty/enchantum/enchantum.hpp` when no external copy is on the include path). Not included by C++ headers when `REFLECTCPP_USE_CPP26_REFLECTION=ON` (CMake still runs `find_package(enchantum)` if `REFLECTCPP_USE_BUNDLED_DEPENDENCIES=OFF`). |
-
----
-
-## yyjson
-
-- **Upstream:** <https://github.com/ibireme/yyjson>
-- **Author:** YaoYuan
-- **Version:** `0.12.0` (`YYJSON_VERSION_STRING` in `include/rfl/thirdparty/yyjson.h`)
-- **SPDX License:** `MIT`
-- **Source of notice:** Verbatim from `include/rfl/thirdparty/yyjson.h` and `src/yyjson.c`
-
-```text
- Copyright (c) 2020 YaoYuan <ibireme@gmail.com>
-
- Permission is hereby granted, free of charge, to any person obtaining a copy
- of this software and associated documentation files (the "Software"), to deal
- in the Software without restriction, including without limitation the rights
- to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- copies of the Software, and to permit persons to whom the Software is
- furnished to do so, subject to the following conditions:
-
- The above copyright notice and this permission notice shall be included in all
- copies or substantial portions of the Software.
-
- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- SOFTWARE.
-```
 
 ---
 

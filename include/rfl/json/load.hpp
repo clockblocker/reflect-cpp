@@ -1,26 +1,43 @@
 #ifndef RFL_JSON_LOAD_HPP_
 #define RFL_JSON_LOAD_HPP_
 
+#include <string>
+
 #include "../Result.hpp"
-#include "../io/load_string.hpp"
+#include "../internal/wrap_in_rfl_array_t.hpp"
+#include "Flags.hpp"
+#include "internal/stream_io.hpp"
 #include "read.hpp"
 
 namespace rfl {
 namespace json {
 
-/// Loads an object from a JSON file.
-/// Reads a file from disk and parses its JSON content into a C++ object using compile-time reflection.
+/// Loads an object from a JSON file (strict RFC 8259 default).
+/// Separate 1-arg overload avoids instantiating flagged read paths when no
+/// runtime flags are passed.
 /// @tparam T The type to parse into
 /// @tparam Ps Processors to apply during parsing (transforms the data)
 /// @param _fname The filename/path of the JSON file to load
-/// @param _flag Optional yyjson flags for parsing (default: 0)
-/// @return Result containing either the parsed object of type T or an error message
+/// @return Result containing either the parsed object of type T or an error
+/// message
 template <class T, class... Ps>
-Result<T> load(const std::string& _fname, const yyjson_read_flag _flag = 0) {
-  const auto read_string = [_flag](const auto& _str) {
-    return read<T, Ps...>(_str, _flag);
-  };
-  return rfl::io::load_string(_fname).and_then(read_string);
+Result<rfl::internal::wrap_in_rfl_array_t<T>> load(const std::string& _fname) {
+  return internal::load_file_string(_fname).and_then(
+      [](const std::string& _str) { return read<T, Ps...>(_str); });
+}
+
+/// Loads an object from a JSON file with explicit native JSON read flags.
+/// @tparam T The type to parse into
+/// @tparam Ps Processors to apply during parsing (transforms the data)
+/// @param _fname The filename/path of the JSON file to load
+/// @param _flag Explicit native JSON read flags
+/// @return Result containing either the parsed object of type T or an error
+/// message
+template <class T, class... Ps>
+Result<rfl::internal::wrap_in_rfl_array_t<T>> load(const std::string& _fname,
+                                                   const ReadFlag _flag) {
+  return internal::load_file_string(_fname).and_then(
+      [_flag](const std::string& _str) { return read<T, Ps...>(_str, _flag); });
 }
 
 }  // namespace json
