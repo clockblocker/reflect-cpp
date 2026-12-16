@@ -241,8 +241,7 @@ RFL_COLD void DirectJsonBuf::grow(const std::size_t _need) {
   end = data + new_cap;
 }
 
-RFL_COLD void DirectJsonBuf::write_u64_slow(
-    const std::uint64_t _v) {
+RFL_COLD void DirectJsonBuf::write_u64_slow(const std::uint64_t _v) {
   if (out_str_) {
     char tmp[24];
     append(tmp, static_cast<std::size_t>(write_u64_fast(tmp, _v) - tmp));
@@ -252,8 +251,7 @@ RFL_COLD void DirectJsonBuf::write_u64_slow(
   ptr = write_u64_fast(ptr, _v);
 }
 
-RFL_COLD void DirectJsonBuf::write_i64_slow(
-    const std::int64_t _v) {
+RFL_COLD void DirectJsonBuf::write_i64_slow(const std::int64_t _v) {
   if (out_str_) {
     char tmp[24];
     append(tmp, static_cast<std::size_t>(write_i64_fast(tmp, _v) - tmp));

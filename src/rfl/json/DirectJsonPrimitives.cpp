@@ -276,9 +276,52 @@ RFL_ALWAYS_INLINE std::size_t scan_clean_json_ascii_impl(
 
 }  // namespace
 
+DirectReaderTls& direct_reader_tls() noexcept {
+  thread_local DirectReaderTls state{};
+  return state;
+}
+
 bool& direct_reader_bailout_flag() noexcept {
-  thread_local bool bailed = false;
-  return bailed;
+  return direct_reader_tls().bailout;
+}
+
+RFL_COLD void record_definitive_error(rfl::internal::Error _err) noexcept {
+  auto& tls = direct_reader_tls();
+  if (tls.variant_probe_depth == 0 && !tls.definitive_error.has_value()) {
+    tls.definitive_error.emplace(std::move(_err));
+  }
+}
+
+RFL_COLD void record_definitive_error_msg(const char* const _msg) noexcept {
+  auto& tls = direct_reader_tls();
+  if (tls.variant_probe_depth == 0 && !tls.definitive_error.has_value()) {
+    try {
+      tls.definitive_error.emplace(_msg ? std::string(_msg) : std::string());
+    } catch (...) {
+    }
+  }
+}
+
+RFL_COLD void wrap_definitive_field_error(
+    const std::string_view _field_name) noexcept {
+  auto& slot = direct_reader_tls().definitive_error;
+  if (!slot.has_value()) return;
+  try {
+    const std::string prev = slot->what();
+    std::string msg;
+    msg.reserve(25U + _field_name.size() + prev.size());
+    msg.append("Failed to parse field '");
+    msg.append(_field_name);
+    msg.append("': ");
+    msg.append(prev);
+    auto details = slot->details();
+    for (auto& d : details) {
+      d.path.emplace(d.path.begin(), std::in_place_type<std::string>,
+                     _field_name);
+    }
+    slot.emplace(std::move(msg), std::move(details));
+  } catch (...) {
+  }
 }
 
 const char* scan_string_slow(const char* p, const char* const _end,

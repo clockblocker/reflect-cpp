@@ -317,7 +317,7 @@ struct DirectJsonReaderVariants {
       const std::uint8_t tok = leading_char_token_mask(*p);
       if (tok == 0U) [[unlikely]]
         return nullptr;
-      DirectBailoutGuard bailout_guard(false);
+      DirectVariantProbeGuard bailout_guard;
       const char* res_end = nullptr;
       [&]<class... Alts>(rfl::internal::MemberTypeList<Alts...>) {
         [&]<std::size_t... _is>(std::index_sequence<_is...>) {
@@ -330,7 +330,7 @@ struct DirectJsonReaderVariants {
             std::optional<Alt> alt_opt;
             const char* const next =
                 DirectReader::read_val_opt(p, _end, alt_opt, _depth);
-            if (!next) return bailout_guard.flag;
+            if (!next) return bailout_guard.tls.bailout;
             if (next < _end) {
               const char ch = *next;
               if (ch != ',' && ch != '}' && ch != ']' && !is_json_ws(ch)) {
@@ -353,7 +353,7 @@ struct DirectJsonReaderVariants {
           (void)(try_alt.template operator()<_is>() || ...);
         }(std::index_sequence_for<Alts...>{});
       }(Pack{});
-      if (!res_end && bailout_guard.flag) [[unlikely]] {
+      if (!res_end && bailout_guard.tls.bailout) [[unlikely]] {
         bailout_guard.propagate();
       }
       return res_end;

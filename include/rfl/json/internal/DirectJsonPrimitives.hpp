@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -29,6 +30,7 @@
 #endif
 
 #include "../../common.hpp"
+#include "../../internal/Error.hpp"
 #include "../../internal/always_inline.hpp"
 #include "../../internal/cold.hpp"
 #include "../../internal/numconv.hpp"
@@ -61,10 +63,28 @@ RFL_API const char* scan_string_slow(const char* _p, const char* _end,
 RFL_API const char* skip_json_value_cold(const char* _p, const char* _end,
                                          int _depth = 0) noexcept;
 
+/// Thread-local direct-reader state: bailout flag (unsupported fast-path
+/// features), untagged variant probe nesting depth, and definitive user
+/// conversion errors (e.g. failed `Reflector::to` / `from_reflection`) that
+/// must not be retried via DOM fallback.
+struct DirectReaderTls {
+  bool bailout = false;
+  unsigned int variant_probe_depth = 0;
+  std::optional<rfl::internal::Error> definitive_error;
+};
+
+RFL_API DirectReaderTls& direct_reader_tls() noexcept;
+
 /// Thread-local bailout flag distinguishing unsupported direct-reader bailout
 /// (e.g. escaped/duplicate keys, depth cap, float range overflow) from a
 /// genuine schema/value mismatch during untagged variant alternative probing.
 RFL_API bool& direct_reader_bailout_flag() noexcept;
+
+RFL_API RFL_COLD void record_definitive_error(
+    rfl::internal::Error _err) noexcept;
+RFL_API RFL_COLD void record_definitive_error_msg(const char* _msg) noexcept;
+RFL_API RFL_COLD void wrap_definitive_field_error(
+    std::string_view _field_name) noexcept;
 
 RFL_COLD inline std::nullptr_t signal_direct_bailout() noexcept {
   direct_reader_bailout_flag() = true;
@@ -85,6 +105,51 @@ struct DirectBailoutGuard {
   RFL_ALWAYS_INLINE void propagate() noexcept { propagate_on_exit = true; }
   RFL_ALWAYS_INLINE ~DirectBailoutGuard() noexcept {
     if (!propagate_on_exit) flag = prev;
+  }
+};
+
+/// RAII scope guard for root `try_read_str` calls isolating bailout,
+/// variant-probe depth, and definitive conversion error state across reentrant
+/// reads.
+struct DirectRootStateGuard {
+  DirectReaderTls& tls;
+  bool prev_bailout;
+  unsigned int prev_probe_depth;
+  std::optional<rfl::internal::Error> prev_definitive_error;
+
+  RFL_ALWAYS_INLINE DirectRootStateGuard() noexcept
+      : tls(direct_reader_tls()),
+        prev_bailout(tls.bailout),
+        prev_probe_depth(tls.variant_probe_depth),
+        prev_definitive_error(std::move(tls.definitive_error)) {
+    tls.bailout = false;
+    tls.variant_probe_depth = 0;
+    tls.definitive_error.reset();
+  }
+  RFL_ALWAYS_INLINE ~DirectRootStateGuard() noexcept {
+    tls.bailout = prev_bailout;
+    tls.variant_probe_depth = prev_probe_depth;
+    tls.definitive_error = std::move(prev_definitive_error);
+  }
+};
+
+/// RAII scope guard for untagged variant probing: tracks bailout propagation
+/// and suppresses definitive conversion error capture while probing
+/// alternatives.
+struct DirectVariantProbeGuard {
+  DirectReaderTls& tls;
+  bool prev_bailout;
+  bool propagate_on_exit = false;
+
+  RFL_ALWAYS_INLINE DirectVariantProbeGuard() noexcept
+      : tls(direct_reader_tls()), prev_bailout(tls.bailout) {
+    tls.bailout = false;
+    ++tls.variant_probe_depth;
+  }
+  RFL_ALWAYS_INLINE void propagate() noexcept { propagate_on_exit = true; }
+  RFL_ALWAYS_INLINE ~DirectVariantProbeGuard() noexcept {
+    --tls.variant_probe_depth;
+    if (!propagate_on_exit) tls.bailout = prev_bailout;
   }
 };
 
@@ -132,17 +197,17 @@ RFL_ALWAYS_INLINE const char* finish_scan_f64(const char* const _p,
 RFL_ALWAYS_INLINE const char* scan_f64_fast(const char* _p, const char* _end,
                                             double& _out) noexcept {
   bool oor = false;
-  return finish_scan_f64(
-      _p, rfl::internal::numconv::scan_f64_fast(_p, _end, _out, &oor), oor,
-      _out);
+  const char* const res =
+      rfl::internal::numconv::scan_f64_fast(_p, _end, _out, &oor);
+  return finish_scan_f64(_p, res, oor, _out);
 }
 
 inline const char* scan_f64_hot(const char* _p, const char* _end,
                                 double& _out) noexcept {
   bool oor = false;
-  return finish_scan_f64(
-      _p, rfl::internal::numconv::scan_f64_hot(_p, _end, _out, &oor), oor,
-      _out);
+  const char* const res =
+      rfl::internal::numconv::scan_f64_hot(_p, _end, _out, &oor);
+  return finish_scan_f64(_p, res, oor, _out);
 }
 
 // ============================================================================

@@ -155,12 +155,20 @@ struct DirectJsonReader {
     try {
       auto converted = Reflector<U>::to(std::move(*tmp));
       if constexpr (direct::is_result_v<decltype(converted)>) {
-        if (!converted) return nullptr;
+        if (!converted) {
+          record_definitive_error(std::move(converted).error());
+          return nullptr;
+        }
         _slot.emplace(std::move(*converted));
       } else {
         _slot.emplace(std::move(converted));
       }
+    } catch (const std::exception& e) {
+      record_definitive_error_msg(e.what());
+      return nullptr;
     } catch (...) {
+      record_definitive_error_msg(
+          "Unknown exception while constructing reflected type.");
       return nullptr;
     }
     return p;
@@ -552,7 +560,10 @@ struct DirectJsonReader {
         if constexpr (rfl::internal::HasFromReflectionMethod<U>) {
           auto converted = U::from_reflection(std::move(*tmp));
           if constexpr (direct::is_result_v<decltype(converted)>) {
-            if (!converted) return nullptr;
+            if (!converted) {
+              record_definitive_error(std::move(converted).error());
+              return nullptr;
+            }
             _slot.emplace(std::move(*converted));
           } else {
             _slot.emplace(std::move(converted));
@@ -560,7 +571,12 @@ struct DirectJsonReader {
         } else {
           _slot.emplace(U{std::move(*tmp)});
         }
+      } catch (const std::exception& e) {
+        record_definitive_error_msg(e.what());
+        return nullptr;
       } catch (...) {
+        record_definitive_error_msg(
+            "Unknown exception while constructing reflected type.");
         return nullptr;
       }
       return p;
@@ -741,7 +757,25 @@ struct DirectJsonReader {
       return nullptr;
     if (_depth >= direct::kMaxDepth) [[unlikely]]
       return signal_direct_bailout();
-    _c.clear();
+    constexpr bool kStatefulAssoc = []() consteval {
+      if constexpr (requires { typename Container::key_compare; }) {
+        if constexpr (!std::is_empty_v<typename Container::key_compare>)
+          return true;
+      }
+      if constexpr (requires { typename Container::hasher; }) {
+        if constexpr (!std::is_empty_v<typename Container::hasher>) return true;
+      }
+      if constexpr (requires { typename Container::key_equal; }) {
+        if constexpr (!std::is_empty_v<typename Container::key_equal>)
+          return true;
+      }
+      return false;
+    }();
+    if constexpr (kStatefulAssoc) {
+      _c = Container{};
+    } else {
+      _c.clear();
+    }
     p = skip_ws_fast(p + 1, _end);
     if (p >= _end) [[unlikely]]
       return nullptr;
@@ -883,6 +917,10 @@ struct DirectJsonReader {
     }
   }
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
   template <class MapT>
   RFL_NOINLINE static const char* read_string_map(const char* p,
                                                   const char* const _end,
@@ -894,7 +932,23 @@ struct DirectJsonReader {
       return nullptr;
     if (_depth >= direct::kMaxDepth) [[unlikely]]
       return signal_direct_bailout();
-    _map.clear();
+    constexpr bool kStatefulAssoc = []() consteval {
+      if constexpr (requires { typename MapT::key_compare; }) {
+        if constexpr (!std::is_empty_v<typename MapT::key_compare>) return true;
+      }
+      if constexpr (requires { typename MapT::hasher; }) {
+        if constexpr (!std::is_empty_v<typename MapT::hasher>) return true;
+      }
+      if constexpr (requires { typename MapT::key_equal; }) {
+        if constexpr (!std::is_empty_v<typename MapT::key_equal>) return true;
+      }
+      return false;
+    }();
+    if constexpr (kStatefulAssoc) {
+      _map = MapT{};
+    } else {
+      _map.clear();
+    }
     p = skip_ws_fast(p + 1, _end);
     if (p >= _end) [[unlikely]]
       return nullptr;
@@ -912,7 +966,7 @@ struct DirectJsonReader {
       if constexpr (direct::direct_rfl_object<MapT>::value) {
         if constexpr (direct::is_default_init_safe<RawV>()) {
           _map.insert(std::as_const(ksv), V{});
-          p = read_val_fresh(p, _end, (_map.end() - 1)->second, _depth + 1);
+          p = read_val_fresh(p, _end, _map.back_value(), _depth + 1);
           if (!p) [[unlikely]]
             return nullptr;
         } else {
@@ -963,6 +1017,9 @@ struct DirectJsonReader {
       return nullptr;
     }
   }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
   // --- Struct Readers ---
 
@@ -1192,8 +1249,13 @@ struct DirectJsonReader {
                     return nullptr;
                   }
                 });
-            if (!p) [[unlikely]]
+            if (!p) [[unlikely]] {
+              if (direct_reader_tls().definitive_error.has_value())
+                  [[unlikely]] {
+                wrap_definitive_field_error(M::Names::names_[uidx]);
+              }
               return nullptr;
+            }
           } else if (_ignore_key && !ignored_key_seen && ksv == *_ignore_key) {
             ignored_key_seen = true;
             p = skip_json_value_fast(p, _end, _depth);
@@ -1213,7 +1275,7 @@ struct DirectJsonReader {
             if constexpr (_inplace &&
                           direct::is_default_init_safe<RawExtraV>()) {
               extra.insert(std::as_const(ksv), ExtraV{});
-              p = read_val(p, _end, (extra.end() - 1)->second, _depth);
+              p = read_val(p, _end, extra.back_value(), _depth);
               if (!p) [[unlikely]]
                 return nullptr;
             } else {
@@ -1333,9 +1395,23 @@ struct DirectJsonReader {
   static bool try_read_str(const std::string_view _json_str,
                            std::optional<T>& _out,
                            std::optional<Error>& _fast_err) {
-    DirectBailoutGuard bailout_guard(false);
+    DirectRootStateGuard root_guard;
     const char* const end = _json_str.data() + _json_str.size();
-    const char* p = skip_ws_fast(_json_str.data(), end);
+    const char* const start_p = skip_ws_fast(_json_str.data(), end);
+    const char* p = start_p;
+    auto finalize_definitive_err = [&]() -> bool {
+      if (auto& def_err = root_guard.tls.definitive_error; def_err.has_value())
+          [[unlikely]] {
+        const char* const s = skip_json_value_cold(start_p, end, 0);
+        if (s && skip_ws_fast(s, end) == end) {
+          _fast_err.emplace(std::move(*def_err));
+          def_err.reset();
+          return true;
+        }
+        def_err.reset();
+      }
+      return false;
+    };
     constexpr bool kCanFastErr = []() consteval {
       if constexpr (is_direct_struct_v<T, ProcessorsType>) {
         using M = StructMeta<T>;
@@ -1371,7 +1447,7 @@ struct DirectJsonReader {
       }
       if (!p) [[unlikely]] {
         if constexpr (direct::is_default_init_safe<T>()) _out.reset();
-        return false;
+        return finalize_definitive_err();
       }
       p = skip_ws_fast(p, end);
       if (p != end) [[unlikely]] {
@@ -1392,7 +1468,7 @@ struct DirectJsonReader {
     } else {
       p = read_val_opt(p, end, _out, 0);
       if (!p) [[unlikely]]
-        return false;
+        return finalize_definitive_err();
       p = skip_ws_fast(p, end);
       if (p != end) [[unlikely]] {
         _out.reset();
