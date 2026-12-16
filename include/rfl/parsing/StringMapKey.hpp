@@ -8,6 +8,7 @@
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../enums.hpp"
+#include "../internal/enum_name_transform_v.hpp"
 #include "../internal/enum_names_only_v.hpp"
 #include "../internal/exceptions.hpp"
 #include "../internal/has_reflector.hpp"
@@ -51,9 +52,9 @@ struct StringMapKey {
       }
 #endif
     } else if constexpr (std::is_enum_v<Key>) {
-      return rfl::string_to_enum<Key,
-                                 internal::enum_names_only_v<ProcessorsType>>(
-          _name);
+      return rfl::internal::string_to_enum_with_transform_noexcept<
+          Key, internal::enum_names_only_v<ProcessorsType>,
+          internal::enum_name_transform_v<ProcessorsType>>(_name);
     } else {
       static_assert(
           always_false_v<Key>,
@@ -65,7 +66,8 @@ struct StringMapKey {
     if constexpr (internal::has_write_reflector<Key>) {
       return Reflector<Key>::from(_key);
     } else if constexpr (std::is_enum_v<Key>) {
-      return rfl::enum_to_string(_key);
+      return rfl::internal::enum_to_string_with_transform<
+          Key, internal::enum_name_transform_v<ProcessorsType>>(_key);
     } else {
       static_assert(
           always_false_v<Key>,

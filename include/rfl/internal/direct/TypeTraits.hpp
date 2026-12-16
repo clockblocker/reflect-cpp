@@ -43,6 +43,7 @@
 #include "../../Result.hpp"
 #include "../../Short.hpp"
 #include "../../TaggedUnion.hpp"
+#include "../../TransformEnumNames.hpp"
 #include "../../Tuple.hpp"
 #include "../../Variant.hpp"
 #include "../../Vectorstring.hpp"
@@ -104,6 +105,10 @@ struct is_known_direct_processor
           SnakeCaseToCamelCase, SnakeCaseToPascalCase, CamelCaseToSnakeCase,
           CamelCaseToKebabCase, SnakeCaseToKebabCase, ToAllCaps,
           VariantsAsOneOf, IntegerBounds>> {};
+
+template <EnumNameTransform _transform>
+struct is_known_direct_processor<TransformEnumNames<_transform>>
+    : std::true_type {};
 
 template <class T>
 struct is_known_direct_processor_pack : is_known_direct_processor<T> {};

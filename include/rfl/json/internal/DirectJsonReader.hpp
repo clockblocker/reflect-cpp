@@ -26,6 +26,7 @@
 #include "../../internal/default_if_missing_v.hpp"
 #include "../../internal/direct/StructMeta.hpp"
 #include "../../internal/direct/TypeTraits.hpp"
+#include "../../internal/enum_name_transform_v.hpp"
 #include "../../internal/enum_names_only_v.hpp"
 #include "../../internal/enums/from_string.hpp"
 #include "../../internal/enums/is_flag_enum.hpp"
@@ -203,7 +204,11 @@ struct DirectJsonReader {
       p = scan_string_view_or_unescape(p, _end, sv, scratch);
       if (!p) [[unlikely]]
         return nullptr;
-      if constexpr (!rfl::internal::enums::is_flag_enum<E>) {
+      constexpr auto kEnumTransform =
+          rfl::internal::enum_name_transform_v<ProcessorsType>;
+      if constexpr (!rfl::internal::enums::is_flag_enum<E> &&
+                    !rfl::internal::has_custom_enum_names_v<E,
+                                                            ProcessorsType>) {
         if (const auto r = rfl::internal::enums::from_string<E>(sv); r)
             [[likely]] {
           _out = *r;
@@ -211,7 +216,8 @@ struct DirectJsonReader {
         }
         if constexpr (kEnumNamesOnly) return nullptr;
       }
-      auto res = rfl::string_to_enum<E, kEnumNamesOnly>(sv);
+      auto res = rfl::internal::string_to_enum_with_transform_noexcept<
+          E, kEnumNamesOnly, kEnumTransform>(sv);
       if (!res) [[unlikely]]
         return nullptr;
       _out = *res;

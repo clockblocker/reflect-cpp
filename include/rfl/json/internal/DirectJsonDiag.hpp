@@ -27,6 +27,7 @@
 #include "../../internal/default_if_missing_v.hpp"
 #include "../../internal/direct/StructMeta.hpp"
 #include "../../internal/direct/TypeTraits.hpp"
+#include "../../internal/enum_name_transform_v.hpp"
 #include "../../internal/enum_names_only_v.hpp"
 #include "../../internal/exceptions.hpp"
 #include "../../internal/fail_fast_v.hpp"
@@ -495,7 +496,9 @@ struct DirectJsonDiag {
       if (!next) {
         return diag_string_cold(_p, _end, _ctx, _depth, _err_out);
       }
-      auto res = rfl::string_to_enum<U, kEnumNamesOnly>(s);
+      auto res = rfl::internal::string_to_enum_with_transform_noexcept<
+          U, kEnumNamesOnly,
+          rfl::internal::enum_name_transform_v<ProcessorsType>>(s);
       if (!res) {
         _err_out.emplace(std::move(res).error());
       }

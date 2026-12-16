@@ -22,6 +22,7 @@
 #include "../../internal/direct/KeyHash.hpp"
 #include "../../internal/direct/StructMeta.hpp"
 #include "../../internal/direct/TypeTraits.hpp"
+#include "../../internal/enum_name_transform_v.hpp"
 #include "../../internal/enums/is_flag_enum.hpp"
 #include "../../internal/enums/is_scoped_enum.hpp"
 #include "../../internal/has_reflection_method_v.hpp"
@@ -316,7 +317,9 @@ struct DirectJsonWriter {
         } else {
           _buf.write_i64(static_cast<std::int64_t>(_v));
         }
-      } else if constexpr (!rfl::internal::enums::is_flag_enum<U>) {
+      } else if constexpr (!rfl::internal::enums::is_flag_enum<U> &&
+                           !rfl::internal::has_custom_enum_names_v<
+                               U, ProcessorsType>) {
         if (const auto sv = direct::lookup_enum_single_wire_name<U>(_v);
             sv.has_value()) [[likely]] {
           _buf.write_string(sv->data(), sv->size());
@@ -332,7 +335,8 @@ struct DirectJsonWriter {
           _buf.append(tmp, static_cast<std::size_t>(next - tmp));
         }
       } else {
-        const auto s = rfl::enum_to_string(_v);
+        const auto s = rfl::internal::enum_to_string_with_transform<
+            U, rfl::internal::enum_name_transform_v<ProcessorsType>>(_v);
         _buf.write_string(s.data(), s.size());
       }
     } else if constexpr (direct::direct_std_vector_any<U>::value) {
