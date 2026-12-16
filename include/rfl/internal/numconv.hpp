@@ -321,7 +321,7 @@ RFL_ALWAYS_INLINE char* write_f64_exp_inline(std::int32_t _exp,
 
 // ============================================================================
 // Inline Exact-Parity Schubfach IEEE-754 Double Writer
-// Matches yyjson_write_number bit-for-bit across all finite doubles.
+// Produces shortest exact round-trip representation with `.0` for exact integer doubles.
 // Caller guarantees `_buf` has >= 40 bytes. Returns nullptr on NaN/Inf.
 // ============================================================================
 

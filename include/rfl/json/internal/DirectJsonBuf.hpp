@@ -12,6 +12,7 @@
 #include "../../common.hpp"
 #include "../../internal/always_inline.hpp"
 #include "../../internal/cold.hpp"
+#include "../Flags.hpp"
 #include "DirectJsonPrimitives.hpp"
 
 namespace rfl::json::internal {
@@ -19,7 +20,7 @@ namespace rfl::json::internal {
 struct DirectJsonScratchSlot;
 
 /// Contiguous stack-backed output buffer for direct compact RFC 8259 JSON
-/// serialization without building an intermediate yyjson_mut_doc DOM.
+/// serialization without building an intermediate mutable JSON DOM.
 ///
 /// Small payloads (<= 4 KiB) stay on the stack; larger payloads spill into a
 /// re-entrancy-safe thread-local raw scratch buffer. For reused caller strings
@@ -35,6 +36,7 @@ struct DirectJsonBuf {
   std::string* out_str_ = nullptr;
   std::string* spill_target_ = nullptr;
   bool on_heap = false;
+  bool allow_inf_and_nan = false;
   alignas(64) char stack_[4096];
 
   DirectJsonBuf() noexcept
@@ -69,6 +71,7 @@ struct DirectJsonBuf {
   RFL_API void write_string_slow(const char* _s, std::size_t _len,
                                  std::size_t _pos);
   [[noreturn]] RFL_API RFL_COLD static void throw_non_finite_double();
+  RFL_API RFL_COLD void handle_non_finite_double(double _v);
   RFL_API void write_to_ostream(std::ostream& _stream) const;
 
   RFL_ALWAYS_INLINE void ensure(const std::size_t _n) {
@@ -136,8 +139,10 @@ struct DirectJsonBuf {
   RFL_ALWAYS_INLINE void write_double(const double _v) {
     if (static_cast<std::size_t>(end - ptr) >= 48U) [[likely]] {
       char* const next = write_f64_hot(ptr, _v);
-      if (!next) [[unlikely]]
-        throw_non_finite_double();
+      if (!next) [[unlikely]] {
+        handle_non_finite_double(_v);
+        return;
+      }
       ptr = next;
       return;
     }
@@ -230,6 +235,19 @@ struct DirectJsonBuf {
     }
   }
 };
+
+/// Formats compact JSON text according to native `WriteFlag` bitmasks
+/// (`pretty`, `pretty_two_spaces`, `escape_unicode`, `escape_slashes`,
+/// `newline_at_end`). Zero external library dependency.
+RFL_API std::string format_json_with_flags_str(std::string_view _compact,
+                                               WriteFlag _flag);
+
+RFL_API void format_json_with_flags_into(std::string_view _compact,
+                                         WriteFlag _flag, std::string& _out);
+
+RFL_API void write_formatted_to_ostream(std::string_view _compact,
+                                        std::ostream& _stream,
+                                        WriteFlag _flag);
 
 }  // namespace rfl::json::internal
 

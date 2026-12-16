@@ -34,6 +34,7 @@
 #include "../../internal/always_inline.hpp"
 #include "../../internal/cold.hpp"
 #include "../../internal/numconv.hpp"
+#include "../Flags.hpp"
 
 namespace rfl::json::internal {
 
@@ -177,17 +178,59 @@ RFL_API RFL_COLD const char* peek_discriminator_in_object(
     const char* _p, const char* _end, std::string_view _disc,
     std::string_view& _tag_sv, std::string& _tag_scratch, int _depth = 0);
 
+/// Thread-local flag enabling non-standard `NaN` / `Infinity` / `-Infinity`
+/// literals when `rfl::json::allow_inf_and_nan` is passed to `read()`.
+RFL_API bool& direct_reader_allow_inf_nan_flag() noexcept;
+
+/// RAII scope guard for `direct_reader_allow_inf_nan_flag()`.
+struct DirectAllowInfNanGuard {
+  bool& flag;
+  bool prev;
+  RFL_ALWAYS_INLINE explicit DirectAllowInfNanGuard(
+      const bool _enable) noexcept
+      : flag(direct_reader_allow_inf_nan_flag()), prev(flag) {
+    flag = _enable;
+  }
+  RFL_ALWAYS_INLINE ~DirectAllowInfNanGuard() noexcept { flag = prev; }
+};
+
+/// Preprocesses non-zero `ReadFlag` inputs (`allow_bom`, `allow_comments`,
+/// `allow_trailing_commas`) into strict RFC 8259 JSON without external deps.
+/// Returns `true` on success (`_out_view` points either into `_in` or
+/// `_storage`); returns `false` and populates `_err_msg` on syntax error
+/// (e.g. unterminated block comment).
+RFL_API RFL_COLD bool preprocess_json_read_flags(std::string_view _in,
+                                                 ReadFlag _flag,
+                                                 std::string& _storage,
+                                                 std::string_view& _out_view,
+                                                 std::string& _err_msg);
+
+/// Iterative arbitrary-depth RFC 8259 JSON syntax validator.
+/// Returns `true` if `_json_str` is syntactically valid under `_flag`;
+/// otherwise returns `false` and populates `_err_out` with a diagnostic
+/// (`"Could not parse document: ..."`).
+RFL_API RFL_COLD bool validate_json_syntax_cold(std::string_view _json_str,
+                                                std::string& _err_out,
+                                                ReadFlag _flag = 0);
+
+/// Cold failure handler for `finish_scan_f64`: propagates out-of-range
+/// signaling and optionally parses `NaN` / `Infinity` / `-Infinity` when
+/// `allow_inf_and_nan` is active.
+RFL_API RFL_COLD const char* finish_scan_f64_fail_cold(const char* _p,
+                                                       const char* _end,
+                                                       bool _oor,
+                                                       double& _out) noexcept;
+
 /// JSON-adapted float scanners bridging format-agnostic `numconv::scan_f64_*`
-/// out-of-range signaling into `direct_reader_bailout_flag()` and matching
-/// `yyjson 0.12.0` parity on bare `"-0"` (parsed as integer `0` -> `+0.0`,
-/// while `"-0.0"` / `"-0e0"` remain `-0.0`).
+/// out-of-range signaling and matching exact bare `"-0"` -> `+0.0` semantics
+/// (while `"-0.0"` / `"-0e0"` remain `-0.0`).
 RFL_ALWAYS_INLINE const char* finish_scan_f64(const char* const _p,
+                                              const char* const _end,
                                               const char* const _res,
                                               const bool _oor,
                                               double& _out) noexcept {
   if (!_res) [[unlikely]] {
-    if (_oor) direct_reader_bailout_flag() = true;
-    return nullptr;
+    return finish_scan_f64_fail_cold(_p, _end, _oor, _out);
   }
   if (_out == 0.0 && (_res - _p) == 2) [[unlikely]]
     _out = 0.0;
@@ -199,7 +242,7 @@ RFL_ALWAYS_INLINE const char* scan_f64_fast(const char* _p, const char* _end,
   bool oor = false;
   const char* const res =
       rfl::internal::numconv::scan_f64_fast(_p, _end, _out, &oor);
-  return finish_scan_f64(_p, res, oor, _out);
+  return finish_scan_f64(_p, _end, res, oor, _out);
 }
 
 inline const char* scan_f64_hot(const char* _p, const char* _end,
@@ -207,7 +250,7 @@ inline const char* scan_f64_hot(const char* _p, const char* _end,
   bool oor = false;
   const char* const res =
       rfl::internal::numconv::scan_f64_hot(_p, _end, _out, &oor);
-  return finish_scan_f64(_p, res, oor, _out);
+  return finish_scan_f64(_p, _end, res, oor, _out);
 }
 
 // ============================================================================

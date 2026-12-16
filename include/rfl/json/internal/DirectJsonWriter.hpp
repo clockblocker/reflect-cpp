@@ -543,6 +543,18 @@ struct DirectJsonWriter {
   }
 
   template <class T>
+  static std::string write_str_flags(const T& _obj, const WriteFlag _flag) {
+    DirectJsonBuf buf;
+    buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
+    write_val(buf, _obj);
+    if ((_flag & ~allow_inf_and_nan) == 0U) {
+      return buf.to_string();
+    }
+    return format_json_with_flags_str(std::string_view(buf.data, buf.size()),
+                                      _flag);
+  }
+
+  template <class T>
   static void write_into(const T& _obj, std::string& _out) {
     DirectJsonBuf buf;
     const bool direct = _out.size() >= sizeof(buf.stack_) &&
@@ -559,10 +571,38 @@ struct DirectJsonWriter {
   }
 
   template <class T>
+  static void write_into_flags(const T& _obj, std::string& _out,
+                               const WriteFlag _flag) {
+    DirectJsonBuf buf;
+    buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
+    write_val(buf, _obj);
+    if ((_flag & ~allow_inf_and_nan) == 0U) {
+      buf.to_string_into(_out);
+      return;
+    }
+    format_json_with_flags_into(std::string_view(buf.data, buf.size()), _flag,
+                                _out);
+  }
+
+  template <class T>
   static void write_stream(const T& _obj, std::ostream& _stream) {
     DirectJsonBuf buf;
     write_val(buf, _obj);
     buf.write_to_ostream(_stream);
+  }
+
+  template <class T>
+  static void write_stream_flags(const T& _obj, std::ostream& _stream,
+                                 const WriteFlag _flag) {
+    DirectJsonBuf buf;
+    buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
+    write_val(buf, _obj);
+    if ((_flag & ~allow_inf_and_nan) == 0U) {
+      buf.write_to_ostream(_stream);
+      return;
+    }
+    write_formatted_to_ostream(std::string_view(buf.data, buf.size()), _stream,
+                               _flag);
   }
 };
 

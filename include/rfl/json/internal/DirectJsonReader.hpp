@@ -1,12 +1,6 @@
 #ifndef RFL_JSON_INTERNAL_DIRECTJSONREADER_HPP_
 #define RFL_JSON_INTERNAL_DIRECTJSONREADER_HPP_
 
-#if __has_include(<yyjson.h>)
-#include <yyjson.h>
-#else
-#include "../../thirdparty/yyjson.h"
-#endif
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -63,8 +57,7 @@ class Writer;
 namespace rfl::json::internal {
 
 // ---------------------------------------------------------------------------
-// Direct Monomorphized Reader (Zero-DOM speculative; returns nullptr on any
-// error so read.hpp falls back cleanly to yyjson for exact diagnostics)
+// Direct Monomorphized Reader (Zero-DOM single-pass reader)
 // ---------------------------------------------------------------------------
 
 template <class ProcessorsType>
@@ -82,7 +75,7 @@ struct DirectJsonReader {
 
   /// Hybrid fallback for custom Parser specializations or exotic field types:
   /// skips only the single JSON value `[p, val_end)` and parses that slice via
-  /// stack-pooled `yyjson` + `Parser<U>::read`, keeping the rest of the
+  /// the native `JsonDomDoc` + `Parser<U>::read`, keeping the rest of the
   /// document completely zero-DOM.
   template <class U>
   RFL_COLD static const char* read_fallback_slice_opt(const char* p,
@@ -93,25 +86,17 @@ struct DirectJsonReader {
     const char* const val_end = skip_json_value_cold(p, _end, _depth);
     if (!val_end) return nullptr;
     const std::size_t len = static_cast<std::size_t>(val_end - start);
-    char pool[2048];
-    yyjson_alc alc;
-    yyjson_alc* alc_ptr = nullptr;
-    if (yyjson_read_max_memory_usage(len, 0) <= sizeof(pool) &&
-        yyjson_alc_pool_init(&alc, pool, sizeof(pool))) {
-      alc_ptr = &alc;
+    JsonDomDoc doc;
+    std::string err_msg;
+    if (!parse_json_dom(std::string_view(start, len),
+                        direct_reader_allow_inf_nan_flag() ? allow_inf_and_nan
+                                                           : 0U,
+                        doc, err_msg)) {
+      return nullptr;
     }
-    yyjson_read_err err;
-    yyjson_doc* doc =
-        yyjson_read_opts(const_cast<char*>(start), len, 0, alc_ptr, &err);
-    if (!doc && alc_ptr != nullptr &&
-        err.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION) [[unlikely]] {
-      doc = yyjson_read_opts(const_cast<char*>(start), len, 0, nullptr, &err);
-    }
-    if (!doc) return nullptr;
     const Reader r{};
     auto res = parsing::Parser<Reader, Writer, U, ProcessorsType>::read(
-        r, Reader::InputVarType(yyjson_doc_get_root(doc)));
-    yyjson_doc_free(doc);
+        r, Reader::InputVarType(doc.root));
     if (!res) return nullptr;
     _out.emplace(std::move(*res));
     return val_end;
@@ -1000,7 +985,7 @@ struct DirectJsonReader {
           auto [it, inserted] = try_ins();
           if (!inserted) [[unlikely]] {
             // First-key-wins parity with MapReader while still type-checking
-            // the duplicate value without a full-document yyjson re-parse.
+            // the duplicate value without a full-document re-parse.
             V discarded{};
             p = read_val_fresh(p, _end, discarded, _depth + 1);
           } else {
