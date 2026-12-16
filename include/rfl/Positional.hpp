@@ -9,8 +9,9 @@
 namespace rfl {
 
 /// Marks a field as positional for CLI argument parsing.
-/// In CLI contexts, positional fields are passed without names (e.g., "program arg1 arg2").
-/// For non-CLI formats (JSON, YAML, etc.), this wrapper is transparent and has no effect.
+/// In CLI contexts, positional fields are passed without names (e.g., "program
+/// arg1 arg2"). For non-CLI formats (JSON, YAML, etc.), this wrapper is
+/// transparent and has no effect.
 /// @tparam T The type of the positional field
 template <class T>
 struct Positional {
@@ -18,7 +19,8 @@ struct Positional {
   using Type = T;
 
   /// Default constructor - requires Type to be default constructible.
-  Positional() requires std::is_default_constructible_v<Type>
+  Positional() noexcept(std::is_nothrow_default_constructible_v<Type>)
+    requires std::is_default_constructible_v<Type>
       : value_(Type()) {}
 
   /// Constructs from a const reference to the value.
@@ -27,11 +29,13 @@ struct Positional {
 
   /// Constructs from an rvalue reference to the value.
   /// @param _value The value to store (will be moved)
-  Positional(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Positional(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// Move constructor.
   /// @param _field The Positional to move from
-  Positional(Positional<T>&& _field) noexcept = default;
+  Positional(Positional<T>&& _field) noexcept(
+      std::is_nothrow_move_constructible_v<Type>) = default;
 
   /// Copy constructor.
   /// @param _field The Positional to copy from
@@ -61,9 +65,11 @@ struct Positional {
   /// @param _value The value to convert and store (will be moved)
   template <class U>
     requires std::is_convertible_v<U, Type>
-  Positional(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Positional(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
-  /// Assigns the underlying object to its default value using the Default sentinel.
+  /// Assigns the underlying object to its default value using the Default
+  /// sentinel.
   /// @tparam U The type (must be default constructible)
   /// @param _ The default sentinel value
   template <class U = Type>
@@ -116,7 +122,8 @@ struct Positional {
   /// Assigns a new value (move version).
   /// @param _value The value to assign (will be moved)
   /// @return Reference to this Positional
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }

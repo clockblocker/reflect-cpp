@@ -15,6 +15,7 @@
 #include "../parsing/variant_probe_state.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
+#include "internal/stream_io.hpp"
 
 namespace rfl {
 namespace json {
@@ -46,7 +47,7 @@ auto read(const InputVarType& _obj) {
 /// @return Result containing either the parsed object (or array of objects) or
 /// an error message
 template <class T, class... Ps>
-Result<internal::wrap_in_rfl_array_t<T>> read(
+Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
     const std::string_view _json_str, const yyjson_read_flag _flag = 0) {
   const parsing::VariantProbeSuspendGuard suspend_probe;
   if (_flag & YYJSON_READ_INSITU) {
@@ -77,8 +78,11 @@ Result<internal::wrap_in_rfl_array_t<T>> read(
 /// an error message
 template <class T, class... Ps>
 auto read(std::istream& _stream, const yyjson_read_flag _flag = 0) {
-  const auto json_str = std::string(std::istreambuf_iterator<char>(_stream),
-                                    std::istreambuf_iterator<char>());
+  const auto json_str = internal::read_from_istream(_stream);
+  if (_stream.bad()) {
+    return Result<rfl::internal::wrap_in_rfl_array_t<T>>(
+        error("Could not read JSON from input stream."));
+  }
   return read<T, Ps...>(json_str, _flag);
 }
 

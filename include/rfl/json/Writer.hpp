@@ -21,20 +21,23 @@
 namespace rfl {
 namespace json {
 
-/// Writer class for serializing C++ objects to JSON (JavaScript Object Notation) format.
-/// This class provides the interface for converting C++ objects into JSON text.
-/// Uses the yyjson library for high-performance JSON generation.
+/// Writer class for serializing C++ objects to JSON (JavaScript Object
+/// Notation) format. This class provides the interface for converting C++
+/// objects into JSON text. Uses the yyjson library for high-performance JSON
+/// generation.
 class RFL_API Writer {
  public:
   /// Represents a JSON array being constructed during serialization.
-  /// Wraps a pointer to the underlying yyjson mutable value representing the array.
+  /// Wraps a pointer to the underlying yyjson mutable value representing the
+  /// array.
   struct YYJSONOutputArray {
     YYJSONOutputArray(yyjson_mut_val* _val) : val_(_val) {}
     yyjson_mut_val* val_;
   };
 
   /// Represents a JSON object being constructed during serialization.
-  /// Wraps a pointer to the underlying yyjson mutable value representing the object.
+  /// Wraps a pointer to the underlying yyjson mutable value representing the
+  /// object.
   struct YYJSONOutputObject {
     YYJSONOutputObject(yyjson_mut_val* _val) : val_(_val) {}
     yyjson_mut_val* val_;
@@ -157,7 +160,10 @@ class RFL_API Writer {
                                     OutputObjectType* _parent) const {
     const auto val = from_basic_type(_var);
     const bool ok = yyjson_mut_obj_add(
-        _parent->val_, yyjson_mut_strncpy(doc(), _name.data(), _name.size()), val.val_);
+        _parent->val_,
+        yyjson_mut_strncpy(doc(), _name.empty() ? "" : _name.data(),
+                           _name.size()),
+        val.val_);
     if (!ok) {
       throw std::runtime_error("Could not add field '" + std::string(_name) +
                                "' to object.");
@@ -191,10 +197,11 @@ class RFL_API Writer {
   template <class T>
   OutputVarType from_basic_type(const T& _var) const noexcept {
     if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>()) {
-      return OutputVarType(yyjson_mut_strncpy(doc(), _var.c_str(), _var.size()));
+      return OutputVarType(
+          yyjson_mut_strncpy(doc(), _var.c_str(), _var.size()));
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, Bytestring>()) {
-      const auto encoded = internal::encode_base64(_var);
+      const auto encoded = rfl::internal::encode_base64(_var);
       return OutputVarType(
           yyjson_mut_strncpy(doc(), encoded.data(), encoded.size()));
 

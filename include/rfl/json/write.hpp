@@ -1,7 +1,6 @@
 #ifndef RFL_JSON_WRITE_HPP_
 #define RFL_JSON_WRITE_HPP_
 
-#include <stdexcept>
 #if __has_include(<yyjson.h>)
 #include <yyjson.h>
 #else
@@ -9,12 +8,12 @@
 #endif
 
 #include <ostream>
-#include <stdexcept>
 #include <string>
 
 #include "../Processors.hpp"
 #include "../parsing/Parent.hpp"
 #include "Parser.hpp"
+#include "internal/stream_io.hpp"
 
 namespace rfl {
 namespace json {
@@ -26,7 +25,8 @@ inline constexpr yyjson_write_flag pretty = YYJSON_WRITE_PRETTY;
 /// Uses compile-time reflection to serialize a C++ object to JSON format.
 /// @tparam Ps Processors to apply during serialization (transforms the data)
 /// @param _obj The object to serialize to JSON
-/// @param _flag Optional yyjson flags for formatting (use `pretty` for pretty-printing, default: 0)
+/// @param _flag Optional yyjson flags for formatting (use `pretty` for
+/// pretty-printing, default: 0)
 /// @return JSON string representation of the object
 /// @throws std::runtime_error if serialization fails
 template <class... Ps>
@@ -35,24 +35,37 @@ std::string write(const auto& _obj, const yyjson_write_flag _flag = 0) {
   using ParentType = parsing::Parent<Writer>;
   auto w = Writer();
   Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
-  yyjson_write_err err;
-  const char* json_c_str =
-      yyjson_mut_write_opts(w.doc(), _flag, NULL, NULL, &err);
-  if (!json_c_str) {
-    throw std::runtime_error("An error occured while writing to JSON: " +
-                             std::string(err.msg));
-  }
-  const auto json_str = std::string(json_c_str);
-  free((void*)json_c_str);
-  return json_str;
+  return internal::write_doc_to_string(w.doc(), _flag);
+}
+
+/// Writes a JSON representation into a caller-supplied string buffer, reusing
+/// its existing heap capacity when possible.
+/// @tparam Ps Processors to apply during serialization (transforms the data)
+/// @param _obj The object to serialize to JSON
+/// @param _out The destination string to overwrite with JSON bytes
+/// @param _flag Optional yyjson flags for formatting (use `pretty` for
+/// pretty-printing, default: 0)
+/// @return Reference to `_out` (for chaining)
+/// @throws std::runtime_error if serialization fails
+template <class... Ps>
+std::string& write(const auto& _obj, std::string& _out,
+                   const yyjson_write_flag _flag = 0) {
+  using T = std::remove_cvref_t<decltype(_obj)>;
+  using ParentType = parsing::Parent<Writer>;
+  auto w = Writer();
+  Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
+  internal::write_doc_to_string_into(w.doc(), _flag, _out);
+  return _out;
 }
 
 /// Writes a JSON representation into an ostream.
-/// Uses compile-time reflection to serialize a C++ object to JSON and write to a stream.
+/// Uses compile-time reflection to serialize a C++ object to JSON and write to
+/// a stream.
 /// @tparam Ps Processors to apply during serialization (transforms the data)
 /// @param _obj The object to serialize to JSON
 /// @param _stream The output stream to write JSON to
-/// @param _flag Optional yyjson flags for formatting (use `pretty` for pretty-printing, default: 0)
+/// @param _flag Optional yyjson flags for formatting (use `pretty` for
+/// pretty-printing, default: 0)
 /// @return The output stream (for chaining)
 /// @throws std::runtime_error if serialization fails
 template <class... Ps>
@@ -62,16 +75,7 @@ std::ostream& write(const auto& _obj, std::ostream& _stream,
   using ParentType = parsing::Parent<Writer>;
   auto w = Writer();
   Parser<T, Processors<Ps...>>::write(w, _obj, typename ParentType::Root{});
-  yyjson_write_err err;
-  const char* json_c_str =
-      yyjson_mut_write_opts(w.doc(), _flag, NULL, NULL, &err);
-  if (!json_c_str) {
-    throw std::runtime_error("An error occured while writing to JSON: " +
-                             std::string(err.msg));
-  }
-  _stream << json_c_str;
-  free((void*)json_c_str);
-  return _stream;
+  return internal::write_doc_to_ostream(w.doc(), _stream, _flag);
 }
 
 }  // namespace json
