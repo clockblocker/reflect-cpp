@@ -223,6 +223,10 @@ RFL_API Type wrap_description(Type _inner, std::string _description);
 RFL_API Type wrap_deprecated(Type _inner, std::string _deprecation_message,
                              std::optional<std::string> _description);
 
+/// Wraps `_inner` in a `Type::DefaultVal` node with an optional default value.
+RFL_API Type wrap_default_val(Type _inner,
+                              std::optional<Generic> _default_value);
+
 }  // namespace rfl::parsing::schema
 
 #endif

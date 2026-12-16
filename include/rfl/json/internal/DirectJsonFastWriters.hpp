@@ -77,7 +77,8 @@ struct struct_serialized_budget<rfl::internal::MemberTypeList<Fields...>,
     constexpr std::size_t kBudgetCap = _kFlatStr ? 2048U : 1024U;
     std::size_t total = 2;
     for (std::size_t i = 0; i < sizeof...(Fields); ++i) {
-      if (is_extra[i] || is_skip[i] || !is_req[i] || field_bytes[i] == 0) {
+      if (is_extra[i] || is_skip[i] || Names::meta_skip_write_[i] ||
+          !is_req[i] || field_bytes[i] == 0) {
         return 0;
       }
       if (!is_simple_json_key(Names::names_[i])) return 0;

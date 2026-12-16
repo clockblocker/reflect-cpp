@@ -369,8 +369,16 @@ struct Parser {
                       "rfl::Reflector<std::byte>.");
         return Result<T>(error("Unsupported type."));
 
-      } else if constexpr (internal::default_if_missing_v<ProcessorsType> ||
-                           internal::has_default_val_v<T>) {
+      } else if constexpr (
+          internal::default_if_missing_v<ProcessorsType> ||
+          internal::metadata_struct_default_if_missing_v<
+              internal::metadata_target_t<T>> ||
+          internal::has_default_val_v<T> ||
+          ((internal::metadata_has_field_defaults_v<
+                internal::metadata_target_t<T>> ||
+            internal::metadata_has_field_skip_read_v<
+                internal::metadata_target_t<T>>) &&
+           std::is_default_constructible_v<T>)) {
         return read_struct_with_default(_r, _var);
 
       } else {
@@ -572,11 +580,14 @@ struct Parser {
                     "rfl::Reflector<std::byte>.");
 
     } else {
-      const auto ptr_named_tuple = ProcessorsType::template process<T>(
-          internal::to_ptr_named_tuple(_var));
+      auto raw_ptr_nt = internal::to_ptr_named_tuple(_var);
+      using RawPtrNT = std::remove_cvref_t<decltype(raw_ptr_nt)>;
+      const auto ptr_named_tuple =
+          ProcessorsType::template process<T>(std::move(raw_ptr_nt));
       using PtrNamedTupleType = std::remove_cvref_t<decltype(ptr_named_tuple)>;
-      Parser<R, W, PtrNamedTupleType, ProcessorsType>::write(
-          _w, ptr_named_tuple, _parent);
+      using MetaTraits = struct_meta_traits_t<T, RawPtrNT, PtrNamedTupleType>;
+      Parser<R, W, PtrNamedTupleType, ProcessorsType>::template write<
+          P, MetaTraits>(_w, ptr_named_tuple, _parent);
     }
   }
 
@@ -767,6 +778,47 @@ struct Parser {
   }
 
  private:
+  template <class StructT, class RawNT, class ProcessedNT>
+  struct StructMetaTraits {
+    using MetaTarget = internal::metadata_target_t<StructT>;
+    static constexpr std::size_t kRawN = RawNT::size();
+    static constexpr std::size_t kProcN = ProcessedNT::size();
+    static constexpr std::size_t kPrefix =
+        kProcN >= kRawN ? (kProcN - kRawN) : 0U;
+    static constexpr std::size_t kOffset =
+        internal::metadata_field_offset_v<StructT>;
+
+    static constexpr auto kFlags = []() consteval {
+      std::array<std::string_view, kProcN> names{};
+      if constexpr (kRawN > 0) {
+        [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+          ((names[kPrefix + _is] =
+                tuple_element_t<_is, typename RawNT::Fields>::name()),
+           ...);
+        }(std::make_index_sequence<kRawN>{});
+      }
+      return internal::metadata_extract_field_flags<MetaTarget, kProcN>(
+          names, kPrefix + kOffset);
+    }();
+  };
+
+  template <class StructT, class RawNT, class ProcessedNT>
+  using struct_meta_traits_t = std::conditional_t<
+      internal::metadata_has_wire_traits_v<
+          internal::metadata_target_t<StructT>>,
+      StructMetaTraits<StructT, RawNT, ProcessedNT>, void>;
+
+  template <class StructT, class ProcessedNT, bool _enabled>
+  struct LazySchemaMetaTraits {
+    using type = void;
+  };
+
+  template <class StructT, class ProcessedNT>
+  struct LazySchemaMetaTraits<StructT, ProcessedNT, true> {
+    using type = StructMetaTraits<StructT, internal::ptr_named_tuple_t<StructT>,
+                                  ProcessedNT>;
+  };
+
   template <class U>
   static schema::Type make_deprecated(
       std::map<std::string, schema::Type>* _definitions) {
@@ -819,10 +871,10 @@ struct Parser {
         std::span<const std::string_view> raw_names_span;
         if constexpr (internal::has_field_metadata_v<MetaType>) {
           field_meta = internal::get_field_metadata<MetaType>();
-          if constexpr (!std::is_same_v<ProcessorsType, Processors<>>) {
-            using RawNT = named_tuple_t<U>;
-            if constexpr (!std::is_same_v<NamedTupleType, RawNT> &&
-                          RawNT::size() > 0 &&
+          if constexpr (!std::is_same_v<ProcessorsType, Processors<>> ||
+                        internal::metadata_has_field_renames_v<MetaType>) {
+            using RawNT = internal::ptr_named_tuple_t<U>;
+            if constexpr (RawNT::size() > 0 &&
                           NamedTupleType::size() >= RawNT::size()) {
               // Processors such as rfl::AddStructName prepend synthetic fields
               // before U's real members. Shift raw_names by the prefix length
@@ -841,7 +893,16 @@ struct Parser {
             }
           }
         }
-        if constexpr (internal::has_default_val_v<U>) {
+        using SchemaMetaTraits = typename LazySchemaMetaTraits<
+            U, NamedTupleType,
+            internal::metadata_has_wire_traits_v<MetaType>>::type;
+        constexpr bool kNeedSchemaDefaults =
+            internal::has_default_val_v<U> ||
+            ((internal::metadata_struct_default_if_missing_v<MetaType> ||
+              internal::metadata_has_field_defaults_v<MetaType> ||
+              internal::metadata_has_field_skip_read_v<MetaType>) &&
+             std::is_default_constructible_v<DefaultsType>);
+        if constexpr (kNeedSchemaDefaults) {
           static_assert(
               requires { DefaultsType{}; },
               "A struct with rfl::DefaultVal fields must be "
@@ -851,13 +912,15 @@ struct Parser {
           auto view =
               ProcessorsType::template process<DefaultsType>(to_view(defaults));
           (*_definitions)[name] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
+              Parser<R, W, NamedTupleType, ProcessorsType>::template to_schema<
+                  decltype(view), SchemaMetaTraits>(
                   _definitions, &view, field_meta, raw_names_span);
         } else {
           (*_definitions)[name] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
-                  _definitions, static_cast<void*>(nullptr), field_meta,
-                  raw_names_span);
+              Parser<R, W, NamedTupleType, ProcessorsType>::template to_schema<
+                  void, SchemaMetaTraits>(_definitions,
+                                          static_cast<void*>(nullptr),
+                                          field_meta, raw_names_span);
         }
       }
 
@@ -894,10 +957,13 @@ struct Parser {
     alignas(T) unsigned char buf[sizeof(T)]{};
     auto ptr = internal::ptr_cast<T*>(&buf);
     auto raw_view = to_view(*ptr);
+    using RawViewType = std::remove_cvref_t<decltype(raw_view)>;
     auto view = ProcessorsType::template process<T>(std::move(raw_view));
     using ViewType = std::remove_cvref_t<decltype(view)>;
+    using MetaTraits = struct_meta_traits_t<T, RawViewType, ViewType>;
     auto [set, err] =
-        Parser<R, W, ViewType, ProcessorsType>::read_view(_r, _var, &view);
+        Parser<R, W, ViewType, ProcessorsType>::template read_view<MetaTraits>(
+            _r, _var, &view);
     if (err) [[unlikely]] {
       call_destructors_where_necessary(set, &view);
       return error(std::move(*err));
@@ -914,8 +980,12 @@ struct Parser {
   static Result<T> read_struct_with_default(const R& _r,
                                             const InputVarType& _var) {
     static_assert(
-        !internal::has_default_val_v<T> || requires { T{}; },
-        "A struct with rfl::DefaultVal fields must be "
+        (!internal::has_default_val_v<T> &&
+         !internal::metadata_struct_default_if_missing_v<
+             internal::metadata_target_t<T>>) ||
+            requires { T{}; },
+        "A struct with rfl::DefaultVal fields or "
+        "rfl::Metadata<T>::default_if_missing = true must be "
         "default-constructible, because the default values come "
         "from a default-constructed instance.");
 #if RFL_HAS_EXCEPTIONS
@@ -927,11 +997,13 @@ struct Parser {
 #if RFL_HAS_EXCEPTIONS
       try {
 #endif
-        auto view = ProcessorsType::template process<T>(to_view(t));
-        using ViewType = decltype(view);
-        auto err =
-            Parser<R, W, ViewType, ProcessorsType>::read_view_with_default(
-                _r, _var, &view);
+        auto raw_view = to_view(t);
+        using RawViewType = std::remove_cvref_t<decltype(raw_view)>;
+        auto view = ProcessorsType::template process<T>(std::move(raw_view));
+        using ViewType = std::remove_cvref_t<decltype(view)>;
+        using MetaTraits = struct_meta_traits_t<T, RawViewType, ViewType>;
+        auto err = Parser<R, W, ViewType, ProcessorsType>::
+            template read_view_with_default<MetaTraits>(_r, _var, &view);
         if (err) [[unlikely]] {
           return error(std::move(*err));
         }
@@ -954,9 +1026,15 @@ struct Parser {
   /// own, the exception reads as if the input was wrong, so we name the struct
   /// and explain why it was default-constructed.
   RFL_COLD static Error default_construction_error(const char* _what) {
-    const std::string reason = internal::has_default_val_v<T>
-                                   ? "it contains rfl::DefaultVal"
-                                   : "it is read with rfl::DefaultIfMissing";
+    using MetaTarget = internal::metadata_target_t<T>;
+    const std::string reason =
+        internal::has_default_val_v<T>
+            ? "it contains rfl::DefaultVal"
+            : ((internal::metadata_struct_default_if_missing_v<MetaTarget> ||
+                internal::metadata_has_field_defaults_v<MetaTarget> ||
+                internal::metadata_has_field_skip_read_v<MetaTarget>)
+                   ? "rfl::Metadata<T> enables default values"
+                   : "it is read with rfl::DefaultIfMissing");
     return Error(
         "Could not default-construct " + type_name_t<T>().str() +
         ", which is required because " + reason +
