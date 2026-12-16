@@ -50,6 +50,7 @@
 #include "../../parsing/is_required.hpp"
 #include "../Reader.hpp"
 #include "DirectGeneric.hpp"
+#include "DirectJsonFastError.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
 #include "DirectJsonReaderVariants.hpp"
@@ -616,6 +617,10 @@ struct DirectJsonReader {
       return nullptr;
     if (*p == ']') return p + 1;
 
+    if constexpr (is_direct_geojson_pair_v<E>) {
+      return read_geojson_pair_vector(p, _end, _vec);
+    }
+
     constexpr bool kCoreNeedExactReserve =
         !std::is_trivially_move_constructible_v<E> &&
         !std::is_same_v<E, Generic> && !rfl::internal::is_validator_v<E> &&
@@ -1034,6 +1039,11 @@ struct DirectJsonReader {
     using KeyLookup =
         DirectStructKeyLookup<CleanS, typename Base::CasePipeline>;
     static constexpr bool kAllSimpleKeys = KeyLookup::kAllSimpleKeys;
+    static constexpr bool kLeafStraightLine =
+        direct_is_leaf_straight_line<typename Base::FlatList, Base::kN,
+                                     kAllSimpleKeys, Base::kHasOptionalFields,
+                                     Base::kPosExtra,
+                                     Base::kSkipDeserMask.any()>();
   };
 
   struct EmptyKeyScratch {};
@@ -1042,11 +1052,16 @@ struct DirectJsonReader {
     std::uint64_t missing_mask = 0;
   };
 
+  using DirectFastErr = std::conditional_t<kNoExtraFields, DirectFastErrNoExtra,
+                                           DirectFastErrBasic>;
+
   RFL_COLD static const char* handle_escaped_key_cold(
       const char* const _ksp, const char* const _end, const char* const _kstart,
       int (*const _match_key)(std::string_view) noexcept,
       const std::string_view* const _ignore_key, bool& _ignored_key_seen,
-      const int _depth, int& _idx_out, bool& _handled_out) {
+      [[maybe_unused]] DirectFastErr* const _fast_err_out, const int _depth,
+      int& _idx_out, bool& _handled_out,
+      [[maybe_unused]] bool& _early_abort_out) {
     std::string esc_key;
     const char* p = scan_string_slow(_ksp, _end, _kstart, esc_key);
     if (!p) [[unlikely]]
@@ -1065,7 +1080,15 @@ struct DirectJsonReader {
       _ignored_key_seen = true;
       return skip_json_value_fast(p, _end, _depth);
     }
-    if constexpr (kNoExtraFields) return nullptr;
+    if constexpr (kNoExtraFields) {
+      if (!_fast_err_out) return nullptr;
+      _fast_err_out->record_unused_owned_cold(std::move(esc_key));
+      if constexpr (kFailFast) {
+        _early_abort_out = true;
+        return _end;
+      }
+      return skip_json_value_fast(p, _end, _depth);
+    }
     return skip_json_value_fast(p, _end, _depth);
   }
 
@@ -1076,7 +1099,7 @@ struct DirectJsonReader {
   RFL_NOINLINE static const char* read_struct_fields(
       const char* p, const char* const _end, Target& _target, const int _depth,
       const std::string_view* const _ignore_key = nullptr,
-      DirectFastErrBasic* const _fast_err_out = nullptr,
+      DirectFastErr* const _fast_err_out = nullptr,
       const bool _fresh_default = false) {
     using CleanS = std::remove_cvref_t<S>;
     using M = StructMeta<CleanS>;
@@ -1098,6 +1121,25 @@ struct DirectJsonReader {
       }
       return p;
     } else {
+      if (p >= _end) [[unlikely]] {
+        return nullptr;
+      }
+      MaskT seen{};
+      bool finished_obj = false;
+      std::size_t next_idx = 0;
+      if (*p == '}') {
+        ++p;
+        finished_obj = true;
+      } else if constexpr (_inplace && M::kLeafStraightLine) {
+        p = read_leaf_struct_seq<DirectJsonReader, CleanS>(
+            p, _end, _target, seen, next_idx, finished_obj, _depth);
+        if (!p) [[unlikely]] {
+          return nullptr;
+        }
+        if (finished_obj && next_idx == M::kN) [[likely]] {
+          return p;
+        }
+      }
       auto make_storage = [&]() {
         if constexpr (_inplace)
           return direct::tie_flattened_fields(_target);
@@ -1125,20 +1167,13 @@ struct DirectJsonReader {
         direct::get_slot<static_cast<std::size_t>(M::kPosExtra)>(storage)
             .emplace();
       }
-      MaskT seen{};
-
-      if (p >= _end) [[unlikely]]
-        return nullptr;
-      if (*p == '}') {
-        ++p;
-      } else {
+      if (!finished_obj) {
         using KL = typename M::KeyLookup;
         constexpr bool kSimpleFastKeys =
             M::kAllSimpleKeys && (M::kPosExtra < 0);
         std::conditional_t<kSimpleFastKeys, EmptyKeyScratch, std::string>
             key_scratch;
         bool ignored_key_seen = false;
-        std::size_t next_idx = 0;
 
         for (;;) {
           int idx = -1;
@@ -1198,12 +1233,17 @@ struct DirectJsonReader {
               int esc_idx = -1;
               bool handled_escaped = false;
               bool ign_seen = ignored_key_seen;
-              p = handle_escaped_key_cold(ksp, _end, kstart, &KL::match_key_fn,
-                                          _ignore_key, ign_seen, _depth,
-                                          esc_idx, handled_escaped);
+              bool early_abort = false;
+              p = handle_escaped_key_cold(
+                  ksp, _end, kstart, &KL::match_key_fn, _ignore_key, ign_seen,
+                  _fast_err_out, _depth, esc_idx, handled_escaped, early_abort);
               ignored_key_seen = ign_seen;
-              if (!p) [[unlikely]]
+              if (!p) [[unlikely]] {
                 return nullptr;
+              }
+              if (early_abort) [[unlikely]] {
+                return p;
+              }
               if (handled_escaped) {
                 p = skip_ws_fast(p, _end);
                 if (p < _end && *p == ',') [[likely]] {
@@ -1289,7 +1329,19 @@ struct DirectJsonReader {
               extra.insert(std::as_const(ksv), std::move(*ev));
             }
           } else if constexpr (kNoExtraFields) {
-            return nullptr;
+            if (_fast_err_out) {
+              if constexpr (kSimpleFastKeys) {
+                _fast_err_out->record_unused_view(ksv);
+              } else {
+                _fast_err_out->record_unused_owned_cold(std::string(ksv));
+              }
+              if constexpr (kFailFast) return _end;
+              p = skip_json_value_fast(p, _end, _depth);
+              if (!p) [[unlikely]]
+                return nullptr;
+            } else {
+              return nullptr;
+            }
           } else {
             p = skip_json_value_fast(p, _end, _depth);
             if (!p) [[unlikely]]
@@ -1310,6 +1362,18 @@ struct DirectJsonReader {
       }
 
       const MaskT missing = M::kRequiredMask.and_not(seen);
+      if constexpr (kNoExtraFields) {
+        if (_fast_err_out && _fast_err_out->has_unused_key) [[unlikely]] {
+          if (missing.any()) {
+            if constexpr (kN <= 64U) {
+              _fast_err_out->missing_mask = missing.lo_word();
+              return p;
+            }
+            return nullptr;
+          }
+          return p;
+        }
+      }
       if (missing.any()) [[unlikely]] {
         if constexpr (kN <= 64U) {
           if (_fast_err_out) {
@@ -1358,7 +1422,7 @@ struct DirectJsonReader {
   static const char* read_struct(
       const char* p, const char* const _end, Target& _target, const int _depth,
       const std::string_view* const _ignore_key = nullptr,
-      DirectFastErrBasic* const _fast_err_out = nullptr,
+      DirectFastErr* const _fast_err_out = nullptr,
       const bool _fresh_default = false) {
     if (p >= _end || *p != '{') [[unlikely]]
       return nullptr;
@@ -1431,16 +1495,19 @@ struct DirectJsonReader {
                ...);
               return ok;
             }(typename M::FlatList{});
-        return kUnseenNonReqNothrow && !kDefaultIfMissing && (M::kN <= 64U) &&
-               M::kRequiredMask.any();
+        constexpr bool kCanFastMissing =
+            !kDefaultIfMissing && (M::kN <= 64U) && M::kRequiredMask.any();
+        constexpr bool kCanFastUnused = kNoExtraFields && (M::kPosExtra < 0);
+        return kUnseenNonReqNothrow && (kCanFastMissing || kCanFastUnused);
       } else {
         return false;
       }
     }();
     if constexpr (kCanFastErr) {
-      if (p >= end || *p != '{') [[unlikely]]
+      if (p >= end || *p != '{') [[unlikely]] {
         return false;
-      DirectFastErrBasic fast_err{};
+      }
+      DirectFastErr fast_err{};
       if constexpr (direct::is_default_init_safe<T>()) {
         _out.emplace();
         p = read_struct<true, T>(p, end, *_out, 0, nullptr, &fast_err,
@@ -1456,6 +1523,18 @@ struct DirectJsonReader {
       if (p != end) [[unlikely]] {
         _out.reset();
         return false;
+      }
+      if constexpr (kNoExtraFields) {
+        if (fast_err.has_unused_key) [[unlikely]] {
+          _out.reset();
+          _fast_err.emplace(
+              finish_no_extra_fast_err < kFailFast,
+              kDefaultIfMissing ||
+                  StructMeta<T>::kHasDefaultVal >
+                      (fast_err, StructMeta<T>::Names::names_.data(),
+                       StructMeta<T>::kN));
+          return true;
+        }
       }
       if (fast_err.missing_mask != 0ULL) [[unlikely]] {
         _out.reset();
