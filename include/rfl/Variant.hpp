@@ -60,7 +60,9 @@ class Variant {
   /// @param _other The Variant to copy from.
   /// @details The contained value is copied from the other Variant, preserving
   /// the alternative type.
-  Variant(const Variant& _other) : index_(kValueless), data_(DataType()) {
+  Variant(const Variant& _other)
+    requires(std::is_copy_constructible_v<AlternativeTypes> && ...)
+      : index_(kValueless), data_(DataType()) {
     copy_from_other(_other);
   }
 
@@ -89,7 +91,8 @@ class Variant {
   /// @param _t The value to copy into the Variant.
   /// @details Only enabled if T is one of the alternative types.
   template <class T>
-    requires internal::variant::is_alternative_type_v<T, AlternativeTypes...>
+    requires(internal::variant::is_alternative_type_v<T, AlternativeTypes...> &&
+             std::is_copy_constructible_v<std::remove_cvref_t<T>>)
   Variant(const T& _t) : index_(kValueless), data_(DataType()) {
     copy_from_type(_t);
   }
@@ -99,7 +102,8 @@ class Variant {
   /// @param _t The value to move into the Variant.
   /// @details Only enabled if T is one of the alternative types.
   template <class T>
-    requires internal::variant::is_alternative_type_v<T, AlternativeTypes...>
+    requires(internal::variant::is_alternative_type_v<T, AlternativeTypes...> &&
+             std::is_constructible_v<std::remove_cvref_t<T>, T&&>)
   Variant(T&& _t) noexcept(
       std::is_nothrow_constructible_v<std::remove_cvref_t<T>, T&&>)
       : index_(internal::element_index<
@@ -172,7 +176,8 @@ class Variant {
   /// @param _t The value to assign.
   /// @return Reference to this Variant.
   template <class T>
-    requires internal::variant::is_alternative_type_v<T, AlternativeTypes...>
+    requires(internal::variant::is_alternative_type_v<T, AlternativeTypes...> &&
+             std::is_copy_constructible_v<std::remove_cvref_t<T>>)
   Variant& operator=(const T& _t) {
     auto temp = Variant(_t);
     destroy_if_necessary();
@@ -191,25 +196,18 @@ class Variant {
       std::is_nothrow_constructible_v<std::remove_cvref_t<T>, T&&> &&
       std::is_nothrow_move_constructible_v<std::remove_cvref_t<T>> &&
       (std::is_nothrow_destructible_v<AlternativeTypes> && ...)) {
-    const auto p =
-        reinterpret_cast<std::uintptr_t>(&const_cast<const volatile char&>(
-            reinterpret_cast<const volatile char&>(_t)));
-    const auto base = reinterpret_cast<std::uintptr_t>(data_.data());
-    if (p >= base && p < base + data_.size()) {
-      auto temp = std::remove_cvref_t<T>(std::forward<T>(_t));
-      destroy_if_necessary();
-      move_from_type(std::move(temp));
-      return *this;
-    }
+    auto temp = std::remove_cvref_t<T>(std::forward<T>(_t));
     destroy_if_necessary();
-    move_from_type(std::forward<T>(_t));
+    move_from_type(std::move(temp));
     return *this;
   }
 
   /// @brief Copy-assigns from another Variant.
   /// @param _other The Variant to copy from.
   /// @return Reference to this Variant.
-  Variant& operator=(const Variant& _other) {
+  Variant& operator=(const Variant& _other)
+    requires(std::is_copy_constructible_v<AlternativeTypes> && ...)
+  {
     if (this == &_other) {
       return *this;
     }
@@ -232,8 +230,9 @@ class Variant {
     if (this == &_other) {
       return *this;
     }
+    auto temp = Variant(std::move(_other));
     destroy_if_necessary();
-    move_from_other(std::move(_other));
+    move_from_other(std::move(temp));
     return *this;
   }
 
