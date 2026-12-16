@@ -4,7 +4,9 @@
 
 #include "../Generic.hpp"
 #include "../Processors.hpp"
+#include "FastWriter.hpp"
 #include "Parser.hpp"
+#include "PtrReader.hpp"
 
 namespace rfl {
 namespace generic {
@@ -18,8 +20,10 @@ namespace generic {
 /// @return A Result containing the deserialized object or an error
 template <class T, class... Ps>
 auto read(const Generic& _g) {
-  const auto r = Reader();
-  return Parser<T, Processors<Ps...>>::read(r, _g);
+  const auto r = internal::generic::PtrReader();
+  return parsing::Parser<internal::generic::PtrReader,
+                         internal::generic::FastWriter, T,
+                         Processors<Ps...>>::read(r, &_g);
 }
 
 }  // namespace generic

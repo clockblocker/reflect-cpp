@@ -79,14 +79,68 @@
 
 namespace rfl::parsing {
 
+template <class X>
+struct fallback_generic_reader {
+  using type = X;
+};
+
+template <class X>
+  requires requires { typename X::rfl_generic_ptr_reader_tag_; }
+struct fallback_generic_reader<X> {
+  using type = typename X::FallbackReaderType;
+};
+
+template <class X>
+struct fallback_generic_writer {
+  using type = X;
+};
+
+template <class X>
+  requires requires { typename X::rfl_generic_fast_writer_tag_; }
+struct fallback_generic_writer<X> {
+  using type = typename X::FallbackWriterType;
+};
+
+template <class P>
+inline constexpr bool is_primary_parser_v = false;
+
+template <class P>
+  requires requires { typename P::rfl_is_primary_parser_t_; }
+inline constexpr bool is_primary_parser_v<P> =
+    std::is_same_v<typename P::rfl_is_primary_parser_t_, P>;
+
 /// Default case - anything that cannot be explicitly matched.
 template <class R, class W, class T, class ProcessorsType>
   requires AreReaderAndWriter<R, W, T>
 struct Parser {
  public:
+  using rfl_is_primary_parser_t_ = Parser<R, W, T, ProcessorsType>;
+
   using InputVarType = typename R::InputVarType;
 
   using ParentType = Parent<W>;
+
+  static consteval bool use_generic_ptr_fallback() {
+    if constexpr (requires { typename R::rfl_generic_ptr_reader_tag_; }) {
+      using FallbackR = typename fallback_generic_reader<R>::type;
+      using FallbackW = typename fallback_generic_writer<W>::type;
+      return !is_primary_parser_v<
+          Parser<FallbackR, FallbackW, T, ProcessorsType>>;
+    } else {
+      return false;
+    }
+  }
+
+  static consteval bool use_generic_fast_writer_fallback() {
+    if constexpr (requires { typename W::rfl_generic_fast_writer_tag_; }) {
+      using FallbackR = typename fallback_generic_reader<R>::type;
+      using FallbackW = typename fallback_generic_writer<W>::type;
+      return !is_primary_parser_v<
+          Parser<FallbackR, FallbackW, T, ProcessorsType>>;
+    } else {
+      return false;
+    }
+  }
 
   /**
    * @brief Reads a value from the input.
@@ -96,7 +150,16 @@ struct Parser {
    * @return A Result containing the parsed value or an error.
    */
   static RFL_ALWAYS_INLINE auto read(const R& _r, const InputVarType& _var) {
-    if constexpr (internal::is_basic_type_v<T>) {
+    if constexpr (use_generic_ptr_fallback()) {
+      using FallbackR = typename fallback_generic_reader<R>::type;
+      using FallbackW = typename fallback_generic_writer<W>::type;
+      if (!_var) {
+        return Result<T>(error("rfl::Generic: Input pointer is null."));
+      }
+      return Parser<FallbackR, FallbackW, T, ProcessorsType>::read(FallbackR{},
+                                                                   *_var);
+
+    } else if constexpr (internal::is_basic_type_v<T>) {
       return ParserBasicType<R, W, T, Processors<>>::read(_r, _var);
 
     } else if constexpr (is_bytestring_v<T>) {
@@ -270,7 +333,8 @@ struct Parser {
           } catch (const std::exception& e) {
             return error(e.what());
           } catch (...) {
-            return error("Unknown exception while constructing reflected type.");
+            return error(
+                "Unknown exception while constructing reflected type.");
           }
         };
         return Parser<R, W, ReflectionType, ProcessorsType>::read(_r, _var)
@@ -303,7 +367,27 @@ struct Parser {
    */
   template <class P>
   static void write(const W& _w, const T& _var, const P& _parent) {
-    if constexpr (internal::is_basic_type_v<T>) {
+    if constexpr (use_generic_fast_writer_fallback()) {
+      using FallbackR = typename fallback_generic_reader<R>::type;
+      using FallbackW = typename fallback_generic_writer<W>::type;
+      using PType = std::remove_cvref_t<P>;
+      FallbackW fw{};
+      if constexpr (std::is_same_v<PType, typename ParentType::Object>) {
+        typename FallbackW::OutputObjectType obj{_parent.obj_->val_};
+        const auto fp = typename Parent<FallbackW>::Object{
+            _parent.name_, &obj, _parent.is_attribute_};
+        Parser<FallbackR, FallbackW, T, ProcessorsType>::write(fw, _var, fp);
+      } else if constexpr (std::is_same_v<PType, typename ParentType::Array>) {
+        typename FallbackW::OutputArrayType arr{_parent.arr_->val_};
+        const auto fp = typename Parent<FallbackW>::Array{&arr};
+        Parser<FallbackR, FallbackW, T, ProcessorsType>::write(fw, _var, fp);
+      } else {
+        Parser<FallbackR, FallbackW, T, ProcessorsType>::write(
+            fw, _var, typename Parent<FallbackW>::Root{});
+        ParentType::add_value(_w, std::move(fw.root()), _parent);
+      }
+
+    } else if constexpr (internal::is_basic_type_v<T>) {
       ParserBasicType<R, W, T, Processors<>>::write(_w, _var, _parent);
 
     } else if constexpr (is_bytestring_v<T>) {
@@ -710,13 +794,14 @@ struct Parser {
         // the wrapper that holds the alternative by value instead.
         using DefaultsType = tagged_union_wrapper_no_ptr_t<U>;
         if constexpr (internal::has_default_val_v<U>) {
-          static_assert(requires { DefaultsType{}; },
-                        "A struct with rfl::DefaultVal fields must be "
-                        "default-constructible, because the default values "
-                        "come from a default-constructed instance.");
+          static_assert(
+              requires { DefaultsType{}; },
+              "A struct with rfl::DefaultVal fields must be "
+              "default-constructible, because the default values "
+              "come from a default-constructed instance.");
           auto defaults = DefaultsType{};
-          auto view = ProcessorsType::template process<DefaultsType>(
-              to_view(defaults));
+          auto view =
+              ProcessorsType::template process<DefaultsType>(to_view(defaults));
           (*_definitions)[name] =
               Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
                   _definitions, &view);
@@ -771,10 +856,11 @@ struct Parser {
   /// so we only use it when the DefaultIfMissing preprocessor is added.
   static Result<T> read_struct_with_default(const R& _r,
                                             const InputVarType& _var) {
-    static_assert(!internal::has_default_val_v<T> || requires { T{}; },
-                  "A struct with rfl::DefaultVal fields must be "
-                  "default-constructible, because the default values come "
-                  "from a default-constructed instance.");
+    static_assert(
+        !internal::has_default_val_v<T> || requires { T{}; },
+        "A struct with rfl::DefaultVal fields must be "
+        "default-constructible, because the default values come "
+        "from a default-constructed instance.");
     try {
       // This might fail, for instance if the default value of a field does not
       // satisfy its validator. The outer handler is for this line only.
