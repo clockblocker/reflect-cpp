@@ -47,6 +47,7 @@
 #include "../Writer.hpp"
 #include "DirectGeneric.hpp"
 #include "DirectJsonBuf.hpp"
+#include "DirectJsonFastWriters.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
 #include "DirectJsonTraits.hpp"
@@ -263,6 +264,8 @@ struct DirectJsonWriter {
       _buf.write_u64(static_cast<std::uint64_t>(_v));
     } else if constexpr (std::is_integral_v<U>) {
       _buf.write_i64(static_cast<std::int64_t>(_v));
+    } else if constexpr (direct_max_serialized_bytes<U, ProcessorsType>() > 0) {
+      DirectJsonFastWriters<ProcessorsType>::write_bounded_val(_buf, _v);
     } else if constexpr (std::is_same_v<U, std::string>) {
       _buf.write_string(_v.data(), _v.size());
     } else if constexpr (std::is_same_v<U, Generic>) {
@@ -342,60 +345,15 @@ struct DirectJsonWriter {
         return;
       }
       constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
-      if constexpr (std::is_arithmetic_v<E> && !std::is_same_v<E, bool> &&
-                    !rfl::internal::has_write_reflector<E>) {
-        constexpr std::size_t kElemMax =
-            std::is_floating_point_v<E> ? 40U : (sizeof(E) >= 8 ? 21U : 11U);
-        constexpr std::size_t kEst = (kElemMax >> 1) + 2U;
-        if (n > 32) {
-          _buf.reserve_hint(n < (kMaxReserve / kEst) ? n * kEst : kMaxReserve);
-        }
-        constexpr std::size_t kChunk = 1024U / (kElemMax + 1U);
-        const E* const data = _v.data();
-        _buf.put('[');
-        std::size_t i = 0;
-        while (i < n) {
-          std::size_t cnt = (n - i < kChunk) ? (n - i) : kChunk;
-          const std::size_t need = cnt * (kElemMax + 1U) + 1U;
-          if (_buf.out_str_) [[unlikely]] {
-            const std::size_t avail =
-                static_cast<std::size_t>(_buf.end - _buf.ptr);
-            if (avail < need) {
-              const std::size_t fit =
-                  avail > 1U ? ((avail - 1U) / (kElemMax + 1U)) : 0U;
-              if (fit == 0U) {
-                if (i > 0) _buf.put(',');
-                if constexpr (std::is_floating_point_v<E>) {
-                  _buf.write_double(static_cast<double>(data[i]));
-                } else if constexpr (std::is_unsigned_v<E>) {
-                  _buf.write_u64(static_cast<std::uint64_t>(data[i]));
-                } else {
-                  _buf.write_i64(static_cast<std::int64_t>(data[i]));
-                }
-                ++i;
-                continue;
-              }
-              cnt = fit;
-            }
-          } else {
-            _buf.ensure(need);
-          }
-          char* p = _buf.ptr;
-          for (std::size_t j = 0; j < cnt; ++j, ++i) {
-            if (i > 0) *p++ = ',';
-            if constexpr (std::is_floating_point_v<E>) {
-              p = write_f64_raw(p, static_cast<double>(data[i]));
-              if (!p) [[unlikely]]
-                DirectJsonBuf::throw_non_finite_double();
-            } else if constexpr (std::is_unsigned_v<E>) {
-              p = write_u64_inline(p, static_cast<std::uint64_t>(data[i]));
-            } else {
-              p = write_i64_inline(p, static_cast<std::int64_t>(data[i]));
-            }
-          }
-          _buf.ptr = p;
-        }
-        _buf.put(']');
+      if constexpr (constexpr std::size_t kElemMax =
+                        direct_max_serialized_bytes<E, ProcessorsType>();
+                    kElemMax > 0 && !std::is_same_v<E, bool>) {
+        DirectJsonFastWriters<ProcessorsType>::write_bounded_vector(
+            _buf, _v.data(), n);
+      } else if constexpr (direct_struct_flat_str_fixed_v<E, ProcessorsType>() >
+                           0) {
+        DirectJsonFastWriters<ProcessorsType>::write_flat_str_vector(
+            _buf, _v.data(), n);
       } else if constexpr (std::is_same_v<E, std::string> &&
                            !rfl::internal::has_write_reflector<std::string>) {
         if (n > 16) {
@@ -534,7 +492,16 @@ struct DirectJsonWriter {
         write_val(_buf, reflected);
       }
     } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType>) {
-      if constexpr (rfl::internal::direct_flattened_field_count_v<U> <= 3) {
+      if constexpr (direct_struct_flat_str_fixed_v<U, ProcessorsType>() > 0) {
+        if constexpr (rfl::internal::direct_flattened_field_count_v<U> <= 4) {
+          DirectJsonFastWriters<ProcessorsType>::write_struct_flat_str(_buf,
+                                                                       _v);
+        } else {
+          DirectJsonFastWriters<ProcessorsType>::write_struct_flat_str_outlined(
+              _buf, _v);
+        }
+      } else if constexpr (rfl::internal::direct_flattened_field_count_v<U> <=
+                           3) {
         write_struct_fields_impl<false>(_buf, _v);
       } else {
         write_struct_outlined(_buf, _v);
