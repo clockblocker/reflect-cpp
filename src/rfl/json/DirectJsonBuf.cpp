@@ -425,8 +425,7 @@ void DirectJsonBuf::write_string_slow(const char* _s, const std::size_t _len,
       "allowed");
 }
 
-RFL_COLD void DirectJsonBuf::handle_non_finite_double(
-    const double _v) {
+RFL_COLD void DirectJsonBuf::handle_non_finite_double(const double _v) {
   if (!allow_inf_and_nan) {
     throw_non_finite_double();
   }

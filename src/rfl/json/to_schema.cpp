@@ -24,8 +24,6 @@ SOFTWARE.
 
 */
 
-#include "rfl/json/internal/to_schema_impl.hpp"
-
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -40,6 +38,7 @@ SOFTWARE.
 #include "rfl/always_false.hpp"
 #include "rfl/json/internal/JsonDom.hpp"
 #include "rfl/json/internal/stream_io.hpp"
+#include "rfl/json/internal/to_schema_impl.hpp"
 
 namespace rfl::json {
 
@@ -429,12 +428,14 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       add_str_field(_doc, _obj, "type", "string");
       emit_annotations(_doc, _obj, _ann);
       if (_bounds.min_size.has_value()) {
-        add_field(_obj, "minLength",
-                  _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.min_size)));
+        add_field(
+            _obj, "minLength",
+            _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.min_size)));
       }
       if (_bounds.max_size.has_value()) {
-        add_field(_obj, "maxLength",
-                  _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.max_size)));
+        add_field(
+            _obj, "maxLength",
+            _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.max_size)));
       }
 
     } else if constexpr (std::is_same_v<T, Type::Bytestring>) {
@@ -540,8 +541,7 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
     } else if constexpr (std::is_same_v<T, Type::Optional>) {
       JsonDomNode* inner =
           emit_type_object(_doc, *_t.type_, _no_required, {}, {});
-      if (inner->as_obj().size() == 1U &&
-          inner->as_obj()[0].first == "anyOf" &&
+      if (inner->as_obj().size() == 1U && inner->as_obj()[0].first == "anyOf" &&
           inner->as_obj()[0].second->is_arr()) {
         JsonDomNode* any_of_arr = inner->as_obj()[0].second;
         bool has_null = false;
@@ -602,12 +602,14 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       add_field(_obj, "items",
                 emit_type_object(_doc, *_t.type_, _no_required, {}, {}));
       if (_bounds.min_size.has_value()) {
-        add_field(_obj, "minItems",
-                  _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.min_size)));
+        add_field(
+            _obj, "minItems",
+            _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.min_size)));
       }
       if (_bounds.max_size.has_value()) {
-        add_field(_obj, "maxItems",
-                  _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.max_size)));
+        add_field(
+            _obj, "maxItems",
+            _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.max_size)));
       }
 
     } else if constexpr (std::is_same_v<T, Type::Validated>) {

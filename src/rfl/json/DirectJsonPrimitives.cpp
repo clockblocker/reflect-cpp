@@ -446,20 +446,70 @@ RFL_COLD const char* finish_scan_f64_fail_cold(const char* _p,
                                                const char* const _end,
                                                const bool _oor,
                                                double& _out) noexcept {
-  if (direct_reader_allow_inf_nan_flag()) {
-    if (_oor) {
-      // Allow overflow to +/-Inf when allow_inf_and_nan is explicitly active.
-      const char* q = _p;
-      const bool neg = (q < _end && *q == '-');
-      if (neg) ++q;
-      while (q < _end && ((*q >= '0' && *q <= '9') || *q == '.' || *q == 'e' ||
-                          *q == 'E' || *q == '+' || *q == '-')) {
+  if (_oor && _p < _end) {
+    // `numconv::scan_f64_fast` already validated strict RFC 8259 number syntax
+    // before `std::from_chars` / `strtod_l` reported out-of-range. Distinguish
+    // underflow to +/-0.0 (valid JSON finite double, matching IEEE-754
+    // round-to-nearest-even and RFC 8259) from true overflow (> DBL_MAX).
+    const char* q = _p;
+    const bool neg = (*q == '-');
+    if (neg) ++q;
+    bool has_nonzero = false;
+    std::int64_t int_digits = 0;
+    std::int64_t first_nz_pos = 0;
+    while (q < _end && *q >= '0' && *q <= '9') {
+      if (!has_nonzero && *q != '0') {
+        has_nonzero = true;
+        first_nz_pos = int_digits;
+      }
+      ++int_digits;
+      ++q;
+    }
+    if (has_nonzero) {
+      // Position of first non-zero digit as power of 10 (e.g. "123" -> 2).
+      first_nz_pos = int_digits - 1 - first_nz_pos;
+    }
+    if (q < _end && *q == '.') {
+      ++q;
+      std::int64_t frac_idx = 0;
+      while (q < _end && *q >= '0' && *q <= '9') {
+        ++frac_idx;
+        if (!has_nonzero && *q != '0') {
+          has_nonzero = true;
+          first_nz_pos = -frac_idx;
+        }
         ++q;
       }
+    }
+    std::int64_t exp10 = 0;
+    if (q < _end && (*q == 'e' || *q == 'E')) {
+      ++q;
+      bool exp_neg = false;
+      if (q < _end && (*q == '+' || *q == '-')) {
+        exp_neg = (*q == '-');
+        ++q;
+      }
+      while (q < _end && *q >= '0' && *q <= '9') {
+        if (exp10 < 10000000LL) {
+          exp10 = exp10 * 10 + static_cast<std::int64_t>(*q - '0');
+        }
+        ++q;
+      }
+      if (exp_neg) exp10 = -exp10;
+    }
+    if (!has_nonzero || (first_nz_pos + exp10) < 0) {
+      _out = neg ? -0.0 : 0.0;
+      return q;
+    }
+    if (direct_reader_allow_inf_nan_flag()) {
       _out = neg ? -std::numeric_limits<double>::infinity()
                  : std::numeric_limits<double>::infinity();
       return q;
     }
+    direct_reader_bailout_flag() = true;
+    return nullptr;
+  }
+  if (direct_reader_allow_inf_nan_flag()) {
     if (_p < _end) {
       bool neg = false;
       const char* q = _p;
@@ -641,7 +691,8 @@ RFL_COLD bool validate_json_syntax_cold(const std::string_view _json_str,
   auto check_str = [&]() -> bool {
     if (p >= end) return set_eof();
     if (*p != '"') {
-      _err_out = "Could not parse document: unexpected character, expected '\"'";
+      _err_out =
+          "Could not parse document: unexpected character, expected '\"'";
       return false;
     }
     const char* nxt = skip_json_string(p, end);
@@ -765,7 +816,8 @@ RFL_COLD bool validate_json_syntax_cold(const std::string_view _json_str,
     if (stack.empty()) {
       p = skip_ws_fast(p, end);
       if (p != end) {
-        _err_out = "Could not parse document: unexpected content after document";
+        _err_out =
+            "Could not parse document: unexpected content after document";
         return false;
       }
       return true;

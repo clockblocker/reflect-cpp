@@ -673,7 +673,7 @@ RFL_COLD const char* diag_variant_cold(const char* _p, const char* _end,
       errors.emplace_back("Alternative failed to parse.");
     }
   }
-  constexpr std::size_t kVariantErrorLimit = 10U;
+  constexpr std::size_t kVariantErrorLimit = 32U;
   _err_out.emplace(parsing::to_single_error_message(
       std::move(errors),
       "Could not parse the variant. Each of the possible alternatives failed "

@@ -36,9 +36,9 @@ struct JsonDomNode {
     Object = 7,
   };
 
-  using Storage = std::variant<std::monostate, bool, std::int64_t,
-                               std::uint64_t, double, std::string, JsonDomArray,
-                               JsonDomObject>;
+  using Storage =
+      std::variant<std::monostate, bool, std::int64_t, std::uint64_t, double,
+                   std::string, JsonDomArray, JsonDomObject>;
 
   Storage storage;
 

@@ -216,7 +216,8 @@ const char* parse_dom_number(const char* p, const char* const _end,
   }
 
   if (neg) {
-    _node_out = _doc.alloc_int(static_cast<std::int64_t>(std::uint64_t{0} - val));
+    _node_out =
+        _doc.alloc_int(static_cast<std::int64_t>(std::uint64_t{0} - val));
   } else {
     _node_out = _doc.alloc_uint(val);
   }
@@ -562,8 +563,7 @@ std::string read_from_istream(std::istream& _stream) {
   return out;
 }
 
-std::string write_doc_to_string(const JsonDomDoc* _doc,
-                                const WriteFlag _flag) {
+std::string write_doc_to_string(const JsonDomDoc* _doc, const WriteFlag _flag) {
   DirectJsonBuf buf;
   buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
   write_dom_into_buf(buf, _doc ? _doc->root : nullptr);

@@ -73,6 +73,7 @@ struct DirectJsonReader {
   static constexpr bool kEnumNamesOnly =
       rfl::internal::enum_names_only_v<ProcessorsType>;
   static constexpr bool kFailFast = rfl::internal::fail_fast_v<ProcessorsType>;
+  static constexpr int kMaxReadDepth = 512;
 
   /// Hybrid fallback for custom Parser specializations or exotic field types:
   /// skips only the single JSON value `[p, val_end)` and parses that slice via
@@ -612,7 +613,7 @@ struct DirectJsonReader {
                                               const int _depth) {
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
-    if (_depth >= direct::kMaxDepth) [[unlikely]]
+    if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_bailout();
     _vec.clear();
     p = skip_ws_fast(p + 1, _end);
@@ -764,7 +765,7 @@ struct DirectJsonReader {
     using E = typename Container::value_type;
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
-    if (_depth >= direct::kMaxDepth) [[unlikely]]
+    if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_bailout();
     constexpr bool kStatefulAssoc = []() consteval {
       if constexpr (requires { typename Container::key_compare; }) {
@@ -828,7 +829,7 @@ struct DirectJsonReader {
                                     std::array<E, _n>& _arr, const int _depth) {
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
-    if (_depth >= direct::kMaxDepth) [[unlikely]]
+    if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_bailout();
     p = skip_ws_fast(p + 1, _end);
     if constexpr (_n == 0) {
@@ -877,7 +878,7 @@ struct DirectJsonReader {
     constexpr std::size_t kSize = direct::tuple_size_any_v<Tup>;
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
-    if (_depth >= direct::kMaxDepth) [[unlikely]]
+    if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_bailout();
     p = skip_ws_fast(p + 1, _end);
     if constexpr (kSize == 0) {
@@ -966,14 +967,19 @@ struct DirectJsonReader {
   static const char* read_array_opt(const char* p, const char* const _end,
                                     std::optional<ArrT>& _slot,
                                     const int _depth) {
-    using InnerArr = std::conditional_t<
-        direct::is_rfl_array_v<ArrT>,
-        std::remove_cvref_t<decltype(std::declval<const ArrT&>().arr_)>, ArrT>;
+    using InnerArr = typename decltype([]() {
+      if constexpr (direct::is_rfl_array_v<ArrT>) {
+        return std::type_identity<
+            std::remove_cvref_t<decltype(std::declval<const ArrT&>().arr_)>>{};
+      } else {
+        return std::type_identity<ArrT>{};
+      }
+    }())::type;
     using E = typename InnerArr::value_type;
     constexpr std::size_t kN = std::tuple_size_v<InnerArr>;
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
-    if (_depth >= direct::kMaxDepth) [[unlikely]]
+    if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_bailout();
     p = skip_ws_fast(p + 1, _end);
     if constexpr (kN == 0U) {
@@ -1016,7 +1022,7 @@ struct DirectJsonReader {
     constexpr std::size_t kSize = direct::tuple_size_any_v<Tup>;
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
-    if (_depth >= direct::kMaxDepth) [[unlikely]]
+    if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_bailout();
     p = skip_ws_fast(p + 1, _end);
     if constexpr (kSize == 0U) {
@@ -1122,7 +1128,7 @@ struct DirectJsonReader {
     using V = std::remove_cvref_t<RawV>;
     if (p >= _end || *p != '{') [[unlikely]]
       return nullptr;
-    if (_depth >= direct::kMaxDepth) [[unlikely]]
+    if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_bailout();
     constexpr bool kStatefulAssoc = []() consteval {
       if constexpr (requires { typename MapT::key_compare; }) {
@@ -1340,7 +1346,7 @@ struct DirectJsonReader {
             if (!direct::restore_nested_defaults_cold<true, CleanS,
                                                       ProcessorsType>(
                     _target)) {
-              return signal_direct_bailout();
+              return nullptr;
             }
           }
         } else {
@@ -1590,7 +1596,7 @@ struct DirectJsonReader {
               if (!direct::restore_nested_defaults_cold<false, CleanS,
                                                         ProcessorsType>(
                       _target, unseen)) {
-                return signal_direct_bailout();
+                return nullptr;
               }
             }
           }
@@ -1637,7 +1643,7 @@ struct DirectJsonReader {
       const bool _fresh_default = false) {
     if (p >= _end || *p != '{') [[unlikely]]
       return nullptr;
-    if (_depth >= direct::kMaxDepth) [[unlikely]]
+    if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_bailout();
     p = skip_ws_fast(p + 1, _end);
     return read_struct_fields<_inplace, S>(p, _end, _target, _depth + 1,

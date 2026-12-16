@@ -186,8 +186,7 @@ RFL_API bool& direct_reader_allow_inf_nan_flag() noexcept;
 struct DirectAllowInfNanGuard {
   bool& flag;
   bool prev;
-  RFL_ALWAYS_INLINE explicit DirectAllowInfNanGuard(
-      const bool _enable) noexcept
+  RFL_ALWAYS_INLINE explicit DirectAllowInfNanGuard(const bool _enable) noexcept
       : flag(direct_reader_allow_inf_nan_flag()), prev(flag) {
     flag = _enable;
   }

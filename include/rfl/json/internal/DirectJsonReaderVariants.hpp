@@ -143,7 +143,7 @@ struct DirectJsonReaderVariants {
 
     if (p >= _end || *p != '{') [[unlikely]]
       return nullptr;
-    if (_depth >= direct::kMaxDepth) [[unlikely]]
+    if (_depth >= DirectReader::kMaxReadDepth) [[unlikely]]
       return signal_direct_bailout();
     const char* const obj_start = p;
     p = skip_ws_fast(p + 1, _end);
