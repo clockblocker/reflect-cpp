@@ -465,8 +465,8 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
 
     } else if constexpr (std::is_same_v<T, Type::Deprecated>) {
       Annotations next = _ann;
-      if (next.description == nullptr) {
-        next.description = &_t.description_;
+      if (next.description == nullptr && _t.description_.has_value()) {
+        next.description = &*_t.description_;
       }
       next.deprecated = true;
       if (next.deprecation_message == nullptr) {

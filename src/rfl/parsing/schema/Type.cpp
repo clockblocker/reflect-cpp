@@ -88,7 +88,7 @@ Type wrap_description(Type _inner, std::string _description) {
 }
 
 Type wrap_deprecated(Type _inner, std::string _deprecation_message,
-                     std::string _description) {
+                     std::optional<std::string> _description) {
   return Type{Type::Deprecated{
       .deprecation_message_ = std::move(_deprecation_message),
       .description_ = std::move(_description),
