@@ -472,10 +472,10 @@ namespace {
 
 inline void append_chunked_no_4k_alias(std::string& _out, const char* _src,
                                        const std::size_t _n) {
-  // Chunk large (>= 64 KiB) copies in 1 KiB slices so standard C++20
-  // `reserve + append` stays on vectorized memcpy instead of glibc's ERMS
-  // `rep movsb`, eliminating the ~10x-15x x86-64 4K-aliasing cliff whenever
-  // `(dst - src) & 4095` lands in `(0, 1024)` on brk-heap allocations.
+  // Chunk >= 2 KiB copies in 1 KiB slices so standard C++20 `reserve + append`
+  // stays on vectorized memcpy instead of glibc's ERMS `rep movsb`, eliminating
+  // the ~10x-15x x86-64 4K-aliasing cliff whenever `(dst - src) & 4095` lands
+  // in `(0, 1024)` on brk-heap allocations.
   _out.reserve(_n);
   std::size_t off = 0U;
   while (off < _n) {
@@ -682,24 +682,34 @@ void format_json_into_buf(DirectJsonBuf& _out, const std::string_view _compact,
 
 }  // namespace
 
-std::string format_json_with_flags_str(const std::string_view _compact,
-                                       const WriteFlag _flag) {
+std::string DirectJsonBuf::finish_flags_str(const WriteFlag _flag) const {
+  if ((_flag & ~rfl::json::allow_inf_and_nan) == 0U) {
+    return to_string();
+  }
   DirectJsonBuf buf;
-  format_json_into_buf(buf, _compact, _flag);
+  format_json_into_buf(buf, std::string_view(data, size()), _flag);
   return buf.to_string();
 }
 
-void format_json_with_flags_into(const std::string_view _compact,
-                                 const WriteFlag _flag, std::string& _out) {
+void DirectJsonBuf::finish_flags_into(const WriteFlag _flag,
+                                      std::string& _out) const {
+  if ((_flag & ~rfl::json::allow_inf_and_nan) == 0U) {
+    to_string_into(_out);
+    return;
+  }
   DirectJsonBuf buf;
-  format_json_into_buf(buf, _compact, _flag);
+  format_json_into_buf(buf, std::string_view(data, size()), _flag);
   buf.to_string_into(_out);
 }
 
-void write_formatted_to_ostream(const std::string_view _compact,
-                                std::ostream& _stream, const WriteFlag _flag) {
+void DirectJsonBuf::finish_flags_stream(std::ostream& _stream,
+                                        const WriteFlag _flag) const {
+  if ((_flag & ~rfl::json::allow_inf_and_nan) == 0U) {
+    write_to_ostream(_stream);
+    return;
+  }
   DirectJsonBuf buf;
-  format_json_into_buf(buf, _compact, _flag);
+  format_json_into_buf(buf, std::string_view(data, size()), _flag);
   buf.write_to_ostream(_stream);
 }
 

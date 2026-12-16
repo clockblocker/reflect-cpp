@@ -620,8 +620,11 @@ const char* stream_read_generic_value(const char* _p, const char* _end,
   return read_generic_value_inline(_p, _end, _out, _depth, ctx);
 }
 
-bool try_read_generic_direct(const std::string_view _json_str, Generic& _out) {
-  DirectBailoutGuard bailout_guard(false);
+namespace {
+
+bool try_read_generic_direct_impl(const std::string_view _json_str,
+                                  Generic& _out, const bool _strict_inf_nan) {
+  DirectRootStateGuard root_guard(_strict_inf_nan);
   const char* const end = _json_str.data() + _json_str.size();
   const char* p = stream_read_generic_value(_json_str.data(), end, _out, 0);
   if (!p) [[unlikely]] {
@@ -629,6 +632,13 @@ bool try_read_generic_direct(const std::string_view _json_str, Generic& _out) {
   }
   p = skip_ws_fast(p, end);
   return p == end;
+}
+
+}  // namespace
+
+bool try_read_generic_direct(const std::string_view _json_str, Generic& _out) {
+  return try_read_generic_direct_impl(_json_str, _out,
+                                      /*_strict_inf_nan=*/true);
 }
 
 Result<Generic> read_generic_direct_result(const std::string_view _json_str,
@@ -644,7 +654,8 @@ Result<Generic> read_generic_direct_result(const std::string_view _json_str,
   }
   DirectAllowInfNanGuard inf_guard((_flag & allow_inf_and_nan) != 0U);
   Generic out;
-  if (try_read_generic_direct(sv, out)) [[likely]] {
+  if (try_read_generic_direct_impl(sv, out, /*_strict_inf_nan=*/false))
+      [[likely]] {
     return Result<Generic>(std::move(out));
   }
   if (!validate_json_syntax_cold(sv, err_msg, _flag & allow_inf_and_nan)) {
@@ -668,11 +679,7 @@ std::string write_generic_direct_flags_str(const Generic& _val,
   DirectJsonBuf buf;
   buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
   write_generic_impl(buf, _val);
-  if ((_flag & ~allow_inf_and_nan) == 0U) {
-    return buf.to_string();
-  }
-  return format_json_with_flags_str(std::string_view(buf.data, buf.size()),
-                                    _flag);
+  return buf.finish_flags_str(_flag);
 }
 
 void write_generic_direct_into(const Generic& _val, std::string& _out) {
@@ -702,12 +709,7 @@ void write_generic_direct_flags_into(const Generic& _val, std::string& _out,
   DirectJsonBuf buf;
   buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
   write_generic_impl(buf, _val);
-  if ((_flag & ~allow_inf_and_nan) == 0U) {
-    buf.to_string_into(_out);
-    return;
-  }
-  format_json_with_flags_into(std::string_view(buf.data, buf.size()), _flag,
-                              _out);
+  buf.finish_flags_into(_flag, _out);
 }
 
 void write_generic_direct_stream(const Generic& _val, std::ostream& _stream) {
@@ -726,12 +728,7 @@ void write_generic_direct_flags_stream(const Generic& _val,
   DirectJsonBuf buf;
   buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
   write_generic_impl(buf, _val);
-  if ((_flag & ~allow_inf_and_nan) == 0U) {
-    buf.write_to_ostream(_stream);
-    return;
-  }
-  write_formatted_to_ostream(std::string_view(buf.data, buf.size()), _stream,
-                             _flag);
+  buf.finish_flags_stream(_stream, _flag);
 }
 
 }  // namespace rfl::json::internal

@@ -80,7 +80,7 @@ class RFL_API Writer {
   OutputVarType add_value_to_array(const T& _var,
                                    OutputArrayType* _parent) const {
     const auto val = from_basic_type(_var);
-    _parent->val_->as_arr().push_back(val.val_);
+    doc_->arr_push(_parent->val_, val.val_);
     return val;
   }
 
@@ -89,8 +89,7 @@ class RFL_API Writer {
                                     const T& _var,
                                     OutputObjectType* _parent) const {
     const auto val = from_basic_type(_var);
-    _parent->val_->as_obj().emplace_back(
-        std::string(_name.empty() ? "" : _name.data(), _name.size()), val.val_);
+    doc_->obj_push(_parent->val_, _name, val.val_);
     return val;
   }
 
@@ -111,7 +110,7 @@ class RFL_API Writer {
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, Bytestring>()) {
       return OutputVarType(
-          doc_->alloc_string_owned(rfl::internal::encode_base64(_var)));
+          doc_->alloc_string(rfl::internal::encode_base64(_var)));
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, bool>()) {
       return OutputVarType(doc_->alloc_bool(_var));

@@ -193,7 +193,7 @@ struct DirectJsonBuf {
 
   std::string to_string() const {
     const std::size_t n = size();
-    if (n >= 65536U) [[unlikely]] {
+    if (n >= 2048U) [[unlikely]] {
       return to_string_large();
     }
     return std::string(data, n);
@@ -201,7 +201,7 @@ struct DirectJsonBuf {
 
   void to_string_into(std::string& _out) const {
     const std::size_t n = size();
-    if (n >= 65536U) [[unlikely]] {
+    if (n >= 2048U) [[unlikely]] {
       to_string_into_large(_out);
       return;
     }
@@ -236,19 +236,15 @@ struct DirectJsonBuf {
       spill_target_ = nullptr;
     }
   }
+
+  /// Finalizes compact buffer output with native `WriteFlag` formatting
+  /// (`pretty`, `pretty_two_spaces`, `escape_unicode`, `escape_slashes`,
+  /// `newline_at_end`). Zero external library dependency.
+  RFL_API std::string finish_flags_str(WriteFlag _flag) const;
+  RFL_API void finish_flags_into(WriteFlag _flag, std::string& _out) const;
+  RFL_API void finish_flags_stream(std::ostream& _stream,
+                                   WriteFlag _flag) const;
 };
-
-/// Formats compact JSON text according to native `WriteFlag` bitmasks
-/// (`pretty`, `pretty_two_spaces`, `escape_unicode`, `escape_slashes`,
-/// `newline_at_end`). Zero external library dependency.
-RFL_API std::string format_json_with_flags_str(std::string_view _compact,
-                                               WriteFlag _flag);
-
-RFL_API void format_json_with_flags_into(std::string_view _compact,
-                                         WriteFlag _flag, std::string& _out);
-
-RFL_API void write_formatted_to_ostream(std::string_view _compact,
-                                        std::ostream& _stream, WriteFlag _flag);
 
 }  // namespace rfl::json::internal
 

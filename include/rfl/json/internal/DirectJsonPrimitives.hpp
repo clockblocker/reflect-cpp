@@ -71,6 +71,7 @@ RFL_API const char* skip_json_value_cold(const char* _p, const char* _end,
 struct DirectReaderTls {
   bool bailout = false;
   bool depth_exceeded = false;
+  bool allow_inf_and_nan = false;
   unsigned int variant_probe_depth = 0;
   std::optional<rfl::internal::Error> definitive_error;
 };
@@ -124,23 +125,28 @@ struct DirectRootStateGuard {
   DirectReaderTls& tls;
   bool prev_bailout;
   bool prev_depth_exceeded;
+  bool prev_allow_inf_nan;
   unsigned int prev_probe_depth;
   std::optional<rfl::internal::Error> prev_definitive_error;
 
-  RFL_ALWAYS_INLINE DirectRootStateGuard() noexcept
+  RFL_ALWAYS_INLINE explicit DirectRootStateGuard(
+      const bool _strict_inf_nan = false) noexcept
       : tls(direct_reader_tls()),
         prev_bailout(tls.bailout),
         prev_depth_exceeded(tls.depth_exceeded),
+        prev_allow_inf_nan(tls.allow_inf_and_nan),
         prev_probe_depth(tls.variant_probe_depth),
         prev_definitive_error(std::move(tls.definitive_error)) {
     tls.bailout = false;
     tls.depth_exceeded = false;
+    if (_strict_inf_nan) tls.allow_inf_and_nan = false;
     tls.variant_probe_depth = 0;
     tls.definitive_error.reset();
   }
   RFL_ALWAYS_INLINE ~DirectRootStateGuard() noexcept {
     tls.bailout = prev_bailout;
     tls.depth_exceeded = prev_depth_exceeded;
+    tls.allow_inf_and_nan = prev_allow_inf_nan;
     tls.variant_probe_depth = prev_probe_depth;
     tls.definitive_error = std::move(prev_definitive_error);
   }
@@ -210,24 +216,6 @@ struct DirectAllowInfNanGuard {
     flag = _enable;
   }
   RFL_ALWAYS_INLINE ~DirectAllowInfNanGuard() noexcept { flag = prev; }
-};
-
-/// Zero-write hot-path guard ensuring strict (`_flag == 0`) nested reads inside
-/// a flagged read's user callback never inherit `allow_inf_and_nan = true`.
-struct DirectStrictInfNanGuard {
-  bool* flag = nullptr;
-  RFL_ALWAYS_INLINE DirectStrictInfNanGuard() noexcept {
-    bool& f = direct_reader_allow_inf_nan_flag();
-    if (f) [[unlikely]] {
-      f = false;
-      flag = &f;
-    }
-  }
-  RFL_ALWAYS_INLINE ~DirectStrictInfNanGuard() noexcept {
-    if (flag) [[unlikely]] {
-      *flag = true;
-    }
-  }
 };
 
 /// Preprocesses non-zero `ReadFlag` inputs (`allow_bom`, `allow_comments`,

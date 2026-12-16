@@ -62,16 +62,14 @@ JsonDomNode* generic_to_dom(JsonDomDoc& _doc, const Generic& _g) {
           return _doc.alloc_string(_v);
         } else if constexpr (std::is_same_v<T, Generic::Object>) {
           JsonDomNode* obj = _doc.alloc_object();
-          obj->as_obj().reserve(_v.size());
           for (const auto& [k, val] : _v) {
-            obj->as_obj().emplace_back(k, generic_to_dom(_doc, val));
+            _doc.obj_push(obj, k, generic_to_dom(_doc, val));
           }
           return obj;
         } else if constexpr (std::is_same_v<T, Generic::Array>) {
           JsonDomNode* arr = _doc.alloc_array();
-          arr->as_arr().reserve(_v.size());
           for (const auto& elem : _v) {
-            arr->as_arr().push_back(generic_to_dom(_doc, elem));
+            _doc.arr_push(arr, generic_to_dom(_doc, elem));
           }
           return arr;
         } else {
@@ -93,15 +91,14 @@ struct SizeBounds {
   std::optional<std::size_t> max_size{};
 };
 
-void add_field(JsonDomNode* _obj, const std::string_view _key,
+void add_field(JsonDomDoc& _doc, JsonDomNode* _obj, const std::string_view _key,
                JsonDomNode* _val) {
-  _obj->as_obj().emplace_back(
-      std::string(_key.empty() ? "" : _key.data(), _key.size()), _val);
+  _doc.obj_push(_obj, _key, _val);
 }
 
 void add_str_field(JsonDomDoc& _doc, JsonDomNode* _obj,
                    const std::string_view _key, const std::string_view _val) {
-  add_field(_obj, _key, _doc.alloc_string(_val));
+  add_field(_doc, _obj, _key, _doc.alloc_string(_val));
 }
 
 bool is_optional(const parsing::schema::Type& _t) {
@@ -158,13 +155,13 @@ void emit_annotations(JsonDomDoc& _doc, JsonDomNode* _obj,
     add_str_field(_doc, _obj, "description", *_ann.description);
   }
   if (_ann.deprecated) {
-    add_field(_obj, "deprecated", _doc.alloc_bool(true));
+    add_field(_doc, _obj, "deprecated", _doc.alloc_bool(true));
   }
   if (_ann.deprecation_message != nullptr) {
     add_str_field(_doc, _obj, "deprecationMessage", *_ann.deprecation_message);
   }
   if (_ann.default_value != nullptr) {
-    add_field(_obj, "default", generic_to_dom(_doc, *_ann.default_value));
+    add_field(_doc, _obj, "default", generic_to_dom(_doc, *_ann.default_value));
   }
 }
 
@@ -254,9 +251,9 @@ void emit_size_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       for (const auto& limiter : _lim.types_) {
         JsonDomNode* item = _doc.alloc_object();
         emit_size_fields(_doc, item, _type, limiter, _no_required, {}, {});
-        arr->as_arr().push_back(item);
+        _doc.arr_push(arr, item);
       }
-      add_field(_obj, "anyOf", arr);
+      add_field(_doc, _obj, "anyOf", arr);
 
     } else if constexpr (std::is_same_v<V, ValidationType::AllOf>) {
       emit_annotations(_doc, _obj, _ann);
@@ -264,9 +261,9 @@ void emit_size_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       for (const auto& limiter : _lim.types_) {
         JsonDomNode* item = _doc.alloc_object();
         emit_size_fields(_doc, item, _type, limiter, _no_required, {}, {});
-        arr->as_arr().push_back(item);
+        _doc.arr_push(arr, item);
       }
-      add_field(_obj, "allOf", arr);
+      add_field(_doc, _obj, "allOf", arr);
 
     } else {
       emit_type_fields(_doc, _obj, _type, _no_required, _ann, _bounds);
@@ -303,28 +300,28 @@ void emit_validation_fields(
       emit_annotations(_doc, _obj, _ann);
       JsonDomNode* arr = _doc.alloc_array();
       for (const auto& t : _v.types_) {
-        arr->as_arr().push_back(
-            emit_validation_object(_doc, _type, t, _no_required, {}, {}));
+        _doc.arr_push(
+            arr, emit_validation_object(_doc, _type, t, _no_required, {}, {}));
       }
-      add_field(_obj, "allOf", arr);
+      add_field(_doc, _obj, "allOf", arr);
 
     } else if constexpr (std::is_same_v<T, ValidationType::AnyOf>) {
       emit_annotations(_doc, _obj, _ann);
       JsonDomNode* arr = _doc.alloc_array();
       for (const auto& t : _v.types_) {
-        arr->as_arr().push_back(
-            emit_validation_object(_doc, _type, t, _no_required, {}, {}));
+        _doc.arr_push(
+            arr, emit_validation_object(_doc, _type, t, _no_required, {}, {}));
       }
-      add_field(_obj, "anyOf", arr);
+      add_field(_doc, _obj, "anyOf", arr);
 
     } else if constexpr (std::is_same_v<T, ValidationType::OneOf>) {
       emit_annotations(_doc, _obj, _ann);
       JsonDomNode* arr = _doc.alloc_array();
       for (const auto& t : _v.types_) {
-        arr->as_arr().push_back(
-            emit_validation_object(_doc, _type, t, _no_required, {}, {}));
+        _doc.arr_push(
+            arr, emit_validation_object(_doc, _type, t, _no_required, {}, {}));
       }
-      add_field(_obj, "oneOf", arr);
+      add_field(_doc, _obj, "oneOf", arr);
 
     } else if constexpr (std::is_same_v<T, ValidationType::Regex>) {
       add_str_field(_doc, _obj, "type", "string");
@@ -338,25 +335,27 @@ void emit_validation_fields(
     } else if constexpr (std::is_same_v<T, ValidationType::ExclusiveMaximum>) {
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
-      add_field(_obj, "exclusiveMaximum", make_num_limit(_doc, _v.value_));
+      add_field(_doc, _obj, "exclusiveMaximum",
+                make_num_limit(_doc, _v.value_));
       add_str_field(_doc, _obj, "type", num_type);
 
     } else if constexpr (std::is_same_v<T, ValidationType::ExclusiveMinimum>) {
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
-      add_field(_obj, "exclusiveMinimum", make_num_limit(_doc, _v.value_));
+      add_field(_doc, _obj, "exclusiveMinimum",
+                make_num_limit(_doc, _v.value_));
       add_str_field(_doc, _obj, "type", num_type);
 
     } else if constexpr (std::is_same_v<T, ValidationType::Maximum>) {
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
-      add_field(_obj, "maximum", make_num_limit(_doc, _v.value_));
+      add_field(_doc, _obj, "maximum", make_num_limit(_doc, _v.value_));
       add_str_field(_doc, _obj, "type", num_type);
 
     } else if constexpr (std::is_same_v<T, ValidationType::Minimum>) {
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
-      add_field(_obj, "minimum", make_num_limit(_doc, _v.value_));
+      add_field(_doc, _obj, "minimum", make_num_limit(_doc, _v.value_));
       add_str_field(_doc, _obj, "type", num_type);
 
     } else if constexpr (std::is_same_v<T, ValidationType::EqualTo>) {
@@ -364,28 +363,30 @@ void emit_validation_fields(
       emit_annotations(_doc, _obj, _ann);
       JsonDomNode* arr = _doc.alloc_array();
       JsonDomNode* max_obj = _doc.alloc_object();
-      add_field(max_obj, "maximum", make_num_limit(_doc, _v.value_));
+      add_field(_doc, max_obj, "maximum", make_num_limit(_doc, _v.value_));
       add_str_field(_doc, max_obj, "type", num_type);
-      arr->as_arr().push_back(max_obj);
+      _doc.arr_push(arr, max_obj);
       JsonDomNode* min_obj = _doc.alloc_object();
-      add_field(min_obj, "minimum", make_num_limit(_doc, _v.value_));
+      add_field(_doc, min_obj, "minimum", make_num_limit(_doc, _v.value_));
       add_str_field(_doc, min_obj, "type", num_type);
-      arr->as_arr().push_back(min_obj);
-      add_field(_obj, "allOf", arr);
+      _doc.arr_push(arr, min_obj);
+      add_field(_doc, _obj, "allOf", arr);
 
     } else if constexpr (std::is_same_v<T, ValidationType::NotEqualTo>) {
       const auto num_type = numeric_type_to_string(_type);
       emit_annotations(_doc, _obj, _ann);
       JsonDomNode* arr = _doc.alloc_array();
       JsonDomNode* max_obj = _doc.alloc_object();
-      add_field(max_obj, "exclusiveMaximum", make_num_limit(_doc, _v.value_));
+      add_field(_doc, max_obj, "exclusiveMaximum",
+                make_num_limit(_doc, _v.value_));
       add_str_field(_doc, max_obj, "type", num_type);
-      arr->as_arr().push_back(max_obj);
+      _doc.arr_push(arr, max_obj);
       JsonDomNode* min_obj = _doc.alloc_object();
-      add_field(min_obj, "exclusiveMinimum", make_num_limit(_doc, _v.value_));
+      add_field(_doc, min_obj, "exclusiveMinimum",
+                make_num_limit(_doc, _v.value_));
       add_str_field(_doc, min_obj, "type", num_type);
-      arr->as_arr().push_back(min_obj);
-      add_field(_obj, "anyOf", arr);
+      _doc.arr_push(arr, min_obj);
+      add_field(_doc, _obj, "anyOf", arr);
 
     } else {
       static_assert(rfl::always_false_v<T>, "Not all cases were covered.");
@@ -407,8 +408,8 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
     } else if constexpr (std::is_same_v<T, Type::BoundedInteger>) {
       add_str_field(_doc, _obj, "type", "integer");
       emit_annotations(_doc, _obj, _ann);
-      add_field(_obj, "minimum", _doc.alloc_int(_t.minimum_));
-      add_field(_obj, "maximum", _doc.alloc_uint(_t.maximum_));
+      add_field(_doc, _obj, "minimum", _doc.alloc_int(_t.minimum_));
+      add_field(_doc, _obj, "maximum", _doc.alloc_uint(_t.maximum_));
 
     } else if constexpr (std::is_same_v<T, Type::Int32> ||
                          std::is_same_v<T, Type::Int64> ||
@@ -429,12 +430,12 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       emit_annotations(_doc, _obj, _ann);
       if (_bounds.min_size.has_value()) {
         add_field(
-            _obj, "minLength",
+            _doc, _obj, "minLength",
             _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.min_size)));
       }
       if (_bounds.max_size.has_value()) {
         add_field(
-            _obj, "maxLength",
+            _doc, _obj, "maxLength",
             _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.max_size)));
       }
 
@@ -447,13 +448,12 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       emit_annotations(_doc, _obj, _ann);
       JsonDomNode* arr = _doc.alloc_array();
       for (const auto& t : _t.types_) {
-        arr->as_arr().push_back(
-            emit_type_object(_doc, t, _no_required, {}, {}));
+        _doc.arr_push(arr, emit_type_object(_doc, t, _no_required, {}, {}));
       }
       if (_t.mutually_exclusive_) {
-        add_field(_obj, "oneOf", arr);
+        add_field(_doc, _obj, "oneOf", arr);
       } else {
-        add_field(_obj, "anyOf", arr);
+        add_field(_doc, _obj, "anyOf", arr);
       }
 
     } else if constexpr (std::is_same_v<T, Type::DefaultVal>) {
@@ -484,11 +484,11 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
     } else if constexpr (std::is_same_v<T, Type::FixedSizeTypedArray>) {
       add_str_field(_doc, _obj, "type", "array");
       emit_annotations(_doc, _obj, _ann);
-      add_field(_obj, "items",
+      add_field(_doc, _obj, "items",
                 emit_type_object(_doc, *_t.type_, _no_required, {}, {}));
-      add_field(_obj, "minItems",
+      add_field(_doc, _obj, "minItems",
                 _doc.alloc_uint(static_cast<std::uint64_t>(_t.size_)));
-      add_field(_obj, "maxItems",
+      add_field(_doc, _obj, "maxItems",
                 _doc.alloc_uint(static_cast<std::uint64_t>(_t.size_)));
 
     } else if constexpr (std::is_same_v<T, Type::Literal>) {
@@ -496,9 +496,9 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       emit_annotations(_doc, _obj, _ann);
       JsonDomNode* vals = _doc.alloc_array();
       for (const auto& s : _t.values_) {
-        vals->as_arr().push_back(_doc.alloc_string(s));
+        _doc.arr_push(vals, _doc.alloc_string(s));
       }
-      add_field(_obj, "enum", vals);
+      add_field(_doc, _obj, "enum", vals);
 
     } else if constexpr (std::is_same_v<T, Type::DescribedLiteral>) {
       emit_annotations(_doc, _obj, _ann);
@@ -509,9 +509,9 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
           add_str_field(_doc, item, "description", val.description_);
         }
         add_str_field(_doc, item, "const", val.value_);
-        arr->as_arr().push_back(item);
+        _doc.arr_push(arr, item);
       }
-      add_field(_obj, "oneOf", arr);
+      add_field(_doc, _obj, "oneOf", arr);
 
     } else if constexpr (std::is_same_v<T, Type::Object>) {
       add_str_field(_doc, _obj, "type", "object");
@@ -519,20 +519,21 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       JsonDomNode* props = _doc.alloc_object();
       JsonDomNode* req = _doc.alloc_array();
       for (const auto& [k, v] : _t.types_) {
-        add_field(props, k, emit_type_object(_doc, v, _no_required, {}, {}));
+        add_field(_doc, props, k,
+                  emit_type_object(_doc, v, _no_required, {}, {}));
         if (!is_optional(v) && !_no_required) {
-          req->as_arr().push_back(_doc.alloc_string(k));
+          _doc.arr_push(req, _doc.alloc_string(k));
         }
       }
-      add_field(_obj, "properties", props);
-      add_field(_obj, "required", req);
+      add_field(_doc, _obj, "properties", props);
+      add_field(_doc, _obj, "required", req);
       _t.additional_properties_.visit([&](const auto& _a) {
         using A = std::remove_cvref_t<decltype(_a)>;
         if constexpr (std::is_same_v<A, bool>) {
-          add_field(_obj, "additionalProperties", _doc.alloc_bool(_a));
+          add_field(_doc, _obj, "additionalProperties", _doc.alloc_bool(_a));
         } else {
           if (_a) {
-            add_field(_obj, "additionalProperties",
+            add_field(_doc, _obj, "additionalProperties",
                       emit_type_object(_doc, *_a, _no_required, {}, {}));
           }
         }
@@ -541,15 +542,16 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
     } else if constexpr (std::is_same_v<T, Type::Optional>) {
       JsonDomNode* inner =
           emit_type_object(_doc, *_t.type_, _no_required, {}, {});
-      if (inner->as_obj().size() == 1U && inner->as_obj()[0].first == "anyOf" &&
-          inner->as_obj()[0].second->is_arr()) {
-        JsonDomNode* any_of_arr = inner->as_obj()[0].second;
+      if (inner->obj_size() == 1U && inner->obj_head()->key_sv() == "anyOf" &&
+          inner->obj_head()->val->is_arr()) {
+        JsonDomNode* any_of_arr = inner->obj_head()->val;
         bool has_null = false;
-        for (const JsonDomNode* branch : any_of_arr->as_arr()) {
+        for (const auto* it = any_of_arr->arr_head(); it; it = it->next) {
+          const JsonDomNode* branch = it->val;
           if (branch && branch->is_obj()) {
-            for (const auto& [bk, bv] : branch->as_obj()) {
-              if (bk == "type" && bv && bv->is_str() &&
-                  bv->as_str() == "null") {
+            for (const auto* kv = branch->obj_head(); kv; kv = kv->next) {
+              if (kv->key_sv() == "type" && kv->val && kv->val->is_str() &&
+                  kv->val->as_str() == "null") {
                 has_null = true;
                 break;
               }
@@ -560,19 +562,19 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
         if (!has_null) {
           JsonDomNode* null_obj = _doc.alloc_object();
           add_str_field(_doc, null_obj, "type", "null");
-          any_of_arr->as_arr().push_back(null_obj);
+          _doc.arr_push(any_of_arr, null_obj);
         }
         emit_annotations(_doc, _obj, _ann);
-        add_field(_obj, "anyOf", any_of_arr);
+        add_field(_doc, _obj, "anyOf", any_of_arr);
         return;
       }
       emit_annotations(_doc, _obj, _ann);
       JsonDomNode* arr = _doc.alloc_array();
-      arr->as_arr().push_back(inner);
+      _doc.arr_push(arr, inner);
       JsonDomNode* null_obj = _doc.alloc_object();
       add_str_field(_doc, null_obj, "type", "null");
-      arr->as_arr().push_back(null_obj);
-      add_field(_obj, "anyOf", arr);
+      _doc.arr_push(arr, null_obj);
+      add_field(_doc, _obj, "anyOf", arr);
 
     } else if constexpr (std::is_same_v<T, Type::Reference>) {
       const std::string ref_str = "#/$defs/" + _t.name_;
@@ -582,7 +584,7 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
     } else if constexpr (std::is_same_v<T, Type::StringMap>) {
       add_str_field(_doc, _obj, "type", "object");
       emit_annotations(_doc, _obj, _ann);
-      add_field(_obj, "additionalProperties",
+      add_field(_doc, _obj, "additionalProperties",
                 emit_type_object(_doc, *_t.value_type_, _no_required, {}, {}));
 
     } else if constexpr (std::is_same_v<T, Type::Tuple>) {
@@ -590,25 +592,24 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       emit_annotations(_doc, _obj, _ann);
       JsonDomNode* items = _doc.alloc_array();
       for (const auto& t : _t.types_) {
-        items->as_arr().push_back(
-            emit_type_object(_doc, t, _no_required, {}, {}));
+        _doc.arr_push(items, emit_type_object(_doc, t, _no_required, {}, {}));
       }
-      add_field(_obj, "prefixItems", items);
-      add_field(_obj, "items", _doc.alloc_bool(false));
+      add_field(_doc, _obj, "prefixItems", items);
+      add_field(_doc, _obj, "items", _doc.alloc_bool(false));
 
     } else if constexpr (std::is_same_v<T, Type::TypedArray>) {
       add_str_field(_doc, _obj, "type", "array");
       emit_annotations(_doc, _obj, _ann);
-      add_field(_obj, "items",
+      add_field(_doc, _obj, "items",
                 emit_type_object(_doc, *_t.type_, _no_required, {}, {}));
       if (_bounds.min_size.has_value()) {
         add_field(
-            _obj, "minItems",
+            _doc, _obj, "minItems",
             _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.min_size)));
       }
       if (_bounds.max_size.has_value()) {
         add_field(
-            _obj, "maxItems",
+            _doc, _obj, "maxItems",
             _doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.max_size)));
       }
 
@@ -616,11 +617,12 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       if (rfl::holds_alternative<Type::BoundedInteger>(_t.type_->variant_)) {
         emit_annotations(_doc, _obj, _ann);
         JsonDomNode* arr = _doc.alloc_array();
-        arr->as_arr().push_back(
-            emit_type_object(_doc, *_t.type_, _no_required, {}, {}));
-        arr->as_arr().push_back(emit_validation_object(
-            _doc, *_t.type_, _t.validation_, _no_required, {}, {}));
-        add_field(_obj, "allOf", arr);
+        _doc.arr_push(arr,
+                      emit_type_object(_doc, *_t.type_, _no_required, {}, {}));
+        _doc.arr_push(arr,
+                      emit_validation_object(_doc, *_t.type_, _t.validation_,
+                                             _no_required, {}, {}));
+        add_field(_doc, _obj, "allOf", arr);
       } else {
         emit_validation_fields(_doc, _obj, *_t.type_, _t.validation_,
                                _no_required, _ann, _bounds);
@@ -655,9 +657,9 @@ std::string to_schema_internal_schema(
   internal::JsonDomNode* defs = doc.alloc_object();
   for (const auto& [k, v] : internal_schema.definitions_) {
     internal::add_field(
-        defs, k, internal::emit_type_object(doc, v, _no_required, {}, {}));
+        doc, defs, k, internal::emit_type_object(doc, v, _no_required, {}, {}));
   }
-  internal::add_field(root_obj, "$defs", defs);
+  internal::add_field(doc, root_obj, "$defs", defs);
 
   return internal::write_doc_to_string(&doc, _flag);
 }

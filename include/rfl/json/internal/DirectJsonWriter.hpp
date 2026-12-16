@@ -6,10 +6,8 @@
 #include <cstring>
 #include <iosfwd>
 #include <limits>
-#include <memory>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -20,8 +18,6 @@
 #include "../../Variant.hpp"
 #include "../../enums.hpp"
 #include "../../internal/DirectFieldNames.hpp"
-#include "../../internal/always_inline.hpp"
-#include "../../internal/bind_to_tuple.hpp"
 #include "../../internal/cold.hpp"
 #include "../../internal/direct/KeyHash.hpp"
 #include "../../internal/direct/StructMeta.hpp"
@@ -51,7 +47,6 @@
 #include "DirectJsonFastWriters.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
-#include "DirectJsonTraits.hpp"
 #include "stream_io.hpp"
 
 namespace rfl::json::internal {
@@ -553,11 +548,7 @@ struct DirectJsonWriter {
     DirectJsonBuf buf;
     buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
     write_val(buf, _obj);
-    if ((_flag & ~allow_inf_and_nan) == 0U) {
-      return buf.to_string();
-    }
-    return format_json_with_flags_str(std::string_view(buf.data, buf.size()),
-                                      _flag);
+    return buf.finish_flags_str(_flag);
   }
 
   template <class T>
@@ -582,12 +573,7 @@ struct DirectJsonWriter {
     DirectJsonBuf buf;
     buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
     write_val(buf, _obj);
-    if ((_flag & ~allow_inf_and_nan) == 0U) {
-      buf.to_string_into(_out);
-      return;
-    }
-    format_json_with_flags_into(std::string_view(buf.data, buf.size()), _flag,
-                                _out);
+    buf.finish_flags_into(_flag, _out);
   }
 
   template <class T>
@@ -603,12 +589,7 @@ struct DirectJsonWriter {
     DirectJsonBuf buf;
     buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
     write_val(buf, _obj);
-    if ((_flag & ~allow_inf_and_nan) == 0U) {
-      buf.write_to_ostream(_stream);
-      return;
-    }
-    write_formatted_to_ostream(std::string_view(buf.data, buf.size()), _stream,
-                               _flag);
+    buf.finish_flags_stream(_stream, _flag);
   }
 };
 

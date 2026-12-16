@@ -3,13 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <deque>
-#include <iosfwd>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <variant>
-#include <vector>
 
 #include "../../common.hpp"
 #include "../Flags.hpp"
@@ -18,12 +13,23 @@ namespace rfl::json::internal {
 
 struct JsonDomNode;
 
-using JsonDomArray = std::vector<JsonDomNode*>;
-using JsonDomObject = std::vector<std::pair<std::string, JsonDomNode*>>;
+struct JsonDomArrItem {
+  JsonDomNode* val;
+  JsonDomArrItem* next;
+};
 
-/// Lightweight lossless native JSON DOM node used solely by the cold
-/// `rfl::json::Reader`, `rfl::json::Writer`, `to_schema`, and exotic fallback
-/// paths (zero external JSON library dependency).
+struct JsonDomObjItem {
+  const char* key;
+  std::size_t key_len;
+  JsonDomNode* val;
+  JsonDomObjItem* next;
+
+  std::string_view key_sv() const noexcept { return {key, key_len}; }
+};
+
+/// Lightweight trivially-destructible lossless native JSON DOM node used solely
+/// by the cold `rfl::json::Reader`, `rfl::json::Writer`, `to_schema`, and
+/// exotic fallback paths (zero external JSON library dependency).
 struct JsonDomNode {
   enum class Kind : std::uint8_t {
     Null = 0,
@@ -36,99 +42,115 @@ struct JsonDomNode {
     Object = 7,
   };
 
-  using Storage =
-      std::variant<std::monostate, bool, std::int64_t, std::uint64_t, double,
-                   std::string, JsonDomArray, JsonDomObject>;
+  struct StrVal {
+    const char* ptr;
+    std::size_t len;
+  };
+  struct ArrVal {
+    JsonDomArrItem* head;
+    JsonDomArrItem* tail;
+    std::size_t count;
+  };
+  struct ObjVal {
+    JsonDomObjItem* head;
+    JsonDomObjItem* tail;
+    std::size_t count;
+  };
 
-  Storage storage;
+  union Storage {
+    bool b;
+    std::int64_t i;
+    std::uint64_t u;
+    double d;
+    StrVal s;
+    ArrVal a;
+    ObjVal o;
+  } storage{};
+  Kind kind_ = Kind::Null;
 
-  JsonDomNode() noexcept : storage(std::in_place_index<0>) {}
-
-  template <std::size_t _idx, class... Args>
-  explicit JsonDomNode(std::in_place_index_t<_idx>, Args&&... _args)
-      : storage(std::in_place_index<_idx>, std::forward<Args>(_args)...) {}
-
-  Kind kind() const noexcept { return static_cast<Kind>(storage.index()); }
-  bool is_null() const noexcept { return storage.index() == 0U; }
-  bool is_bool() const noexcept { return storage.index() == 1U; }
-  bool is_sint() const noexcept { return storage.index() == 2U; }
-  bool is_uint() const noexcept { return storage.index() == 3U; }
-  bool is_real() const noexcept { return storage.index() == 4U; }
+  Kind kind() const noexcept { return kind_; }
+  bool is_null() const noexcept { return kind_ == Kind::Null; }
+  bool is_bool() const noexcept { return kind_ == Kind::Bool; }
+  bool is_sint() const noexcept { return kind_ == Kind::Int; }
+  bool is_uint() const noexcept { return kind_ == Kind::Uint; }
   bool is_num() const noexcept {
-    const std::size_t idx = storage.index();
-    return idx >= 2U && idx <= 4U;
+    return kind_ == Kind::Int || kind_ == Kind::Uint || kind_ == Kind::Double;
   }
-  bool is_str() const noexcept { return storage.index() == 5U; }
-  bool is_arr() const noexcept { return storage.index() == 6U; }
-  bool is_obj() const noexcept { return storage.index() == 7U; }
+  bool is_str() const noexcept { return kind_ == Kind::String; }
+  bool is_arr() const noexcept { return kind_ == Kind::Array; }
+  bool is_obj() const noexcept { return kind_ == Kind::Object; }
 
-  bool as_bool() const noexcept { return std::get<1>(storage); }
-  std::int64_t as_sint() const noexcept { return std::get<2>(storage); }
-  std::uint64_t as_uint() const noexcept { return std::get<3>(storage); }
+  bool as_bool() const noexcept { return storage.b; }
+  std::int64_t as_sint() const noexcept { return storage.i; }
+  std::uint64_t as_uint() const noexcept { return storage.u; }
   double as_num() const noexcept {
-    switch (storage.index()) {
-      case 2:
-        return static_cast<double>(std::get<2>(storage));
-      case 3:
-        return static_cast<double>(std::get<3>(storage));
-      case 4:
-        return std::get<4>(storage);
+    switch (kind_) {
+      case Kind::Int:
+        return static_cast<double>(storage.i);
+      case Kind::Uint:
+        return static_cast<double>(storage.u);
+      case Kind::Double:
+        return storage.d;
       default:
         return 0.0;
     }
   }
-  const std::string& as_str() const noexcept { return std::get<5>(storage); }
-  const JsonDomArray& as_arr() const noexcept { return std::get<6>(storage); }
-  JsonDomArray& as_arr() noexcept { return std::get<6>(storage); }
-  const JsonDomObject& as_obj() const noexcept { return std::get<7>(storage); }
-  JsonDomObject& as_obj() noexcept { return std::get<7>(storage); }
+  std::string_view as_str() const noexcept {
+    return {storage.s.ptr, storage.s.len};
+  }
+  const JsonDomArrItem* arr_head() const noexcept { return storage.a.head; }
+  std::size_t arr_size() const noexcept { return storage.a.count; }
+  const JsonDomObjItem* obj_head() const noexcept { return storage.o.head; }
+  std::size_t obj_size() const noexcept { return storage.o.count; }
 };
 
-/// Pointer-stable arena owning all nodes of a parsed or constructed JSON DOM.
+/// Pointer-stable chunked bump-arena owning all nodes, container links, and
+/// strings of a parsed or constructed JSON DOM with O(1) teardown.
 struct JsonDomDoc {
-  std::deque<JsonDomNode> nodes;
+  struct Slab;
+  Slab* head_ = nullptr;
+  char* cur_ = nullptr;
+  char* end_ = nullptr;
   JsonDomNode* root = nullptr;
 
-  JsonDomDoc() = default;
+  JsonDomDoc() noexcept = default;
+  RFL_API ~JsonDomDoc() noexcept;
   JsonDomDoc(const JsonDomDoc&) = delete;
   JsonDomDoc& operator=(const JsonDomDoc&) = delete;
-  JsonDomDoc(JsonDomDoc&&) noexcept = default;
-  JsonDomDoc& operator=(JsonDomDoc&&) noexcept = default;
-
-  JsonDomNode* alloc_null() { return &nodes.emplace_back(); }
-
-  JsonDomNode* alloc_bool(const bool _v) {
-    return &nodes.emplace_back(std::in_place_index<1>, _v);
+  JsonDomDoc(JsonDomDoc&& _o) noexcept
+      : head_(_o.head_), cur_(_o.cur_), end_(_o.end_), root(_o.root) {
+    _o.head_ = nullptr;
+    _o.cur_ = nullptr;
+    _o.end_ = nullptr;
+    _o.root = nullptr;
+  }
+  JsonDomDoc& operator=(JsonDomDoc&& _o) noexcept {
+    if (this != &_o) {
+      reset();
+      head_ = _o.head_;
+      cur_ = _o.cur_;
+      end_ = _o.end_;
+      root = _o.root;
+      _o.head_ = nullptr;
+      _o.cur_ = nullptr;
+      _o.end_ = nullptr;
+      _o.root = nullptr;
+    }
+    return *this;
   }
 
-  JsonDomNode* alloc_int(const std::int64_t _v) {
-    return &nodes.emplace_back(std::in_place_index<2>, _v);
-  }
-
-  JsonDomNode* alloc_uint(const std::uint64_t _v) {
-    return &nodes.emplace_back(std::in_place_index<3>, _v);
-  }
-
-  JsonDomNode* alloc_double(const double _v) {
-    return &nodes.emplace_back(std::in_place_index<4>, _v);
-  }
-
-  JsonDomNode* alloc_string(const std::string_view _sv) {
-    return &nodes.emplace_back(std::in_place_index<5>,
-                               _sv.empty() ? "" : _sv.data(), _sv.size());
-  }
-
-  JsonDomNode* alloc_string_owned(std::string&& _s) {
-    return &nodes.emplace_back(std::in_place_index<5>, std::move(_s));
-  }
-
-  JsonDomNode* alloc_array() {
-    return &nodes.emplace_back(std::in_place_index<6>);
-  }
-
-  JsonDomNode* alloc_object() {
-    return &nodes.emplace_back(std::in_place_index<7>);
-  }
+  RFL_API void reset() noexcept;
+  RFL_API JsonDomNode* alloc_null();
+  RFL_API JsonDomNode* alloc_bool(bool _v);
+  RFL_API JsonDomNode* alloc_int(std::int64_t _v);
+  RFL_API JsonDomNode* alloc_uint(std::uint64_t _v);
+  RFL_API JsonDomNode* alloc_double(double _v);
+  RFL_API JsonDomNode* alloc_string(std::string_view _sv);
+  RFL_API JsonDomNode* alloc_array();
+  RFL_API JsonDomNode* alloc_object();
+  RFL_API void arr_push(JsonDomNode* _arr, JsonDomNode* _val);
+  RFL_API void obj_push(JsonDomNode* _obj, std::string_view _key,
+                        JsonDomNode* _val);
 };
 
 /// Parses a JSON document into `_doc` using native zero-dependency scanning.

@@ -4,6 +4,8 @@
 #include <limits>
 #include <vector>
 
+#include "rfl/json/internal/JsonDom.hpp"
+
 #if defined(__AVX2__)
 #define RFL_JSON_HAS_AVX2 1
 #include <immintrin.h>
@@ -180,89 +182,252 @@ const char* skip_json_number(const char* p, const char* const _end) noexcept {
   return p;
 }
 
+const char* parse_dom_number(const char* const p, const char* const _end,
+                             JsonDomDoc& _doc, JsonDomNode*& _node_out,
+                             std::string& _err) {
+  if (p >= _end) {
+    _err = "Could not parse document: unexpected end of data";
+    return nullptr;
+  }
+  if (*p == '-') {
+    std::int64_t iv = 0;
+    if (const char* after = read_int_direct(p, _end, iv)) {
+      _node_out = _doc.alloc_int(iv);
+      return after;
+    }
+  } else if (*p >= '0' && *p <= '9') {
+    std::uint64_t uv = 0;
+    if (const char* after = read_int_direct(p, _end, uv)) {
+      _node_out = _doc.alloc_uint(uv);
+      return after;
+    }
+  }
+  DirectBailoutGuard oor_guard(false);
+  double dv = 0.0;
+  const char* const after = scan_f64_hot(p, _end, dv);
+  if (!after) {
+    _err = oor_guard.flag ? "Could not parse document: number out of range"
+                          : "Could not parse document: invalid number";
+    return nullptr;
+  }
+  _node_out = _doc.alloc_double(dv);
+  return after;
+}
+
+/// Unified iterative arbitrary-depth RFC 8259 driver shared by
+/// `skip_json_value_iterative`, `validate_json_syntax_cold`, and
+/// `parse_json_dom`.
+template <bool _build_dom, bool _whole_doc>
+const char* run_json_iterative(const char* p, const char* const _end,
+                               JsonDomDoc* const _doc, std::string* const _err,
+                               const bool _allow_inf_nan) {
+  auto fail = [&](const char* const _msg) -> const char* {
+    if constexpr (_whole_doc) {
+      if (_err) *_err = _msg;
+    }
+    return nullptr;
+  };
+  auto fail_eof = [&]() -> const char* {
+    return fail("Could not parse document: unexpected end of data");
+  };
+
+  p = skip_ws_fast(p, _end);
+  if (p >= _end) {
+    return fail("Could not parse document: input data is empty");
+  }
+
+  struct Frame {
+    JsonDomNode* container;
+    bool is_obj;
+  };
+  std::vector<Frame> stack;
+  stack.reserve(64);
+  std::string pending_key;
+  std::string str_buf;
+
+  auto attach = [&](JsonDomNode* const _node) {
+    if constexpr (_build_dom) {
+      if (stack.empty()) {
+        _doc->root = _node;
+      } else if (stack.back().is_obj) {
+        _doc->obj_push(stack.back().container, pending_key, _node);
+      } else {
+        _doc->arr_push(stack.back().container, _node);
+      }
+    }
+  };
+
+  auto read_key = [&]() -> bool {
+    if (p >= _end) {
+      (void)fail_eof();
+      return false;
+    }
+    if (*p != '"') {
+      (void)fail(
+          "Could not parse document: unexpected character, expected '\"'");
+      return false;
+    }
+    const char* const nxt = _build_dom
+                                ? scan_string_into_fast(p, _end, pending_key)
+                                : skip_json_string(p, _end);
+    if (!nxt) {
+      (void)fail(
+          "Could not parse document: invalid string escape or UTF-8 sequence");
+      return false;
+    }
+    p = skip_ws_fast(nxt, _end);
+    if (p >= _end) {
+      (void)fail_eof();
+      return false;
+    }
+    if (*p != ':') {
+      (void)fail(
+          "Could not parse document: unexpected character, expected ':'");
+      return false;
+    }
+    ++p;
+    return true;
+  };
+
+  for (;;) {
+    p = skip_ws_fast(p, _end);
+    if (p >= _end) return fail_eof();
+    const char c = *p;
+    if (c == '{') {
+      JsonDomNode* obj = nullptr;
+      if constexpr (_build_dom) {
+        obj = _doc->alloc_object();
+        attach(obj);
+      }
+      p = skip_ws_fast(p + 1, _end);
+      if (p >= _end) return fail_eof();
+      if (*p == '}') {
+        ++p;
+      } else {
+        if (*p != '"') {
+          return fail(
+              "Could not parse document: unexpected character, expected '\"' "
+              "or '}'");
+        }
+        stack.push_back(Frame{obj, true});
+        if (!read_key()) return nullptr;
+        continue;
+      }
+    } else if (c == '[') {
+      JsonDomNode* arr = nullptr;
+      if constexpr (_build_dom) {
+        arr = _doc->alloc_array();
+        attach(arr);
+      }
+      p = skip_ws_fast(p + 1, _end);
+      if (p >= _end) return fail_eof();
+      if (*p == ']') {
+        ++p;
+      } else {
+        stack.push_back(Frame{arr, false});
+        continue;
+      }
+    } else if (c == '"') {
+      const char* const nxt = _build_dom
+                                  ? scan_string_into_fast(p, _end, str_buf)
+                                  : skip_json_string(p, _end);
+      if (!nxt) {
+        return fail(
+            "Could not parse document: invalid string escape or UTF-8 "
+            "sequence");
+      }
+      p = nxt;
+      if constexpr (_build_dom) {
+        attach(_doc->alloc_string(str_buf));
+      }
+    } else {
+      const std::size_t rem = static_cast<std::size_t>(_end - p);
+      if (c == 't' && rem >= 4 && std::memcmp(p, "true", 4) == 0) {
+        p += 4;
+        if constexpr (_build_dom) attach(_doc->alloc_bool(true));
+      } else if (c == 'f' && rem >= 5 && std::memcmp(p, "false", 5) == 0) {
+        p += 5;
+        if constexpr (_build_dom) attach(_doc->alloc_bool(false));
+      } else if (c == 'n' && rem >= 4 && std::memcmp(p, "null", 4) == 0) {
+        p += 4;
+        if constexpr (_build_dom) attach(_doc->alloc_null());
+      } else if ((c >= '0' && c <= '9') || c == '-' ||
+                 (_allow_inf_nan &&
+                  (c == '+' || c == 'N' || c == 'n' || c == 'I' || c == 'i'))) {
+        if constexpr (_build_dom) {
+          JsonDomNode* num = nullptr;
+          p = parse_dom_number(p, _end, *_doc, num, *_err);
+          if (!p) return nullptr;
+          attach(num);
+        } else if constexpr (_whole_doc) {
+          DirectBailoutGuard oor_guard(false);
+          p = skip_json_number(p, _end);
+          if (!p) {
+            return fail(oor_guard.flag
+                            ? "Could not parse document: number out of range"
+                            : "Could not parse document: invalid number");
+          }
+        } else {
+          p = skip_json_number(p, _end);
+          if (!p) return nullptr;
+        }
+      } else {
+        return fail("Could not parse document: unexpected character");
+      }
+    }
+
+    while (!stack.empty()) {
+      p = skip_ws_fast(p, _end);
+      if (p >= _end) return fail_eof();
+      if (stack.back().is_obj) {
+        if (*p == '}') {
+          ++p;
+          stack.pop_back();
+          continue;
+        }
+        if (*p != ',') {
+          return fail(
+              "Could not parse document: unexpected character, expected ',' or "
+              "'}'");
+        }
+        p = skip_ws_fast(p + 1, _end);
+        if (!read_key()) return nullptr;
+        break;
+      } else {
+        if (*p == ']') {
+          ++p;
+          stack.pop_back();
+          continue;
+        }
+        if (*p != ',') {
+          return fail(
+              "Could not parse document: unexpected character, expected ',' or "
+              "']'");
+        }
+        ++p;
+        break;
+      }
+    }
+    if (stack.empty()) {
+      if constexpr (_whole_doc) {
+        p = skip_ws_fast(p, _end);
+        if (p != _end) {
+          return fail(
+              "Could not parse document: unexpected content after document");
+        }
+      }
+      return p;
+    }
+  }
+}
+
 /// Iterative arbitrary-depth RFC 8259 value skipper for deeply nested values
 /// (`_depth >= 256`), avoiding stack overflow and avoiding any bailout.
 const char* skip_json_value_iterative(const char* p,
                                       const char* const _end) noexcept {
   try {
-    // 0 = inside array, 1 = inside object
-    std::vector<std::uint8_t> stack;
-    stack.reserve(64);
-    for (;;) {
-      p = skip_ws_fast(p, _end);
-      if (p >= _end) return nullptr;
-      const char c = *p;
-      if (c == '{') {
-        p = skip_ws_fast(p + 1, _end);
-        if (p >= _end) return nullptr;
-        if (*p == '}') {
-          ++p;
-        } else {
-          stack.push_back(1U);
-          p = skip_json_string(p, _end);
-          if (!p) return nullptr;
-          p = skip_ws_fast(p, _end);
-          if (p >= _end || *p != ':') return nullptr;
-          ++p;
-          continue;
-        }
-      } else if (c == '[') {
-        p = skip_ws_fast(p + 1, _end);
-        if (p >= _end) return nullptr;
-        if (*p == ']') {
-          ++p;
-        } else {
-          stack.push_back(0U);
-          continue;
-        }
-      } else if (c == '"') {
-        p = skip_json_string(p, _end);
-        if (!p) return nullptr;
-      } else {
-        const std::size_t rem = static_cast<std::size_t>(_end - p);
-        if (c == 't' && rem >= 4 && std::memcmp(p, "true", 4) == 0) {
-          p += 4;
-        } else if (c == 'f' && rem >= 5 && std::memcmp(p, "false", 5) == 0) {
-          p += 5;
-        } else if (c == 'n' && rem >= 4 && std::memcmp(p, "null", 4) == 0) {
-          p += 4;
-        } else {
-          p = skip_json_number(p, _end);
-          if (!p) return nullptr;
-        }
-      }
-
-      while (!stack.empty()) {
-        p = skip_ws_fast(p, _end);
-        if (p >= _end) return nullptr;
-        const std::uint8_t is_obj = stack.back();
-        if (is_obj) {
-          if (*p == '}') {
-            ++p;
-            stack.pop_back();
-            continue;
-          }
-          if (*p != ',') return nullptr;
-          p = skip_ws_fast(p + 1, _end);
-          p = skip_json_string(p, _end);
-          if (!p) return nullptr;
-          p = skip_ws_fast(p, _end);
-          if (p >= _end || *p != ':') return nullptr;
-          ++p;
-          break;
-        } else {
-          if (*p == ']') {
-            ++p;
-            stack.pop_back();
-            continue;
-          }
-          if (*p != ',') return nullptr;
-          ++p;
-          break;
-        }
-      }
-      if (stack.empty()) return p;
-    }
+    return run_json_iterative<false, false>(p, _end, nullptr, nullptr,
+                                            direct_reader_allow_inf_nan_flag());
   } catch (...) {
     return nullptr;
   }
@@ -423,8 +588,7 @@ RFL_COLD void wrap_definitive_field_error(
 }
 
 bool& direct_reader_allow_inf_nan_flag() noexcept {
-  thread_local bool allow = false;
-  return allow;
+  return direct_reader_tls().allow_inf_and_nan;
 }
 
 namespace {
@@ -565,33 +729,37 @@ RFL_COLD bool preprocess_json_read_flags(const std::string_view _in,
   const char* const end = p + cur.size();
   char last_sig = 0;
 
+  // Returns: 0 = not a comment, 1 = skipped valid comment, -1 = unterminated.
+  auto skip_one_comment = [&](const char*& q) -> int {
+    if (!do_comments || *q != '/' || end - q < 2) return 0;
+    if (q[1] == '/') {
+      q += 2;
+      while (q < end && *q != '\n' && *q != '\r') ++q;
+      return 1;
+    }
+    if (q[1] == '*') {
+      q += 2;
+      while (end - q >= 2) {
+        if (q[0] == '*' && q[1] == '/') {
+          q += 2;
+          return 1;
+        }
+        ++q;
+      }
+      return -1;
+    }
+    return 0;
+  };
+
   auto skip_ws_and_comments = [&](const char* q) -> const char* {
     while (q < end) {
       if (is_json_ws(*q)) {
         ++q;
         continue;
       }
-      if (do_comments && *q == '/' && end - q >= 2) {
-        if (q[1] == '/') {
-          q += 2;
-          while (q < end && *q != '\n' && *q != '\r') ++q;
-          continue;
-        }
-        if (q[1] == '*') {
-          q += 2;
-          bool closed = false;
-          while (end - q >= 2) {
-            if (q[0] == '*' && q[1] == '/') {
-              q += 2;
-              closed = true;
-              break;
-            }
-            ++q;
-          }
-          if (!closed) return nullptr;
-          continue;
-        }
-      }
+      const int rc = skip_one_comment(q);
+      if (rc < 0) return nullptr;
+      if (rc > 0) continue;
       break;
     }
     return q;
@@ -615,26 +783,10 @@ RFL_COLD bool preprocess_json_read_flags(const std::string_view _in,
       last_sig = '"';
       continue;
     }
-    if (do_comments && c == '/' && end - p >= 2 &&
-        (p[1] == '/' || p[1] == '*')) {
-      if (p[1] == '/') {
-        p += 2;
-        while (p < end && *p != '\n' && *p != '\r') ++p;
-      } else {
-        p += 2;
-        bool closed = false;
-        while (end - p >= 2) {
-          if (p[0] == '*' && p[1] == '/') {
-            p += 2;
-            closed = true;
-            break;
-          }
-          ++p;
-        }
-        if (!closed) {
-          _err_msg = "Could not parse document: unterminated comment";
-          return false;
-        }
+    if (const int rc = skip_one_comment(p); rc != 0) {
+      if (rc < 0) {
+        _err_msg = "Could not parse document: unterminated comment";
+        return false;
       }
       _storage.push_back(' ');
       continue;
@@ -661,9 +813,15 @@ RFL_COLD bool preprocess_json_read_flags(const std::string_view _in,
   return true;
 }
 
-RFL_COLD bool validate_json_syntax_cold(const std::string_view _json_str,
-                                        std::string& _err_out,
-                                        const ReadFlag _flag) {
+namespace {
+
+template <bool _build_dom>
+bool run_json_doc_with_flags(const std::string_view _json_str,
+                             const ReadFlag _flag, JsonDomDoc* const _doc,
+                             std::string& _err_out) {
+  if constexpr (_build_dom) {
+    _doc->reset();
+  }
   std::string pre_storage;
   std::string_view sv = _json_str;
   if (_flag & (allow_bom | allow_comments | allow_trailing_commas)) {
@@ -672,157 +830,24 @@ RFL_COLD bool validate_json_syntax_cold(const std::string_view _json_str,
       return false;
     }
   }
-  DirectAllowInfNanGuard inf_guard((_flag & allow_inf_and_nan) != 0U);
-  const char* const end = sv.data() + sv.size();
-  const char* p = skip_ws_fast(sv.data(), end);
-  if (p >= end) {
-    _err_out = "Could not parse document: input data is empty";
-    return false;
-  }
+  const bool allow_inf_nan = (_flag & allow_inf_and_nan) != 0U;
+  DirectAllowInfNanGuard inf_guard(allow_inf_nan);
+  return run_json_iterative<_build_dom, true>(sv.data(), sv.data() + sv.size(),
+                                              _doc, &_err_out,
+                                              allow_inf_nan) != nullptr;
+}
 
-  // 0 = array, 1 = object
-  std::vector<std::uint8_t> stack;
-  stack.reserve(64);
+}  // namespace
 
-  auto set_eof = [&]() -> bool {
-    _err_out = "Could not parse document: unexpected end of data";
-    return false;
-  };
-  auto check_str = [&]() -> bool {
-    if (p >= end) return set_eof();
-    if (*p != '"') {
-      _err_out =
-          "Could not parse document: unexpected character, expected '\"'";
-      return false;
-    }
-    const char* nxt = skip_json_string(p, end);
-    if (!nxt) {
-      _err_out =
-          "Could not parse document: invalid string escape or UTF-8 sequence";
-      return false;
-    }
-    p = nxt;
-    return true;
-  };
+RFL_COLD bool validate_json_syntax_cold(const std::string_view _json_str,
+                                        std::string& _err_out,
+                                        const ReadFlag _flag) {
+  return run_json_doc_with_flags<false>(_json_str, _flag, nullptr, _err_out);
+}
 
-  for (;;) {
-    p = skip_ws_fast(p, end);
-    if (p >= end) return set_eof();
-    const char c = *p;
-    if (c == '{') {
-      p = skip_ws_fast(p + 1, end);
-      if (p >= end) return set_eof();
-      if (*p == '}') {
-        ++p;
-      } else {
-        stack.push_back(1U);
-        if (*p != '"') {
-          _err_out =
-              "Could not parse document: unexpected character, expected '\"' "
-              "or '}'";
-          return false;
-        }
-        if (!check_str()) return false;
-        p = skip_ws_fast(p, end);
-        if (p >= end) return set_eof();
-        if (*p != ':') {
-          _err_out =
-              "Could not parse document: unexpected character, expected ':'";
-          return false;
-        }
-        ++p;
-        continue;
-      }
-    } else if (c == '[') {
-      p = skip_ws_fast(p + 1, end);
-      if (p >= end) return set_eof();
-      if (*p == ']') {
-        ++p;
-      } else {
-        stack.push_back(0U);
-        continue;
-      }
-    } else if (c == '"') {
-      if (!check_str()) return false;
-    } else {
-      const std::size_t rem = static_cast<std::size_t>(end - p);
-      if (c == 't' && rem >= 4 && std::memcmp(p, "true", 4) == 0) {
-        p += 4;
-      } else if (c == 'f' && rem >= 5 && std::memcmp(p, "false", 5) == 0) {
-        p += 5;
-      } else if (c == 'n' && rem >= 4 && std::memcmp(p, "null", 4) == 0) {
-        p += 4;
-      } else if ((c >= '0' && c <= '9') || c == '-' ||
-                 ((_flag & allow_inf_and_nan) != 0U &&
-                  (c == '+' || c == 'N' || c == 'n' || c == 'I' || c == 'i'))) {
-        DirectBailoutGuard oor_guard(false);
-        const char* nxt = skip_json_number(p, end);
-        if (!nxt) {
-          _err_out = oor_guard.flag
-                         ? "Could not parse document: number out of range"
-                         : "Could not parse document: invalid number";
-          return false;
-        }
-        p = nxt;
-      } else {
-        _err_out = "Could not parse document: unexpected character";
-        return false;
-      }
-    }
-
-    while (!stack.empty()) {
-      p = skip_ws_fast(p, end);
-      if (p >= end) return set_eof();
-      if (stack.back() == 1U) {
-        if (*p == '}') {
-          ++p;
-          stack.pop_back();
-          continue;
-        }
-        if (*p != ',') {
-          _err_out =
-              "Could not parse document: unexpected character, expected ',' or "
-              "'}'";
-          return false;
-        }
-        p = skip_ws_fast(p + 1, end);
-        if (p >= end) return set_eof();
-        if (!check_str()) return false;
-        p = skip_ws_fast(p, end);
-        if (p >= end) return set_eof();
-        if (*p != ':') {
-          _err_out =
-              "Could not parse document: unexpected character, expected ':'";
-          return false;
-        }
-        ++p;
-        break;
-      } else {
-        if (*p == ']') {
-          ++p;
-          stack.pop_back();
-          continue;
-        }
-        if (*p != ',') {
-          _err_out =
-              "Could not parse document: unexpected character, expected ',' or "
-              "']'";
-          return false;
-        }
-        ++p;
-        break;
-      }
-    }
-    if (stack.empty()) {
-      p = skip_ws_fast(p, end);
-      if (p != end) {
-        _err_out =
-            "Could not parse document: unexpected content after document";
-        return false;
-      }
-      return true;
-    }
-  }
+bool parse_json_dom(const std::string_view _json_str, const ReadFlag _flag,
+                    JsonDomDoc& _doc, std::string& _err) {
+  return run_json_doc_with_flags<true>(_json_str, _flag, &_doc, _err);
 }
 
 const char* scan_string_slow(const char* p, const char* const _end,

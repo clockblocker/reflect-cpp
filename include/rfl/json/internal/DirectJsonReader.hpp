@@ -387,14 +387,12 @@ struct DirectJsonReader {
       return read_generic_container<false>(p, _end, _out, _depth);
     } else if constexpr (direct::is_direct_set_container_v<U>) {
       return read_generic_container<true>(p, _end, _out, _depth);
-    } else if constexpr (direct::is_array_v<U>) {
-      return read_std_array(p, _end, _out, _depth);
-    } else if constexpr (direct::is_rfl_array_v<U>) {
-      return read_std_array(p, _end, _out.arr_, _depth);
+    } else if constexpr (direct::is_array_v<U> || direct::is_rfl_array_v<U>) {
+      return read_array_impl<true, U>(p, _end, _out, _depth);
     } else if constexpr (direct::is_pair_v<U> || direct::is_tuple_v<U>) {
-      return read_tuple_impl<false>(p, _end, _out, _depth);
+      return read_tuple_impl<true, false, U>(p, _end, _out, _depth);
     } else if constexpr (direct::is_rfl_tuple_v<U>) {
-      return read_tuple_impl<true>(p, _end, _out, _depth);
+      return read_tuple_impl<true, true, U>(p, _end, _out, _depth);
     } else if constexpr (direct::is_direct_str_map_v<U>) {
       return read_string_map(p, _end, _out, _depth);
     } else if constexpr (direct::is_tagged_union_v<U>) {
@@ -583,11 +581,11 @@ struct DirectJsonReader {
       }
       return p;
     } else if constexpr (direct::is_array_v<U> || direct::is_rfl_array_v<U>) {
-      return read_array_opt<U>(p, _end, _slot, _depth);
+      return read_array_impl<false, U>(p, _end, _slot, _depth);
     } else if constexpr (direct::is_pair_v<U> || direct::is_tuple_v<U>) {
-      return read_tuple_opt<false, U>(p, _end, _slot, _depth);
+      return read_tuple_impl<false, false, U>(p, _end, _slot, _depth);
     } else if constexpr (direct::is_rfl_tuple_v<U>) {
-      return read_tuple_opt<true, U>(p, _end, _slot, _depth);
+      return read_tuple_impl<false, true, U>(p, _end, _slot, _depth);
     } else if constexpr (direct::is_tagged_union_v<U>) {
       return read_tagged_union_impl<false, U>(p, _end, _slot, _depth);
     } else if constexpr (direct::is_variant_v<U>) {
@@ -824,30 +822,66 @@ struct DirectJsonReader {
     }
   }
 
-  template <class E, std::size_t _n>
-  static const char* read_std_array(const char* p, const char* const _end,
-                                    std::array<E, _n>& _arr, const int _depth) {
+  template <bool _inplace, class ArrT>
+  static const char* read_array_impl(
+      const char* p, const char* const _end,
+      std::conditional_t<_inplace, ArrT&, std::optional<ArrT>&> _out,
+      const int _depth) {
+    using InnerArr = typename decltype([]() {
+      if constexpr (direct::is_rfl_array_v<ArrT>) {
+        return std::type_identity<
+            std::remove_cvref_t<decltype(std::declval<const ArrT&>().arr_)>>{};
+      } else {
+        return std::type_identity<ArrT>{};
+      }
+    }())::type;
+    using E = std::remove_cv_t<typename InnerArr::value_type>;
+    constexpr std::size_t kN = std::tuple_size_v<InnerArr>;
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_depth_exceeded();
     p = skip_ws_fast(p + 1, _end);
-    if constexpr (_n == 0) {
-      return (p < _end && *p == ']') ? (p + 1) : nullptr;
+    if constexpr (kN == 0U) {
+      if (p >= _end || *p != ']') [[unlikely]]
+        return nullptr;
+      if constexpr (!_inplace) _out.emplace();
+      return p + 1;
     } else {
-      for (std::size_t i = 0; i < _n; ++i) {
-        if (i > 0) {
+      std::conditional_t<_inplace, int, std::array<std::optional<E>, kN>>
+          slots{};
+      for (std::size_t i = 0U; i < kN; ++i) {
+        if (i > 0U) {
           p = skip_ws_fast(p, _end);
           if (p >= _end || *p != ',') [[unlikely]]
             return nullptr;
           p = skip_ws_fast(p + 1, _end);
         }
-        p = read_val(p, _end, _arr[i], _depth + 1);
+        if constexpr (_inplace) {
+          if constexpr (direct::is_rfl_array_v<ArrT>) {
+            p = read_val(p, _end, _out.arr_[i], _depth + 1);
+          } else {
+            p = read_val(p, _end, _out[i], _depth + 1);
+          }
+        } else {
+          p = read_val_opt(p, _end, slots[i], _depth + 1);
+        }
         if (!p) [[unlikely]]
           return nullptr;
       }
       p = skip_ws_fast(p, _end);
-      return (p < _end && *p == ']') ? (p + 1) : nullptr;
+      if (p >= _end || *p != ']') [[unlikely]]
+        return nullptr;
+      if constexpr (!_inplace) {
+        [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+          if constexpr (direct::is_rfl_array_v<ArrT>) {
+            _out.emplace(InnerArr{std::move(*slots[_is])...});
+          } else {
+            _out.emplace(ArrT{std::move(*slots[_is])...});
+          }
+        }(std::make_index_sequence<kN>{});
+      }
+      return p + 1;
     }
   }
 
@@ -872,153 +906,11 @@ struct DirectJsonReader {
     }
   }
 
-  template <bool _is_rfl, class Tup>
-  static const char* read_tuple_impl(const char* p, const char* const _end,
-                                     Tup& _out, const int _depth) {
-    constexpr std::size_t kSize = direct::tuple_size_any_v<Tup>;
-    if (p >= _end || *p != '[') [[unlikely]]
-      return nullptr;
-    if (_depth >= kMaxReadDepth) [[unlikely]]
-      return signal_direct_depth_exceeded();
-    p = skip_ws_fast(p + 1, _end);
-    if constexpr (kSize == 0) {
-      return (p < _end && *p == ']') ? (p + 1) : nullptr;
-    } else {
-      if (p < _end && *p == ']') [[unlikely]] {
-        if constexpr (tuple_tail_all_optional<_is_rfl, Tup, 0>()) {
-          if (!fill_tuple_tail<_is_rfl, Tup, 0>(_out)) return nullptr;
-          return p + 1;
-        }
-        return nullptr;
-      }
-      bool ok = true;
-      bool early_done = false;
-      auto read_elem = [&]<std::size_t _i>() {
-        if (!ok || early_done) return;
-        if constexpr (_i > 0) {
-          p = skip_ws_fast(p, _end);
-          if (p >= _end || *p != ',') [[unlikely]] {
-            if (p < _end && *p == ']') {
-              if constexpr (tuple_tail_all_optional<_is_rfl, Tup, _i>()) {
-                if (fill_tuple_tail<_is_rfl, Tup, _i>(_out)) {
-                  early_done = true;
-                  ++p;
-                  return;
-                }
-              }
-            }
-            ok = false;
-            return;
-          }
-          p = skip_ws_fast(p + 1, _end);
-        }
-        if constexpr (_is_rfl) {
-          p = read_val(p, _end, rfl::get<_i>(_out), _depth + 1);
-        } else {
-          p = read_val(p, _end, std::get<_i>(_out), _depth + 1);
-        }
-        if (!p) [[unlikely]]
-          ok = false;
-      };
-      [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-        (read_elem.template operator()<_is>(), ...);
-      }(std::make_index_sequence<kSize>{});
-      if (!ok) [[unlikely]]
-        return nullptr;
-      if (early_done) return p;
-      p = skip_ws_fast(p, _end);
-      return (p < _end && *p == ']') ? (p + 1) : nullptr;
-    }
-  }
-
-  template <bool _is_rfl, class Tup, std::size_t _from>
-  static bool fill_tuple_tail(Tup& _out) {
-    constexpr std::size_t kSize = direct::tuple_size_any_v<Tup>;
-    return [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-      auto fill_one = [&]<std::size_t _j>() -> bool {
-        auto& elem = [&]() -> auto& {
-          if constexpr (_is_rfl)
-            return rfl::get<_j>(_out);
-          else
-            return std::get<_j>(_out);
-        }();
-        using E = std::remove_cvref_t<decltype(elem)>;
-        if constexpr (direct::is_optional_v<E> || direct::is_unique_ptr_v<E> ||
-                      direct::is_shared_ptr_v<E>) {
-          elem.reset();
-          return true;
-        } else if constexpr (std::is_default_constructible_v<E> &&
-                             std::is_move_assignable_v<E>) {
-          try {
-            elem = E{};
-            return true;
-          } catch (...) {
-            return false;
-          }
-        } else {
-          return false;
-        }
-      };
-      return (true && ... && fill_one.template operator()<_from + _is>());
-    }(std::make_index_sequence<kSize - _from>{});
-  }
-
-  template <class ArrT>
-  static const char* read_array_opt(const char* p, const char* const _end,
-                                    std::optional<ArrT>& _slot,
-                                    const int _depth) {
-    using InnerArr = typename decltype([]() {
-      if constexpr (direct::is_rfl_array_v<ArrT>) {
-        return std::type_identity<
-            std::remove_cvref_t<decltype(std::declval<const ArrT&>().arr_)>>{};
-      } else {
-        return std::type_identity<ArrT>{};
-      }
-    }())::type;
-    using E = std::remove_cv_t<typename InnerArr::value_type>;
-    constexpr std::size_t kN = std::tuple_size_v<InnerArr>;
-    if (p >= _end || *p != '[') [[unlikely]]
-      return nullptr;
-    if (_depth >= kMaxReadDepth) [[unlikely]]
-      return signal_direct_depth_exceeded();
-    p = skip_ws_fast(p + 1, _end);
-    if constexpr (kN == 0U) {
-      if (p < _end && *p == ']') {
-        _slot.emplace();
-        return p + 1;
-      }
-      return nullptr;
-    } else {
-      std::array<std::optional<E>, kN> slots;
-      for (std::size_t i = 0U; i < kN; ++i) {
-        if (i > 0U) {
-          p = skip_ws_fast(p, _end);
-          if (p >= _end || *p != ',') [[unlikely]]
-            return nullptr;
-          p = skip_ws_fast(p + 1, _end);
-        }
-        p = read_val_opt(p, _end, slots[i], _depth + 1);
-        if (!p) [[unlikely]]
-          return nullptr;
-      }
-      p = skip_ws_fast(p, _end);
-      if (p >= _end || *p != ']') [[unlikely]]
-        return nullptr;
-      [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-        if constexpr (direct::is_rfl_array_v<ArrT>) {
-          _slot.emplace(InnerArr{std::move(*slots[_is])...});
-        } else {
-          _slot.emplace(ArrT{std::move(*slots[_is])...});
-        }
-      }(std::make_index_sequence<kN>{});
-      return p + 1;
-    }
-  }
-
-  template <bool _is_rfl, class Tup>
-  static const char* read_tuple_opt(const char* p, const char* const _end,
-                                    std::optional<Tup>& _slot,
-                                    const int _depth) {
+  template <bool _inplace, bool _is_rfl, class Tup>
+  static const char* read_tuple_impl(
+      const char* p, const char* const _end,
+      std::conditional_t<_inplace, Tup&, std::optional<Tup>&> _out,
+      const int _depth) {
     constexpr std::size_t kSize = direct::tuple_size_any_v<Tup>;
     if (p >= _end || *p != '[') [[unlikely]]
       return nullptr;
@@ -1026,14 +918,16 @@ struct DirectJsonReader {
       return signal_direct_depth_exceeded();
     p = skip_ws_fast(p + 1, _end);
     if constexpr (kSize == 0U) {
-      if (p < _end && *p == ']') {
-        _slot.emplace();
-        return p + 1;
-      }
-      return nullptr;
+      if (p >= _end || *p != ']') [[unlikely]]
+        return nullptr;
+      if constexpr (!_inplace) _out.emplace();
+      return p + 1;
     } else {
-      auto make_opt_tuple =
-          []<std::size_t... _is>(std::index_sequence<_is...>) {
+      auto make_slots = [&]() {
+        if constexpr (_inplace) {
+          return 0;
+        } else {
+          return []<std::size_t... _is>(std::index_sequence<_is...>) {
             if constexpr (_is_rfl) {
               return std::tuple<std::optional<
                   std::remove_cvref_t<rfl::tuple_element_t<_is, Tup>>>...>{};
@@ -1041,33 +935,70 @@ struct DirectJsonReader {
               return std::tuple<std::optional<
                   std::remove_cvref_t<std::tuple_element_t<_is, Tup>>>...>{};
             }
-          };
-      auto slots = make_opt_tuple(std::make_index_sequence<kSize>{});
-      auto fill_opt_tail = [&]<std::size_t _from>() -> bool {
+          }(std::make_index_sequence<kSize>{});
+        }
+      };
+      auto slots = make_slots();
+
+      auto fill_tail = [&]<std::size_t _from>() -> bool {
         return [&]<std::size_t... _is>(std::index_sequence<_is...>) {
           auto fill_one = [&]<std::size_t _j>() -> bool {
-            auto& s = std::get<_j>(slots);
-            using E = typename std::remove_reference_t<decltype(s)>::value_type;
-            if constexpr (std::is_default_constructible_v<E>) {
-              try {
-                s.emplace();
+            if constexpr (_inplace) {
+              auto& elem = [&]() -> auto& {
+                if constexpr (_is_rfl)
+                  return rfl::get<_j>(_out);
+                else
+                  return std::get<_j>(_out);
+              }();
+              using E = std::remove_cvref_t<decltype(elem)>;
+              if constexpr (direct::is_optional_v<E> ||
+                            direct::is_unique_ptr_v<E> ||
+                            direct::is_shared_ptr_v<E>) {
+                elem.reset();
                 return true;
-              } catch (...) {
+              } else if constexpr (std::is_default_constructible_v<E> &&
+                                   std::is_move_assignable_v<E>) {
+                try {
+                  elem = E{};
+                  return true;
+                } catch (...) {
+                  return false;
+                }
+              } else {
                 return false;
               }
             } else {
-              return false;
+              auto& s = std::get<_j>(slots);
+              using E =
+                  typename std::remove_reference_t<decltype(s)>::value_type;
+              if constexpr (std::is_default_constructible_v<E>) {
+                try {
+                  s.emplace();
+                  return true;
+                } catch (...) {
+                  return false;
+                }
+              } else {
+                return false;
+              }
             }
           };
           return (true && ... && fill_one.template operator()<_from + _is>());
         }(std::make_index_sequence<kSize - _from>{});
       };
+
+      auto commit_opt = [&]() {
+        if constexpr (!_inplace) {
+          [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+            _out.emplace(std::move(*std::get<_is>(slots))...);
+          }(std::make_index_sequence<kSize>{});
+        }
+      };
+
       if (p < _end && *p == ']') [[unlikely]] {
         if constexpr (tuple_tail_all_optional<_is_rfl, Tup, 0>()) {
-          if (!fill_opt_tail.template operator()<0>()) return nullptr;
-          [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-            _slot.emplace(std::move(*std::get<_is>(slots))...);
-          }(std::make_index_sequence<kSize>{});
+          if (!fill_tail.template operator()<0>()) return nullptr;
+          commit_opt();
           return p + 1;
         }
         return nullptr;
@@ -1081,7 +1012,7 @@ struct DirectJsonReader {
           if (p >= _end || *p != ',') [[unlikely]] {
             if (p < _end && *p == ']') {
               if constexpr (tuple_tail_all_optional<_is_rfl, Tup, _i>()) {
-                if (fill_opt_tail.template operator()<_i>()) {
+                if (fill_tail.template operator()<_i>()) {
                   early_done = true;
                   ++p;
                   return;
@@ -1093,7 +1024,15 @@ struct DirectJsonReader {
           }
           p = skip_ws_fast(p + 1, _end);
         }
-        p = read_val_opt(p, _end, std::get<_i>(slots), _depth + 1);
+        if constexpr (_inplace) {
+          if constexpr (_is_rfl) {
+            p = read_val(p, _end, rfl::get<_i>(_out), _depth + 1);
+          } else {
+            p = read_val(p, _end, std::get<_i>(_out), _depth + 1);
+          }
+        } else {
+          p = read_val_opt(p, _end, std::get<_i>(slots), _depth + 1);
+        }
         if (!p) [[unlikely]]
           ok = false;
       };
@@ -1108,9 +1047,7 @@ struct DirectJsonReader {
           return nullptr;
         ++p;
       }
-      [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-        _slot.emplace(std::move(*std::get<_is>(slots))...);
-      }(std::make_index_sequence<kSize>{});
+      commit_opt();
       return p;
     }
   }
@@ -1675,11 +1612,11 @@ struct DirectJsonReader {
 
   // --- Root Document Entry Point ---
 
-  template <class T>
+  template <class T, bool _strict_inf_nan = true>
   static bool try_read_str(const std::string_view _json_str,
                            std::optional<T>& _out,
                            std::optional<Error>& _fast_err) {
-    DirectRootStateGuard root_guard;
+    DirectRootStateGuard root_guard(_strict_inf_nan);
     const char* const end = _json_str.data() + _json_str.size();
     const char* const start_p = skip_ws_fast(_json_str.data(), end);
     const char* p = start_p;

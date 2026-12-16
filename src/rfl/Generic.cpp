@@ -32,8 +32,58 @@ SOFTWARE.
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
+
+#include "rfl/internal/cold.hpp"
 
 namespace rfl {
+
+namespace {
+
+thread_local int g_generic_destroy_depth = 0;
+
+RFL_COLD void drain_generic_iterative(Generic& _root) noexcept {
+  auto is_nonempty_container = [](const Generic& _g) noexcept {
+    if (const auto* obj = std::get_if<Generic::Object>(&_g.get())) {
+      return !obj->empty();
+    }
+    if (const auto* arr = std::get_if<Generic::Array>(&_g.get())) {
+      return !arr->empty();
+    }
+    return false;
+  };
+  try {
+    std::vector<Generic> worklist;
+    auto drain_children = [&](Generic& _node) {
+      if (auto* obj = std::get_if<Generic::Object>(&_node.get())) {
+        for (auto& kv : *obj) {
+          if (is_nonempty_container(kv.second)) {
+            worklist.push_back(std::move(kv.second));
+            kv.second.get().emplace<std::nullopt_t>(std::nullopt);
+          }
+        }
+        obj->clear();
+      } else if (auto* arr = std::get_if<Generic::Array>(&_node.get())) {
+        for (auto& elem : *arr) {
+          if (is_nonempty_container(elem)) {
+            worklist.push_back(std::move(elem));
+            elem.get().emplace<std::nullopt_t>(std::nullopt);
+          }
+        }
+        arr->clear();
+      }
+    };
+    drain_children(_root);
+    while (!worklist.empty()) {
+      Generic cur = std::move(worklist.back());
+      worklist.pop_back();
+      drain_children(cur);
+    }
+  } catch (...) {
+  }
+}
+
+}  // namespace
 
 Generic::Generic() noexcept : value_(std::nullopt) {}
 
@@ -51,66 +101,23 @@ Generic::Generic(ReflectionType&& _r) noexcept
     : value_(from_reflection_type(std::move(_r))) {}
 
 Generic::~Generic() {
-  // Fast path: non-container leaves (Null, bool, int64, double, string) need
-  // no iterative teardown.
-  auto is_nonempty_container = [](const Generic& _g) noexcept {
-    if (const auto* obj = std::get_if<Object>(&_g.value_)) {
-      return !obj->empty();
-    }
-    if (const auto* arr = std::get_if<Array>(&_g.value_)) {
-      return !arr->empty();
-    }
-    return false;
-  };
-  if (!is_nonempty_container(*this)) {
-    return;
-  }
-  // Common 1-level container of scalar/string leaves: avoid heap worklist.
-  bool has_nested_container = false;
   if (const auto* obj = std::get_if<Object>(&value_)) {
-    for (const auto& kv : *obj) {
-      if (is_nonempty_container(kv.second)) {
-        has_nested_container = true;
-        break;
-      }
-    }
+    if (obj->empty()) return;
   } else if (const auto* arr = std::get_if<Array>(&value_)) {
-    for (const auto& elem : *arr) {
-      if (is_nonempty_container(elem)) {
-        has_nested_container = true;
-        break;
-      }
-    }
-  }
-  if (!has_nested_container) {
+    if (arr->empty()) return;
+  } else {
     return;
   }
-  // Iterative drain prevents call-stack overflow when destroying arbitrarily
-  // deep nested Generic trees.
-  std::vector<Generic> worklist;
-  auto drain_children = [&](Generic& _node) {
-    if (auto* obj = std::get_if<Object>(&_node.value_)) {
-      for (auto& kv : *obj) {
-        if (is_nonempty_container(kv.second)) {
-          worklist.push_back(std::move(kv.second));
-        }
-      }
-      obj->clear();
-    } else if (auto* arr = std::get_if<Array>(&_node.value_)) {
-      for (auto& elem : *arr) {
-        if (is_nonempty_container(elem)) {
-          worklist.push_back(std::move(elem));
-        }
-      }
-      arr->clear();
-    }
+  struct DepthGuard {
+    int& d;
+    explicit DepthGuard(int& _d) noexcept : d(_d) { ++d; }
+    ~DepthGuard() noexcept { --d; }
   };
-  drain_children(*this);
-  while (!worklist.empty()) {
-    Generic cur = std::move(worklist.back());
-    worklist.pop_back();
-    drain_children(cur);
+  const DepthGuard guard(g_generic_destroy_depth);
+  if (guard.d >= 64) [[unlikely]] {
+    drain_generic_iterative(*this);
   }
+  value_.emplace<std::nullopt_t>(std::nullopt);
 }
 
 Generic::VariantType Generic::from_reflection_type(

@@ -16,6 +16,7 @@ Copyright (c) 2023-2026 Code17 GmbH
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -83,9 +84,6 @@ RFL_COLD Error diag_root_cold(const std::string_view _json_str,
                               const ReadFlag _flag, const bool _fail_fast,
                               const DirectDiagFn _root_fn) {
   std::string err_msg;
-  if (!validate_json_syntax_cold(_json_str, err_msg, _flag)) {
-    return Error(std::move(err_msg));
-  }
   std::string pre_storage;
   std::string_view sv = _json_str;
   if (_flag & (allow_bom | allow_comments | allow_trailing_commas)) {
@@ -94,10 +92,14 @@ RFL_COLD Error diag_root_cold(const std::string_view _json_str,
       return Error(std::move(err_msg));
     }
   }
-  DirectAllowInfNanGuard inf_guard((_flag & allow_inf_and_nan) != 0U);
+  const ReadFlag inf_flag = _flag & allow_inf_and_nan;
+  if (!validate_json_syntax_cold(sv, err_msg, inf_flag)) {
+    return Error(std::move(err_msg));
+  }
+  DirectAllowInfNanGuard inf_guard(inf_flag != 0U);
   const char* const end = sv.data() + sv.size();
   const char* const p = skip_ws_fast(sv.data(), end);
-  DirectDiagCtx ctx{_fail_fast, false};
+  DirectDiagCtx ctx{_fail_fast};
   std::optional<Error> err;
   (void)_root_fn(p, end, ctx, 0, err);
   if (err.has_value()) {
@@ -128,28 +130,30 @@ RFL_COLD const char* diag_double_cold(const char* _p, const char* _end,
                        Error("Could not cast to double."));
 }
 
-RFL_COLD const char* diag_signed_cold(const char* _p, const char* _end,
-                                      const std::int64_t _min_v,
-                                      const std::int64_t _max_v, DirectDiagCtx&,
-                                      const int _depth,
-                                      std::optional<Error>& _err_out) {
+namespace {
+
+template <class IntT>
+RFL_COLD const char* diag_int_cold(const char* _p, const char* _end,
+                                   const IntT _min_v, const IntT _max_v,
+                                   const int _depth,
+                                   std::optional<Error>& _err_out) {
+  constexpr bool kSigned = std::is_signed_v<IntT>;
+  constexpr const char* kCastErr =
+      kSigned ? "Could not cast to int." : "Could not cast to uint.";
   if (_p >= _end) return nullptr;
   const char c = *_p;
-  if (c != '-' && (c < '0' || c > '9')) {
-    return fail_and_skip(_p, _end, _depth, _err_out,
-                         Error("Could not cast to int."));
+  if ((c < '0' || c > '9') && (!kSigned || c != '-')) {
+    return fail_and_skip(_p, _end, _depth, _err_out, Error(kCastErr));
   }
-  // Check whether the JSON token is a float/exp vs an integer (possibly out of
-  // range).
   const char* const val_end = skip_json_value_cold(_p, _end, _depth);
   if (!val_end) return nullptr;
   for (const char* q = _p; q < val_end; ++q) {
     if (*q == '.' || *q == 'e' || *q == 'E') {
-      _err_out.emplace("Could not cast to int.");
+      _err_out.emplace(kCastErr);
       return val_end;
     }
   }
-  std::int64_t v = 0;
+  IntT v = 0;
   const char* const nxt = read_int_direct(_p, _end, v);
   if (nxt && nxt == val_end) {
     if (v < _min_v || v > _max_v) {
@@ -157,44 +161,36 @@ RFL_COLD const char* diag_signed_cold(const char* _p, const char* _end,
     }
     return val_end;
   }
-  if (c != '-') {
-    std::uint64_t uv = 0;
-    const char* const unxt = read_int_direct(_p, _end, uv);
-    if (unxt && unxt == val_end) {
-      _err_out.emplace("Integer is out of range for the target type.");
-      return val_end;
+  if constexpr (kSigned) {
+    if (c != '-') {
+      std::uint64_t uv = 0;
+      const char* const unxt = read_int_direct(_p, _end, uv);
+      if (unxt && unxt == val_end) {
+        _err_out.emplace("Integer is out of range for the target type.");
+        return val_end;
+      }
     }
   }
-  _err_out.emplace("Could not cast to int.");
+  _err_out.emplace(kCastErr);
   return val_end;
+}
+
+}  // namespace
+
+RFL_COLD const char* diag_signed_cold(const char* _p, const char* _end,
+                                      const std::int64_t _min_v,
+                                      const std::int64_t _max_v, DirectDiagCtx&,
+                                      const int _depth,
+                                      std::optional<Error>& _err_out) {
+  return diag_int_cold<std::int64_t>(_p, _end, _min_v, _max_v, _depth,
+                                     _err_out);
 }
 
 RFL_COLD const char* diag_unsigned_cold(const char* _p, const char* _end,
                                         const std::uint64_t _max_v,
                                         DirectDiagCtx&, const int _depth,
                                         std::optional<Error>& _err_out) {
-  if (_p >= _end) return nullptr;
-  const char c = *_p;
-  if (c < '0' || c > '9') {
-    return fail_and_skip(_p, _end, _depth, _err_out,
-                         Error("Could not cast to uint."));
-  }
-  const char* const val_end = skip_json_value_cold(_p, _end, _depth);
-  if (!val_end) return nullptr;
-  for (const char* q = _p; q < val_end; ++q) {
-    if (*q == '.' || *q == 'e' || *q == 'E') {
-      _err_out.emplace("Could not cast to uint.");
-      return val_end;
-    }
-  }
-  std::uint64_t v = 0;
-  const char* const nxt = read_int_direct(_p, _end, v);
-  if (!nxt || nxt != val_end) {
-    _err_out.emplace("Could not cast to uint.");
-  } else if (v > _max_v) {
-    _err_out.emplace("Integer is out of range for the target type.");
-  }
-  return val_end;
+  return diag_int_cold<std::uint64_t>(_p, _end, 0ULL, _max_v, _depth, _err_out);
 }
 
 RFL_COLD const char* diag_string_cold(const char* _p, const char* _end,
@@ -492,7 +488,7 @@ RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
       if (p >= _end || *p != ':') return nullptr;
       p = skip_ws_fast(p + 1, _end);
 
-      const int idx = _desc.match_key(key);
+      const int idx = _desc.match_key ? _desc.match_key(key) : -1;
       if (idx >= 0 &&
           !bit_is_set(seen_lo, seen_hi, static_cast<std::size_t>(idx))) {
         const auto uidx = static_cast<std::size_t>(idx);
@@ -577,60 +573,6 @@ RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
   return p;
 }
 
-RFL_COLD const char* diag_empty_struct_cold(
-    const char* _p, const char* _end, const bool _no_extra,
-    const bool _with_default, const std::string_view* const _ignore_key,
-    DirectDiagCtx& _ctx, const int _depth, std::optional<Error>& _err_out) {
-  if (_depth >= kMaxDiagDepth) {
-    return fail_depth_exceeded(_p, _end, _depth, _err_out);
-  }
-  if (_p >= _end || *_p != '{') {
-    return fail_and_skip(_p, _end, _depth, _err_out,
-                         Error("Could not cast to object!"));
-  }
-  const char* p = skip_ws_fast(_p + 1, _end);
-  if (p >= _end) return nullptr;
-  if (*p == '}') return p + 1;
-  std::vector<Error> errors;
-  bool ignored_seen = false;
-  std::string key;
-  for (;;) {
-    p = scan_string_into_fast(p, _end, key);
-    if (!p) return nullptr;
-    p = skip_ws_fast(p, _end);
-    if (p >= _end || *p != ':') return nullptr;
-    p = skip_ws_fast(p + 1, _end);
-    if (_ignore_key && !ignored_seen && key == *_ignore_key) {
-      ignored_seen = true;
-    } else if (_no_extra) {
-      errors.push_back(_with_default
-                           ? parsing::make_unused_field_with_default_error(key)
-                           : parsing::make_unused_field_error(key));
-      if (_ctx.fail_fast) {
-        _err_out.emplace(std::move(errors[0]));
-        return skip_json_value_cold(_p, _end, _depth);
-      }
-    }
-    p = skip_json_value_cold(p, _end, _depth + 1);
-    if (!p) return nullptr;
-    p = skip_ws_fast(p, _end);
-    if (p >= _end) return nullptr;
-    if (*p == ',') {
-      p = skip_ws_fast(p + 1, _end);
-      continue;
-    }
-    if (*p == '}') {
-      ++p;
-      break;
-    }
-    return nullptr;
-  }
-  if (!errors.empty()) {
-    _err_out.emplace(parsing::to_single_error(std::move(errors)));
-  }
-  return p;
-}
-
 RFL_COLD const char* diag_tagged_union_cold(
     const char* _p, const char* _end, const DirectDiagTaggedUnionDesc& _desc,
     DirectDiagCtx& _ctx, const int _depth, std::optional<Error>& _err_out) {
@@ -673,10 +615,6 @@ RFL_COLD const char* diag_tagged_union_cold(
   } else if (_desc.alt_struct_descs[uidx]) {
     next = diag_struct_cold(_p, _end, *_desc.alt_struct_descs[uidx],
                             &_desc.disc, _ctx, _depth + 1, alt_err);
-  } else if (_desc.alt_is_empty_struct[uidx]) {
-    next = diag_empty_struct_cold(_p, _end, _desc.no_extra_fields,
-                                  _desc.with_default, &_desc.disc, _ctx,
-                                  _depth + 1, alt_err);
   } else {
     return _desc.fallback_tu_fn(_p, _end, _ctx, _depth + 1, _err_out);
   }

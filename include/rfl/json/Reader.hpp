@@ -56,22 +56,25 @@ struct Reader {
 
   rfl::Result<InputVarType> get_field_from_array(
       const size_t _idx, const InputArrayType _arr) const noexcept {
-    if (!_arr.val_ || !_arr.val_->is_arr() ||
-        _idx >= _arr.val_->as_arr().size()) {
+    if (!_arr.val_ || !_arr.val_->is_arr() || _idx >= _arr.val_->arr_size()) {
       if (parsing::variant_probe_suppress_errors()) [[unlikely]] {
         return error(Error());
       }
       return error("Index " + std::to_string(_idx) + " of of bounds.");
     }
-    return InputVarType(_arr.val_->as_arr()[_idx]);
+    const auto* it = _arr.val_->arr_head();
+    for (size_t i = 0; i < _idx; ++i) {
+      it = it->next;
+    }
+    return InputVarType(it->val);
   }
 
   rfl::Result<InputVarType> get_field_from_object(
       const std::string& _name, const InputObjectType _obj) const noexcept {
     if (_obj.val_ && _obj.val_->is_obj()) {
-      for (const auto& [k, v] : _obj.val_->as_obj()) {
-        if (k == _name) {
-          return InputVarType(v);
+      for (const auto* it = _obj.val_->obj_head(); it; it = it->next) {
+        if (it->key_sv() == _name) {
+          return InputVarType(it->val);
         }
       }
     }
@@ -88,14 +91,13 @@ struct Reader {
   template <class ArrayReader>
   std::optional<Error> read_array(const ArrayReader& _array_reader,
                                   const InputArrayType& _arr) const noexcept {
-    const auto& elems = _arr.val_->as_arr();
-    if constexpr (requires { _array_reader.reserve(elems.size()); }) {
-      if (auto err = _array_reader.reserve(elems.size())) {
+    if constexpr (requires { _array_reader.reserve(_arr.val_->arr_size()); }) {
+      if (auto err = _array_reader.reserve(_arr.val_->arr_size())) {
         return err;
       }
     }
-    for (const internal::JsonDomNode* val : elems) {
-      auto err = _array_reader.read(InputVarType(val));
+    for (const auto* it = _arr.val_->arr_head(); it; it = it->next) {
+      auto err = _array_reader.read(InputVarType(it->val));
       if (err) {
         return err;
       }
@@ -106,8 +108,8 @@ struct Reader {
   template <class ObjectReader>
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    const InputObjectType& _obj) const noexcept {
-    for (const auto& [k, val] : _obj.val_->as_obj()) {
-      _object_reader.read(std::string_view(k), InputVarType(val));
+    for (const auto* it = _obj.val_->obj_head(); it; it = it->next) {
+      _object_reader.read(it->key_sv(), InputVarType(it->val));
     }
     return std::nullopt;
   }
@@ -118,7 +120,8 @@ struct Reader {
       if (!_var.val_ || !_var.val_->is_str()) {
         return parsing::probe_error("Could not cast to string.");
       }
-      return _var.val_->as_str();
+      const auto sv = _var.val_->as_str();
+      return std::string(sv.data(), sv.size());
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, Bytestring>()) {
       if (!_var.val_ || !_var.val_->is_str()) {

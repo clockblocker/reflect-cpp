@@ -26,202 +26,94 @@ SOFTWARE.
 
 #include "rfl/json/Writer.hpp"
 
-#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <istream>
+#include <limits>
 #include <memory>
+#include <new>
 #include <ostream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <utility>
+#include <type_traits>
 #include <vector>
 
 #include "rfl/json/internal/DirectJsonBuf.hpp"
-#include "rfl/json/internal/DirectJsonPrimitives.hpp"
 #include "rfl/json/internal/JsonDom.hpp"
 #include "rfl/json/internal/stream_io.hpp"
 
 namespace rfl::json {
 
-Writer::Writer() : doc_(std::make_shared<internal::JsonDomDoc>()) {}
-
-Writer::OutputArrayType Writer::array_as_root(const size_t) const {
-  auto* const arr = doc_->alloc_array();
-  doc_->root = arr;
-  return OutputArrayType(arr);
-}
-
-Writer::OutputObjectType Writer::object_as_root(const size_t) const {
-  auto* const obj = doc_->alloc_object();
-  doc_->root = obj;
-  return OutputObjectType(obj);
-}
-
-Writer::OutputVarType Writer::null_as_root() const {
-  auto* const null = doc_->alloc_null();
-  doc_->root = null;
-  return OutputVarType(null);
-}
-
-Writer::OutputArrayType Writer::add_array_to_array(
-    const size_t, OutputArrayType* _parent) const {
-  auto* const arr = doc_->alloc_array();
-  _parent->val_->as_arr().push_back(arr);
-  return OutputArrayType(arr);
-}
-
-Writer::OutputArrayType Writer::add_array_to_object(
-    const std::string_view& _name, const size_t,
-    OutputObjectType* _parent) const {
-  auto* const arr = doc_->alloc_array();
-  _parent->val_->as_obj().emplace_back(
-      std::string(_name.empty() ? "" : _name.data(), _name.size()), arr);
-  return OutputArrayType(arr);
-}
-
-Writer::OutputObjectType Writer::add_object_to_array(
-    const size_t, OutputArrayType* _parent) const {
-  auto* const obj = doc_->alloc_object();
-  _parent->val_->as_arr().push_back(obj);
-  return OutputObjectType(obj);
-}
-
-Writer::OutputObjectType Writer::add_object_to_object(
-    const std::string_view& _name, const size_t,
-    OutputObjectType* _parent) const {
-  auto* const obj = doc_->alloc_object();
-  _parent->val_->as_obj().emplace_back(
-      std::string(_name.empty() ? "" : _name.data(), _name.size()), obj);
-  return OutputObjectType(obj);
-}
-
-Writer::OutputVarType Writer::add_null_to_array(
-    OutputArrayType* _parent) const {
-  auto* const null = doc_->alloc_null();
-  _parent->val_->as_arr().push_back(null);
-  return OutputVarType(null);
-}
-
-Writer::OutputVarType Writer::add_null_to_object(
-    const std::string_view& _name, OutputObjectType* _parent) const {
-  auto* const null = doc_->alloc_null();
-  _parent->val_->as_obj().emplace_back(
-      std::string(_name.empty() ? "" : _name.data(), _name.size()), null);
-  return OutputVarType(null);
-}
-
-void Writer::end_array(OutputArrayType*) const noexcept {}
-
-void Writer::end_object(OutputObjectType*) const noexcept {}
-
 namespace internal {
+
+static_assert(std::is_trivially_destructible_v<JsonDomNode>);
+static_assert(std::is_trivially_destructible_v<JsonDomArrItem>);
+static_assert(std::is_trivially_destructible_v<JsonDomObjItem>);
+
+struct JsonDomDoc::Slab {
+  Slab* prev;
+  std::size_t cap;
+};
 
 namespace {
 
-constexpr int kDomWriteMaxDepth = 256;
+static_assert(alignof(JsonDomNode) <= 8U && alignof(JsonDomArrItem) <= 8U &&
+              alignof(JsonDomObjItem) <= 8U &&
+              (sizeof(JsonDomDoc::Slab) % 8U) == 0U);
 
-/// Parses a single JSON number into `JsonDomDoc`, preserving exact `uint64_t`
-/// (`[0, UINT64_MAX]`), negative `int64_t` (`[INT64_MIN, -1]` plus bare `"-0"`
-/// as `int64_t{0}`), and IEEE-754 `double` (fractional, exponential, or
-/// >64-bit integers).
-const char* parse_dom_number(const char* p, const char* const _end,
-                             JsonDomDoc& _doc, JsonDomNode*& _node_out,
-                             const bool _allow_inf_nan, std::string& _err) {
-  const char* const start = p;
-  if (p >= _end) {
-    _err = "Could not parse document: unexpected end of data";
-    return nullptr;
+inline void* dom_alloc_bytes(JsonDomDoc& _doc, const std::size_t _bytes) {
+  constexpr std::size_t kMax = (std::numeric_limits<std::size_t>::max)();
+  if (_bytes > kMax - 7U) [[unlikely]] {
+    throw std::bad_alloc();
   }
-  bool neg = false;
-  if (*p == '-') {
-    neg = true;
-    ++p;
-    if (p >= _end) {
-      _err = "Could not parse document: invalid number";
-      return nullptr;
-    }
-  }
-  const unsigned d0 =
-      static_cast<unsigned>(static_cast<unsigned char>(*p) - '0');
-  if (d0 > 9U) {
-    if (_allow_inf_nan) {
-      double dv = 0.0;
-      const char* nxt = finish_scan_f64_fail_cold(start, _end, false, dv);
-      if (nxt) {
-        _node_out = _doc.alloc_double(dv);
-        return nxt;
-      }
-    }
-    _err = "Could not parse document: invalid number";
-    return nullptr;
-  }
-  ++p;
-
-  if (d0 == 0U) {
-    if (p < _end) {
-      const unsigned char nxt = static_cast<unsigned char>(*p);
-      if (nxt == '.' || nxt == 'e' || nxt == 'E') {
-        DirectBailoutGuard oor_guard(false);
-        double dv = 0.0;
-        const char* after = scan_f64_hot(start, _end, dv);
-        if (!after) {
-          _err = oor_guard.flag
-                     ? "Could not parse document: number out of range"
-                     : "Could not parse document: invalid number";
-          return nullptr;
-        }
-        _node_out = _doc.alloc_double(dv);
-        return after;
-      }
-      if (static_cast<unsigned>(nxt - '0') <= 9U) {
-        _err = "Could not parse document: invalid number";
-        return nullptr;
-      }
-    }
-    _node_out = neg ? _doc.alloc_int(0) : _doc.alloc_uint(0ULL);
+  const std::size_t sz = (_bytes + 7U) & ~std::size_t{7U};
+  if (static_cast<std::size_t>(_doc.end_ - _doc.cur_) >= sz) [[likely]] {
+    void* const p = _doc.cur_;
+    _doc.cur_ += sz;
     return p;
   }
-
-  std::uint64_t val = d0;
-  bool overflow = false;
-  const std::uint64_t limit =
-      neg ? 9223372036854775808ULL : 18446744073709551615ULL;
-
-  while (p < _end) {
-    const unsigned d =
-        static_cast<unsigned>(static_cast<unsigned char>(*p) - '0');
-    if (d > 9U) break;
-    if (val > limit / 10ULL || (val == limit / 10ULL && d > (limit % 10ULL))) {
-      overflow = true;
-      break;
-    }
-    val = val * 10ULL + d;
-    ++p;
+  constexpr std::size_t kHdr = sizeof(JsonDomDoc::Slab);
+  if (sz > kMax - kHdr) [[unlikely]] {
+    throw std::bad_alloc();
   }
-
-  if (overflow || (p < _end && (*p == '.' || *p == 'e' || *p == 'E'))) {
-    DirectBailoutGuard oor_guard(false);
-    double dv = 0.0;
-    const char* after = scan_f64_hot(start, _end, dv);
-    if (!after) {
-      _err = oor_guard.flag ? "Could not parse document: number out of range"
-                            : "Could not parse document: invalid number";
-      return nullptr;
-    }
-    _node_out = _doc.alloc_double(dv);
-    return after;
+  std::size_t next_cap = _doc.head_ ? (_doc.head_->cap * 2U) : 4096U;
+  if (next_cap > 65536U) next_cap = 65536U;
+  const std::size_t payload_cap = (sz > next_cap) ? sz : next_cap;
+  if (payload_cap > kMax - kHdr) [[unlikely]] {
+    throw std::bad_alloc();
   }
-
-  if (neg) {
-    _node_out =
-        _doc.alloc_int(static_cast<std::int64_t>(std::uint64_t{0} - val));
-  } else {
-    _node_out = _doc.alloc_uint(val);
+  auto* const slab =
+      static_cast<JsonDomDoc::Slab*>(std::malloc(kHdr + payload_cap));
+  if (!slab) [[unlikely]] {
+    throw std::bad_alloc();
   }
-  return p;
+  slab->prev = _doc.head_;
+  slab->cap = payload_cap;
+  _doc.head_ = slab;
+  char* const base = reinterpret_cast<char*>(slab) + kHdr;
+  _doc.cur_ = base + sz;
+  _doc.end_ = base + payload_cap;
+  return base;
+}
+
+inline const char* dom_copy_str(JsonDomDoc& _doc, const std::string_view _sv) {
+  if (_sv.empty()) {
+    return "";
+  }
+  char* const buf = static_cast<char*>(dom_alloc_bytes(_doc, _sv.size() + 1U));
+  std::memcpy(buf, _sv.data(), _sv.size());
+  buf[_sv.size()] = '\0';
+  return buf;
+}
+
+inline JsonDomNode* dom_alloc_node(JsonDomDoc& _doc,
+                                   const JsonDomNode::Kind _kind) {
+  auto* const n =
+      new (dom_alloc_bytes(_doc, sizeof(JsonDomNode))) JsonDomNode();
+  n->kind_ = _kind;
+  return n;
 }
 
 bool try_write_dom_scalar(DirectJsonBuf& _buf, const JsonDomNode& _node) {
@@ -242,7 +134,7 @@ bool try_write_dom_scalar(DirectJsonBuf& _buf, const JsonDomNode& _node) {
       _buf.write_double(_node.as_num());
       return true;
     case JsonDomNode::Kind::String: {
-      const auto& s = _node.as_str();
+      const auto s = _node.as_str();
       _buf.write_string(s.data(), s.size());
       return true;
     }
@@ -253,279 +145,168 @@ bool try_write_dom_scalar(DirectJsonBuf& _buf, const JsonDomNode& _node) {
 
 void write_dom_iterative(DirectJsonBuf& _buf, const JsonDomNode* _root) {
   struct Frame {
-    const JsonDomNode* node;
-    std::size_t idx;
+    const void* next;
+    bool is_obj;
+    bool first;
   };
-  std::vector<Frame> stack;
-  stack.reserve(64);
-  stack.push_back(Frame{_root, 0U});
-  while (!stack.empty()) {
-    Frame& f = stack.back();
-    if (!f.node) {
+  constexpr std::size_t kInlineCap = 64U;
+  Frame inline_stack[kInlineCap];
+  std::size_t sp = 0U;
+  std::vector<Frame> heap_stack;
+
+  auto push_frame = [&](const Frame& _f) {
+    if (heap_stack.empty() && sp < kInlineCap) [[likely]] {
+      inline_stack[sp++] = _f;
+    } else {
+      if (heap_stack.empty()) {
+        heap_stack.reserve(128U);
+        heap_stack.insert(heap_stack.end(), inline_stack, inline_stack + sp);
+        sp = 0U;
+      }
+      heap_stack.push_back(_f);
+    }
+  };
+  auto push_node = [&](const JsonDomNode* _node) {
+    if (!_node) {
       _buf.write_null();
-      stack.pop_back();
-      continue;
+      return;
     }
-    if (try_write_dom_scalar(_buf, *f.node)) {
-      stack.pop_back();
-      continue;
+    if (try_write_dom_scalar(_buf, *_node)) {
+      return;
     }
-    if (f.node->is_obj()) {
-      const auto& obj = f.node->as_obj();
-      if (f.idx == 0U) _buf.put('{');
-      if (f.idx < obj.size()) {
-        const auto& kv = obj[f.idx];
-        _buf.write_key(kv.first, f.idx > 0U);
-        ++f.idx;
-        stack.push_back(Frame{kv.second, 0U});
+    if (_node->is_obj()) {
+      _buf.put('{');
+      push_frame(Frame{_node->obj_head(), true, true});
+    } else {
+      _buf.put('[');
+      push_frame(Frame{_node->arr_head(), false, true});
+    }
+  };
+
+  push_node(_root);
+  while (sp > 0U || !heap_stack.empty()) {
+    Frame& f = heap_stack.empty() ? inline_stack[sp - 1U] : heap_stack.back();
+    if (f.is_obj) {
+      const auto* const kv = static_cast<const JsonDomObjItem*>(f.next);
+      if (kv) {
+        _buf.write_key(kv->key_sv(), !f.first);
+        f.first = false;
+        f.next = kv->next;
+        push_node(kv->val);
       } else {
         _buf.put('}');
-        stack.pop_back();
+        if (heap_stack.empty())
+          --sp;
+        else
+          heap_stack.pop_back();
       }
     } else {
-      const auto& arr = f.node->as_arr();
-      if (f.idx == 0U) _buf.put('[');
-      if (f.idx < arr.size()) {
-        if (f.idx > 0U) _buf.put(',');
-        const JsonDomNode* child = arr[f.idx];
-        ++f.idx;
-        stack.push_back(Frame{child, 0U});
+      const auto* const item = static_cast<const JsonDomArrItem*>(f.next);
+      if (item) {
+        if (!f.first) _buf.put(',');
+        f.first = false;
+        f.next = item->next;
+        push_node(item->val);
       } else {
         _buf.put(']');
-        stack.pop_back();
+        if (heap_stack.empty())
+          --sp;
+        else
+          heap_stack.pop_back();
       }
     }
-  }
-}
-
-void write_dom_into_buf(DirectJsonBuf& _buf, const JsonDomNode* _node,
-                        const int _depth = 0) {
-  if (!_node) {
-    _buf.write_null();
-    return;
-  }
-  if (_depth >= kDomWriteMaxDepth) [[unlikely]] {
-    write_dom_iterative(_buf, _node);
-    return;
-  }
-  if (try_write_dom_scalar(_buf, *_node)) {
-    return;
-  }
-  if (_node->is_obj()) {
-    _buf.put('{');
-    bool comma = false;
-    for (const auto& [k, v] : _node->as_obj()) {
-      _buf.write_key(k, comma);
-      comma = true;
-      write_dom_into_buf(_buf, v, _depth + 1);
-    }
-    _buf.put('}');
-  } else {
-    _buf.put('[');
-    bool comma = false;
-    for (const JsonDomNode* elem : _node->as_arr()) {
-      if (comma) _buf.put(',');
-      comma = true;
-      write_dom_into_buf(_buf, elem, _depth + 1);
-    }
-    _buf.put(']');
   }
 }
 
 }  // namespace
 
-bool parse_json_dom(const std::string_view _json_str, const ReadFlag _flag,
-                    JsonDomDoc& _doc, std::string& _err) {
-  _doc.nodes.clear();
-  _doc.root = nullptr;
+JsonDomDoc::~JsonDomDoc() noexcept { reset(); }
 
-  std::string pre_storage;
-  std::string_view sv = _json_str;
-  if (_flag & (allow_bom | allow_comments | allow_trailing_commas)) {
-    if (!preprocess_json_read_flags(_json_str, _flag, pre_storage, sv, _err)) {
-      return false;
-    }
+void JsonDomDoc::reset() noexcept {
+  Slab* s = head_;
+  while (s) {
+    Slab* const prev = s->prev;
+    std::free(s);
+    s = prev;
   }
-  const bool allow_inf_nan = (_flag & allow_inf_and_nan) != 0U;
-  DirectAllowInfNanGuard inf_guard(allow_inf_nan);
+  head_ = nullptr;
+  cur_ = nullptr;
+  end_ = nullptr;
+  root = nullptr;
+}
 
-  const char* const end = sv.data() + sv.size();
-  const char* p = skip_ws_fast(sv.data(), end);
-  if (p >= end) {
-    _err = "Could not parse document: input data is empty";
-    return false;
+JsonDomNode* JsonDomDoc::alloc_null() {
+  return dom_alloc_node(*this, JsonDomNode::Kind::Null);
+}
+
+JsonDomNode* JsonDomDoc::alloc_bool(const bool _v) {
+  JsonDomNode* const n = dom_alloc_node(*this, JsonDomNode::Kind::Bool);
+  n->storage.b = _v;
+  return n;
+}
+
+JsonDomNode* JsonDomDoc::alloc_int(const std::int64_t _v) {
+  JsonDomNode* const n = dom_alloc_node(*this, JsonDomNode::Kind::Int);
+  n->storage.i = _v;
+  return n;
+}
+
+JsonDomNode* JsonDomDoc::alloc_uint(const std::uint64_t _v) {
+  JsonDomNode* const n = dom_alloc_node(*this, JsonDomNode::Kind::Uint);
+  n->storage.u = _v;
+  return n;
+}
+
+JsonDomNode* JsonDomDoc::alloc_double(const double _v) {
+  JsonDomNode* const n = dom_alloc_node(*this, JsonDomNode::Kind::Double);
+  n->storage.d = _v;
+  return n;
+}
+
+JsonDomNode* JsonDomDoc::alloc_string(const std::string_view _sv) {
+  JsonDomNode* const n = dom_alloc_node(*this, JsonDomNode::Kind::String);
+  n->storage.s = JsonDomNode::StrVal{dom_copy_str(*this, _sv), _sv.size()};
+  return n;
+}
+
+JsonDomNode* JsonDomDoc::alloc_array() {
+  JsonDomNode* const n = dom_alloc_node(*this, JsonDomNode::Kind::Array);
+  n->storage.a = JsonDomNode::ArrVal{nullptr, nullptr, 0U};
+  return n;
+}
+
+JsonDomNode* JsonDomDoc::alloc_object() {
+  JsonDomNode* const n = dom_alloc_node(*this, JsonDomNode::Kind::Object);
+  n->storage.o = JsonDomNode::ObjVal{nullptr, nullptr, 0U};
+  return n;
+}
+
+void JsonDomDoc::arr_push(JsonDomNode* const _arr, JsonDomNode* const _val) {
+  auto* const item = new (dom_alloc_bytes(*this, sizeof(JsonDomArrItem)))
+      JsonDomArrItem{_val, nullptr};
+  auto& a = _arr->storage.a;
+  if (a.tail) {
+    a.tail->next = item;
+  } else {
+    a.head = item;
   }
+  a.tail = item;
+  ++a.count;
+}
 
-  struct Frame {
-    JsonDomNode* container;
-    bool is_obj;
-  };
-  std::vector<Frame> stack;
-  stack.reserve(64);
-  std::string pending_key;
-
-  auto attach = [&](JsonDomNode* _node) {
-    if (stack.empty()) {
-      _doc.root = _node;
-    } else if (stack.back().is_obj) {
-      stack.back().container->as_obj().emplace_back(std::move(pending_key),
-                                                    _node);
-      pending_key.clear();
-    } else {
-      stack.back().container->as_arr().push_back(_node);
-    }
-  };
-
-  auto read_key = [&]() -> bool {
-    if (p >= end) {
-      _err = "Could not parse document: unexpected end of data";
-      return false;
-    }
-    if (*p != '"') {
-      _err = "Could not parse document: unexpected character, expected '\"'";
-      return false;
-    }
-    const char* nxt = scan_string_into_fast(p, end, pending_key);
-    if (!nxt) {
-      _err =
-          "Could not parse document: invalid string escape or UTF-8 sequence";
-      return false;
-    }
-    p = skip_ws_fast(nxt, end);
-    if (p >= end) {
-      _err = "Could not parse document: unexpected end of data";
-      return false;
-    }
-    if (*p != ':') {
-      _err = "Could not parse document: unexpected character, expected ':'";
-      return false;
-    }
-    ++p;
-    return true;
-  };
-
-  for (;;) {
-    p = skip_ws_fast(p, end);
-    if (p >= end) {
-      _err = "Could not parse document: unexpected end of data";
-      return false;
-    }
-    const char c = *p;
-    if (c == '{') {
-      JsonDomNode* obj = _doc.alloc_object();
-      attach(obj);
-      p = skip_ws_fast(p + 1, end);
-      if (p >= end) {
-        _err = "Could not parse document: unexpected end of data";
-        return false;
-      }
-      if (*p == '}') {
-        ++p;
-      } else {
-        if (*p != '"') {
-          _err =
-              "Could not parse document: unexpected character, expected '\"' "
-              "or '}'";
-          return false;
-        }
-        stack.push_back(Frame{obj, true});
-        if (!read_key()) return false;
-        continue;
-      }
-    } else if (c == '[') {
-      JsonDomNode* arr = _doc.alloc_array();
-      attach(arr);
-      p = skip_ws_fast(p + 1, end);
-      if (p >= end) {
-        _err = "Could not parse document: unexpected end of data";
-        return false;
-      }
-      if (*p == ']') {
-        ++p;
-      } else {
-        stack.push_back(Frame{arr, false});
-        continue;
-      }
-    } else if (c == '"') {
-      std::string s;
-      const char* nxt = scan_string_into_fast(p, end, s);
-      if (!nxt) {
-        _err =
-            "Could not parse document: invalid string escape or UTF-8 sequence";
-        return false;
-      }
-      p = nxt;
-      attach(_doc.alloc_string_owned(std::move(s)));
-    } else {
-      const std::size_t rem = static_cast<std::size_t>(end - p);
-      if (c == 't' && rem >= 4 && std::memcmp(p, "true", 4) == 0) {
-        p += 4;
-        attach(_doc.alloc_bool(true));
-      } else if (c == 'f' && rem >= 5 && std::memcmp(p, "false", 5) == 0) {
-        p += 5;
-        attach(_doc.alloc_bool(false));
-      } else if (c == 'n' && rem >= 4 && std::memcmp(p, "null", 4) == 0) {
-        p += 4;
-        attach(_doc.alloc_null());
-      } else if ((c >= '0' && c <= '9') || c == '-' ||
-                 (allow_inf_nan &&
-                  (c == '+' || c == 'N' || c == 'n' || c == 'I' || c == 'i'))) {
-        JsonDomNode* num = nullptr;
-        p = parse_dom_number(p, end, _doc, num, allow_inf_nan, _err);
-        if (!p) return false;
-        attach(num);
-      } else {
-        _err = "Could not parse document: unexpected character";
-        return false;
-      }
-    }
-
-    while (!stack.empty()) {
-      p = skip_ws_fast(p, end);
-      if (p >= end) {
-        _err = "Could not parse document: unexpected end of data";
-        return false;
-      }
-      if (stack.back().is_obj) {
-        if (*p == '}') {
-          ++p;
-          stack.pop_back();
-          continue;
-        }
-        if (*p != ',') {
-          _err =
-              "Could not parse document: unexpected character, expected ',' or "
-              "'}'";
-          return false;
-        }
-        p = skip_ws_fast(p + 1, end);
-        if (!read_key()) return false;
-        break;
-      } else {
-        if (*p == ']') {
-          ++p;
-          stack.pop_back();
-          continue;
-        }
-        if (*p != ',') {
-          _err =
-              "Could not parse document: unexpected character, expected ',' or "
-              "']'";
-          return false;
-        }
-        ++p;
-        break;
-      }
-    }
-    if (stack.empty()) {
-      p = skip_ws_fast(p, end);
-      if (p != end) {
-        _err = "Could not parse document: unexpected content after document";
-        return false;
-      }
-      return true;
-    }
+void JsonDomDoc::obj_push(JsonDomNode* const _obj, const std::string_view _key,
+                          JsonDomNode* const _val) {
+  const char* const kptr = dom_copy_str(*this, _key);
+  auto* const item = new (dom_alloc_bytes(*this, sizeof(JsonDomObjItem)))
+      JsonDomObjItem{kptr, _key.size(), _val, nullptr};
+  auto& o = _obj->storage.o;
+  if (o.tail) {
+    o.tail->next = item;
+  } else {
+    o.head = item;
   }
+  o.tail = item;
+  ++o.count;
 }
 
 std::string read_from_istream(std::istream& _stream) {
@@ -566,25 +347,16 @@ std::string read_from_istream(std::istream& _stream) {
 std::string write_doc_to_string(const JsonDomDoc* _doc, const WriteFlag _flag) {
   DirectJsonBuf buf;
   buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
-  write_dom_into_buf(buf, _doc ? _doc->root : nullptr);
-  if ((_flag & ~allow_inf_and_nan) == 0U) {
-    return buf.to_string();
-  }
-  return format_json_with_flags_str(std::string_view(buf.data, buf.size()),
-                                    _flag);
+  write_dom_iterative(buf, _doc ? _doc->root : nullptr);
+  return buf.finish_flags_str(_flag);
 }
 
 void write_doc_to_string_into(const JsonDomDoc* _doc, const WriteFlag _flag,
                               std::string& _out) {
   DirectJsonBuf buf;
   buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
-  write_dom_into_buf(buf, _doc ? _doc->root : nullptr);
-  if ((_flag & ~allow_inf_and_nan) == 0U) {
-    buf.to_string_into(_out);
-    return;
-  }
-  format_json_with_flags_into(std::string_view(buf.data, buf.size()), _flag,
-                              _out);
+  write_dom_iterative(buf, _doc ? _doc->root : nullptr);
+  buf.finish_flags_into(_flag, _out);
 }
 
 std::ostream& write_doc_to_ostream(const JsonDomDoc* _doc,
@@ -592,16 +364,79 @@ std::ostream& write_doc_to_ostream(const JsonDomDoc* _doc,
                                    const WriteFlag _flag) {
   DirectJsonBuf buf;
   buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
-  write_dom_into_buf(buf, _doc ? _doc->root : nullptr);
-  if ((_flag & ~allow_inf_and_nan) == 0U) {
-    buf.write_to_ostream(_stream);
-    return _stream;
-  }
-  write_formatted_to_ostream(std::string_view(buf.data, buf.size()), _stream,
-                             _flag);
+  write_dom_iterative(buf, _doc ? _doc->root : nullptr);
+  buf.finish_flags_stream(_stream, _flag);
   return _stream;
 }
 
 }  // namespace internal
+
+Writer::Writer() : doc_(std::make_shared<internal::JsonDomDoc>()) {}
+
+Writer::OutputArrayType Writer::array_as_root(const size_t) const {
+  auto* const arr = doc_->alloc_array();
+  doc_->root = arr;
+  return OutputArrayType(arr);
+}
+
+Writer::OutputObjectType Writer::object_as_root(const size_t) const {
+  auto* const obj = doc_->alloc_object();
+  doc_->root = obj;
+  return OutputObjectType(obj);
+}
+
+Writer::OutputVarType Writer::null_as_root() const {
+  auto* const null = doc_->alloc_null();
+  doc_->root = null;
+  return OutputVarType(null);
+}
+
+Writer::OutputArrayType Writer::add_array_to_array(
+    const size_t, OutputArrayType* _parent) const {
+  auto* const arr = doc_->alloc_array();
+  doc_->arr_push(_parent->val_, arr);
+  return OutputArrayType(arr);
+}
+
+Writer::OutputArrayType Writer::add_array_to_object(
+    const std::string_view& _name, const size_t,
+    OutputObjectType* _parent) const {
+  auto* const arr = doc_->alloc_array();
+  doc_->obj_push(_parent->val_, _name, arr);
+  return OutputArrayType(arr);
+}
+
+Writer::OutputObjectType Writer::add_object_to_array(
+    const size_t, OutputArrayType* _parent) const {
+  auto* const obj = doc_->alloc_object();
+  doc_->arr_push(_parent->val_, obj);
+  return OutputObjectType(obj);
+}
+
+Writer::OutputObjectType Writer::add_object_to_object(
+    const std::string_view& _name, const size_t,
+    OutputObjectType* _parent) const {
+  auto* const obj = doc_->alloc_object();
+  doc_->obj_push(_parent->val_, _name, obj);
+  return OutputObjectType(obj);
+}
+
+Writer::OutputVarType Writer::add_null_to_array(
+    OutputArrayType* _parent) const {
+  auto* const null = doc_->alloc_null();
+  doc_->arr_push(_parent->val_, null);
+  return OutputVarType(null);
+}
+
+Writer::OutputVarType Writer::add_null_to_object(
+    const std::string_view& _name, OutputObjectType* _parent) const {
+  auto* const null = doc_->alloc_null();
+  doc_->obj_push(_parent->val_, _name, null);
+  return OutputVarType(null);
+}
+
+void Writer::end_array(OutputArrayType*) const noexcept {}
+
+void Writer::end_object(OutputObjectType*) const noexcept {}
 
 }  // namespace rfl::json
