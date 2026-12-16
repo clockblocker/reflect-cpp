@@ -42,10 +42,8 @@ using legacy_result_elem_t =
     typename legacy_result_elem<std::remove_cvref_t<T>>::type;
 
 template <class T, class ProcessorsType>
-inline constexpr bool has_primary_json_parser_v = requires {
-  typename parsing::Parser<Reader, Writer, std::remove_cvref_t<T>,
-                           ProcessorsType>::rfl_is_primary_parser_t_;
-};
+inline constexpr bool has_primary_json_parser_v = parsing::is_primary_parser_v<
+    parsing::Parser<Reader, Writer, std::remove_cvref_t<T>, ProcessorsType>>;
 
 // Detects user-declared destructors on aggregates / ReflectionType wrappers
 // via special-member suppression rules (`~T()` suppresses implicit move ops
