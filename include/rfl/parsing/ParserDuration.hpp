@@ -1,13 +1,15 @@
 #ifndef RFL_PARSING_PARSER_DURATION_HPP_
 #define RFL_PARSING_PARSER_DURATION_HPP_
 
-#include <chrono>
+#include <cstdint>
 #include <map>
+#include <string>
 #include <type_traits>
 
 #include "../Literal.hpp"
-#include "../Variant.hpp"
+#include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/direct/TypeTraits.hpp"
 #include "../internal/durations_as_count_v.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
@@ -16,31 +18,24 @@
 namespace rfl::parsing {
 
 template <class T>
-struct is_duration : std::false_type {};
-
-template <class Rep, class Period>
-struct is_duration<std::chrono::duration<Rep, Period>> : std::true_type {};
+struct is_duration
+    : std::bool_constant<rfl::internal::direct::is_duration_v<T>> {};
 
 template <class T>
-constexpr bool is_duration_v = is_duration<std::remove_cvref_t<T>>::value;
+constexpr bool is_duration_v = rfl::internal::direct::is_duration_v<T>;
 
-template <class R, class W, class Rep, class Period, class ProcessorsType>
+template <class R, class W, class DurationType, class ProcessorsType>
 struct ParserDuration {
  public:
   using InputVarType = typename R::InputVarType;
 
   using ParentType = Parent<W>;
 
-  using DurationType = std::chrono::duration<Rep, Period>;
+  using Rep = typename DurationType::rep;
+  using Period = typename DurationType::period;
 
   using Unit = Literal<"nanoseconds", "microseconds", "milliseconds", "seconds",
                        "minutes", "hours", "days", "weeks", "months", "years">;
-
-  using SupportedTypes =
-      Variant<std::chrono::nanoseconds, std::chrono::microseconds,
-              std::chrono::milliseconds, std::chrono::seconds,
-              std::chrono::minutes, std::chrono::hours, std::chrono::days,
-              std::chrono::weeks, std::chrono::months, std::chrono::years>;
 
   struct RType {
     int64_t count;
@@ -60,13 +55,8 @@ struct ParserDuration {
       return Parser<R, W, Rep, ProcessorsType>::read(_r, _var).transform(
           [](const Rep _count) { return DurationType(_count); });
     } else {
-      return Parser<R, W, RType, ProcessorsType>::read(_r, _var)
-          .and_then(to_duration)
-          .transform([](auto&& _duration) {
-            return _duration.visit([](auto&& _d) -> DurationType {
-              return std::chrono::duration_cast<DurationType>(std::move(_d));
-            });
-          });
+      return Parser<R, W, RType, ProcessorsType>::read(_r, _var).and_then(
+          to_duration);
     }
   }
 
@@ -83,8 +73,8 @@ struct ParserDuration {
     if constexpr (internal::durations_as_count_v<ProcessorsType>) {
       Parser<R, W, Rep, ProcessorsType>::write(_w, _d.count(), _parent);
     } else {
-      const auto r = RType{.count = static_cast<int64_t>(_d.count()),
-                           .unit = make_unit()};
+      const auto r =
+          RType{.count = static_cast<int64_t>(_d.count()), .unit = make_unit()};
       Parser<R, W, RType, ProcessorsType>::write(_w, r, _parent);
     }
   }
@@ -105,77 +95,120 @@ struct ParserDuration {
   }
 
  private:
-  static Result<SupportedTypes> to_duration(const RType& _r) {
+  static constexpr std::intmax_t gcd_pos(std::intmax_t _a,
+                                         std::intmax_t _b) noexcept {
+    while (_b != 0) {
+      const std::intmax_t t = _a % _b;
+      _a = _b;
+      _b = t;
+    }
+    return _a;
+  }
+
+  template <std::intmax_t _src_num, std::intmax_t _src_den>
+  static DurationType convert_count(const std::int64_t _count) noexcept {
+    constexpr std::intmax_t kG1 = gcd_pos(_src_num, Period::num);
+    constexpr std::intmax_t kG2 = gcd_pos(_src_den, Period::den);
+    constexpr std::intmax_t kRawNum = (_src_num / kG1) * (Period::den / kG2);
+    constexpr std::intmax_t kRawDen = (_src_den / kG2) * (Period::num / kG1);
+    constexpr std::intmax_t kG3 = gcd_pos(kRawNum, kRawDen);
+    constexpr std::intmax_t kNum = kRawNum / kG3;
+    constexpr std::intmax_t kDen = kRawDen / kG3;
+
+    if constexpr (std::is_floating_point_v<Rep>) {
+      return DurationType(static_cast<Rep>(
+          (static_cast<double>(_count) * static_cast<double>(kNum)) /
+          static_cast<double>(kDen)));
+    } else if constexpr (kNum == 1 && kDen == 1) {
+      return DurationType(static_cast<Rep>(_count));
+    } else if constexpr (kDen == 1) {
+      return DurationType(static_cast<Rep>(_count * kNum));
+    } else if constexpr (kNum == 1) {
+      return DurationType(static_cast<Rep>(_count / kDen));
+    } else {
+#if defined(__SIZEOF_INT128__)
+      const auto scaled =
+          (static_cast<__int128>(_count) * static_cast<__int128>(kNum)) /
+          static_cast<__int128>(kDen);
+      return DurationType(static_cast<Rep>(scaled));
+#else
+      const std::int64_t q = _count / kDen;
+      const std::int64_t r = _count % kDen;
+      return DurationType(static_cast<Rep>(q * kNum + (r * kNum) / kDen));
+#endif
+    }
+  }
+
+  static Result<DurationType> to_duration(const RType& _r) {
     switch (_r.unit.value()) {
       case Unit::value_of<"nanoseconds">():
-        return SupportedTypes(std::chrono::nanoseconds(_r.count));
+        return convert_count<1, 1000000000>(_r.count);
 
       case Unit::value_of<"microseconds">():
-        return SupportedTypes(std::chrono::microseconds(_r.count));
+        return convert_count<1, 1000000>(_r.count);
 
       case Unit::value_of<"milliseconds">():
-        return SupportedTypes(std::chrono::milliseconds(_r.count));
+        return convert_count<1, 1000>(_r.count);
 
       case Unit::value_of<"seconds">():
-        return SupportedTypes(std::chrono::seconds(_r.count));
+        return convert_count<1, 1>(_r.count);
 
       case Unit::value_of<"minutes">():
-        return SupportedTypes(std::chrono::minutes(_r.count));
+        return convert_count<60, 1>(_r.count);
 
       case Unit::value_of<"hours">():
-        return SupportedTypes(std::chrono::hours(_r.count));
+        return convert_count<3600, 1>(_r.count);
 
       case Unit::value_of<"days">():
-        return SupportedTypes(std::chrono::days(_r.count));
+        return convert_count<86400, 1>(_r.count);
 
       case Unit::value_of<"weeks">():
-        return SupportedTypes(std::chrono::weeks(_r.count));
+        return convert_count<604800, 1>(_r.count);
 
       case Unit::value_of<"months">():
-        return SupportedTypes(std::chrono::months(_r.count));
+        return convert_count<2629746, 1>(_r.count);
 
       case Unit::value_of<"years">():
-        return SupportedTypes(std::chrono::years(_r.count));
+        return convert_count<31556952, 1>(_r.count);
 
       default:
         return error("Unsupported unit.");
     }
   }
 
-  template <typename OtherDuration>
-  inline static constexpr bool samePeriodAs =
-      std::is_same_v<typename DurationType::period,
-                     typename OtherDuration::period>;
-
   static auto make_unit() noexcept {
-    if constexpr (samePeriodAs<std::chrono::nanoseconds>) {
+    constexpr std::intmax_t kG = gcd_pos(Period::num, Period::den);
+    constexpr std::intmax_t kNum = Period::num / kG;
+    constexpr std::intmax_t kDen = Period::den / kG;
+
+    if constexpr (kNum == 1 && kDen == 1000000000) {
       return Unit::make<"nanoseconds">();
 
-    } else if constexpr (samePeriodAs<std::chrono::microseconds>) {
+    } else if constexpr (kNum == 1 && kDen == 1000000) {
       return Unit::make<"microseconds">();
 
-    } else if constexpr (samePeriodAs<std::chrono::milliseconds>) {
+    } else if constexpr (kNum == 1 && kDen == 1000) {
       return Unit::make<"milliseconds">();
 
-    } else if constexpr (samePeriodAs<std::chrono::seconds>) {
+    } else if constexpr (kNum == 1 && kDen == 1) {
       return Unit::make<"seconds">();
 
-    } else if constexpr (samePeriodAs<std::chrono::minutes>) {
+    } else if constexpr (kNum == 60 && kDen == 1) {
       return Unit::make<"minutes">();
 
-    } else if constexpr (samePeriodAs<std::chrono::hours>) {
+    } else if constexpr (kNum == 3600 && kDen == 1) {
       return Unit::make<"hours">();
 
-    } else if constexpr (samePeriodAs<std::chrono::days>) {
+    } else if constexpr (kNum == 86400 && kDen == 1) {
       return Unit::make<"days">();
 
-    } else if constexpr (samePeriodAs<std::chrono::weeks>) {
+    } else if constexpr (kNum == 604800 && kDen == 1) {
       return Unit::make<"weeks">();
 
-    } else if constexpr (samePeriodAs<std::chrono::months>) {
+    } else if constexpr (kNum == 2629746 && kDen == 1) {
       return Unit::make<"months">();
 
-    } else if constexpr (samePeriodAs<std::chrono::years>) {
+    } else if constexpr (kNum == 31556952 && kDen == 1) {
       return Unit::make<"years">();
 
     } else {

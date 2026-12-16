@@ -11,6 +11,7 @@
 #include "Parser.hpp"
 #include "Writer.hpp"
 #include "internal/DirectGeneric.hpp"
+#include "internal/DirectJsonTraits.hpp"
 #include "internal/DirectJsonWriter.hpp"
 #include "internal/stream_io.hpp"
 

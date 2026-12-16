@@ -40,6 +40,8 @@ SOFTWARE.
 #include <type_traits>
 #include <vector>
 
+#include "rfl/io/load_string.hpp"
+#include "rfl/io/save_string.hpp"
 #include "rfl/json/internal/DirectJsonBuf.hpp"
 #include "rfl/json/internal/JsonDom.hpp"
 #include "rfl/json/internal/stream_io.hpp"
@@ -342,6 +344,30 @@ std::string read_from_istream(std::istream& _stream) {
     throw;
   }
   return out;
+}
+
+Result<std::string> read_from_istream_checked(std::istream& _stream) {
+  std::string json_str = read_from_istream(_stream);
+  if (_stream.bad()) {
+    return error("Could not read JSON from input stream.");
+  }
+  return json_str;
+}
+
+Result<std::string> load_file_string(const std::string& _fname) {
+  return rfl::io::load_string(_fname);
+}
+
+Result<Nothing> save_file_via_stream(const std::string& _fname,
+                                     const void* const _ctx,
+                                     void (*const _write_fn)(const void*,
+                                                             std::ostream&)) {
+  const auto write_cb = [_write_fn](const void* const _p,
+                                    std::ostream& _os) -> std::ostream& {
+    _write_fn(_p, _os);
+    return _os;
+  };
+  return rfl::io::save_string(_fname, _ctx, write_cb);
 }
 
 std::string write_doc_to_string(const JsonDomDoc* _doc, const WriteFlag _flag) {

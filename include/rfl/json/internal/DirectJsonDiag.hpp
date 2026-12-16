@@ -254,6 +254,15 @@ struct DirectJsonDiag {
     return val_end;
   }
 
+  template <bool _is_rfl, std::size_t _i, class Tup>
+  struct tuple_elem_helper {
+    using type = std::tuple_element_t<_i, Tup>;
+  };
+  template <std::size_t _i, class Tup>
+  struct tuple_elem_helper<true, _i, Tup> {
+    using type = rfl::tuple_element_t<_i, Tup>;
+  };
+
   template <std::size_t _kn>
   static constexpr std::uint64_t mask_hi_word(
       const direct::FieldMask<_kn>& _m) noexcept {
@@ -507,24 +516,17 @@ struct DirectJsonDiag {
       } else if constexpr (kSz > direct::kMaxStructFields) {
         return diag_fallback_slice_fn<U>(_p, _end, _ctx, _depth, _err_out);
       } else {
-        auto elem_at = []<std::size_t _i>() {
-          if constexpr (kIsRfl)
-            return std::type_identity<rfl::tuple_element_t<_i, U>>{};
-          else
-            return std::type_identity<std::tuple_element_t<_i, U>>{};
-        };
         static const std::array<DirectDiagFn, kSz> kElemFns =
-            [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-              return std::array<DirectDiagFn, kSz>{
-                  diag_fn_for<typename decltype(elem_at.template
-                                                operator()<_is>())::type>()...};
+            []<std::size_t... _is>(std::index_sequence<_is...>) {
+              return std::array<DirectDiagFn, kSz>{diag_fn_for<
+                  typename tuple_elem_helper<kIsRfl, _is, U>::type>()...};
             }(std::make_index_sequence<kSz>{});
-        constexpr auto kReqMask =
-            [&]<std::size_t... _is>(std::index_sequence<_is...>) consteval {
+        static constexpr auto kReqMask =
+            []<std::size_t... _is>(std::index_sequence<_is...>) consteval {
               direct::FieldMask<kSz> m{};
               auto check_req = [&]<std::size_t _i>() {
                 using ElemT = std::remove_cvref_t<
-                    typename decltype(elem_at.template operator()<_i>())::type>;
+                    typename tuple_elem_helper<kIsRfl, _i, U>::type>;
                 if constexpr (kAllRequired ||
                               parsing::is_required<ElemT, false>()) {
                   m.set(_i);
@@ -534,22 +536,20 @@ struct DirectJsonDiag {
               return m;
             }(std::make_index_sequence<kSz>{});
         constexpr bool kAnyNonReqDef =
-            [&]<std::size_t... _is>(std::index_sequence<_is...>) consteval {
+            []<std::size_t... _is>(std::index_sequence<_is...>) consteval {
               return (false || ... ||
                       (!kReqMask.test(_is) &&
                        needs_default_check_v<
-                           typename decltype(elem_at.template
-                                             operator()<_is>())::type>));
+                           typename tuple_elem_helper<kIsRfl, _is, U>::type>));
             }(std::make_index_sequence<kSz>{});
-        static const DirectDefaultCheckFn* const kDefFnsPtr = [&]() {
+        static const DirectDefaultCheckFn* const kDefFnsPtr = []() {
           if constexpr (kAnyNonReqDef) {
             static const std::array<DirectDefaultCheckFn, kSz> kDefFns =
-                [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-                  auto get_def = [&]<std::size_t _i>() -> DirectDefaultCheckFn {
+                []<std::size_t... _is>(std::index_sequence<_is...>) {
+                  auto get_def = []<std::size_t _i>() -> DirectDefaultCheckFn {
                     if constexpr (!kReqMask.test(_i)) {
-                      using ElemT = typename decltype(elem_at.template
-                                                      operator()<_i>())::type;
-                      return default_check_for<ElemT>();
+                      return default_check_for<
+                          typename tuple_elem_helper<kIsRfl, _i, U>::type>();
                     } else {
                       return nullptr;
                     }

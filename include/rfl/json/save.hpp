@@ -1,11 +1,13 @@
 #ifndef RFL_JSON_SAVE_HPP_
 #define RFL_JSON_SAVE_HPP_
 
+#include <iosfwd>
 #include <string>
+#include <type_traits>
 
 #include "../Result.hpp"
-#include "../io/save_string.hpp"
 #include "Flags.hpp"
+#include "internal/stream_io.hpp"
 #include "write.hpp"
 
 namespace rfl {
@@ -20,10 +22,12 @@ namespace json {
 /// @return Result containing Nothing on success or an error message on failure
 template <class... Ps>
 Result<Nothing> save(const std::string& _fname, const auto& _obj) {
-  const auto write_func = [](const auto& _obj_ref, auto& _stream) -> auto& {
-    return write<Ps...>(_obj_ref, _stream);
+  using T = std::remove_cvref_t<decltype(_obj)>;
+  const auto write_fn = [](const void* const _ptr, std::ostream& _os) {
+    write<Ps...>(*static_cast<const T*>(_ptr), _os);
   };
-  return rfl::io::save_string(_fname, _obj, write_func);
+  return internal::save_file_via_stream(_fname, __builtin_addressof(_obj),
+                                        write_fn);
 }
 
 /// Saves an object to a JSON file with explicit JSON write flags (e.g.
@@ -36,11 +40,17 @@ Result<Nothing> save(const std::string& _fname, const auto& _obj) {
 template <class... Ps>
 Result<Nothing> save(const std::string& _fname, const auto& _obj,
                      const WriteFlag _flag) {
-  const auto write_func = [_flag](const auto& _obj_ref,
-                                  auto& _stream) -> auto& {
-    return write<Ps...>(_obj_ref, _stream, _flag);
+  using T = std::remove_cvref_t<decltype(_obj)>;
+  struct Ctx {
+    const T* obj;
+    WriteFlag flag;
   };
-  return rfl::io::save_string(_fname, _obj, write_func);
+  const Ctx ctx{__builtin_addressof(_obj), _flag};
+  const auto write_fn = [](const void* const _ptr, std::ostream& _os) {
+    const auto* const c = static_cast<const Ctx*>(_ptr);
+    write<Ps...>(*c->obj, _os, c->flag);
+  };
+  return internal::save_file_via_stream(_fname, &ctx, write_fn);
 }
 
 }  // namespace json
