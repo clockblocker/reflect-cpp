@@ -894,14 +894,16 @@ namespace {
 }  // namespace
 #endif
 
-RFL_COLD const char* scan_double_from_chars(const char* _start, const char* _p,
-                                            double& _out,
-                                            bool* _out_of_range) noexcept {
+namespace {
+
+template <class F>
+const char* scan_float_from_chars_impl(const char* _start, const char* _p,
+                                       F& _out, bool* _out_of_range) noexcept {
 #if (!defined(__APPLE__) ||                                      \
      (defined(_LIBCPP_VERSION) && _LIBCPP_VERSION >= 200000)) && \
     !defined(RFL_NUMCONV_FORCE_STRTOD_L)
-  if constexpr (kHasStdFromCharsFloat<double>) {
-    double val = 0.0;
+  if constexpr (kHasStdFromCharsFloat<F>) {
+    F val = F{0};
     const auto res = std::from_chars(_start, _p, val);
     if (res.ec == std::errc{} && res.ptr == _p && std::isfinite(val)) {
       _out = val;
@@ -911,18 +913,28 @@ RFL_COLD const char* scan_double_from_chars(const char* _start, const char* _p,
       *_out_of_range = true;
     }
     return nullptr;
-  }
+  } else
 #endif
+  {
 #if defined(__APPLE__) || defined(__unix__) || defined(__unix) || \
     defined(__linux__) || defined(_WIN32)
-  return scan_double_strtod_c(_start, _p, _out, _out_of_range);
+    return scan_double_strtod_c(_start, _p, _out, _out_of_range);
 #else
-  (void)_start;
-  (void)_p;
-  (void)_out;
-  if (_out_of_range) *_out_of_range = true;
-  return nullptr;
+    (void)_start;
+    (void)_p;
+    (void)_out;
+    if (_out_of_range) *_out_of_range = true;
+    return nullptr;
 #endif
+  }
+}
+
+}  // namespace
+
+RFL_COLD const char* scan_double_from_chars(const char* _start, const char* _p,
+                                            double& _out,
+                                            bool* _out_of_range) noexcept {
+  return scan_float_from_chars_impl<double>(_start, _p, _out, _out_of_range);
 }
 
 const char* scan_f64_hot(const char* _p, const char* _end, double& _out,
