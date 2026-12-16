@@ -154,10 +154,13 @@ struct JsonDomDoc {
 };
 
 /// Parses a JSON document into `_doc` using native zero-dependency scanning.
+/// When `_max_depth > 0`, rejects inputs whose container nesting exceeds
+/// `_max_depth` before allocating deeper DOM nodes.
 /// On failure returns `false` and populates `_err` with a human-readable
 /// diagnostic.
 RFL_API bool parse_json_dom(std::string_view _json_str, ReadFlag _flag,
-                            JsonDomDoc& _doc, std::string& _err);
+                            JsonDomDoc& _doc, std::string& _err,
+                            std::size_t _max_depth = 0);
 
 }  // namespace rfl::json::internal
 

@@ -10,6 +10,7 @@
 
 #include "../Processors.hpp"
 #include "../Result.hpp"
+#include "../internal/max_depth.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
 #include "../parsing/variant_probe_state.hpp"
 #include "Flags.hpp"
@@ -70,7 +71,8 @@ RFL_COLD Result<rfl::internal::wrap_in_rfl_array_t<T>> read_dom_fallback(
     const std::string_view _json_str, const ReadFlag _flag) {
   JsonDomDoc doc;
   std::string err_msg;
-  if (!parse_json_dom(_json_str, _flag, doc, err_msg)) {
+  if (!parse_json_dom(_json_str, _flag, doc, err_msg,
+                      rfl::internal::max_depth_v<Processors<Ps...>>)) {
     return error(std::move(err_msg));
   }
   const auto r = Reader();

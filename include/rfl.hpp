@@ -35,6 +35,7 @@
 #include "rfl/Hex.hpp"
 #include "rfl/IntegerBounds.hpp"
 #include "rfl/Literal.hpp"
+#include "rfl/MaxDepth.hpp"
 #include "rfl/NamedTuple.hpp"
 #include "rfl/NoDuplicateKeys.hpp"
 #include "rfl/NoExtraFields.hpp"
