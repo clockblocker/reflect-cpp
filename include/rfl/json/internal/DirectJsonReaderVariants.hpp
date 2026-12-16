@@ -281,7 +281,25 @@ struct DirectJsonReaderVariants {
               res_end = end_obj;
             }
           } else if (!disc_was_first) {
-            res_end = signal_direct_bailout();
+            // Verify the object contains ONLY the single discriminator key.
+            std::string_view ksv;
+            std::string kscratch;
+            const char* q =
+                scan_string_view_or_unescape(p, _end, ksv, kscratch);
+            if (q && ksv == kDisc) {
+              q = skip_ws_fast(q, _end);
+              if (q < _end && *q == ':') {
+                q = skip_ws_fast(q + 1, _end);
+                q = skip_json_value_fast(q, _end, _depth);
+                if (q) {
+                  q = skip_ws_fast(q, _end);
+                  if (q < _end && *q == '}') {
+                    assign_or_emplace(CleanAlt{});
+                    res_end = q + 1;
+                  }
+                }
+              }
+            }
           }
         } else {
           res_end = DirectReader::template read_fallback_target<_in_place, TU>(

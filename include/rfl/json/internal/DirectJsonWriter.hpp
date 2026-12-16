@@ -14,6 +14,7 @@
 #include <utility>
 #include <variant>
 
+#include "../../Bytestring.hpp"
 #include "../../TaggedUnion.hpp"
 #include "../../Tuple.hpp"
 #include "../../Variant.hpp"
@@ -268,6 +269,9 @@ struct DirectJsonWriter {
       DirectJsonFastWriters<ProcessorsType>::write_bounded_val(_buf, _v);
     } else if constexpr (std::is_same_v<U, std::string>) {
       _buf.write_string(_v.data(), _v.size());
+    } else if constexpr (std::is_same_v<U, Bytestring>) {
+      const auto enc = rfl::internal::encode_base64(_v);
+      _buf.write_string(enc.data(), enc.size());
     } else if constexpr (std::is_same_v<U, Generic>) {
       write_generic_into_buf(_buf, _v);
     } else if constexpr (direct::is_optional_v<U>) {

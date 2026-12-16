@@ -246,8 +246,7 @@ RFL_API void format_json_with_flags_into(std::string_view _compact,
                                          WriteFlag _flag, std::string& _out);
 
 RFL_API void write_formatted_to_ostream(std::string_view _compact,
-                                        std::ostream& _stream,
-                                        WriteFlag _flag);
+                                        std::ostream& _stream, WriteFlag _flag);
 
 }  // namespace rfl::json::internal
 

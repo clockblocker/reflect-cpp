@@ -2,8 +2,11 @@
 #define RFL_JSON_READ_HPP_
 
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 #include "../Processors.hpp"
 #include "../Result.hpp"
@@ -13,6 +16,8 @@
 #include "Parser.hpp"
 #include "Reader.hpp"
 #include "internal/DirectGeneric.hpp"
+#include "internal/DirectJsonDiag.hpp"
+#include "internal/DirectJsonPrimitives.hpp"
 #include "internal/DirectJsonReader.hpp"
 #include "internal/JsonDom.hpp"
 #include "internal/stream_io.hpp"
@@ -44,6 +49,32 @@ RFL_COLD Result<rfl::internal::wrap_in_rfl_array_t<T>> read_dom_fallback(
   }
   const auto r = Reader();
   return Parser<T, Processors<Ps...>>::read(r, InputVarType(doc.root));
+}
+
+template <class T, class ReaderProcessors>
+RFL_COLD Result<T> read_direct_with_flags(const std::string_view _json_str,
+                                          const ReadFlag _flag) {
+  std::string pre_storage;
+  std::string_view sv = _json_str;
+  std::string err_msg;
+  if (_flag & (allow_bom | allow_comments | allow_trailing_commas)) {
+    if (!preprocess_json_read_flags(_json_str, _flag, pre_storage, sv,
+                                    err_msg)) {
+      return error(std::move(err_msg));
+    }
+  }
+  DirectAllowInfNanGuard inf_guard((_flag & allow_inf_and_nan) != 0U);
+  std::optional<T> out;
+  std::optional<Error> fast_err;
+  if (DirectJsonReader<ReaderProcessors>::template try_read_str<T>(
+          sv, out, fast_err)) [[likely]] {
+    if (fast_err.has_value()) [[unlikely]] {
+      return error(std::move(*fast_err));
+    }
+    return Result<T>(std::move(*out));
+  }
+  return error(DirectJsonDiag<ReaderProcessors>::template diagnose_root<T>(
+      _json_str, _flag));
 }
 
 }  // namespace internal
@@ -78,29 +109,32 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
                          rfl::internal::direct::fail_fast_has_user_reflection<
                              T>()) &&
                        internal::is_direct_json_read_root_v<
-                           T, Processors<Ps...>>) {
-    if constexpr (!internal::DirectJsonLegacyHooks<>::template has_read_hook_v<
-                      T, Processors<Ps...>>) {
-      if (_flag == 0) [[likely]] {
-        using CanonProcessors =
-            rfl::internal::direct::canonical_direct_reader_processors_t<
-                Processors<Ps...>>;
-        using ReaderProcessors =
-            std::conditional_t<internal::DirectJsonLegacyHooks<>::
-                                   template has_read_hook_v<T, CanonProcessors>,
-                               Processors<Ps...>, CanonProcessors>;
-        std::optional<T> out;
-        std::optional<Error> fast_err;
-        if (internal::DirectJsonReader<ReaderProcessors>::template try_read_str<
-                T>(_json_str, out, fast_err)) [[likely]] {
-          if (fast_err.has_value()) [[unlikely]] {
-            return error(std::move(*fast_err));
-          }
-          return Result<T>(std::move(*out));
+                           T, Processors<Ps...>> &&
+                       !internal::DirectJsonLegacyHooks<>::
+                           template has_read_hook_v<T, Processors<Ps...>>) {
+    using CanonProcessors =
+        rfl::internal::direct::canonical_direct_reader_processors_t<
+            Processors<Ps...>>;
+    using ReaderProcessors =
+        std::conditional_t<internal::DirectJsonLegacyHooks<>::
+                               template has_read_hook_v<T, CanonProcessors>,
+                           Processors<Ps...>, CanonProcessors>;
+    if (_flag == 0) [[likely]] {
+      std::optional<T> out;
+      std::optional<Error> fast_err;
+      if (internal::DirectJsonReader<ReaderProcessors>::template try_read_str<
+              T>(_json_str, out, fast_err)) [[likely]] {
+        if (fast_err.has_value()) [[unlikely]] {
+          return error(std::move(*fast_err));
         }
+        return Result<T>(std::move(*out));
       }
+      return error(
+          internal::DirectJsonDiag<ReaderProcessors>::template diagnose_root<T>(
+              _json_str, 0));
     }
-    return internal::read_dom_fallback<T, Ps...>(_json_str, _flag);
+    return internal::read_direct_with_flags<T, ReaderProcessors>(_json_str,
+                                                                 _flag);
   } else {
     return internal::read_dom_fallback<T, Ps...>(_json_str, _flag);
   }
