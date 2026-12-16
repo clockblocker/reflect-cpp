@@ -1,4 +1,5 @@
 #include "rfl/internal/numconv.hpp"
+#include "rfl/internal/exceptions.hpp"
 
 #include <cerrno>
 #include <charconv>
@@ -841,12 +842,16 @@ namespace {
     std::memcpy(stack_buf, _start, n);
     stack_buf[n] = '\0';
   } else {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       heap_buf.assign(_start, n);
+#if RFL_HAS_EXCEPTIONS
     } catch (...) {
       if (_out_of_range) *_out_of_range = true;
       return nullptr;
     }
+#endif
     cstr = heap_buf.c_str();
   }
   const int saved_errno = errno;

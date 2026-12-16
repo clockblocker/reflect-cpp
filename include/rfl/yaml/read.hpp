@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "../Processors.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/no_field_names_v.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
 #include "Parser.hpp"
@@ -43,12 +44,16 @@ auto read(const InputVarType& _var, const std::string& _yaml_str) {
 /// @return Result containing either the parsed object (or array of objects) or an error message
 template <class T, class... Ps>
 Result<internal::wrap_in_rfl_array_t<T>> read(const std::string& _yaml_str) {
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     const auto var = InputVarType(YAML::Load(_yaml_str));
     return read<T, Ps...>(var, _yaml_str);
+#if RFL_HAS_EXCEPTIONS
   } catch (std::exception& e) {
     return error(e.what());
   }
+#endif
 }
 
 /// Parses an object from YAML using reflection (string_view version).

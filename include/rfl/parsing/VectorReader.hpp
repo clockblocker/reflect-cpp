@@ -9,6 +9,7 @@
 
 #include "../Result.hpp"
 #include "../internal/always_inline.hpp"
+#include "../internal/exceptions.hpp"
 #include "Parser_base.hpp"
 #include "is_inplace_vector.hpp"
 #include "is_map_like.hpp"
@@ -51,11 +52,15 @@ class VectorReader {
   std::optional<Error> reserve(const std::size_t _size) const noexcept {
     if constexpr (requires { vec_->reserve(_size); } &&
                   !is_inplace_vector_v<VecType>) {
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         vec_->reserve(_size);
+#if RFL_HAS_EXCEPTIONS
       } catch (const std::exception& e) {
         return Error(e.what());
       }
+#endif
     }
     return std::nullopt;
   }

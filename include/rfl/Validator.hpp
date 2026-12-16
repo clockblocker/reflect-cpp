@@ -10,6 +10,7 @@
 #include "AllOf.hpp"
 #include "Result.hpp"
 #include "internal/HasValidation.hpp"
+#include "internal/exceptions.hpp"
 
 namespace rfl {
 
@@ -32,13 +33,17 @@ struct Validator {
   /// @return Result containing a Validator if validation succeeds, or an error
   /// if it fails
   static Result<Validator> from_value(const T& _value) noexcept {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       return wrap_validated(ValidationType::validate(_value));
+#if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       return error(e.what());
     } catch (...) {
       return error("Unknown exception during validation.");
     }
+#endif
   }
 
   /// Exception-free validation from a value (move version).
@@ -46,13 +51,17 @@ struct Validator {
   /// @return Result containing a Validator if validation succeeds, or an error
   /// if it fails
   static Result<Validator> from_value(T&& _value) noexcept {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       return wrap_validated(ValidationType::validate(std::move(_value)));
+#if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       return error(e.what());
     } catch (...) {
       return error("Unknown exception during validation.");
     }
+#endif
   }
 
   /// Default constructor - validates a default-constructed T.

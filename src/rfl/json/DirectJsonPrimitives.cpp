@@ -1,4 +1,5 @@
 #include "rfl/json/internal/DirectJsonPrimitives.hpp"
+#include "rfl/internal/exceptions.hpp"
 
 #include <cstring>
 #include <limits>
@@ -425,12 +426,16 @@ const char* run_json_iterative(const char* p, const char* const _end,
 /// (`_depth >= 256`), avoiding stack overflow and avoiding any bailout.
 const char* skip_json_value_iterative(const char* p,
                                       const char* const _end) noexcept {
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     return run_json_iterative<false, false>(p, _end, nullptr, nullptr,
                                             direct_reader_allow_inf_nan_flag());
+#if RFL_HAS_EXCEPTIONS
   } catch (...) {
     return nullptr;
   }
+#endif
 }
 
 /// Fast non-validating string-skip used only by `count_json_array_elements`
@@ -558,10 +563,14 @@ RFL_COLD void record_definitive_error(rfl::internal::Error _err) noexcept {
 RFL_COLD void record_definitive_error_msg(const char* const _msg) noexcept {
   auto& tls = direct_reader_tls();
   if (tls.variant_probe_depth == 0 && !tls.definitive_error.has_value()) {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       tls.definitive_error.emplace(_msg ? std::string(_msg) : std::string());
+#if RFL_HAS_EXCEPTIONS
     } catch (...) {
     }
+#endif
   }
 }
 
@@ -569,7 +578,9 @@ RFL_COLD void wrap_definitive_field_error(
     const std::string_view _field_name) noexcept {
   auto& slot = direct_reader_tls().definitive_error;
   if (!slot.has_value()) return;
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     const std::string prev = slot->what();
     std::string msg;
     msg.reserve(25U + _field_name.size() + prev.size());
@@ -583,8 +594,10 @@ RFL_COLD void wrap_definitive_field_error(
                      _field_name);
     }
     slot.emplace(std::move(msg), std::move(details));
+#if RFL_HAS_EXCEPTIONS
   } catch (...) {
   }
+#endif
 }
 
 bool& direct_reader_allow_inf_nan_flag() noexcept {

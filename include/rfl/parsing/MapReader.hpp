@@ -13,6 +13,7 @@
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/is_validator.hpp"
 #include "FieldErrors.hpp"
@@ -152,6 +153,7 @@ class MapReader {
         }
         return val;
       } else {
+#if RFL_HAS_EXCEPTIONS
         try {
           const auto s = std::string(sv);
           std::size_t idx = 0;
@@ -173,6 +175,23 @@ class MapReader {
         } catch (...) {
           return error("Unknown exception while parsing map key.");
         }
+#else
+        const auto s = std::string(sv);
+        char* end_ptr = nullptr;
+        T val{};
+        if constexpr (std::is_same_v<T, float>) {
+          val = std::strtof(s.c_str(), &end_ptr);
+        } else if constexpr (std::is_same_v<T, long double>) {
+          val = std::strtold(s.c_str(), &end_ptr);
+        } else {
+          val = static_cast<T>(std::strtod(s.c_str(), &end_ptr));
+        }
+        if (end_ptr != s.c_str() + s.size()) {
+          return error("Could not parse numeric map key '" +
+                       std::string(_name) + "'.");
+        }
+        return val;
+#endif
       }
     } else {
       static_assert(always_false_v<T>, "Unsupported type");
@@ -185,25 +204,33 @@ class MapReader {
         [&](auto&& _key) -> Result<std::pair<KeyType, ValueType>> {
       using K = decltype(_key);
       if constexpr (internal::is_validator_v<KeyType>) {
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           return KeyType::from_value(std::forward<K>(_key))
               .transform([&](KeyType&& _validated) {
                 return std::make_pair(std::move(_validated), std::move(_val));
               });
+#if RFL_HAS_EXCEPTIONS
         } catch (const std::exception& e) {
           return error(e.what());
         } catch (...) {
           return error("Unknown exception while constructing validated map key.");
         }
+#endif
       } else {
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           return std::make_pair(KeyType(std::forward<K>(_key)),
                                 std::move(_val));
+#if RFL_HAS_EXCEPTIONS
         } catch (const std::exception& e) {
           return error(e.what());
         } catch (...) {
           return error("Unknown exception while constructing map key.");
         }
+#endif
       }
     };
 

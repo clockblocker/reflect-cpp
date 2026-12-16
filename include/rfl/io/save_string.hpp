@@ -5,6 +5,7 @@
 #include <string>
 
 #include "../Result.hpp"
+#include "../internal/exceptions.hpp"
 
 namespace rfl {
 namespace io {
@@ -12,7 +13,9 @@ namespace io {
 template <class T, class WriteFunction>
 Result<Nothing> save_string(const std::string& _fname, const T& _obj,
                             const WriteFunction& _write) {
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     std::ofstream outfile;
     outfile.open(_fname);
     if (!outfile.is_open()) {
@@ -23,9 +26,11 @@ Result<Nothing> save_string(const std::string& _fname, const T& _obj,
     if (!outfile) {
       return error("Unable to write or close file '" + _fname + "'.");
     }
+#if RFL_HAS_EXCEPTIONS
   } catch (const std::exception& e) {
     return error(e.what());
   }
+#endif
   return Nothing{};
 }
 

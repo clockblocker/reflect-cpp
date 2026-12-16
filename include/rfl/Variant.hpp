@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "internal/element_index.hpp"
+#include "internal/exceptions.hpp"
 #include "internal/nth_element_t.hpp"
 #include "internal/ptr_cast.hpp"
 #include "internal/variant/find_max_size.hpp"
@@ -262,7 +263,8 @@ class Variant {
   template <class F>
   result_t<F> visit(F&& _f) {
     if (index_ == kValueless) {
-      throw std::runtime_error("Variant is valueless by exception.");
+      RFL_THROW_OR_ABORT(
+          std::runtime_error("Variant is valueless by exception."));
     }
     using ResultType = result_t<F>;
     if constexpr (std::is_same_v<ResultType, void>) {
@@ -290,7 +292,8 @@ class Variant {
   template <class F>
   result_t<F> visit(F&& _f) const {
     if (index_ == kValueless) {
-      throw std::runtime_error("Variant is valueless by exception.");
+      RFL_THROW_OR_ABORT(
+          std::runtime_error("Variant is valueless by exception."));
     }
     using ResultType = result_t<F>;
     if constexpr (std::is_same_v<ResultType, void>) {
@@ -729,7 +732,8 @@ template <class T, class... Types>
 constexpr T& get(Variant<Types...>& _v) {
   auto ptr = get_if<T>(&_v);
   if (!ptr) {
-    throw std::runtime_error("Variant does not contain signified type.");
+    RFL_THROW_OR_ABORT(
+        std::runtime_error("Variant does not contain signified type."));
   }
   return *ptr;
 }
@@ -745,7 +749,8 @@ template <class T, class... Types>
 constexpr T&& get(Variant<Types...>&& _v) {
   auto ptr = get_if<T>(&_v);
   if (!ptr) {
-    throw std::runtime_error("Variant does not contain signified type.");
+    RFL_THROW_OR_ABORT(
+        std::runtime_error("Variant does not contain signified type."));
   }
   return std::move(*ptr);
 }
@@ -761,7 +766,8 @@ template <class T, class... Types>
 constexpr const T& get(const Variant<Types...>& _v) {
   auto ptr = get_if<T>(&_v);
   if (!ptr) {
-    throw std::runtime_error("Variant does not contain signified type.");
+    RFL_THROW_OR_ABORT(
+        std::runtime_error("Variant does not contain signified type."));
   }
   return *ptr;
 }
@@ -777,7 +783,8 @@ template <int _i, class... Types>
 constexpr auto& get(Variant<Types...>& _v) {
   auto ptr = get_if<_i>(&_v);
   if (!ptr) {
-    throw std::runtime_error("Variant does not contain signified type.");
+    RFL_THROW_OR_ABORT(
+        std::runtime_error("Variant does not contain signified type."));
   }
   return *ptr;
 }
@@ -793,7 +800,8 @@ template <int _i, class... Types>
 constexpr auto&& get(Variant<Types...>&& _v) {
   auto ptr = get_if<_i>(&_v);
   if (!ptr) {
-    throw std::runtime_error("Variant does not contain signified type.");
+    RFL_THROW_OR_ABORT(
+        std::runtime_error("Variant does not contain signified type."));
   }
   return std::move(*ptr);
 }
@@ -809,7 +817,8 @@ template <int _i, class... Types>
 constexpr const auto& get(const Variant<Types...>& _v) {
   auto ptr = get_if<_i>(&_v);
   if (!ptr) {
-    throw std::runtime_error("Variant does not contain signified type.");
+    RFL_THROW_OR_ABORT(
+        std::runtime_error("Variant does not contain signified type."));
   }
   return *ptr;
 }

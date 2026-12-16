@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "Result.hpp"
+#include "internal/exceptions.hpp"
 #include "parsing/schema/ValidationType.hpp"
 
 namespace rfl {
@@ -34,7 +35,9 @@ struct AllOf {
  private:
   template <class T, class Head, class... Tail>
   static rfl::Result<T> validate_impl(T _value) noexcept {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       auto res = Head::validate(std::move(_value));
       if (!res) {
         return res;
@@ -44,11 +47,13 @@ struct AllOf {
       } else {
         return validate_impl<T, Tail...>(std::move(*res));
       }
+#if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       return error(e.what());
     } catch (...) {
       return error("Unknown exception during validation.");
     }
+#endif
   }
 };
 

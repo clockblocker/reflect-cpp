@@ -13,6 +13,7 @@
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
 #include "../internal/default_if_missing_v.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
@@ -291,14 +292,18 @@ struct Parser {
 
     } else if constexpr (internal::has_read_reflector<T>) {
       const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           using NT = decltype(_named_tuple);
           return Reflector<T>::to(std::forward<NT>(_named_tuple));
+#if RFL_HAS_EXCEPTIONS
         } catch (const std::exception& e) {
           return error(e.what());
         } catch (...) {
           return error("Unknown exception in Reflector::to.");
         }
+#endif
       };
       return Parser<R, W, typename Reflector<T>::ReflType,
                     ProcessorsType>::read(_r, _var)
@@ -315,7 +320,9 @@ struct Parser {
       if constexpr (internal::has_reflection_type_v<T>) {
         using ReflectionType = std::remove_cvref_t<typename T::ReflectionType>;
         const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {
+#if RFL_HAS_EXCEPTIONS
           try {
+#endif
             using NT = decltype(_named_tuple);
             if constexpr (internal::HasFromReflectionMethod<T>) {
               return T::from_reflection(std::forward<NT>(_named_tuple));
@@ -330,12 +337,14 @@ struct Parser {
             } else {
               return T{std::forward<NT>(_named_tuple)};
             }
+#if RFL_HAS_EXCEPTIONS
           } catch (const std::exception& e) {
             return error(e.what());
           } catch (...) {
             return error(
                 "Unknown exception while constructing reflected type.");
           }
+#endif
         };
         return Parser<R, W, ReflectionType, ProcessorsType>::read(_r, _var)
             .and_then(wrap_in_t);
@@ -858,11 +867,15 @@ struct Parser {
         "A struct with rfl::DefaultVal fields must be "
         "default-constructible, because the default values come "
         "from a default-constructed instance.");
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       // This might fail, for instance if the default value of a field does not
       // satisfy its validator. The outer handler is for this line only.
       auto t = T{};
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         auto view = ProcessorsType::template process<T>(to_view(t));
         using ViewType = decltype(view);
         auto err =
@@ -872,6 +885,7 @@ struct Parser {
           return error(std::move(*err));
         }
         return t;
+#if RFL_HAS_EXCEPTIONS
       } catch (const std::exception& e) {
         return error(e.what());
       } catch (...) {
@@ -882,6 +896,7 @@ struct Parser {
     } catch (...) {
       return error(default_construction_error("unknown exception"));
     }
+#endif
   }
 
   /// The error returned by read_struct_with_default when T{} throws. On its

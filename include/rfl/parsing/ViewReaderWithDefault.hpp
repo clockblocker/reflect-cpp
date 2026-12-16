@@ -12,6 +12,7 @@
 
 #include "../Ref.hpp"
 #include "../Tuple.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/is_array.hpp"
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
@@ -179,12 +180,16 @@ class ViewReaderWithDefault {
         } else if constexpr (std::is_nothrow_default_constructible_v<
                                  NonConstTarget>) {
           std::destroy_at(ptr);
+#if RFL_HAS_EXCEPTIONS
           try {
+#endif
             ::new (ptr) NonConstTarget(std::move(*_s));
+#if RFL_HAS_EXCEPTIONS
           } catch (...) {
             ::new (ptr) NonConstTarget();
             throw;
           }
+#endif
         } else {
           // Neither move-construction nor default-restoration is noexcept;
           // terminate rather than unwind with a destroyed sub-object.

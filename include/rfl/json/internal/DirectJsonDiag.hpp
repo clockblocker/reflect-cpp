@@ -28,6 +28,7 @@
 #include "../../internal/direct/StructMeta.hpp"
 #include "../../internal/direct/TypeTraits.hpp"
 #include "../../internal/enum_names_only_v.hpp"
+#include "../../internal/exceptions.hpp"
 #include "../../internal/fail_fast_v.hpp"
 #include "../../internal/get_type_name.hpp"
 #include "../../internal/has_reflection_type_v.hpp"
@@ -194,13 +195,17 @@ struct DirectJsonDiag {
   static constexpr bool kFailFast = rfl::internal::fail_fast_v<ProcessorsType>;
 
   template <class T>
-  RFL_COLD static bool default_ctor_check_fn(std::string& _what_out) {
+  RFL_COLD static bool default_ctor_check_fn(
+      [[maybe_unused]] std::string& _what_out) {
     using U = std::remove_cvref_t<T>;
     if constexpr (std::is_default_constructible_v<U>) {
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         U tmp{};
         (void)tmp;
         return true;
+#if RFL_HAS_EXCEPTIONS
       } catch (const std::exception& e) {
         _what_out = e.what();
         return false;
@@ -208,6 +213,7 @@ struct DirectJsonDiag {
         _what_out = "unknown exception";
         return false;
       }
+#endif
     } else {
       return true;
     }
@@ -407,16 +413,20 @@ struct DirectJsonDiag {
       if (!next) {
         return diag_fn_for<ReflT>()(_p, _end, _ctx, _depth, _err_out);
       }
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         auto converted = Reflector<U>::to(std::move(*tmp));
         if constexpr (direct::is_result_v<decltype(converted)>) {
           if (!converted) _err_out.emplace(std::move(converted).error());
         }
+#if RFL_HAS_EXCEPTIONS
       } catch (const std::exception& e) {
         _err_out.emplace(e.what());
       } catch (...) {
         _err_out.emplace("Reflector::to threw an unknown exception.");
       }
+#endif
       return next;
     } else if constexpr (std::is_unsigned_v<U>) {
       return diag_unsigned_cold(
@@ -655,7 +665,9 @@ struct DirectJsonDiag {
       if (!next) {
         return diag_fn_for<ReflT>()(_p, _end, _ctx, _depth, _err_out);
       }
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         if constexpr (rfl::internal::HasFromReflectionMethod<U>) {
           auto converted = U::from_reflection(std::move(*tmp));
           if constexpr (direct::is_result_v<decltype(converted)>) {
@@ -665,12 +677,14 @@ struct DirectJsonDiag {
           U constructed{std::move(*tmp)};
           (void)constructed;
         }
+#if RFL_HAS_EXCEPTIONS
       } catch (const std::exception& e) {
         _err_out.emplace(e.what());
       } catch (...) {
         _err_out.emplace(
             "ReflectionType construction threw unknown exception.");
       }
+#endif
       return next;
     } else if constexpr (is_direct_struct_v<U, ProcessorsType>) {
       return diag_struct_cold(_p, _end, struct_diag_desc<U>(), nullptr, _ctx,
