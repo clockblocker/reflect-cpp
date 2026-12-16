@@ -1,0 +1,601 @@
+#ifndef RFL_JSON_INTERNAL_DIRECTJSONWRITER_HPP_
+#define RFL_JSON_INTERNAL_DIRECTJSONWRITER_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <iosfwd>
+#include <limits>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
+
+#include "../../TaggedUnion.hpp"
+#include "../../Tuple.hpp"
+#include "../../Variant.hpp"
+#include "../../enums.hpp"
+#include "../../internal/DirectFieldNames.hpp"
+#include "../../internal/always_inline.hpp"
+#include "../../internal/bind_to_tuple.hpp"
+#include "../../internal/cold.hpp"
+#include "../../internal/direct/KeyHash.hpp"
+#include "../../internal/direct/StructMeta.hpp"
+#include "../../internal/direct/TypeTraits.hpp"
+#include "../../internal/enums/is_flag_enum.hpp"
+#include "../../internal/enums/is_scoped_enum.hpp"
+#include "../../internal/has_reflection_method_v.hpp"
+#include "../../internal/has_reflection_type_v.hpp"
+#include "../../internal/has_reflector.hpp"
+#include "../../internal/has_tag_v.hpp"
+#include "../../internal/is_extra_fields.hpp"
+#include "../../internal/is_literal.hpp"
+#include "../../internal/is_validator.hpp"
+#include "../../internal/make_tag.hpp"
+#include "../../internal/no_optionals_v.hpp"
+#include "../../internal/noinline.hpp"
+#include "../../internal/underlying_enums_v.hpp"
+#include "../../parsing/Parent.hpp"
+#include "../../parsing/Parser_base.hpp"
+#include "../../parsing/TaggedUnionWrapper.hpp"
+#include "../../parsing/is_empty.hpp"
+#include "../../visit.hpp"
+#include "../Reader.hpp"
+#include "../Writer.hpp"
+#include "DirectJsonBuf.hpp"
+#include "DirectJsonKeyHash.hpp"
+#include "DirectJsonPrimitives.hpp"
+#include "DirectJsonTraits.hpp"
+#include "stream_io.hpp"
+
+namespace rfl::json::internal {
+
+// ---------------------------------------------------------------------------
+// Direct Monomorphized Writer
+// ---------------------------------------------------------------------------
+
+template <class ProcessorsType>
+struct DirectJsonWriter {
+  static constexpr bool kAllRequired =
+      rfl::internal::no_optionals_v<ProcessorsType>;
+
+  template <class T>
+  RFL_COLD static void write_fallback(DirectJsonBuf& _buf, const T& _v) {
+    using U = std::remove_cvref_t<T>;
+    using ParentType = parsing::Parent<Writer>;
+    auto w = Writer();
+    parsing::Parser<Reader, Writer, U, ProcessorsType>::write(
+        w, _v, typename ParentType::Root{});
+    const std::string s = write_doc_to_string(w.doc(), 0);
+    _buf.append(s.data(), s.size());
+  }
+
+  /// Unified struct field serializer. When `_has_prefix == false`, emits
+  /// opening `{` (or baked `{"key0":`) and closing `}`; when `_has_prefix ==
+  /// true` (TaggedUnion body after `{"disc":"Tag"`), every emitted field
+  /// unconditionally leads with `,` and caller emits closing `}`.
+  template <bool _has_prefix, class S>
+  static void write_struct_fields_impl(DirectJsonBuf& _buf, const S& _s) {
+    using CleanS = std::remove_cvref_t<S>;
+    using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
+    using Names = typename M::Names;
+    constexpr std::size_t kN = M::kN;
+    const auto refs = direct::tie_flattened_fields(_s);
+    constexpr auto kAlwaysEmitArr = M::kAlwaysEmitArr;
+    constexpr auto kHasPriorEmitted =
+        M::template has_prior_emitted<_has_prefix>();
+
+    constexpr bool kFirstBakedOpen = !_has_prefix && kAlwaysEmitArr[0] &&
+                                     is_simple_json_key(Names::names_[0]);
+    bool comma = _has_prefix;
+    if constexpr (!_has_prefix && !kFirstBakedOpen) {
+      _buf.put('{');
+    }
+
+    auto emit_field = [&]<std::size_t _i>() {
+      const auto& f = direct::get_slot<_i>(refs);
+      using CleanF = std::remove_cvref_t<decltype(f)>;
+      if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
+        for (const auto& [ek, ev] : f) {
+          _buf.write_key(ek, kHasPriorEmitted[_i] ? true : comma);
+          if constexpr (!kHasPriorEmitted[_i]) comma = true;
+          write_val(_buf, ev);
+        }
+      } else {
+        constexpr bool kIsSkipSer = direct::is_skip_serialization_v<CleanF>;
+        [[maybe_unused]] constexpr bool kAlways = kAlwaysEmitArr[_i];
+        [[maybe_unused]] constexpr bool kPrior = kHasPriorEmitted[_i];
+        if constexpr (!kAlways) {
+          if constexpr (kIsSkipSer) {
+            return;
+          } else if (parsing::is_empty(f)) {
+            return;
+          }
+        }
+        constexpr std::string_view kName = Names::names_[_i];
+        constexpr bool kSimple = is_simple_json_key(kName);
+        if constexpr (_i == 0 && kFirstBakedOpen) {
+          constexpr auto kOpen =
+              make_prefixed_key_colon<'{', kName.size()>(kName);
+          _buf.ensure(kOpen.size);
+          std::memcpy(_buf.ptr, kOpen.data, kOpen.size);
+          _buf.ptr += kOpen.size;
+        } else if constexpr (kPrior && kSimple) {
+          constexpr auto kCk =
+              make_prefixed_key_colon<',', kName.size()>(kName);
+          _buf.ensure(kCk.size);
+          std::memcpy(_buf.ptr, kCk.data, kCk.size);
+          _buf.ptr += kCk.size;
+        } else if constexpr (kSimple) {
+          constexpr auto kCk =
+              make_prefixed_key_colon<',', kName.size()>(kName);
+          _buf.ensure(kCk.size);
+          const std::size_t off = comma ? 0U : 1U;
+          std::memcpy(_buf.ptr, kCk.data + off, kCk.size - off);
+          _buf.ptr += kCk.size - off;
+        } else {
+          _buf.write_key(kName, kPrior ? true : comma);
+        }
+        if constexpr (!kPrior) comma = true;
+        if constexpr (kIsSkipSer) {
+          _buf.write_null();
+        } else {
+          write_val(_buf, f);
+        }
+      }
+    };
+
+    [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+      (emit_field.template operator()<_is>(), ...);
+    }(std::make_index_sequence<kN>{});
+
+    if constexpr (!_has_prefix) {
+      _buf.put('}');
+    }
+  }
+
+  template <class S>
+  RFL_NOINLINE static void write_struct_outlined(DirectJsonBuf& _buf,
+                                                 const S& _s) {
+    write_struct_fields_impl<false>(_buf, _s);
+  }
+
+  template <rfl::internal::StringLiteral _disc, class Alt>
+  static void write_tagged_union_alt(DirectJsonBuf& _buf, const Alt& _v) {
+    using CleanAlt = std::remove_cvref_t<Alt>;
+    constexpr bool kIsDirect =
+        direct::is_direct_struct_base_v<CleanAlt, ProcessorsType>;
+    constexpr bool kOwnsDisc =
+        direct::tagged_union_owns_disc_v<CleanAlt, _disc, kIsDirect>;
+    if constexpr (kOwnsDisc) {
+      write_val(_buf, _v);
+    } else if constexpr (!rfl::internal::has_reflection_type_v<CleanAlt> &&
+                         !rfl::internal::has_write_reflector<CleanAlt> &&
+                         (kIsDirect ||
+                          (direct::is_zero_field_aggregate_v<CleanAlt> &&
+                           !direct::is_builtin_before_reflector_v<CleanAlt>))) {
+      constexpr bool kIsEmptyAlt = !kIsDirect;
+      constexpr std::string_view kDisc = _disc.string_view();
+      static constexpr auto kTagHolder = []() consteval {
+        if constexpr (rfl::internal::has_tag_v<CleanAlt>) {
+          return CleanAlt::Tag::template name_of<0>();
+        } else {
+          return rfl::internal::remove_namespaces<
+              rfl::internal::get_type_name<CleanAlt>()>();
+        }
+      }();
+      constexpr std::string_view kTagName = []() consteval {
+        if constexpr (rfl::internal::has_tag_v<CleanAlt>) {
+          return decltype(kTagHolder)::name_view();
+        } else {
+          return kTagHolder.string_view();
+        }
+      }();
+      if constexpr (is_simple_json_key(kDisc) && is_simple_json_key(kTagName)) {
+        constexpr auto kPrefix =
+            make_tagged_union_prefix<kDisc.size(), kTagName.size()>(kDisc,
+                                                                    kTagName);
+        if constexpr (kIsEmptyAlt) {
+          _buf.ensure(kPrefix.size + 1U);
+          std::memcpy(_buf.ptr, kPrefix.data, kPrefix.size);
+          _buf.ptr[kPrefix.size] = '}';
+          _buf.ptr += kPrefix.size + 1U;
+        } else {
+          _buf.ensure(kPrefix.size);
+          std::memcpy(_buf.ptr, kPrefix.data, kPrefix.size);
+          _buf.ptr += kPrefix.size;
+          write_struct_fields_impl<true>(_buf, _v);
+          _buf.put('}');
+        }
+      } else {
+        _buf.put('{');
+        _buf.write_key(kDisc, false);
+        _buf.write_string(kTagName.data(), kTagName.size());
+        if constexpr (!kIsEmptyAlt) {
+          write_struct_fields_impl<true>(_buf, _v);
+        }
+        _buf.put('}');
+      }
+    } else {
+      using ParentType = parsing::Parent<Writer>;
+      auto w = Writer();
+      const auto root = typename ParentType::Root{};
+      const auto tag = rfl::internal::make_tag<_disc, CleanAlt>(_v);
+      using TagType = std::remove_cvref_t<decltype(tag)>;
+      if constexpr (rfl::internal::has_fields<CleanAlt>()) {
+        using WrapperType =
+            parsing::TaggedUnionWrapperWithFields<CleanAlt, TagType, _disc>;
+        const WrapperType wrapped{.tag = tag, .fields = &_v};
+        parsing::Parser<Reader, Writer, WrapperType, ProcessorsType>::write(
+            w, wrapped, root);
+      } else {
+        using WrapperType =
+            parsing::TaggedUnionWrapperNoFields<CleanAlt, TagType, _disc>;
+        const WrapperType wrapped{.tag = tag, .fields = &_v};
+        parsing::Parser<Reader, Writer, WrapperType, ProcessorsType>::write(
+            w, wrapped, root);
+      }
+      const std::string s = write_doc_to_string(w.doc(), 0);
+      _buf.append(s.data(), s.size());
+    }
+  }
+
+  template <class T>
+  static void write_val(DirectJsonBuf& _buf, const T& _v) {
+    using U = std::remove_cvref_t<T>;
+    if constexpr (direct::has_effective_write_reflector_v<U>) {
+      if constexpr (requires { typename Reflector<U>::ReflType; }) {
+        using ReflT = std::remove_cvref_t<typename Reflector<U>::ReflType>;
+        const ReflT& reflected = Reflector<U>::from(_v);
+        write_val(_buf, reflected);
+      } else {
+        write_val(_buf, Reflector<U>::from(_v));
+      }
+    } else if constexpr (std::is_same_v<U, bool>) {
+      _buf.write_bool(_v);
+    } else if constexpr (std::is_floating_point_v<U>) {
+      _buf.write_double(static_cast<double>(_v));
+    } else if constexpr (std::is_unsigned_v<U>) {
+      _buf.write_u64(static_cast<std::uint64_t>(_v));
+    } else if constexpr (std::is_integral_v<U>) {
+      _buf.write_i64(static_cast<std::int64_t>(_v));
+    } else if constexpr (std::is_same_v<U, std::string>) {
+      _buf.write_string(_v.data(), _v.size());
+    } else if constexpr (direct::is_optional_v<U>) {
+      if (!_v.has_value())
+        _buf.write_null();
+      else
+        write_val(_buf, *_v);
+    } else if constexpr (direct::is_unique_ptr_v<U> ||
+                         direct::is_shared_ptr_v<U>) {
+      if (!_v)
+        _buf.write_null();
+      else
+        write_val(_buf, *_v);
+    } else if constexpr (direct::is_box_v<U> || direct::is_ref_v<U>) {
+      write_val(_buf, *_v);
+    } else if constexpr (direct::is_wrapper_v<U> ||
+                         rfl::internal::is_validator_v<U>) {
+      write_val(_buf, _v.value());
+    } else if constexpr (direct::is_skip_v<U>) {
+      if constexpr (U::skip_serialization_)
+        _buf.write_null();
+      else
+        write_val(_buf, _v.value());
+    } else if constexpr (rfl::internal::is_literal_v<U> &&
+                         !rfl::internal::has_write_reflector<U>) {
+      if constexpr (direct::DirectLiteralStrings<U>::count_ == 0) {
+        _buf.write_string("", 0);
+      } else {
+        const auto idx = static_cast<std::size_t>(_v.value());
+        const auto sv = idx < direct::DirectLiteralStrings<U>::count_
+                            ? direct::DirectLiteralStrings<U>::names_[idx]
+                            : std::string_view{};
+        _buf.write_string(sv.data(), sv.size());
+      }
+    } else if constexpr (direct::is_filepath_v<U>) {
+      const auto u8 = _v.u8string();
+      _buf.write_string(reinterpret_cast<const char*>(u8.data()), u8.size());
+    } else if constexpr (rfl::internal::enums::is_non_byte_enum<U>) {
+      if constexpr (rfl::internal::underlying_enums_v<ProcessorsType>) {
+        using Raw = std::underlying_type_t<U>;
+        if constexpr (std::is_same_v<Raw, bool>) {
+          _buf.write_bool(static_cast<bool>(_v));
+        } else if constexpr (std::is_unsigned_v<Raw>) {
+          _buf.write_u64(static_cast<std::uint64_t>(_v));
+        } else {
+          _buf.write_i64(static_cast<std::int64_t>(_v));
+        }
+      } else if constexpr (!rfl::internal::enums::is_flag_enum<U>) {
+        if (const auto sv = direct::lookup_enum_single_wire_name<U>(_v);
+            sv.has_value()) [[likely]] {
+          _buf.write_string(sv->data(), sv->size());
+        } else {
+          using Raw = std::underlying_type_t<U>;
+          char tmp[32];
+          tmp[0] = '"';
+          char* next =
+              std::is_unsigned_v<Raw>
+                  ? write_u64_fast(tmp + 1, static_cast<std::uint64_t>(_v))
+                  : write_i64_fast(tmp + 1, static_cast<std::int64_t>(_v));
+          *next++ = '"';
+          _buf.append(tmp, static_cast<std::size_t>(next - tmp));
+        }
+      } else {
+        const auto s = rfl::enum_to_string(_v);
+        _buf.write_string(s.data(), s.size());
+      }
+    } else if constexpr (direct::direct_std_vector_any<U>::value) {
+      using E = typename direct::direct_std_vector_any<U>::elem_type;
+      const std::size_t n = _v.size();
+      if (n == 0) {
+        _buf.ensure(2);
+        _buf.ptr[0] = '[';
+        _buf.ptr[1] = ']';
+        _buf.ptr += 2;
+        return;
+      }
+      constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
+      if constexpr (std::is_arithmetic_v<E> && !std::is_same_v<E, bool> &&
+                    !rfl::internal::has_write_reflector<E>) {
+        constexpr std::size_t kElemMax =
+            std::is_floating_point_v<E> ? 40U : (sizeof(E) >= 8 ? 21U : 11U);
+        constexpr std::size_t kEst = (kElemMax >> 1) + 2U;
+        if (n > 32) {
+          _buf.reserve_hint(n < (kMaxReserve / kEst) ? n * kEst : kMaxReserve);
+        }
+        constexpr std::size_t kChunk = 1024U / (kElemMax + 1U);
+        const E* const data = _v.data();
+        _buf.put('[');
+        std::size_t i = 0;
+        while (i < n) {
+          std::size_t cnt = (n - i < kChunk) ? (n - i) : kChunk;
+          const std::size_t need = cnt * (kElemMax + 1U) + 1U;
+          if (_buf.out_str_) [[unlikely]] {
+            const std::size_t avail =
+                static_cast<std::size_t>(_buf.end - _buf.ptr);
+            if (avail < need) {
+              const std::size_t fit =
+                  avail > 1U ? ((avail - 1U) / (kElemMax + 1U)) : 0U;
+              if (fit == 0U) {
+                if (i > 0) _buf.put(',');
+                if constexpr (std::is_floating_point_v<E>) {
+                  _buf.write_double(static_cast<double>(data[i]));
+                } else if constexpr (std::is_unsigned_v<E>) {
+                  _buf.write_u64(static_cast<std::uint64_t>(data[i]));
+                } else {
+                  _buf.write_i64(static_cast<std::int64_t>(data[i]));
+                }
+                ++i;
+                continue;
+              }
+              cnt = fit;
+            }
+          } else {
+            _buf.ensure(need);
+          }
+          char* p = _buf.ptr;
+          for (std::size_t j = 0; j < cnt; ++j, ++i) {
+            if (i > 0) *p++ = ',';
+            if constexpr (std::is_floating_point_v<E>) {
+              p = write_f64_raw(p, static_cast<double>(data[i]));
+              if (!p) [[unlikely]]
+                DirectJsonBuf::throw_non_finite_double();
+            } else if constexpr (std::is_unsigned_v<E>) {
+              p = write_u64_inline(p, static_cast<std::uint64_t>(data[i]));
+            } else {
+              p = write_i64_inline(p, static_cast<std::int64_t>(data[i]));
+            }
+          }
+          _buf.ptr = p;
+        }
+        _buf.put(']');
+      } else if constexpr (std::is_same_v<E, std::string> &&
+                           !rfl::internal::has_write_reflector<std::string>) {
+        if (n > 16) {
+          _buf.reserve_hint(n < (kMaxReserve / 16U) ? n * 16U : kMaxReserve);
+        }
+        _buf.put('[');
+        const std::string* const data = _v.data();
+        for (std::size_t i = 0; i < n; ++i) {
+          const std::size_t slen = data[i].size();
+          if (slen > std::numeric_limits<std::size_t>::max() - 8U)
+              [[unlikely]] {
+            _buf.grow(slen);
+          }
+          _buf.ensure(slen + 3U);
+          char* p = _buf.ptr;
+          if (i > 0) *p++ = ',';
+          *p++ = '"';
+          const std::size_t clean =
+              copy_clean_json_ascii(p, data[i].data(), slen);
+          p += clean;
+          if (clean == slen) [[likely]] {
+            *p++ = '"';
+            _buf.ptr = p;
+          } else {
+            _buf.ptr = p;
+            _buf.write_string_slow(data[i].data(), slen, clean);
+          }
+        }
+        _buf.put(']');
+      } else if constexpr (std::is_same_v<E, bool>) {
+        if (n > 32) {
+          _buf.reserve_hint(n < (kMaxReserve / 6U) ? n * 6U + 2U : kMaxReserve);
+        }
+        constexpr std::size_t kChunk = 256U;
+        _buf.put('[');
+        std::size_t i = 0;
+        while (i < n) {
+          std::size_t cnt = (n - i < kChunk) ? (n - i) : kChunk;
+          const std::size_t need = cnt * 6U + 1U;
+          if (_buf.out_str_) [[unlikely]] {
+            const std::size_t avail =
+                static_cast<std::size_t>(_buf.end - _buf.ptr);
+            if (avail < need) {
+              const std::size_t fit = avail > 1U ? ((avail - 1U) / 6U) : 0U;
+              if (fit == 0U) {
+                if (i > 0) _buf.put(',');
+                _buf.write_bool(static_cast<bool>(_v[i]));
+                ++i;
+                continue;
+              }
+              cnt = fit;
+            }
+          } else {
+            _buf.ensure(need);
+          }
+          char* p = _buf.ptr;
+          for (std::size_t j = 0; j < cnt; ++j, ++i) {
+            if (i > 0) *p++ = ',';
+            if (static_cast<bool>(_v[i])) {
+              std::memcpy(p, "true", 4);
+              p += 4;
+            } else {
+              std::memcpy(p, "false", 5);
+              p += 5;
+            }
+          }
+          _buf.ptr = p;
+        }
+        _buf.put(']');
+      } else {
+        _buf.put('[');
+        const E* const data = _v.data();
+        write_val(_buf, data[0]);
+        for (std::size_t i = 1; i < n; ++i) {
+          _buf.put(',');
+          write_val(_buf, data[i]);
+        }
+        _buf.put(']');
+      }
+    } else if constexpr (direct::is_direct_seq_container_v<U> ||
+                         direct::is_direct_set_container_v<U> ||
+                         direct::is_array_v<U>) {
+      _buf.put('[');
+      bool comma = false;
+      for (const auto& elem : _v) {
+        if (comma) _buf.put(',');
+        comma = true;
+        write_val(_buf, elem);
+      }
+      _buf.put(']');
+    } else if constexpr (direct::is_rfl_array_v<U>) {
+      write_val(_buf, _v.arr_);
+    } else if constexpr (direct::is_pair_v<U> || direct::is_tuple_v<U> ||
+                         direct::is_rfl_tuple_v<U>) {
+      constexpr std::size_t kSz = direct::tuple_size_any_v<U>;
+      _buf.put('[');
+      [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+        auto emit_one = [&]<std::size_t _i>() {
+          if constexpr (_i > 0) _buf.put(',');
+          if constexpr (direct::is_rfl_tuple_v<U>) {
+            write_val(_buf, rfl::get<_i>(_v));
+          } else {
+            write_val(_buf, std::get<_i>(_v));
+          }
+        };
+        (emit_one.template operator()<_is>(), ...);
+      }(std::make_index_sequence<kSz>{});
+      _buf.put(']');
+    } else if constexpr (direct::is_direct_str_map_v<U>) {
+      const std::size_t sz = _v.size();
+      if (sz > 16) {
+        constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
+        _buf.reserve_hint(sz < (kMaxReserve / 32U) ? sz * 32U : kMaxReserve);
+      }
+      _buf.put('{');
+      bool comma = false;
+      for (const auto& [k, elem] : _v) {
+        _buf.write_key(k, comma);
+        comma = true;
+        write_val(_buf, elem);
+      }
+      _buf.put('}');
+    } else if constexpr (direct::is_tagged_union_v<U>) {
+      write_tagged_union_dispatch(_buf, _v);
+    } else if constexpr (direct::is_variant_v<U> ||
+                         direct::is_rfl_variant_v<U>) {
+      write_variant_impl(_buf, _v);
+    } else if constexpr (rfl::internal::has_reflection_type_v<U>) {
+      using ReflT = std::remove_cvref_t<typename U::ReflectionType>;
+      if constexpr (rfl::internal::has_reflection_method_v<U>) {
+        const ReflT& reflected = _v.reflection();
+        write_val(_buf, reflected);
+      } else {
+        const auto& [r] = _v;
+        const ReflT& reflected = r;
+        write_val(_buf, reflected);
+      }
+    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType>) {
+      if constexpr (rfl::internal::direct_flattened_field_count_v<U> <= 3) {
+        write_struct_fields_impl<false>(_buf, _v);
+      } else {
+        write_struct_outlined(_buf, _v);
+      }
+    } else if constexpr (direct::is_direct_empty_struct_v<U>) {
+      _buf.ensure(2);
+      _buf.ptr[0] = '{';
+      _buf.ptr[1] = '}';
+      _buf.ptr += 2;
+    } else {
+      write_fallback(_buf, _v);
+    }
+  }
+
+  template <rfl::internal::StringLiteral _disc, class... Alts>
+  static void write_tagged_union_dispatch(
+      DirectJsonBuf& _buf, const rfl::TaggedUnion<_disc, Alts...>& _tu) {
+    rfl::visit(
+        [&](const auto& _alt) { write_tagged_union_alt<_disc>(_buf, _alt); },
+        _tu.variant());
+  }
+
+  template <class Var>
+  static void write_variant_impl(DirectJsonBuf& _buf, const Var& _v) {
+    if constexpr (direct::all_fields_pack_v<Var>) {
+      write_fallback(_buf, _v);
+    } else if constexpr (direct::is_rfl_variant_v<Var>) {
+      rfl::visit([&](const auto& _alt) { write_val(_buf, _alt); }, _v);
+    } else {
+      std::visit([&](const auto& _alt) { write_val(_buf, _alt); }, _v);
+    }
+  }
+
+  template <class T>
+  static std::string write_str(const T& _obj) {
+    DirectJsonBuf buf;
+    write_val(buf, _obj);
+    return buf.to_string();
+  }
+
+  template <class T>
+  static void write_into(const T& _obj, std::string& _out) {
+    DirectJsonBuf buf;
+    const bool direct = _out.size() >= sizeof(buf.stack_) &&
+                        !direct::direct_output_may_alias(_obj, _out);
+    if (direct) {
+      buf.bind_output(_out);
+    }
+    write_val(buf, _obj);
+    if (direct) {
+      buf.finish_into();
+    } else {
+      buf.to_string_into(_out);
+    }
+  }
+
+  template <class T>
+  static void write_stream(const T& _obj, std::ostream& _stream) {
+    DirectJsonBuf buf;
+    write_val(buf, _obj);
+    buf.write_to_ostream(_stream);
+  }
+};
+
+}  // namespace rfl::json::internal
+
+#endif
