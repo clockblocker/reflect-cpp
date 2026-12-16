@@ -2,10 +2,11 @@
 breadcrumbs: true
 ---
 
-# rfl::rpc — Transport-Agnostic JSON-RPC 2.0
+# rfl::rpc — Transport-Agnostic JSON-RPC 2.0 & Effect RPC
 
-`<rfl/rpc.hpp>` provides a header-only, transport-agnostic RPC router and
-**JSON-RPC 2.0** wire adapter (`<rfl/rpc/jsonrpc.hpp>`).
+`<rfl/rpc.hpp>` provides a header-only, transport-agnostic RPC router and wire
+protocol adapters for **JSON-RPC 2.0** (`<rfl/rpc/jsonrpc.hpp>`) and **Effect v4
+`effect/rpc`** (`<rfl/rpc/effect.hpp>`).
 
 It contains no sockets, HTTP server, or event loop: you pass an incoming JSON
 frame (`std::string_view`) in and receive outgoing JSON frame(s) out, over
@@ -23,6 +24,7 @@ struct, a compile-time method name, or a member function pointer:
 #include <rfl.hpp>
 #include <rfl/rpc.hpp>
 #include <rfl/rpc/jsonrpc.hpp>
+#include <rfl/rpc/effect.hpp>
 
 struct AddRequest {
   int left_val;
@@ -49,16 +51,26 @@ router.add<AddProc>(
     });
 ```
 
-### Handling frames
+### Handling frames across wire protocols
 
-Pass any incoming JSON-RPC 2.0 frame (`std::string_view`) to `handle_frame`:
+The same `Router` serves all three JSON wire dialects:
 
 ```cpp
-// Returns std::optional<std::string> (std::nullopt for notifications)
-auto reply = rfl::rpc::jsonrpc::handle_frame(frame, router);
+// Standard JSON-RPC 2.0
+auto r1 = rfl::rpc::jsonrpc::handle_frame(frame, router);
 
-// Or emit directly to a transport callback:
-rfl::rpc::jsonrpc::handle_frame(frame, router, [&](const std::string& out) {
+// Effect v4 JSON-RPC 2.0 (RpcSerialization.layerJsonRpc / layerNdJsonRpc)
+auto r2 = rfl::rpc::effect::jsonrpc::handle_frame(frame, router);
+
+// Effect v4 native JSON (RpcSerialization.layerJson / layerNdjson)
+auto r3 = rfl::rpc::effect::json::handle_frame(frame, router);
+```
+
+For streaming RPCs (`add_stream` + `ChunkSink`), use the emit-callback overload
+to write each `Chunk` frame immediately as it is emitted:
+
+```cpp
+rfl::rpc::effect::json::handle_frame(frame, router, [&](const std::string& out) {
   write_line(fd, out);
 });
 ```
@@ -115,17 +127,19 @@ auto reply = rfl::rpc::jsonrpc::handle_frame(frame, router, &session);
 - **`router.on_decode_error(fn)`**: Accepts `(rfl::Error&&)` or
   `(const Context&, rfl::Error&&)` and translates deserialization / validation
   failures (with full `error.details()` paths) into `Response`,
-  `jsonrpc::Error`, `Defect`, or any domain error struct `E`
+  `jsonrpc::Error`, `Defect`, `Interrupted`, or any domain error struct `E`
   (auto-wrapped via `Router::fail`).
 - **`router.on_exception<Ex>(fn)`**: Composable typed exception mappers tried
   in registration order. Return a domain error `E`, `std::optional<E>`,
   `jsonrpc::Error`, `std::optional<jsonrpc::Error>`, `Response`,
-  `std::optional<Response>`, or `Defect`. Returning `std::nullopt` falls
-  through to the next mapper or default `Die`.
+  `std::optional<Response>`, `Defect`, or `Interrupted`. Returning
+  `std::nullopt` falls through to the next mapper or default `Die`.
 - **`router.add<Procedure>(check, act)`**: Two-stage handler for cross-field or
   filesystem preconditions: decodes `Request`, runs `check` returning
   `rfl::Result<Checked>` (routing failures through `on_decode_error`), then
   invokes `act(const Checked&)`.
+- **`router.on_interrupt` / `on_ack` / `on_eof`**: Hooks for Effect RPC control
+  frames (`Ping` is answered automatically with `Pong`).
 
 ## Asynchronous / deferred dispatch
 
@@ -153,10 +167,11 @@ rfl::rpc::jsonrpc::handle_frame_async(
 
 - The `respond` handle is thread-safe, copyable, and delivers at most once. It
   accepts `Success`, procedure-declared `Errors...`, `Outcome`, `Result`,
-  `Response`, `jsonrpc::Error`, `Defect`, or `rfl::Nothing`.
-- `rfl::rpc::jsonrpc::handle_frame_async` supports single sync/async requests,
-  notifications, and **mixed sync + async batch arrays**, preserving exact
-  input batch order even when handlers complete out of order.
+  `Response`, `jsonrpc::Error`, `Defect`, `Interrupted`, or `rfl::Nothing`.
+- `handle_frame_async` is available in `rfl::rpc::jsonrpc`,
+  `rfl::rpc::effect::jsonrpc`, and `rfl::rpc::effect::json`. It supports single
+  sync/async requests, notifications, and **mixed sync + async batch arrays**,
+  preserving exact input batch order even when handlers complete out of order.
 - Synchronous `handle_frame` remains completely lock-free with zero heap
   overhead on the sync path; invoking a deferred async handler through sync
   `handle_frame` returns a `-32603` defect unless the handler completes before
@@ -273,7 +288,7 @@ Verify at startup that every procedure in a contract `rfl::rpc::Group<...>` has
 a registered handler:
 
 ```cpp
-using Api = rfl::rpc::Group<AddProc, PingProc>;
+using Api = rfl::rpc::Group<AddProc, CountStream>;
 
 auto names = router.methods();                 // sorted registered method names
 bool ok = router.has_method("Add");            // O(1) lookup
@@ -288,7 +303,7 @@ decode, `rfl::Validator`, `rfl::NoExtraFields`, and two-stage `check` failures
 into typed field-pointed issues (`[{ "message": "...", "path": ["files", 2,
 "inputFile"] }]`, matching Standard Schema v1's `{ message, path }` shape)
 automatically—carrying JSON-RPC code `-32602` with `_tag: "InvalidParams"` in
-`error.data`:
+`error.data` (or Effect `Cause::Fail`):
 
 ```cpp
 using Copy = rfl::rpc::Procedure<"Copy", CopyRequest, CopySuccess,
@@ -318,24 +333,25 @@ router.add<Copy>([](const CopyRequest& req) -> Copy::OutcomeType {
 - Calling `router.on_decode_error(...)` always overrides the automatic
   `InvalidParams` mapping.
 
-## Exporting schemas & RPC manifests for client codegen
+## Exporting schemas & RPC manifests for TypeScript / Effect codegen
 
 Group your procedure contracts into `rfl::rpc::Group<...>` and export either:
 
 - **`rfl::rpc::to_manifest<Api, WirePs...>(flag)`** — a versioned JSON RPC
   manifest (`{ "manifestVersion": 1, "jsonSchemaDialect":
   "https://json-schema.org/draft/2020-12/schema", "procedures": [{ "name",
-  "kind", "payload", "success", "errors": [{ "tag", "schema" }] }],
-  "$defs": { ... } }`) where success and error schemas are untagged Draft
-  2020-12 JSON Schemas in `$defs` and every error's wire `_tag` is declared
-  explicitly (no `__tagged` reverse-engineering in downstream generators).
+  "kind", "payload", "success" | "chunk", "errors": [{ "tag", "schema" }] }],
+  "$defs": { ... } }`) where success, chunk, and error schemas are untagged
+  Draft 2020-12 JSON Schemas in `$defs` and every error's wire `_tag` is
+  declared explicitly (no `__tagged` reverse-engineering in downstream
+  generators).
 - **`rfl::rpc::to_schema<Api, WirePs...>(flag)`** — a standard Draft 2020-12
   tuple JSON Schema of the group.
 
 ```cpp
-using Api = rfl::rpc::Group<AddProc, PingProc>;
+using Api = rfl::rpc::Group<AddProc, CountStream>;
 
-// Structured RPC manifest (recommended for TS / client codegen):
+// Structured RPC manifest (recommended for TS / Effect codegen):
 const std::string manifest = rfl::rpc::to_manifest<
     Api, rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>(rfl::json::pretty);
 
@@ -352,14 +368,14 @@ const std::string schema = rfl::rpc::to_schema<
   `skip_json_value_fast`), eliminating DOM allocation and heap churn for short
   request IDs (which stay in `std::string` SSO).
 - **L1-warming `params` pre-scan tradeoff**: During the envelope scan,
-  `skip_json_value_fast` bounds and RFC-8259/UTF-8 validates `"params"` and
-  slices it as a zero-copy `std::string_view`, which `Router` then passes
-  directly into `rfl::json::read<Request, WirePs...>` (`DirectJsonReader`).
-  The `"params"` bytes are therefore touched twice in L1 cache (once to
-  validate/slice the full frame before dispatching any batch entry and once to
-  deserialize into C++ fields) in exchange for zero DOM allocations, atomic
-  whole-batch syntax checking, and keeping `Router.hpp` completely decoupled
-  from JSON DOM parsing.
+  `skip_json_value_fast` bounds and RFC-8259/UTF-8 validates `"params"` /
+  `"payload"` and slices it as a zero-copy `std::string_view`, which `Router`
+  then passes directly into `rfl::json::read<Request, WirePs...>`
+  (`DirectJsonReader`). The `"params"` / `"payload"` bytes are therefore
+  touched twice in L1 cache (once to validate/slice the full frame before
+  dispatching any batch entry and once to deserialize into C++ fields) in
+  exchange for zero DOM allocations, atomic whole-batch syntax checking, and
+  keeping `Router.hpp` completely decoupled from JSON DOM parsing.
 - **Cold native `JsonDom` fallback**: Any syntax error, invalid UTF-8, escaped
   or non-ASCII envelope key/control string, duplicate envelope key, extreme
   numeric literal, or non-canonical numeric ID falls back cleanly to a cold
