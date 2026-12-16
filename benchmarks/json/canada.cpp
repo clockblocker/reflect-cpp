@@ -4,6 +4,7 @@
 
 #include <iostream>
 #include <nlohmann/json.hpp>
+#include <rfl/io/load_string.hpp>
 #include <rfl/json.hpp>
 #include <vector>
 
@@ -266,100 +267,6 @@ static rfl::Result<FeatureCollection> read_using_simdjson(
 }
 
 // ----------------------------------------------------------------------------
-// yyjson
-
-std::vector<std::vector<std::tuple<double, double>>> yyjson_to_coordinates(
-    yyjson_val *_val);
-
-Property yyjson_to_property(yyjson_val *_val);
-
-Geometry yyjson_to_geometry(yyjson_val *_val);
-
-Feature yyjson_to_feature(yyjson_val *_val);
-
-FeatureCollection yyjson_to_feature_collection(yyjson_val *_val);
-
-std::vector<std::vector<std::tuple<double, double>>> yyjson_to_coordinates(
-    yyjson_val *_val) {
-  std::vector<std::vector<std::tuple<double, double>>> coordinates;
-  yyjson_val *v1;
-  yyjson_arr_iter iter1;
-  yyjson_arr_iter_init(_val, &iter1);
-  while ((v1 = yyjson_arr_iter_next(&iter1))) {
-    std::vector<std::tuple<double, double>> vec;
-    yyjson_val *arr2;
-    yyjson_arr_iter iter2;
-    yyjson_arr_iter_init(v1, &iter2);
-    while ((arr2 = yyjson_arr_iter_next(&iter2))) {
-      std::tuple<double, double> tup;
-      std::get<0>(tup) =
-          static_cast<double>(yyjson_get_num(yyjson_arr_get(arr2, 0)));
-      std::get<1>(tup) =
-          static_cast<double>(yyjson_get_num(yyjson_arr_get(arr2, 1)));
-      vec.emplace_back(std::move(tup));
-    }
-    coordinates.emplace_back(std::move(vec));
-  }
-  return coordinates;
-}
-
-Property yyjson_to_property(yyjson_val *_val) {
-  Property property;
-  property.name = yyjson_get_str(yyjson_obj_get(_val, "name"));
-  return property;
-}
-
-Geometry yyjson_to_geometry(yyjson_val *_val) {
-  Geometry geometry;
-  geometry.type = std::string(yyjson_get_str(yyjson_obj_get(_val, "type")));
-  geometry.coordinates =
-      yyjson_to_coordinates(yyjson_obj_get(_val, "coordinates"));
-  return geometry;
-}
-
-Feature yyjson_to_feature(yyjson_val *_val) {
-  Feature feature;
-  feature.type = std::string(yyjson_get_str(yyjson_obj_get(_val, "type")));
-  feature.properties = yyjson_to_property(yyjson_obj_get(_val, "properties"));
-  feature.geometry = yyjson_to_geometry(yyjson_obj_get(_val, "geometry"));
-  return feature;
-}
-
-FeatureCollection yyjson_to_feature_collection(yyjson_val *_val) {
-  FeatureCollection feature_collection;
-  feature_collection.type =
-      std::string(yyjson_get_str(yyjson_obj_get(_val, "type")));
-  auto features = yyjson_obj_get(_val, "features");
-  yyjson_val *feat;
-  yyjson_arr_iter iter;
-  yyjson_arr_iter_init(features, &iter);
-  while ((feat = yyjson_arr_iter_next(&iter))) {
-    feature_collection.features.push_back(yyjson_to_feature(feat));
-  }
-  return feature_collection;
-}
-
-static rfl::Result<FeatureCollection> read_using_yyjson(
-    const std::string &_json_string) {
-  yyjson_doc *doc = yyjson_read(_json_string.c_str(), _json_string.size(), 0);
-  if (!doc) {
-    std::cout << "Could not parse document!" << std::endl;
-    return rfl::error("Could not parse document");
-  }
-  yyjson_val *root = yyjson_doc_get_root(doc);
-  auto person = yyjson_to_feature_collection(root);
-  yyjson_doc_free(doc);
-  return person;
-
-  try {
-    auto val = nlohmann::json::parse(_json_string);
-    return nlohmann_to_feature_collection(val);
-  } catch (std::exception &e) {
-    return rfl::error(e.what());
-  }
-}
-
-// ----------------------------------------------------------------------------
 
 static void BM_canada_nlohmann(benchmark::State &state) {
   const auto json_string = load_data();
@@ -398,17 +305,6 @@ static void BM_canada_simdjson(benchmark::State &state) {
 BENCHMARK(BM_canada_simdjson);
 
 #endif
-
-static void BM_canada_yyjson(benchmark::State &state) {
-  const auto json_string = load_data();
-  for (auto _ : state) {
-    const auto res = read_using_yyjson(json_string);
-    if (!res) {
-      std::cout << res.error().what() << std::endl;
-    }
-  }
-}
-BENCHMARK(BM_canada_yyjson);
 
 static void BM_canada_reflect_cpp(benchmark::State &state) {
   const auto json_string = load_data();

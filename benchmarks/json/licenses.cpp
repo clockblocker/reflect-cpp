@@ -5,6 +5,7 @@
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <rfl/io/load_string.hpp>
 #include <rfl/json.hpp>
 #include <vector>
 
@@ -331,112 +332,6 @@ static rfl::Result<Licenses> read_using_simdjson(
 }
 
 // ----------------------------------------------------------------------------
-// yyjson
-
-Identifier yyjson_to_identifier(yyjson_val *_val);
-
-Link yyjson_to_link(yyjson_val *_val);
-
-OtherName yyjson_to_other_name(yyjson_val *_val);
-
-Text yyjson_to_text(yyjson_val *_val);
-
-License yyjson_to_license(yyjson_val *_val);
-
-Licenses yyjson_to_licenses(yyjson_val *_val);
-
-Identifier yyjson_to_identifier(yyjson_val *_val) {
-  Identifier identifier;
-  identifier.identifier =
-      std::string(yyjson_get_str(yyjson_obj_get(_val, "identifier")));
-  identifier.scheme =
-      std::string(yyjson_get_str(yyjson_obj_get(_val, "scheme")));
-  return identifier;
-}
-
-Link yyjson_to_link(yyjson_val *_val) {
-  Link link;
-  link.note = std::string(yyjson_get_str(yyjson_obj_get(_val, "note")));
-  link.url = std::string(yyjson_get_str(yyjson_obj_get(_val, "url")));
-  return link;
-}
-
-OtherName yyjson_to_other_name(yyjson_val *_val) {
-  OtherName other_name;
-  other_name.name = std::string(yyjson_get_str(yyjson_obj_get(_val, "name")));
-  if (!yyjson_is_null(yyjson_obj_get(_val, "note"))) {
-    other_name.note = std::string(yyjson_get_str(yyjson_obj_get(_val, "note")));
-  }
-  return other_name;
-}
-
-Text yyjson_to_text(yyjson_val *_val) {
-  Text text;
-  text.media_type =
-      std::string(yyjson_get_str(yyjson_obj_get(_val, "media_type")));
-  text.title = std::string(yyjson_get_str(yyjson_obj_get(_val, "title")));
-  text.url = std::string(yyjson_get_str(yyjson_obj_get(_val, "url")));
-  return text;
-}
-
-License yyjson_to_license(yyjson_val *_val) {
-  License license;
-  license.id = std::string(yyjson_get_str(yyjson_obj_get(_val, "id")));
-  yyjson_val *v;
-  yyjson_arr_iter iter;
-  yyjson_arr_iter_init(yyjson_obj_get(_val, "identifiers"), &iter);
-  while ((v = yyjson_arr_iter_next(&iter))) {
-    license.identifiers.emplace_back(yyjson_to_identifier(v));
-  }
-  yyjson_arr_iter_init(yyjson_obj_get(_val, "links"), &iter);
-  while ((v = yyjson_arr_iter_next(&iter))) {
-    license.links.emplace_back(yyjson_to_link(v));
-  }
-  license.name = std::string(yyjson_get_str(yyjson_obj_get(_val, "name")));
-  yyjson_arr_iter_init(yyjson_obj_get(_val, "other_names"), &iter);
-  while ((v = yyjson_arr_iter_next(&iter))) {
-    license.other_names.emplace_back(yyjson_to_other_name(v));
-  }
-  if (!yyjson_is_null(yyjson_obj_get(_val, "superseded_by"))) {
-    license.superseded_by =
-        std::string(yyjson_get_str(yyjson_obj_get(_val, "superseded_by")));
-  }
-  yyjson_arr_iter_init(yyjson_obj_get(_val, "keywords"), &iter);
-  while ((v = yyjson_arr_iter_next(&iter))) {
-    license.keywords.emplace_back(std::string(yyjson_get_str(v)));
-  }
-  yyjson_arr_iter_init(yyjson_obj_get(_val, "text"), &iter);
-  while ((v = yyjson_arr_iter_next(&iter))) {
-    license.text.emplace_back(yyjson_to_text(v));
-  }
-  return license;
-}
-
-Licenses yyjson_to_licenses(yyjson_val *_val) {
-  Licenses licenses;
-  yyjson_val *v;
-  yyjson_arr_iter iter;
-  yyjson_arr_iter_init(yyjson_obj_get(_val, "licenses"), &iter);
-  while ((v = yyjson_arr_iter_next(&iter))) {
-    licenses.licenses.emplace_back(yyjson_to_license(v));
-  }
-  return licenses;
-}
-
-static rfl::Result<Licenses> read_using_yyjson(
-    const std::string &_json_string) {
-  yyjson_doc *doc = yyjson_read(_json_string.c_str(), _json_string.size(), 0);
-  if (!doc) {
-    std::cout << "Could not parse document!" << std::endl;
-    return rfl::error("Could not parse document");
-  }
-  yyjson_val *root = yyjson_doc_get_root(doc);
-  auto licenses = yyjson_to_licenses(root);
-  yyjson_doc_free(doc);
-  return licenses;
-}
-
-// ----------------------------------------------------------------------------
 
 static void BM_licenses_nlohmann(benchmark::State &state) {
   const auto json_string = load_data();
@@ -470,17 +365,6 @@ static void BM_licenses_simdjson(benchmark::State &state) {
   }
 }
 BENCHMARK(BM_licenses_simdjson);
-
-static void BM_licenses_yyjson(benchmark::State &state) {
-  const auto json_string = load_data();
-  for (auto _ : state) {
-    const auto res = read_using_yyjson(json_string);
-    if (!res) {
-      std::cout << res.error().what() << std::endl;
-    }
-  }
-}
-BENCHMARK(BM_licenses_yyjson);
 
 static void BM_licenses_reflect_cpp(benchmark::State &state) {
   const auto json_string = load_data();
