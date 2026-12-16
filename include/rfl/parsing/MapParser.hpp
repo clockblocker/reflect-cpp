@@ -122,8 +122,8 @@ struct MapParser {
           return error(std::move(*err));
         }
       } else {
-        if (errors.size() != 0) {
-          return error(to_single_error(std::move(errors)));
+        if (auto err = std::move(errors).to_optional_error()) {
+          return error(std::move(*err));
         }
       }
       return map;

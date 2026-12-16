@@ -15,6 +15,7 @@
 #include "Parser_base.hpp"
 #include "cold_errors.hpp"
 #include "is_required.hpp"
+#include "variant_probe_state.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -66,6 +67,9 @@ class TupleReader {
    */
   std::optional<Error> read(const InputVarType& _var) const {
     if (num_set_ == size_) {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return Error();
+      }
       return make_tuple_too_many_fields_error(size_);
     }
     std::optional<Error> err;
@@ -94,7 +98,12 @@ class TupleReader {
 
       if constexpr (_all_required ||
                     is_required<CurrentType, _ignore_empty_containers>()) {
-        *_err = make_tuple_missing_required_error(static_cast<std::size_t>(_i));
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          _err->emplace();
+        } else {
+          *_err =
+              make_tuple_missing_required_error(static_cast<std::size_t>(_i));
+        }
         return;
       } else if constexpr (std::is_nothrow_default_constructible_v<
                                CurrentType>) {
@@ -107,12 +116,20 @@ class TupleReader {
           ::new (&(rfl::get<_i>(*tuple_))) CurrentType();
           ++num_set_;
         } catch (const std::exception& e) {
-          *_err = make_tuple_default_ctor_error(static_cast<std::size_t>(_i),
-                                                e.what());
+          if (variant_probe_suppress_errors()) [[unlikely]] {
+            _err->emplace();
+          } else {
+            *_err = make_tuple_default_ctor_error(static_cast<std::size_t>(_i),
+                                                  e.what());
+          }
           return;
         } catch (...) {
-          *_err = make_tuple_default_ctor_error(static_cast<std::size_t>(_i),
-                                                "unknown exception.");
+          if (variant_probe_suppress_errors()) [[unlikely]] {
+            _err->emplace();
+          } else {
+            *_err = make_tuple_default_ctor_error(static_cast<std::size_t>(_i),
+                                                  "unknown exception.");
+          }
           return;
         }
       }
@@ -134,7 +151,11 @@ class TupleReader {
     if (res) {
       move_to(&(rfl::get<_i>(*_tuple_reader.tuple_)), &(*res));
     } else {
-      *_err = make_tuple_element_parse_error(_i, std::move(res).error());
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        _err->emplace();
+      } else {
+        *_err = make_tuple_element_parse_error(_i, std::move(res).error());
+      }
     }
     return;
   }

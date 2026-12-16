@@ -1,9 +1,9 @@
 #ifndef GENERIC_READ_HPP_
 #define GENERIC_READ_HPP_
 
-
 #include "../Generic.hpp"
 #include "../Processors.hpp"
+#include "../parsing/variant_probe_state.hpp"
 #include "FastWriter.hpp"
 #include "Parser.hpp"
 #include "PtrReader.hpp"
@@ -20,6 +20,7 @@ namespace generic {
 /// @return A Result containing the deserialized object or an error
 template <class T, class... Ps>
 auto read(const Generic& _g) {
+  const parsing::VariantProbeSuspendGuard suspend_probe;
   const auto r = internal::generic::PtrReader();
   return parsing::Parser<internal::generic::PtrReader,
                          internal::generic::FastWriter, T,

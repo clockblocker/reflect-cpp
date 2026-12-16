@@ -12,6 +12,7 @@
 #include "../internal/nth_element_t.hpp"
 #include "Parser_base.hpp"
 #include "cold_errors.hpp"
+#include "variant_probe_state.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -45,7 +46,7 @@ class FieldVariantReader {
   void read(const std::string_view& _disc_value,
             const InputVarType& _var) const noexcept {
     if (*field_variant_) {
-      *field_variant_ = error(
+      *field_variant_ = probe_error(
           "Could not parse rfl::Variant: Expected the object to have "
           "exactly one field, but found more than one.");
       return;
@@ -54,7 +55,12 @@ class FieldVariantReader {
         _disc_value, _var,
         std::make_integer_sequence<int, sizeof...(FieldTypes)>());
     if (!*field_variant_) {
-      *field_variant_ = error(make_field_variant_unknown_field_error(_disc_value));
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        *field_variant_ = error(Error());
+      } else {
+        *field_variant_ =
+            error(make_field_variant_unknown_field_error(_disc_value));
+      }
     }
   }
 
@@ -78,6 +84,9 @@ class FieldVariantReader {
         return rfl::Variant<FieldTypes...>(FieldType(std::move(_val)));
       };
       const auto embellish_error = [&](Error _e) {
+        if (variant_probe_suppress_errors()) [[unlikely]] {
+          return Error();
+        }
         return make_field_variant_field_error(_disc_value, std::move(_e));
       };
       *field_variant_ = Parser<R, W, ValueType, ProcessorsType>::read(*r_, _var)

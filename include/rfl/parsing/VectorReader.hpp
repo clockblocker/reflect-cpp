@@ -13,6 +13,7 @@
 #include "is_inplace_vector.hpp"
 #include "is_map_like.hpp"
 #include "is_set_like.hpp"
+#include "variant_probe_state.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -68,6 +69,9 @@ class VectorReader {
   RFL_ALWAYS_INLINE std::optional<Error> read(const InputVarType& _var) const {
     auto res = Parser<R, W, ParsedType, ProcessorsType>::read(*r_, _var);
     if (!res) {
+      if (variant_probe_suppress_errors()) [[unlikely]] {
+        return Error();
+      }
       // The message stays as it is, but the index of the element becomes
       // part of the path.
       return wrap_error("", index(), std::move(res).error());
