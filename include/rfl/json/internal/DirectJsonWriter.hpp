@@ -45,6 +45,7 @@
 #include "../../visit.hpp"
 #include "../Reader.hpp"
 #include "../Writer.hpp"
+#include "DirectGeneric.hpp"
 #include "DirectJsonBuf.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
@@ -264,6 +265,8 @@ struct DirectJsonWriter {
       _buf.write_i64(static_cast<std::int64_t>(_v));
     } else if constexpr (std::is_same_v<U, std::string>) {
       _buf.write_string(_v.data(), _v.size());
+    } else if constexpr (std::is_same_v<U, Generic>) {
+      write_generic_into_buf(_buf, _v);
     } else if constexpr (direct::is_optional_v<U>) {
       if (!_v.has_value())
         _buf.write_null();

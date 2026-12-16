@@ -29,6 +29,7 @@ SOFTWARE.
 // Also, this speeds up compile time, compared to multiple separate .cpp files
 // compilation.
 
+#include "rfl/json/DirectGeneric.cpp"
 #include "rfl/json/DirectJsonBuf.cpp"
 #include "rfl/json/DirectJsonPrimitives.cpp"
 #include "rfl/json/Writer.cpp"

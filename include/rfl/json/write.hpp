@@ -15,6 +15,7 @@
 #include "../parsing/Parent.hpp"
 #include "Parser.hpp"
 #include "Writer.hpp"
+#include "internal/DirectGeneric.hpp"
 #include "internal/DirectJsonWriter.hpp"
 #include "internal/stream_io.hpp"
 
@@ -25,6 +26,14 @@ namespace json {
 inline constexpr yyjson_write_flag pretty = YYJSON_WRITE_PRETTY;
 
 namespace internal {
+
+template <class T, class... Ps>
+inline constexpr bool use_direct_generic_writer_v =
+    std::is_same_v<T, Generic> &&
+    rfl::internal::direct::is_direct_processor_pack_v<Processors<Ps...>> &&
+    !DirectJsonLegacyHooks<>::template has_write_hook_v<Generic,
+                                                        Processors<Ps...>> &&
+    !rfl::internal::has_write_reflector<Generic>;
 
 template <class T, class... Ps>
 inline constexpr bool use_direct_json_writer_v =
@@ -75,7 +84,9 @@ RFL_COLD void write_dom_stream_fallback(const T& _obj, std::ostream& _stream,
 template <class... Ps>
 std::string write(const auto& _obj) {
   using T = std::remove_cvref_t<decltype(_obj)>;
-  if constexpr (internal::use_direct_json_writer_v<T, Ps...>) {
+  if constexpr (internal::use_direct_generic_writer_v<T, Ps...>) {
+    return internal::write_generic_direct_str(_obj);
+  } else if constexpr (internal::use_direct_json_writer_v<T, Ps...>) {
     return internal::direct_json_writer_for_t<T, Ps...>::write_str(_obj);
   } else {
     return internal::write_dom_str_fallback<T, Ps...>(_obj, 0);
@@ -97,7 +108,10 @@ std::string write(const auto& _obj, const yyjson_write_flag _flag) {
 template <class... Ps>
 std::ostream& write(const auto& _obj, std::ostream& _stream) {
   using T = std::remove_cvref_t<decltype(_obj)>;
-  if constexpr (internal::use_direct_json_writer_v<T, Ps...>) {
+  if constexpr (internal::use_direct_generic_writer_v<T, Ps...>) {
+    internal::write_generic_direct_stream(_obj, _stream);
+    return _stream;
+  } else if constexpr (internal::use_direct_json_writer_v<T, Ps...>) {
     internal::direct_json_writer_for_t<T, Ps...>::write_stream(_obj, _stream);
     return _stream;
   } else {
@@ -134,7 +148,10 @@ std::ostream& write(const auto& _obj, std::ostream& _stream,
 template <class... Ps>
 std::string& write(const auto& _obj, std::string& _out) {
   using T = std::remove_cvref_t<decltype(_obj)>;
-  if constexpr (internal::use_direct_json_writer_v<T, Ps...>) {
+  if constexpr (internal::use_direct_generic_writer_v<T, Ps...>) {
+    internal::write_generic_direct_into(_obj, _out);
+    return _out;
+  } else if constexpr (internal::use_direct_json_writer_v<T, Ps...>) {
     internal::direct_json_writer_for_t<T, Ps...>::write_into(_obj, _out);
     return _out;
   } else {

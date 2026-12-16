@@ -17,6 +17,7 @@
 #include "../parsing/variant_probe_state.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
+#include "internal/DirectGeneric.hpp"
 #include "internal/DirectJsonReader.hpp"
 #include "internal/stream_io.hpp"
 
@@ -91,11 +92,26 @@ template <class T, class... Ps>
 Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
     const std::string_view _json_str, const yyjson_read_flag _flag = 0) {
   const parsing::VariantProbeSuspendGuard suspend_probe;
-  if constexpr (std::is_same_v<T, std::remove_cvref_t<T>> &&
-                !rfl::internal::allow_raw_ptrs_v<Processors<Ps...>> &&
-                !(rfl::internal::fail_fast_v<Processors<Ps...>> &&
-                  rfl::internal::direct::fail_fast_has_user_reflection<T>()) &&
-                internal::is_direct_json_read_root_v<T, Processors<Ps...>>) {
+  if constexpr (std::is_same_v<T, Generic> &&
+                rfl::internal::direct::is_direct_processor_pack_v<
+                    Processors<Ps...>> &&
+                !internal::DirectJsonLegacyHooks<>::template has_read_hook_v<
+                    Generic, Processors<Ps...>> &&
+                !rfl::internal::has_read_reflector<Generic>) {
+    if (_flag == 0) [[likely]] {
+      Generic out;
+      if (internal::try_read_generic_direct(_json_str, out)) [[likely]] {
+        return Result<Generic>(std::move(out));
+      }
+    }
+    return internal::read_yyjson_fallback<T, Ps...>(_json_str, _flag);
+  } else if constexpr (std::is_same_v<T, std::remove_cvref_t<T>> &&
+                       !rfl::internal::allow_raw_ptrs_v<Processors<Ps...>> &&
+                       !(rfl::internal::fail_fast_v<Processors<Ps...>> &&
+                         rfl::internal::direct::fail_fast_has_user_reflection<
+                             T>()) &&
+                       internal::is_direct_json_read_root_v<
+                           T, Processors<Ps...>>) {
     if constexpr (!internal::DirectJsonLegacyHooks<>::template has_read_hook_v<
                       T, Processors<Ps...>>) {
       if (_flag == 0) [[likely]] {
