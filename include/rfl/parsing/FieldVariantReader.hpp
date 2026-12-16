@@ -58,7 +58,8 @@ class FieldVariantReader {
       if (variant_probe_suppress_errors()) [[unlikely]] {
         *field_variant_ = error(Error());
       } else {
-        *field_variant_ = error(make_field_variant_unknown_field_error(_disc_value));
+        *field_variant_ =
+            error(make_field_variant_unknown_field_error(_disc_value));
       }
     }
   }

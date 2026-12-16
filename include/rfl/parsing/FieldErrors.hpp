@@ -82,9 +82,8 @@ class CollectedFieldErrors {
 };
 
 template <class ProcessorsType>
-using FieldErrors =
-    std::conditional_t<internal::fail_fast_v<ProcessorsType>, FirstFieldError,
-                       CollectedFieldErrors>;
+using FieldErrors = std::conditional_t<internal::fail_fast_v<ProcessorsType>,
+                                       FirstFieldError, CollectedFieldErrors>;
 
 template <class ProcessorsType>
 bool should_stop_on_field_error(

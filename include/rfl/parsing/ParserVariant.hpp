@@ -118,8 +118,7 @@ class ParserVariant<R, W, std::variant<AlternativeTypes...>, ProcessorsType> {
 
     } else {
       return read_untagged_variant(
-          _r, _var,
-          std::make_index_sequence<sizeof...(AlternativeTypes)>());
+          _r, _var, std::make_index_sequence<sizeof...(AlternativeTypes)>());
     }
   }
 
@@ -328,12 +327,12 @@ class ParserVariant<R, W, std::variant<AlternativeTypes...>, ProcessorsType> {
     if (matched && result) [[unlikely]] {
       return std::move(*result);
     }
-    return error(to_single_error_message(
-        std::move(errors),
-        "Could not parse the variant. Each of the "
-        "possible alternatives failed "
-        "for the following reasons: ",
-        kVariantErrorLimit));
+    return error(
+        to_single_error_message(std::move(errors),
+                                "Could not parse the variant. Each of the "
+                                "possible alternatives failed "
+                                "for the following reasons: ",
+                                kVariantErrorLimit));
   }
 };
 

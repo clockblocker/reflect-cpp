@@ -12,6 +12,7 @@
 
 #include "../Processors.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
+#include "../parsing/variant_probe_state.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
 
@@ -29,20 +30,25 @@ using InputVarType = typename Reader::InputVarType;
 /// @return Result containing either the parsed object of type T or an error
 template <class T, class... Ps>
 auto read(const InputVarType& _obj) {
+  const parsing::VariantProbeSuspendGuard suspend_probe;
   const auto r = Reader();
   return Parser<T, Processors<Ps...>>::read(r, _obj);
 }
 
 /// Parses an object from JSON using reflection.
-/// This function reads a JSON string and constructs a C++ object using compile-time reflection.
+/// This function reads a JSON string and constructs a C++ object using
+/// compile-time reflection.
 /// @tparam T The type to parse into
 /// @tparam Ps Processors to apply during parsing (transforms the data)
 /// @param _json_str The JSON string to parse
-/// @param _flag Optional yyjson flags for parsing (default: 0). Note: YYJSON_READ_INSITU is not supported.
-/// @return Result containing either the parsed object (or array of objects) or an error message
+/// @param _flag Optional yyjson flags for parsing (default: 0). Note:
+/// YYJSON_READ_INSITU is not supported.
+/// @return Result containing either the parsed object (or array of objects) or
+/// an error message
 template <class T, class... Ps>
 Result<internal::wrap_in_rfl_array_t<T>> read(
     const std::string_view _json_str, const yyjson_read_flag _flag = 0) {
+  const parsing::VariantProbeSuspendGuard suspend_probe;
   if (_flag & YYJSON_READ_INSITU) {
     return error("YYJSON_READ_INSITU is not supported");
   }
@@ -67,7 +73,8 @@ Result<internal::wrap_in_rfl_array_t<T>> read(
 /// @tparam Ps Processors to apply during parsing (transforms the data)
 /// @param _stream The input stream containing JSON data
 /// @param _flag Optional yyjson flags for parsing (default: 0)
-/// @return Result containing either the parsed object (or array of objects) or an error message
+/// @return Result containing either the parsed object (or array of objects) or
+/// an error message
 template <class T, class... Ps>
 auto read(std::istream& _stream, const yyjson_read_flag _flag = 0) {
   const auto json_str = std::string(std::istreambuf_iterator<char>(_stream),

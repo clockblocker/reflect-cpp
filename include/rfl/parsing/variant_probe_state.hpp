@@ -61,6 +61,27 @@ class VariantDiagnosticGuard {
   VariantDiagnosticGuard& operator=(const VariantDiagnosticGuard&) = delete;
 };
 
+class VariantProbeSuspendGuard {
+ public:
+  VariantProbeSuspendGuard() noexcept : saved_(variant_probe_state_) {
+    if (saved_.probe_depth != 0 || saved_.diagnostic_depth != 0) [[unlikely]] {
+      variant_probe_state_ = VariantProbeState{};
+    }
+  }
+
+  ~VariantProbeSuspendGuard() noexcept {
+    if (saved_.probe_depth != 0 || saved_.diagnostic_depth != 0) [[unlikely]] {
+      variant_probe_state_ = saved_;
+    }
+  }
+
+  VariantProbeSuspendGuard(const VariantProbeSuspendGuard&) = delete;
+  VariantProbeSuspendGuard& operator=(const VariantProbeSuspendGuard&) = delete;
+
+ private:
+  VariantProbeState saved_;
+};
+
 }  // namespace rfl::parsing
 
 #endif

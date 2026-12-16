@@ -101,7 +101,8 @@ class TupleReader {
         if (variant_probe_suppress_errors()) [[unlikely]] {
           _err->emplace();
         } else {
-          *_err = make_tuple_missing_required_error(static_cast<std::size_t>(_i));
+          *_err =
+              make_tuple_missing_required_error(static_cast<std::size_t>(_i));
         }
         return;
       } else if constexpr (std::is_nothrow_default_constructible_v<
