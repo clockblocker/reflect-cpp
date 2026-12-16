@@ -12,7 +12,6 @@
 #include "../../common.hpp"
 #include "../../internal/always_inline.hpp"
 #include "../../internal/cold.hpp"
-#include "../../internal/noinline.hpp"
 #include "DirectJsonPrimitives.hpp"
 
 namespace rfl::json::internal {
@@ -64,9 +63,9 @@ struct DirectJsonBuf {
 
   RFL_API RFL_COLD void grow(std::size_t _need);
   RFL_API RFL_COLD void release_heap() noexcept;
-  RFL_API RFL_COLD RFL_NOINLINE void write_u64_slow(std::uint64_t _v);
-  RFL_API RFL_COLD RFL_NOINLINE void write_i64_slow(std::int64_t _v);
-  RFL_API RFL_COLD RFL_NOINLINE void write_double_slow(double _v);
+  RFL_API RFL_COLD void write_u64_slow(std::uint64_t _v);
+  RFL_API RFL_COLD void write_i64_slow(std::int64_t _v);
+  RFL_API RFL_COLD void write_double_slow(double _v);
   RFL_API void write_string_slow(const char* _s, std::size_t _len,
                                  std::size_t _pos);
   [[noreturn]] RFL_API RFL_COLD static void throw_non_finite_double();

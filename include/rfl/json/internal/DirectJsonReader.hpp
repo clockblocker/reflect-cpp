@@ -982,7 +982,7 @@ struct DirectJsonReader {
     std::uint64_t missing_mask = 0;
   };
 
-  RFL_COLD RFL_NOINLINE static const char* handle_escaped_key_cold(
+  RFL_COLD static const char* handle_escaped_key_cold(
       const char* const _ksp, const char* const _end, const char* const _kstart,
       int (*const _match_key)(std::string_view) noexcept,
       const std::string_view* const _ignore_key, bool& _ignored_key_seen,
