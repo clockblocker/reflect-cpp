@@ -303,7 +303,7 @@ struct TaggedUnionTagLookup {
     return false;
   }
 
-  static int find(const std::string_view _sv) noexcept {
+  static constexpr int find(const std::string_view _sv) noexcept {
     if constexpr (total_tags_ == 0) {
       return -1;
     } else if constexpr (total_tags_ <= 12) {

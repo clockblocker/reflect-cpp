@@ -1110,10 +1110,16 @@ std::size_t count_json_array_elements(const char* p, const char* const _end,
 
 RFL_COLD const char* peek_discriminator_in_object(
     const char* p, const char* const _end, const std::string_view _disc,
-    std::string_view& _tag_sv, std::string& _tag_scratch, const int _depth) {
+    std::string_view& _tag_sv, std::string& _tag_scratch, const int _depth,
+    bool* const _key_missing) {
+  if (_key_missing) *_key_missing = false;
   std::string kscratch;
   for (;;) {
-    if (p >= _end || *p == '}') return nullptr;
+    if (p >= _end) return nullptr;
+    if (*p == '}') {
+      if (_key_missing) *_key_missing = true;
+      return nullptr;
+    }
     std::string_view ksv;
     p = scan_string_view_or_unescape(p, _end, ksv, kscratch);
     if (!p) return nullptr;
@@ -1126,7 +1132,12 @@ RFL_COLD const char* peek_discriminator_in_object(
     p = skip_json_value_fast(p, _end, _depth);
     if (!p) return nullptr;
     p = skip_ws_fast(p, _end);
-    if (p >= _end || *p != ',') return nullptr;
+    if (p >= _end) return nullptr;
+    if (*p == '}') {
+      if (_key_missing) *_key_missing = true;
+      return nullptr;
+    }
+    if (*p != ',') return nullptr;
     p = skip_ws_fast(p + 1, _end);
   }
 }
