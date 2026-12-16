@@ -55,7 +55,7 @@ struct FastWriter {
   }
 
   OutputVarType null_as_root() const noexcept {
-    root_ = Generic::Null;
+    root_.variant().emplace<std::nullopt_t>(std::nullopt);
     return {};
   }
 
@@ -79,8 +79,7 @@ struct FastWriter {
                                       const std::size_t _size,
                                       OutputObjectType* _parent) const {
     _parent->val_->insert(_name, Generic(Generic::Array{}));
-    auto* arr =
-        get_if<Generic::Array>(&(_parent->val_->end() - 1)->second.variant());
+    auto* arr = get_if<Generic::Array>(&_parent->val_->back_value().variant());
     if (_size > 0) {
       arr->reserve(_size);
     }
@@ -101,8 +100,7 @@ struct FastWriter {
                                         const std::size_t _size,
                                         OutputObjectType* _parent) const {
     _parent->val_->insert(_name, Generic(Generic::Object{}));
-    auto* obj =
-        get_if<Generic::Object>(&(_parent->val_->end() - 1)->second.variant());
+    auto* obj = get_if<Generic::Object>(&_parent->val_->back_value().variant());
     if (_size > 0) {
       obj->reserve(_size);
     }
@@ -123,9 +121,13 @@ struct FastWriter {
     if constexpr (std::is_same_v<U, Generic>) {
       _parent->val_->insert(_name, std::forward<T>(_var));
     } else if constexpr (std::is_same_v<U, std::string>) {
-      _parent->val_->insert(_name, Generic(std::forward<T>(_var)));
+      if constexpr (std::is_lvalue_reference_v<T>) {
+        _parent->val_->insert(_name, Generic(std::string(_var)));
+      } else {
+        _parent->val_->insert(_name, Generic(std::move(_var)));
+      }
     } else if constexpr (std::is_same_v<U, bool>) {
-      _parent->val_->insert(_name, Generic(_var));
+      _parent->val_->insert(_name, Generic(static_cast<bool>(_var)));
     } else if constexpr (std::is_floating_point_v<U>) {
       _parent->val_->insert(_name, Generic(static_cast<double>(_var)));
     } else if constexpr (std::is_integral_v<U>) {
@@ -137,13 +139,13 @@ struct FastWriter {
   }
 
   OutputVarType add_null_to_array(OutputArrayType* _parent) const {
-    _parent->val_->emplace_back(Generic::Null);
+    _parent->val_->emplace_back();
     return {};
   }
 
   OutputVarType add_null_to_object(const std::string_view& _name,
                                    OutputObjectType* _parent) const {
-    _parent->val_->insert(_name, Generic(Generic::Null));
+    _parent->val_->insert(_name, Generic{});
     return {};
   }
 
