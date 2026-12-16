@@ -23,6 +23,7 @@ namespace rfl {
 struct SnakeCaseToCamelCase;
 struct SnakeCaseToPascalCase;
 struct CamelCaseToSnakeCase;
+struct CamelCaseToKebabCase;
 struct SnakeCaseToKebabCase;
 struct ToAllCaps;
 }  // namespace rfl
@@ -40,6 +41,7 @@ enum class DirectCaseOp : unsigned char {
   snake_to_camel,
   snake_to_pascal,
   camel_to_snake,
+  camel_to_kebab,
   snake_to_kebab,
   to_all_caps,
 };
@@ -71,6 +73,10 @@ struct extract_case_pipeline<SnakeCaseToPascalCase> {
 template <>
 struct extract_case_pipeline<CamelCaseToSnakeCase> {
   using type = DirectCasePipeline<DirectCaseOp::camel_to_snake>;
+};
+template <>
+struct extract_case_pipeline<CamelCaseToKebabCase> {
+  using type = DirectCasePipeline<DirectCaseOp::camel_to_kebab>;
 };
 template <>
 struct extract_case_pipeline<SnakeCaseToKebabCase> {
@@ -255,6 +261,18 @@ constexpr std::size_t apply_one_case_op(const DirectCaseOp _op,
       }
       return out_len;
     }
+    case DirectCaseOp::camel_to_kebab: {
+      std::size_t out_len = 0;
+      for (std::size_t i = 0; i < _src_len; ++i) {
+        if (ascii_is_upper(_src[i])) {
+          if (i > 0) _dst[out_len++] = '-';
+          _dst[out_len++] = ascii_to_lower(_src[i]);
+        } else {
+          _dst[out_len++] = (_src[i] == '_') ? '-' : _src[i];
+        }
+      }
+      return out_len;
+    }
   }
   return _src_len;
 }
@@ -265,7 +283,10 @@ constexpr std::size_t worst_case_scratch_for_len(const std::size_t _raw_len,
   std::size_t cap = _raw_len > 0 ? _raw_len : 1;
   if constexpr (sizeof...(Ops) > 0) {
     for (const auto op : std::array<DirectCaseOp, sizeof...(Ops)>{Ops...}) {
-      if (op == DirectCaseOp::camel_to_snake) cap *= 2;
+      if (op == DirectCaseOp::camel_to_snake ||
+          op == DirectCaseOp::camel_to_kebab) {
+        cap *= 2;
+      }
     }
   }
   return cap;
