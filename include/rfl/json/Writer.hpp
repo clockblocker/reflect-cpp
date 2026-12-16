@@ -55,6 +55,8 @@ class RFL_API Writer {
 
   OutputVarType null_as_root() const;
 
+  OutputVarType raw_as_root(const std::string_view& _str) const;
+
   template <class T>
   OutputVarType value_as_root(const T& _var) const {
     const auto val = from_basic_type(_var);
@@ -97,6 +99,13 @@ class RFL_API Writer {
 
   OutputVarType add_null_to_object(const std::string_view& _name,
                                    OutputObjectType* _parent) const;
+
+  OutputVarType add_raw_to_array(const std::string_view& _str,
+                                 OutputArrayType* _parent) const;
+
+  OutputVarType add_raw_to_object(const std::string_view& _name,
+                                  const std::string_view& _str,
+                                  OutputObjectType* _parent) const;
 
   void end_array(OutputArrayType*) const noexcept;
 

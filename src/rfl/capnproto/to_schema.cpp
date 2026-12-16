@@ -30,6 +30,7 @@ SOFTWARE.
 #include <limits>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 #include "rfl/capnproto/is_named_type.hpp"
@@ -194,7 +195,12 @@ schema::Type type_to_capnproto_schema_type(
   auto handle_variant = [&](const auto& _t) -> schema::Type {
     using T = std::remove_cvref_t<decltype(_t)>;
     using Type = parsing::schema::Type;
-    if constexpr (std::is_same<T, Type::Boolean>()) {
+    if constexpr (std::is_same<T, Type::Any>()) {
+      throw std::runtime_error(
+          "Unconstrained raw/any JSON values are not supported in Cap'n Proto "
+          "schemas.");
+
+    } else if constexpr (std::is_same<T, Type::Boolean>()) {
       return schema::Type{.value = schema::Type::Bool{}};
 
     } else if constexpr (std::is_same<T, Type::Bytestring>() ||

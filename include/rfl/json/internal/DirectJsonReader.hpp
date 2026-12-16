@@ -57,6 +57,11 @@ class Writer;
 
 namespace rfl::json::internal {
 
+/// Iterative zero-DOM RFC 8259 canonicalizer for non-canonical or deeply
+/// nested `rfl::json::Raw` values (defined in `src/rfl/json/Raw.cpp`).
+RFL_API const char* read_raw_json_slow(const char* _p, const char* _end,
+                                       std::string& _out);
+
 // ---------------------------------------------------------------------------
 // Direct Monomorphized Reader (Zero-DOM single-pass reader)
 // ---------------------------------------------------------------------------
@@ -214,6 +219,124 @@ struct DirectJsonReader {
     }
   }
 
+  /// Scans a JSON value that is already in exact canonical compact RFC 8259
+  /// form: no structural whitespace, ASCII strings (with standard non-`\u`/`\/`
+  /// escapes), <= 300-digit integers (no `-0`, floats, or exponents), `true`,
+  /// `false`, `null`, and compact arrays/objects. Returns `nullptr` to fall
+  /// back to iterative zero-DOM `read_raw_json_slow` on any non-canonical,
+  /// deeply nested, or malformed input.
+  static const char* scan_raw_canonical_string(
+      const char* p, const char* const _end) noexcept {
+    if (p >= _end || *p != '"') return nullptr;
+    ++p;
+    while (p < _end) {
+      p = find_json_str_special(p, _end);
+      if (p >= _end) return nullptr;
+      if (*p == '"') return p + 1;
+      if (*p == '\\') {
+        ++p;
+        if (p >= _end) return nullptr;
+        switch (*p) {
+          case '"':
+          case '\\':
+          case 'b':
+          case 'f':
+          case 'n':
+          case 'r':
+          case 't':
+            ++p;
+            continue;
+          default:
+            // `\/` and `\uXXXX` are canonicalized by `read_raw_json_slow`.
+            return nullptr;
+        }
+      }
+      // Control (< 0x20) or non-ASCII (>= 0x80): validate UTF-8 in slow path.
+      return nullptr;
+    }
+    return nullptr;
+  }
+
+  static const char* scan_raw_canonical_fast(const char* p,
+                                             const char* const _end,
+                                             const int _depth) noexcept {
+    if (p >= _end || _depth >= kMaxReadDepth) return nullptr;
+    const char c = *p;
+    if (c == '"') {
+      return scan_raw_canonical_string(p, _end);
+    }
+    if (c == '{') {
+      ++p;
+      if (p < _end && *p == '}') return p + 1;
+      while (p < _end) {
+        p = scan_raw_canonical_string(p, _end);
+        if (!p || p >= _end || *p != ':') return nullptr;
+        p = scan_raw_canonical_fast(p + 1, _end, _depth + 1);
+        if (!p || p >= _end) return nullptr;
+        if (*p == ',') {
+          ++p;
+          continue;
+        }
+        return *p == '}' ? p + 1 : nullptr;
+      }
+      return nullptr;
+    }
+    if (c == '[') {
+      ++p;
+      if (p < _end && *p == ']') return p + 1;
+      while (p < _end) {
+        p = scan_raw_canonical_fast(p, _end, _depth + 1);
+        if (!p || p >= _end) return nullptr;
+        if (*p == ',') {
+          ++p;
+          continue;
+        }
+        return *p == ']' ? p + 1 : nullptr;
+      }
+      return nullptr;
+    }
+    if ((c >= '0' && c <= '9') || c == '-') {
+      const char* q = p;
+      const bool neg = (*q == '-');
+      if (neg) {
+        ++q;
+        if (q >= _end) return nullptr;
+      }
+      if (*q == '0') {
+        if (neg) return nullptr;  // `-0` canonicalized by `read_raw_json_slow`
+        ++q;
+        if (q < _end && *q >= '0' && *q <= '9') return nullptr;
+      } else if (*q >= '1' && *q <= '9') {
+        const char* const digits = q++;
+        while (q < _end && *q >= '0' && *q <= '9') ++q;
+        if (static_cast<std::size_t>(q - digits) > 300U) return nullptr;
+      } else {
+        return nullptr;
+      }
+      if (q < _end && (*q == '.' || *q == 'e' || *q == 'E')) return nullptr;
+      return q;
+    }
+    if (c == 't') {
+      return (static_cast<std::size_t>(_end - p) >= 4 &&
+              std::memcmp(p, "true", 4) == 0)
+                 ? p + 4
+                 : nullptr;
+    }
+    if (c == 'f') {
+      return (static_cast<std::size_t>(_end - p) >= 5 &&
+              std::memcmp(p, "false", 5) == 0)
+                 ? p + 5
+                 : nullptr;
+    }
+    if (c == 'n') {
+      return (static_cast<std::size_t>(_end - p) >= 4 &&
+              std::memcmp(p, "null", 4) == 0)
+                 ? p + 4
+                 : nullptr;
+    }
+    return nullptr;
+  }
+
   /// Reads a value directly into an already-constructed safe target `_out`.
   template <class T>
   static const char* read_val(const char* p, const char* const _end, T& _out,
@@ -221,6 +344,19 @@ struct DirectJsonReader {
     using U = std::remove_cvref_t<T>;
     if constexpr (std::is_const_v<std::remove_reference_t<T>>) {
       return signal_direct_bailout();
+    } else if constexpr (is_json_raw_v<U>) {
+      if (const char* const q = scan_raw_canonical_fast(p, _end, _depth))
+          [[likely]] {
+        _out = U::from_trusted_string(
+            std::string(p, static_cast<std::size_t>(q - p)));
+        return q;
+      }
+      std::string raw_out;
+      const char* const q = read_raw_json_slow(p, _end, raw_out);
+      if (!q) [[unlikely]]
+        return nullptr;
+      _out = U::from_trusted_string(std::move(raw_out));
+      return q;
     } else if constexpr (Reader::template has_custom_constructor<U>) {
       if constexpr (std::is_move_assignable_v<U>) {
         return read_fallback_slice(p, _end, _out, _depth);
@@ -484,7 +620,20 @@ struct DirectJsonReader {
   static const char* read_val_opt(const char* p, const char* const _end,
                                   std::optional<T>& _slot, const int _depth) {
     using U = std::remove_cvref_t<T>;
-    if constexpr (Reader::template has_custom_constructor<U>) {
+    if constexpr (is_json_raw_v<U>) {
+      if (const char* const q = scan_raw_canonical_fast(p, _end, _depth))
+          [[likely]] {
+        _slot.emplace(U::from_trusted_string(
+            std::string(p, static_cast<std::size_t>(q - p))));
+        return q;
+      }
+      std::string raw_out;
+      const char* const q = read_raw_json_slow(p, _end, raw_out);
+      if (!q) [[unlikely]]
+        return nullptr;
+      _slot.emplace(U::from_trusted_string(std::move(raw_out)));
+      return q;
+    } else if constexpr (Reader::template has_custom_constructor<U>) {
       return read_fallback_slice_opt(p, _end, _slot, _depth);
     } else if constexpr (direct::has_effective_read_reflector_v<U>) {
       return read_via_reflector_opt(p, _end, _slot, _depth);

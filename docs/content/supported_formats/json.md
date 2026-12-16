@@ -165,4 +165,37 @@ rfl::Result<Person> Person::from_json_obj(const JSONVar& _obj) {
 This will force the compiler to only compile the JSON parsing when the
 source file is compiled.
 
+## Raw JSON Passthrough (`rfl::json::Raw`)
+
+Use `rfl::json::Raw` when a struct contains a JSON subtree that you want to
+pass through without converting into intermediate C++ types:
+
+```cpp
+struct Envelope {
+    int id;
+    rfl::json::Raw payload;
+};
+
+const auto env = rfl::json::read<Envelope>(
+    R"({"id":1,"payload":{"nested":[1,2,3]}})").value();
+const auto out = rfl::json::write(env);
+```
+
+Construct `rfl::json::Raw` from text using the validating factory
+`rfl::json::Raw::from_string(...)` (which returns `rfl::Result<rfl::json::Raw>`
+after checking strict RFC 8259 JSON). When you already hold validated JSON
+(such as output from `rfl::json::write`), `rfl::json::Raw::from_trusted_string(...)`
+constructs a `Raw` without re-parsing; compact writing emits the stored JSON
+text verbatim via the zero-DOM `DirectJsonWriter` fast path (and applies native
+`rfl::json::WriteFlag` formatting when flags such as `rfl::json::pretty` are
+requested).
+
+On read, `rfl::json::Raw` captures compact canonical RFC 8259 subtrees directly
+on the zero-DOM `DirectJsonReader` fast path and canonicalizes non-canonical
+whitespace, string escapes, and floats zero-DOM while preserving arbitrary
+RFC 8259 integers up to 300 digits verbatim and strictly rejecting non-standard
+values such as `NaN` or `Infinity` even when `rfl::json::allow_inf_and_nan` is
+enabled. `rfl::json::Raw` is supported with `rfl::json` (and `rfl::Generic`
+conversions / JSON Schema) only.
+
 

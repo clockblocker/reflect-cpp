@@ -134,6 +134,10 @@ RFL_API RFL_COLD const char* diag_generic_cold(const char* _p, const char* _end,
                                                DirectDiagCtx& _ctx, int _depth,
                                                std::optional<Error>& _err_out);
 
+RFL_API RFL_COLD const char* diag_raw_cold(const char* _p, const char* _end,
+                                           DirectDiagCtx& _ctx, int _depth,
+                                           std::optional<Error>& _err_out);
+
 RFL_API RFL_COLD const char* diag_nullable_cold(const char* _p,
                                                 const char* _end,
                                                 DirectDiagFn _inner_fn,
@@ -686,8 +690,10 @@ struct DirectJsonDiag {
   template <class T>
   static constexpr DirectDiagFn diag_fn_for() noexcept {
     using U = std::remove_cvref_t<T>;
-    if constexpr (Reader::template has_custom_constructor<U> ||
-                  rfl::internal::is_extra_fields_v<U>) {
+    if constexpr (is_json_raw_v<U>) {
+      return &diag_raw_cold;
+    } else if constexpr (Reader::template has_custom_constructor<U> ||
+                         rfl::internal::is_extra_fields_v<U>) {
       return &diag_fallback_slice_fn<U>;
     } else if constexpr (!direct::has_effective_read_reflector_v<U>) {
       if constexpr (std::is_same_v<U, bool>) {

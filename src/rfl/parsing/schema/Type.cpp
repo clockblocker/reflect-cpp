@@ -39,6 +39,7 @@ Type::Type(const VariantType& _variant) : variant_(_variant) {}
 
 Type::Type(VariantType&& _variant) noexcept : variant_(std::move(_variant)) {}
 
+Type::Type(Any _v) noexcept : variant_(_v) {}
 Type::Type(Boolean _v) noexcept : variant_(_v) {}
 Type::Type(Bytestring _v) noexcept : variant_(_v) {}
 Type::Type(Vectorstring _v) noexcept : variant_(_v) {}

@@ -12,7 +12,15 @@
 #include "../../internal/is_literal.hpp"
 #include "../../internal/is_validator.hpp"
 
+namespace rfl::json {
+class Raw;
+}  // namespace rfl::json
+
 namespace rfl::json::internal {
+
+template <class T>
+inline constexpr bool is_json_raw_v =
+    std::is_same_v<std::remove_cvref_t<T>, rfl::json::Raw>;
 
 namespace direct = rfl::internal::direct;
 
@@ -37,8 +45,11 @@ struct DirectJsonLegacyHooks {
 template <bool _is_write, class T, class ProcessorsType>
 inline constexpr bool is_direct_json_root_base_v = []() consteval {
   using U = std::remove_cvref_t<T>;
-  if constexpr (!direct::is_direct_processor_pack_v<ProcessorsType> ||
-                std::is_same_v<U, Generic> || direct::is_c_array_v<U>) {
+  if constexpr (direct::is_direct_processor_pack_v<ProcessorsType> &&
+                is_json_raw_v<U>) {
+    return true;
+  } else if constexpr (!direct::is_direct_processor_pack_v<ProcessorsType> ||
+                       std::is_same_v<U, Generic> || direct::is_c_array_v<U>) {
     return false;
   } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> ||
                        direct::is_direct_empty_struct_v<U> ||

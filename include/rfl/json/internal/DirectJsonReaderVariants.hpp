@@ -46,7 +46,8 @@ inline constexpr bool is_direct_struct_v =
 
 template <class T, class ProcessorsType>
 inline constexpr bool is_direct_json_read_root_v =
-    !Reader::template has_custom_constructor<std::remove_cvref_t<T>> &&
+    (is_json_raw_v<T> ||
+     !Reader::template has_custom_constructor<std::remove_cvref_t<T>>) &&
     is_direct_json_root_base_v<false, T, ProcessorsType>;
 
 template <class T, class ProcessorsType>
@@ -58,7 +59,7 @@ consteval std::uint8_t direct_json_token_mask() noexcept {
   using U = std::remove_cvref_t<T>;
   if constexpr ((std::is_same_v<U, Visited> || ...) ||
                 Reader::template has_custom_constructor<U> ||
-                std::is_same_v<U, Generic>) {
+                std::is_same_v<U, Generic> || is_json_raw_v<U>) {
     return kTokAny;
   } else if constexpr (direct::has_effective_read_reflector_v<U>) {
     return direct_json_token_mask<typename Reflector<U>::ReflType,
