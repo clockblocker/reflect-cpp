@@ -177,6 +177,55 @@ both send requests and receive responses on the same connection:
   `"result": null` faithfully via `ParsedResponse::has_result` and provides
   `resp->result_as<T, WirePs...>()`.
 
+### Strict JSON-RPC 2.0 §4.2 `params` handling (`params: null` migration)
+
+Per [JSON-RPC 2.0 §4.2](https://www.jsonrpc.org/specification#parameter_structures),
+`"params"` may be omitted, and when present **must** be a structured JSON value
+(Object or Array). Accordingly, `rfl::rpc::jsonrpc` strictly rejects primitive
+values including `"params": null` with `-32600 Invalid Request`.
+
+- New clients and `rfl::rpc::jsonrpc::encode_request` / `encode_notification`
+  omit `"params"` for parameterless (`rfl::Nothing`) procedures automatically.
+- When migrating an existing server that must keep accepting legacy clients
+  sending `"params": null` for parameterless methods, keep strict core framing
+  intact and strip `"params": null` at your transport boundary **only** for an
+  explicit allowlist of parameterless methods before calling `handle_frame` /
+  `handle_frame_async`.
+
+### Custom `rfl::json::Raw` wrappers & `rfl::DefaultVal` in schemas
+
+When wrapping `rfl::json::Raw` inside a custom struct (for example, an optional
+object-only `arguments` wrapper with a custom `from_json_obj` or `Parser`
+specialization that defaults to `{}`), expose `ReflectionType` and
+`reflection()`:
+
+```cpp
+struct RawArgsObject {
+  using ReflectionType = rfl::json::Raw;
+  const ReflectionType& reflection() const { return raw; }
+  rfl::json::Raw raw = rfl::json::Raw::from_trusted_string("{}");
+  static rfl::Result<RawArgsObject> from_json_obj(
+      const rfl::json::Reader::InputVarType& var) noexcept;
+};
+```
+
+Without `ReflectionType` + `reflection()`, `rfl::DefaultVal<RawArgsObject>`
+falls back to normal struct reflection and emits `"default": {"raw": {}}` in
+generated JSON Schemas instead of `"default": {}`.
+
+### Interop with untagged JSON-RPC & MCP `result.isError` servers
+
+- **Untagged JSON-RPC 2.0 errors:** Servers that emit `{ code, message, data }`
+  without a `_tag` discriminator should be mapped at the client adapter
+  boundary (falling back to a raw protocol defect for unrecognized codes so
+  unknown errors and `data` are never lost or guessed).
+- **MCP `tools/call` `result.isError`:** MCP returns tool execution errors
+  inside a successful JSON-RPC `result` with `isError: true`. Typed field paths
+  can only be recovered automatically when the server emits machine-readable
+  `issues` (e.g. via `rfl::rpc::InvalidParams` or `structuredContent.issues`);
+  when a server embeds paths only in prose text, clients can validate inputs
+  locally before dispatch but must treat the server reply as opaque error text.
+
 ## Router introspection & startup verification
 
 Verify at startup that every procedure in a contract `rfl::rpc::Group<...>` has
