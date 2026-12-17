@@ -25,6 +25,7 @@ SOFTWARE.
 */
 
 #include "rfl/json/Writer.hpp"
+#include "rfl/internal/exceptions.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -68,7 +69,7 @@ static_assert(alignof(JsonDomNode) <= 8U && alignof(JsonDomArrItem) <= 8U &&
 inline void* dom_alloc_bytes(JsonDomDoc& _doc, const std::size_t _bytes) {
   constexpr std::size_t kMax = (std::numeric_limits<std::size_t>::max)();
   if (_bytes > kMax - 7U) [[unlikely]] {
-    throw std::bad_alloc();
+    RFL_THROW_OR_ABORT(std::bad_alloc());
   }
   const std::size_t sz = (_bytes + 7U) & ~std::size_t{7U};
   if (static_cast<std::size_t>(_doc.end_ - _doc.cur_) >= sz) [[likely]] {
@@ -78,18 +79,18 @@ inline void* dom_alloc_bytes(JsonDomDoc& _doc, const std::size_t _bytes) {
   }
   constexpr std::size_t kHdr = sizeof(JsonDomDoc::Slab);
   if (sz > kMax - kHdr) [[unlikely]] {
-    throw std::bad_alloc();
+    RFL_THROW_OR_ABORT(std::bad_alloc());
   }
   std::size_t next_cap = _doc.head_ ? (_doc.head_->cap * 2U) : 4096U;
   if (next_cap > 65536U) next_cap = 65536U;
   const std::size_t payload_cap = (sz > next_cap) ? sz : next_cap;
   if (payload_cap > kMax - kHdr) [[unlikely]] {
-    throw std::bad_alloc();
+    RFL_THROW_OR_ABORT(std::bad_alloc());
   }
   auto* const slab =
       static_cast<JsonDomDoc::Slab*>(std::malloc(kHdr + payload_cap));
   if (!slab) [[unlikely]] {
-    throw std::bad_alloc();
+    RFL_THROW_OR_ABORT(std::bad_alloc());
   }
   slab->prev = _doc.head_;
   slab->cap = payload_cap;
@@ -323,7 +324,9 @@ std::string read_from_istream(std::istream& _stream) {
     return out;
   }
   char chunk[16384];
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     for (;;) {
       const std::streamsize n = sb->sgetn(chunk, sizeof(chunk));
       if (n <= 0) {
@@ -336,6 +339,7 @@ std::string read_from_istream(std::istream& _stream) {
         }
       }
     }
+#if RFL_HAS_EXCEPTIONS
   } catch (...) {
     try {
       _stream.setstate(std::ios_base::badbit);
@@ -343,6 +347,7 @@ std::string read_from_istream(std::istream& _stream) {
     }
     throw;
   }
+#endif
   return out;
 }
 

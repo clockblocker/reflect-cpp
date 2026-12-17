@@ -30,6 +30,7 @@
 #include "../../internal/enums/from_string.hpp"
 #include "../../internal/enums/is_flag_enum.hpp"
 #include "../../internal/enums/is_scoped_enum.hpp"
+#include "../../internal/exceptions.hpp"
 #include "../../internal/fail_fast_v.hpp"
 #include "../../internal/has_default_val_v.hpp"
 #include "../../internal/has_reflection_type_v.hpp"
@@ -141,7 +142,9 @@ struct DirectJsonReader {
     std::optional<ReflT> tmp;
     p = read_val_opt(p, _end, tmp, _depth);
     if (!p) return nullptr;
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       auto converted = Reflector<U>::to(std::move(*tmp));
       if constexpr (direct::is_result_v<decltype(converted)>) {
         if (!converted) {
@@ -152,6 +155,7 @@ struct DirectJsonReader {
       } else {
         _slot.emplace(std::move(converted));
       }
+#if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       record_definitive_error_msg(e.what());
       return nullptr;
@@ -160,6 +164,7 @@ struct DirectJsonReader {
           "Unknown exception while constructing reflected type.");
       return nullptr;
     }
+#endif
     return p;
   }
 
@@ -301,14 +306,18 @@ struct DirectJsonReader {
         std::conditional_t<kIsUnique, std::unique_ptr<Inner>,
                            std::shared_ptr<Inner>>
             ptr;
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           if constexpr (kIsUnique)
             ptr = std::make_unique<Inner>();
           else
             ptr = std::make_shared<Inner>();
+#if RFL_HAS_EXCEPTIONS
         } catch (...) {
           return signal_direct_bailout();
         }
+#endif
         p = read_val_fresh(p, _end, *ptr, _depth);
         if (!p) return nullptr;
         _out = std::move(ptr);
@@ -317,14 +326,18 @@ struct DirectJsonReader {
         std::optional<Inner> tmp;
         p = read_val_opt(p, _end, tmp, _depth);
         if (!p) return nullptr;
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           if constexpr (kIsUnique)
             _out = std::make_unique<Inner>(std::move(*tmp));
           else
             _out = std::make_shared<Inner>(std::move(*tmp));
+#if RFL_HAS_EXCEPTIONS
         } catch (...) {
           return signal_direct_bailout();
         }
+#endif
         return p;
       }
     } else if constexpr (direct::is_box_v<U>) {
@@ -372,12 +385,16 @@ struct DirectJsonReader {
       std::string tmp;
       p = scan_string_into_fast(p, _end, tmp);
       if (!p) return nullptr;
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         _out = U(std::u8string_view(
             reinterpret_cast<const char8_t*>(tmp.data()), tmp.size()));
+#if RFL_HAS_EXCEPTIONS
       } catch (...) {
         return nullptr;
       }
+#endif
       return p;
     } else if constexpr (rfl::internal::enums::is_non_byte_enum<U>) {
       return read_enum(p, _end, _out, _depth);
@@ -417,11 +434,15 @@ struct DirectJsonReader {
         std::optional<U> tmp;
         p = read_struct<false, U>(p, _end, tmp, _depth);
         if (!p) return nullptr;
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           _out = std::move(*tmp);
+#if RFL_HAS_EXCEPTIONS
         } catch (...) {
           return signal_direct_bailout();
         }
+#endif
         return p;
       } else {
         return signal_direct_bailout();
@@ -494,11 +515,15 @@ struct DirectJsonReader {
           return nullptr;
       }
       if constexpr (kDefaultIfMissing || rfl::internal::has_default_val_v<U>) {
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           _slot.emplace();
+#if RFL_HAS_EXCEPTIONS
         } catch (...) {
           return nullptr;
         }
+#endif
       } else {
         _slot.emplace();
       }
@@ -520,11 +545,15 @@ struct DirectJsonReader {
     } else if constexpr (direct::is_skip_v<U>) {
       p = skip_json_value_cold(p, _end, _depth);
       if (!p) return nullptr;
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         _slot.emplace();
+#if RFL_HAS_EXCEPTIONS
       } catch (...) {
         return nullptr;
       }
+#endif
       return p;
     } else if constexpr (rfl::internal::is_validator_v<U>) {
       using Inner = std::remove_cvref_t<typename U::ReflectionType>;
@@ -544,11 +573,15 @@ struct DirectJsonReader {
         std::optional<Inner> inner;
         p = read_val_opt(p, _end, inner, _depth);
         if (!p) return nullptr;
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           _slot.emplace(U::make(std::move(*inner)));
+#if RFL_HAS_EXCEPTIONS
         } catch (...) {
           return signal_direct_bailout();
         }
+#endif
         return p;
       }
     } else if constexpr (rfl::internal::has_reflection_type_v<U>) {
@@ -556,7 +589,9 @@ struct DirectJsonReader {
       std::optional<ReflT> tmp;
       p = read_val_opt(p, _end, tmp, _depth);
       if (!p) return nullptr;
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         if constexpr (rfl::internal::HasFromReflectionMethod<U>) {
           auto converted = U::from_reflection(std::move(*tmp));
           if constexpr (direct::is_result_v<decltype(converted)>) {
@@ -571,6 +606,7 @@ struct DirectJsonReader {
         } else {
           _slot.emplace(U{std::move(*tmp)});
         }
+#if RFL_HAS_EXCEPTIONS
       } catch (const std::exception& e) {
         record_definitive_error_msg(e.what());
         return nullptr;
@@ -579,6 +615,7 @@ struct DirectJsonReader {
             "Unknown exception while constructing reflected type.");
         return nullptr;
       }
+#endif
       return p;
     } else if constexpr (direct::is_array_v<U> || direct::is_rfl_array_v<U>) {
       return read_array_impl<false, U>(p, _end, _slot, _depth);
@@ -657,11 +694,15 @@ struct DirectJsonReader {
         // Guard `exact <= kMaxCount` so depth-cap sentinels (`kMaxCount + 1`)
         // never trigger multi-MiB amplification reserves on tiny nested inputs.
         if (exact > 0U && exact <= kMaxCount) {
+#if RFL_HAS_EXCEPTIONS
           try {
+#endif
             _vec.reserve(exact);
+#if RFL_HAS_EXCEPTIONS
           } catch (...) {
             return signal_direct_bailout();
           }
+#endif
         }
       }
     } else if constexpr (std::is_arithmetic_v<E> && sizeof(E) <= 8) {
@@ -958,12 +999,16 @@ struct DirectJsonReader {
                 return true;
               } else if constexpr (std::is_default_constructible_v<E> &&
                                    std::is_move_assignable_v<E>) {
+#if RFL_HAS_EXCEPTIONS
                 try {
+#endif
                   elem = E{};
                   return true;
+#if RFL_HAS_EXCEPTIONS
                 } catch (...) {
                   return false;
                 }
+#endif
               } else {
                 return false;
               }
@@ -972,12 +1017,16 @@ struct DirectJsonReader {
               using E =
                   typename std::remove_reference_t<decltype(s)>::value_type;
               if constexpr (std::is_default_constructible_v<E>) {
+#if RFL_HAS_EXCEPTIONS
                 try {
+#endif
                   s.emplace();
                   return true;
+#if RFL_HAS_EXCEPTIONS
                 } catch (...) {
                   return false;
                 }
+#endif
               } else {
                 return false;
               }
@@ -1237,11 +1286,15 @@ struct DirectJsonReader {
         direct::flat_list_member_checks<typename M::FlatList>::has_const_field;
     if constexpr (!_inplace && (kDefaultIfMissing || M::kHasDefaultVal) &&
                   !kHasConstField) {
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         _target.emplace();
+#if RFL_HAS_EXCEPTIONS
       } catch (...) {
         return nullptr;
       }
+#endif
       p = read_struct_fields<true, CleanS>(p, _end, *_target, _depth,
                                            _ignore_key, _fast_err_out,
                                            /*_fresh_default=*/true);
@@ -1542,7 +1595,9 @@ struct DirectJsonReader {
         if constexpr ((kDefaultIfMissing || M::kHasDefaultVal) &&
                       kHasConstField) {
           if (M::kNonExtraMask.and_not(seen).any()) {
+#if RFL_HAS_EXCEPTIONS
             try {
+#endif
               CleanS defs{};
               const auto def_refs = direct::tie_flattened_fields(defs);
               [&]<std::size_t... _is>(std::index_sequence<_is...>) {
@@ -1556,9 +1611,11 @@ struct DirectJsonReader {
                 };
                 (fill_def.template operator()<_is>(), ...);
               }(std::make_index_sequence<kN>{});
+#if RFL_HAS_EXCEPTIONS
             } catch (...) {
               return nullptr;
             }
+#endif
           }
         } else if (M::kNonExtraMask.and_not(seen).any()) {
           if (!direct::fill_unseen_slots_cold<CleanS, ProcessorsType>(storage))

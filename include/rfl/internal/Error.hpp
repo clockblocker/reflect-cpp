@@ -13,6 +13,8 @@
 #include <variant>
 #include <vector>
 
+#include "exceptions.hpp"
+
 #include "cold.hpp"
 
 namespace rfl::internal {
@@ -317,13 +319,17 @@ class Error {
     if (!_e.is_lazy()) [[likely]] {
       new (&storage_.what) std::string(_e.storage_.what);
       if (_e.details_tag_ != 0) [[unlikely]] {
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           details_tag_ = reinterpret_cast<std::uintptr_t>(
               copy_details(_e.eager_details_ptr()));
+#if RFL_HAS_EXCEPTIONS
         } catch (...) {
           storage_.what.~basic_string();
           throw;
         }
+#endif
       } else {
         details_tag_ = 0;
       }

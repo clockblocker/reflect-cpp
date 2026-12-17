@@ -14,6 +14,7 @@
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/base64.hpp"
+#include "../internal/exceptions.hpp"
 #include "../parsing/variant_probe_state.hpp"
 #include "internal/JsonDom.hpp"
 
@@ -202,11 +203,15 @@ struct Reader {
   rfl::Result<T> use_custom_constructor(
       const InputVarType _var) const noexcept {
     const parsing::VariantProbeSuspendGuard suspend_probe;
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       return T::from_json_obj(_var);
+#if RFL_HAS_EXCEPTIONS
     } catch (std::exception& e) {
       return error(e.what());
     }
+#endif
   }
 };
 

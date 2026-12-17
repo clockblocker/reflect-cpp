@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "../Result.hpp"
+#include "../internal/exceptions.hpp"
 #include "Parser_base.hpp"
 #include "StringMapKey.hpp"
 
@@ -42,7 +43,9 @@ struct TypedMapReader {
     if (!value) {
       return Error("Failed to parse map value: " + value.error().what());
     }
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       if constexpr (requires(MapType& _map, Key&& _k, Value&& _v) {
                       typename MapType::key_compare;
                       _map.emplace_hint(_map.end(), std::move(_k),
@@ -53,9 +56,11 @@ struct TypedMapReader {
         map->emplace(std::move(*key), std::move(*value));
       }
       return std::nullopt;
+#if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       return Error(e.what());
     }
+#endif
   }
 };
 

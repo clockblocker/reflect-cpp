@@ -8,6 +8,7 @@
 #include "../config.hpp"
 #include "../enums.hpp"
 #include "../internal/enum_names_only_v.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/enums/is_flag_enum.hpp"
 #include "../internal/enums/is_scoped_enum.hpp"
 #include "../internal/has_reflector.hpp"
@@ -41,12 +42,16 @@ struct ParserEnum {
   static Result<T> read(const R& _r, const InputVarType& _var) noexcept {
     if constexpr (internal::has_read_reflector<T>) {
       const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           using NT = decltype(_named_tuple);
           return Reflector<T>::to(std::forward<NT>(_named_tuple));
+#if RFL_HAS_EXCEPTIONS
         } catch (std::exception& e) {
           return error(e.what());
         }
+#endif
       };
       return Parser<R, W, typename Reflector<T>::ReflType,
                     ProcessorsType>::read(_r, _var)

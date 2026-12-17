@@ -21,6 +21,7 @@
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../common.hpp"
+#include "../internal/exceptions.hpp"
 
 namespace rfl {
 namespace yaml {
@@ -107,7 +108,9 @@ struct Reader {
   /// fails.
   template <class T>
   rfl::Result<T> to_basic_type(const InputVarType& _var) const noexcept {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       using Target = std::remove_cvref_t<T>;
       if constexpr (std::is_same<Target, std::string>() ||
                     std::is_same<Target, bool>() ||
@@ -174,10 +177,11 @@ struct Reader {
       } else {
         static_assert(rfl::always_false_v<T>, "Unsupported type.");
       }
-
+#if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       return error(e.what());
     }
+#endif
   }
 
   /// @brief Converts a YAMLInputVar to a YAMLInputArray if it is a sequence.
@@ -233,7 +237,9 @@ struct Reader {
     }
     for (const auto& p : _obj.node_) {
       std::string_view key;
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         if (p.first.IsScalar()) {
           key = p.first.Scalar();
         } else if (p.first.IsNull()) {
@@ -241,9 +247,11 @@ struct Reader {
         } else {
           return Error("YAML mapping key must be a scalar.");
         }
+#if RFL_HAS_EXCEPTIONS
       } catch (const std::exception& e) {
         return Error(e.what());
       }
+#endif
       _object_reader.read(key, InputVarType(p.second));
     }
     return std::nullopt;
@@ -269,11 +277,15 @@ struct Reader {
   template <class T>
   rfl::Result<T> use_custom_constructor(
       const InputVarType _var) const noexcept {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       return T::from_yaml_obj(_var);
+#if RFL_HAS_EXCEPTIONS
     } catch (std::exception& e) {
       return error(e.what());
     }
+#endif
   }
 
  private:

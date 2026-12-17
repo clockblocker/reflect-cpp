@@ -1,4 +1,5 @@
 #include "rfl/json/internal/DirectJsonBuf.hpp"
+#include "rfl/internal/exceptions.hpp"
 
 #include <atomic>
 #include <cmath>
@@ -15,9 +16,9 @@ namespace rfl::json::internal {
 namespace {
 
 [[noreturn]] RFL_COLD void throw_invalid_utf8() {
-  throw std::runtime_error(
+  RFL_THROW_OR_ABORT(std::runtime_error(
       "An error occured while writing to JSON: invalid UTF-8 encoding in "
-      "string");
+      "string"));
 }
 
 RFL_COLD std::size_t validate_utf8_sequence(const char* _s,
@@ -124,14 +125,14 @@ RFL_COLD void DirectJsonBuf::grow(const std::size_t _need) {
   const std::size_t cur_cap = static_cast<std::size_t>(end - data);
   constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
   if (_need > kMax - 16 || _need > kMax - 16 - cur_len) [[unlikely]] {
-    throw std::bad_alloc();
+    RFL_THROW_OR_ABORT(std::bad_alloc());
   }
   const std::size_t min_cap = cur_len + _need;
 
   if (out_str_) {
     const std::size_t max_sz = out_str_->max_size();
     if (min_cap > max_sz) [[unlikely]] {
-      throw std::bad_alloc();
+      RFL_THROW_OR_ABORT(std::bad_alloc());
     }
     const std::size_t out_cap = out_str_->capacity();
     // Unlock already-allocated slack in `*out_str_` with zero reallocation,
@@ -181,7 +182,7 @@ RFL_COLD void DirectJsonBuf::grow(const std::size_t _need) {
       constexpr std::size_t kOff = DirectJsonScratchSlot::kDataOffset;
       if (new_cap > kMax - kOff) [[unlikely]] {
         slot->in_use.store(false, std::memory_order_release);
-        throw std::bad_alloc();
+        RFL_THROW_OR_ABORT(std::bad_alloc());
       }
       slot->refs.fetch_add(1, std::memory_order_relaxed);
       if (slot->cap < new_cap) {
@@ -192,7 +193,7 @@ RFL_COLD void DirectJsonBuf::grow(const std::size_t _need) {
         if (!fresh) [[unlikely]] {
           slot->in_use.store(false, std::memory_order_release);
           slot->release_ref();
-          throw std::bad_alloc();
+          RFL_THROW_OR_ABORT(std::bad_alloc());
         }
         slot->buf = fresh;
         slot->cap = new_cap;
@@ -208,7 +209,7 @@ RFL_COLD void DirectJsonBuf::grow(const std::size_t _need) {
     }
     char* priv = static_cast<char*>(std::malloc(new_cap));
     if (!priv) [[unlikely]]
-      throw std::bad_alloc();
+      RFL_THROW_OR_ABORT(std::bad_alloc());
     if (cur_len > 0) std::memcpy(priv, prev_data, cur_len);
     data = priv;
     ptr = data + cur_len;
@@ -221,11 +222,11 @@ RFL_COLD void DirectJsonBuf::grow(const std::size_t _need) {
   if (tls_owner_) {
     constexpr std::size_t kOff = DirectJsonScratchSlot::kDataOffset;
     if (new_cap > kMax - kOff) [[unlikely]]
-      throw std::bad_alloc();
+      RFL_THROW_OR_ABORT(std::bad_alloc());
     char* grown =
         static_cast<char*>(std::realloc(tls_owner_->buf, new_cap + kOff));
     if (!grown) [[unlikely]]
-      throw std::bad_alloc();
+      RFL_THROW_OR_ABORT(std::bad_alloc());
     tls_owner_->buf = grown;
     tls_owner_->cap = new_cap;
     data = grown + kOff;
@@ -236,7 +237,7 @@ RFL_COLD void DirectJsonBuf::grow(const std::size_t _need) {
 
   char* grown = static_cast<char*>(std::realloc(data, new_cap));
   if (!grown) [[unlikely]]
-    throw std::bad_alloc();
+    RFL_THROW_OR_ABORT(std::bad_alloc());
   data = grown;
   ptr = data + cur_len;
   end = data + new_cap;
@@ -420,9 +421,9 @@ void DirectJsonBuf::write_string_slow(const char* _s, const std::size_t _len,
 }
 
 [[noreturn]] RFL_COLD void DirectJsonBuf::throw_non_finite_double() {
-  throw std::runtime_error(
+  RFL_THROW_OR_ABORT(std::runtime_error(
       "An error occured while writing to JSON: nan or inf number is not "
-      "allowed");
+      "allowed"));
 }
 
 RFL_COLD void DirectJsonBuf::handle_non_finite_double(const double _v) {

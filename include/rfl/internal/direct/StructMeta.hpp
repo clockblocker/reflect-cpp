@@ -21,6 +21,7 @@
 #include "../bind_to_tuple.hpp"
 #include "../cold.hpp"
 #include "../default_if_missing_v.hpp"
+#include "../exceptions.hpp"
 #include "../enums/is_scoped_enum.hpp"
 #include "../has_default_val_v.hpp"
 #include "../has_reflection_type_v.hpp"
@@ -750,11 +751,15 @@ RFL_COLD inline bool fill_unseen_slots_cold(SlotsT& _slots) {
         if (!sl.has_value()) {
           using FT = typename std::remove_cvref_t<decltype(sl)>::value_type;
           if constexpr (std::is_default_constructible_v<FT>) {
+#if RFL_HAS_EXCEPTIONS
             try {
+#endif
               sl.emplace();
+#if RFL_HAS_EXCEPTIONS
             } catch (...) {
               init_ok = false;
             }
+#endif
           } else {
             init_ok = false;
           }
@@ -775,11 +780,15 @@ RFL_COLD inline bool restore_nested_defaults_cold(
   if constexpr (std::is_default_constructible_v<S> &&
                 (!_extra_only || M::kPosExtra >= 0)) {
     std::optional<S> def_opt;
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       def_opt.emplace();
+#if RFL_HAS_EXCEPTIONS
     } catch (...) {
       return false;
     }
+#endif
     const DirectFieldPtrs<typename M::FlatList, false> refs =
         tie_flattened_fields(_out);
     const DirectFieldPtrs<typename M::FlatList, false> def_refs =

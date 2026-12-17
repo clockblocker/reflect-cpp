@@ -9,6 +9,7 @@
 #include "../always_false.hpp"
 #include "../enums.hpp"
 #include "../internal/enum_names_only_v.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/has_reflector.hpp"
 #include "../internal/stringify_map_keys_v.hpp"
 #include "../internal/underlying_enums_v.hpp"
@@ -39,12 +40,16 @@ struct StringMapKey {
 
   static Result<Key> read(std::string _name) noexcept {
     if constexpr (internal::has_read_reflector<Key>) {
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         using ReflType = typename Reflector<Key>::ReflType;
         return Reflector<Key>::to(static_cast<const ReflType&>(_name));
+#if RFL_HAS_EXCEPTIONS
       } catch (const std::exception& e) {
         return error(e.what());
       }
+#endif
     } else if constexpr (std::is_enum_v<Key>) {
       return rfl::string_to_enum<Key,
                                  internal::enum_names_only_v<ProcessorsType>>(

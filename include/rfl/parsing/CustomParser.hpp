@@ -4,6 +4,7 @@
 #include <exception>
 
 #include "../Tuple.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/has_to_class_method_v.hpp"
 #include "../internal/to_ptr_field_tuple.hpp"
 #include "Parser.hpp"
@@ -26,7 +27,9 @@ struct CustomParser {
    */
   static Result<OriginalClass> read(const R& _r, const auto& _var) noexcept {
     const auto to_class = [](auto&& _h) -> Result<OriginalClass> {
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         if constexpr (internal::has_to_class_method_v<HelperStruct>) {
           return _h.to_class();
         } else {
@@ -36,9 +39,11 @@ struct CustomParser {
           };
           return rfl::apply(class_from_ptrs, ptr_field_tuple);
         }
+#if RFL_HAS_EXCEPTIONS
       } catch (std::exception& e) {
         return error(e.what());
       }
+#endif
     };
     return Parser<R, W, CustomParserHelperStruct, ProcessorsType>::read(_r,
                                                                         _var)

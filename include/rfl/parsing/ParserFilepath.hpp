@@ -8,6 +8,7 @@
 
 #include "../Result.hpp"
 #include "../internal/direct/TypeTraits.hpp"
+#include "../internal/exceptions.hpp"
 #include "Parser_base.hpp"
 #include "schema/Type.hpp"
 
@@ -33,14 +34,18 @@ struct ParserFilepath {
   template <class PathType>
   static Result<PathType> read(const R& _r, const InputVarType& _var) noexcept {
     const auto to_path = [&](std::string&& _str) -> Result<PathType> {
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         // JSON strings are UTF-8 (RFC 8259); construct the path from UTF-8
         // explicitly rather than via the locale-dependent narrow constructor.
         return PathType(std::u8string(
             reinterpret_cast<const char8_t*>(_str.data()), _str.size()));
+#if RFL_HAS_EXCEPTIONS
       } catch (std::exception& e) {
         return error(e.what());
       }
+#endif
     };
     return Parser<R, W, std::string, ProcessorsType>::read(_r, _var).and_then(
         to_path);

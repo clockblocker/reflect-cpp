@@ -13,6 +13,7 @@
 #include "Literal.hpp"
 #include "Result.hpp"
 #include "internal/StringLiteral.hpp"
+#include "internal/exceptions.hpp"
 
 namespace rfl {
 
@@ -39,9 +40,9 @@ class Timestamp {
   Timestamp(const char* _str) : tm_(std::tm{}) {
     const auto r = strptime(_str, _format.str().c_str(), &tm_);
     if (r == NULL || *r != '\0') {
-      throw std::runtime_error("String '" + std::string(_str) +
-                               "' did not match format '" + Format().str() +
-                               "'.");
+      RFL_THROW_OR_ABORT(std::runtime_error("String '" + std::string(_str) +
+                                            "' did not match format '" +
+                                            Format().str() + "'."));
     }
   }
 
@@ -73,13 +74,29 @@ class Timestamp {
   /// @param _str The string to parse in the format specified by the template parameter
   /// @return Result containing the Timestamp if parsing succeeded, or an error otherwise
   static Result<Timestamp> from_string(const char* _str) noexcept {
+#if RFL_HAS_EXCEPTIONS
     try {
-      return Timestamp(_str);
+#endif
+      std::tm tm{};
+      const auto r = strptime(_str, _format.str().c_str(), &tm);
+      if (r == NULL || *r != '\0') {
+        return error("String '" + std::string(_str) +
+                     "' did not match format '" + Format().str() + "'.");
+      }
+      return Timestamp(tm);
+#if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       return error(e.what());
     } catch (...) {
       return error("Unknown exception while parsing timestamp.");
     }
+#endif
+  }
+
+  /// Non-throwing reflection factory so parsing does not rely on throwing
+  /// constructors under `-fno-exceptions`.
+  static Result<Timestamp> from_reflection(const std::string& _str) noexcept {
+    return from_string(_str);
   }
 
   /// Returns a result containing the timestamp when successful or an Error otherwise.
@@ -167,7 +184,7 @@ class Timestamp {
  private:
 #if defined(_MSC_VER) || defined(__MINGW32__)
   // This workaround is necessary, because strptime is not available on Windows.
-  char* strptime(const char* _s, const char* _f, std::tm* _tm) {
+  static char* strptime(const char* _s, const char* _f, std::tm* _tm) {
     std::istringstream input(_s);
     input.imbue(std::locale(setlocale(LC_ALL, nullptr)));
     input >> std::get_time(_tm, _f);

@@ -17,6 +17,7 @@
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
 #include "../internal/default_if_missing_v.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
@@ -433,8 +434,11 @@ struct NamedTupleParser {
             if constexpr (std::is_nothrow_default_constructible_v<ValueType>) {
               ::new (rfl::get<_i>(_view)) ValueType();
             } else {
+#if RFL_HAS_EXCEPTIONS
               try {
+#endif
                 ::new (rfl::get<_i>(_view)) ValueType();
+#if RFL_HAS_EXCEPTIONS
               } catch (const std::exception& e) {
                 record_missing_default_ctor_error(
                     _errors,
@@ -448,6 +452,7 @@ struct NamedTupleParser {
                     "unknown exception.");
                 return;
               }
+#endif
             }
             std::get<_i>(*_set) = true;
             return;
@@ -471,8 +476,11 @@ struct NamedTupleParser {
         } else {
           // The default value can throw, for instance a Validator whose
           // default value is invalid.
+#if RFL_HAS_EXCEPTIONS
           try {
+#endif
             ::new (ptr) NonConstT();
+#if RFL_HAS_EXCEPTIONS
           } catch (const std::exception& e) {
             record_missing_default_ctor_error(
                 _errors, internal::nth_element_t<_i, FieldTypes...>::name(),
@@ -484,6 +492,7 @@ struct NamedTupleParser {
                 "unknown exception.");
             return;
           }
+#endif
         }
         std::get<_i>(*_set) = true;
       }
