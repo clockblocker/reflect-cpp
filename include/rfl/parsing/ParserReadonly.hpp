@@ -1,0 +1,63 @@
+#ifndef RFL_PARSING_PARSER_READONLY_HPP_
+#define RFL_PARSING_PARSER_READONLY_HPP_
+
+#include <map>
+#include <span>
+#include <string>
+#include <utility>
+
+#include "../Metadata.hpp"
+#include "../Readonly.hpp"
+#include "../Result.hpp"
+#include "AreReaderAndWriter.hpp"
+#include "Parser_base.hpp"
+#include "Parser_named_tuple.hpp"
+#include "schema/Type.hpp"
+
+namespace rfl::parsing {
+
+template <class R, class W, class... FieldTypes, class ProcessorsType>
+  requires AreReaderAndWriter<R, W, NamedTuple<FieldTypes...>>
+struct Parser<R, W, internal::ReadonlyNamedTuple<FieldTypes...>,
+              ProcessorsType> {
+  using RoType = internal::ReadonlyNamedTuple<FieldTypes...>;
+  using NT = NamedTuple<FieldTypes...>;
+  using InnerParser = Parser<R, W, NT, ProcessorsType>;
+  using InputVarType = typename R::InputVarType;
+
+  static Result<RoType> read(const R& _r, const InputVarType& _var) noexcept {
+    return InnerParser::read(_r, _var).transform(
+        [](NT&& _nt) { return RoType(std::move(_nt)); });
+  }
+
+  template <class P>
+  static void write(const W& _w, const RoType& _ro, const P& _parent) {
+    InnerParser::write(_w, _ro.named_tuple(), _parent);
+  }
+
+  static schema::Type to_schema(
+      std::map<std::string, schema::Type>* _definitions) noexcept {
+    if constexpr (internal::has_field_metadata_v<RoType> ||
+                  internal::has_struct_description_v<RoType>) {
+      std::span<const FieldMeta> field_meta;
+      if constexpr (internal::has_field_metadata_v<RoType>) {
+        field_meta = internal::get_field_metadata<RoType>();
+      }
+      auto s = InnerParser::Base::template to_schema<void, void>(
+          _definitions, nullptr, field_meta);
+      if constexpr (internal::has_struct_description_v<RoType>) {
+        const auto desc = internal::get_struct_description<RoType>();
+        if (!desc.empty()) {
+          s = schema::wrap_description(std::move(s), std::string(desc));
+        }
+      }
+      return s;
+    } else {
+      return InnerParser::to_schema(_definitions);
+    }
+  }
+};
+
+}  // namespace rfl::parsing
+
+#endif  // RFL_PARSING_PARSER_READONLY_HPP_

@@ -58,6 +58,7 @@
   {{< card link="replace" title="rfl::replace" icon="book-open" subtitle="For replacing one or several fields in a struct.">}}
   {{< card link="as" title="rfl::as" icon="book-open" subtitle="For casting structs as other structs.">}}
   {{< card link="named_tuple" title="rfl::NamedTuple" icon="book-open" subtitle="For structural typing.">}}
+  {{< card link="dto_utilities" title="DTO utilities (Pick, Omit, Extend, Partial, Required, Readonly)" icon="book-open" subtitle="For deriving composable wire DTOs and read-only views from existing structs.">}}
   {{< card link="rfl_tuple" title="rfl::Tuple" icon="book-open" subtitle="An alternative to std::tuple that compiles more quickly.">}}
   {{< card link="to_view" title="rfl::to_view" icon="book-open" subtitle="For accessing fields of a struct by index or name.">}}
 {{< /cards >}}

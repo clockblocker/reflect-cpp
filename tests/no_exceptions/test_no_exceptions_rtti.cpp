@@ -174,5 +174,40 @@ int main() {
       rfl::json::write<rfl::CamelCaseToKebabCase>(*oob);
   RFL_NOEX_CHECK(oob_out == R"({"target-name":"cudaq","default":true})");
 
+  // 6. Composable DTO utilities (Pick, Omit, Extend, Partial, Required,
+  // Readonly) under -fno-exceptions -fno-rtti
+  struct DtoSource {
+    int percent;
+    bool muted;
+    std::optional<std::string> label;
+    int hidden;
+  };
+  using PublicDto = rfl::Omit<DtoSource, "hidden">;
+  using PatchDto = rfl::Partial<PublicDto>;
+  using StrictDto = rfl::Required<PatchDto>;
+  using FrozenDto = rfl::Readonly<rfl::Extend<
+      rfl::Pick<DtoSource, "percent", "muted">, rfl::Field<"online", bool>>>;
+
+  const auto patch_null_bad = rfl::json::read<PatchDto>(R"({"muted":null})");
+  RFL_NOEX_CHECK(!patch_null_bad);
+  const auto patch_clear = rfl::json::read<PatchDto>(R"({"label":null})");
+  RFL_NOEX_CHECK(patch_clear.has_value());
+  RFL_NOEX_CHECK(patch_clear->get<"label">().has_value() &&
+                 !patch_clear->get<"label">()->has_value());
+  RFL_NOEX_CHECK(rfl::json::write(*patch_clear) == R"({"label":null})");
+
+  const auto strict_ok = rfl::json::read<StrictDto>(
+      R"({"percent":50,"muted":false,"label":null})");
+  RFL_NOEX_CHECK(strict_ok.has_value());
+  const auto strict_missing =
+      rfl::json::read<StrictDto>(R"({"percent":50,"muted":false})");
+  RFL_NOEX_CHECK(!strict_missing);
+
+  const auto frozen = rfl::json::read<FrozenDto>(
+      R"({"percent":80,"muted":true,"online":true})");
+  RFL_NOEX_CHECK(frozen.has_value());
+  RFL_NOEX_CHECK(frozen->get<"percent">() == 80);
+  RFL_NOEX_CHECK(*rfl::to_view(*frozen).get<"online">() == true);
+
   return 0;
 }

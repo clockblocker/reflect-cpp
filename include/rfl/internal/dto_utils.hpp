@@ -47,7 +47,8 @@ using dto_named_tuple_t = typename dto_named_tuple<std::remove_cvref_t<T>>::type
 template <class T>
 auto dto_to_view(T& _t) {
   using CleanT = std::remove_cvref_t<T>;
-  if constexpr (is_named_tuple_v<CleanT>) {
+  if constexpr (is_named_tuple_v<CleanT> ||
+                requires { typename CleanT::RflReadonlyTag; }) {
     return rfl::to_view(_t);
   } else {
     return Processors<>::template process<CleanT>(rfl::to_view(_t));
@@ -217,6 +218,8 @@ auto dto_arg_to_named_tuple(Arg&& _arg) {
   using Clean = std::remove_cvref_t<Arg>;
   if constexpr (is_named_tuple_v<Clean>) {
     return std::forward<Arg>(_arg);
+  } else if constexpr (requires { typename Clean::RflReadonlyTag; }) {
+    return _arg.named_tuple();
   } else if constexpr (is_field_v<Clean>) {
     return NamedTuple<Clean>(std::forward<Arg>(_arg));
   } else {
