@@ -60,6 +60,7 @@ struct ExtractManifestOutput<TaggedUnion<Disc, First, Rest...>> {
 
 template <class P>
 struct ManifestProcedureTraits {
+  static constexpr bool is_stream = requires { typename P::Chunk; };
   using Payload = procedure_payload_t<P>;
 
   static constexpr auto get_discriminator() noexcept {
@@ -113,8 +114,10 @@ struct ManifestErrorSlot {
 
 struct ManifestProcedureSlot {
   std::string name;
+  bool is_stream = false;
   std::optional<std::size_t> payload_index;
   std::optional<std::size_t> success_index;
+  std::optional<std::size_t> chunk_index;
   std::vector<ManifestErrorSlot> errors;
 };
 
@@ -159,6 +162,7 @@ void collect_manifest_procedure(
 
   ManifestProcedureSlot slot;
   slot.name = procedure_name<P>();
+  slot.is_stream = Traits::is_stream;
 
   if constexpr (!std::same_as<std::remove_cvref_t<Payload>, Nothing>) {
     slot.payload_index = _tuple_types->size();
@@ -167,12 +171,20 @@ void collect_manifest_procedure(
                         ProcessorsType>::to_schema(_definitions));
   }
 
-  using Success = typename ManifestSuccessType<P>::type;
-  if constexpr (!std::same_as<std::remove_cvref_t<Success>, Nothing>) {
-    slot.success_index = _tuple_types->size();
+  if constexpr (Traits::is_stream) {
+    using Chunk = typename P::Chunk;
+    slot.chunk_index = _tuple_types->size();
     _tuple_types->push_back(
-        parsing::Parser<json::Reader, json::Writer, Success,
+        parsing::Parser<json::Reader, json::Writer, Chunk,
                         ProcessorsType>::to_schema(_definitions));
+  } else {
+    using Success = typename ManifestSuccessType<P>::type;
+    if constexpr (!std::same_as<std::remove_cvref_t<Success>, Nothing>) {
+      slot.success_index = _tuple_types->size();
+      _tuple_types->push_back(
+          parsing::Parser<json::Reader, json::Writer, Success,
+                          ProcessorsType>::to_schema(_definitions));
+    }
   }
 
   collect_manifest_errors<ProcessorsType, Traits::discriminator>(
@@ -250,9 +262,14 @@ inline std::string build_manifest_json(
   for (const auto& slot : _slots) {
     JsonDomNode* proc_obj = doc.alloc_object();
     doc.obj_push(proc_obj, "name", doc.alloc_string(slot.name));
-    doc.obj_push(proc_obj, "kind", doc.alloc_string("unary"));
+    doc.obj_push(proc_obj, "kind",
+                 doc.alloc_string(slot.is_stream ? "stream" : "unary"));
     doc.obj_push(proc_obj, "payload", reuse_slot(slot.payload_index));
-    doc.obj_push(proc_obj, "success", reuse_slot(slot.success_index));
+    if (slot.is_stream) {
+      doc.obj_push(proc_obj, "chunk", reuse_slot(slot.chunk_index));
+    } else {
+      doc.obj_push(proc_obj, "success", reuse_slot(slot.success_index));
+    }
     JsonDomNode* errs_arr = doc.alloc_array();
     for (const auto& err : slot.errors) {
       JsonDomNode* err_obj = doc.alloc_object();
@@ -294,10 +311,11 @@ inline std::string build_manifest_json(
 /// }
 /// ```
 ///
-/// Supports `rfl::rpc::Procedure` and plain `{ payload, output }` contract
-/// structs. Success and error schemas are emitted untagged under `$defs`, with
-/// each error's wire discriminator tag recorded explicitly in `errors[i].tag`.
-/// `rfl::Nothing` payloads/successes emit `null` without polluting `$defs`.
+/// Supports `rfl::rpc::Procedure`, `rfl::rpc::StreamProcedure`, and plain
+/// `{ payload, output }` contract structs. Success and error schemas are
+/// emitted untagged under `$defs`, with each error's wire discriminator tag
+/// recorded explicitly in `errors[i].tag`. `rfl::Nothing` payloads/successes
+/// emit `null` without polluting `$defs`.
 template <class Procedures, class... Ps>
 std::string to_manifest(const json::WriteFlag _flag = 0) {
   using ProcessorsType = Processors<Ps...>;

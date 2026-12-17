@@ -69,11 +69,19 @@ class RequestId {
   json::Raw raw_{};
 };
 
+/// Distributed tracing metadata carried by Effect RPC requests.
+struct TraceContext {
+  std::optional<std::string> trace_id = std::nullopt;
+  std::optional<std::string> span_id = std::nullopt;
+  std::optional<bool> sampled = std::nullopt;
+};
+
 /// Per-request metadata passed to handlers that accept `(const Context&, ...)`.
 struct Context {
   std::optional<RequestId> id = std::nullopt;
   std::string_view method = {};
   std::vector<std::pair<std::string, std::string>> headers = {};
+  std::optional<TraceContext> trace = std::nullopt;
   bool is_notification = false;
   void* user_data = nullptr;
 
@@ -85,7 +93,7 @@ struct Context {
 
 /// Customization point for mapping domain error structs to human-readable
 /// messages and optional numeric error codes (used in JSON-RPC `error.message`
-/// and `error.code`).
+/// / `error.code` and Effect's `Cause` envelope).
 ///
 /// By default, if `E` has a `.message` field (plain `std::string` or wrapped
 /// in `rfl::Description` / `rfl::Validator`) it is extracted automatically,
@@ -189,9 +197,9 @@ inline constexpr bool is_tagged_union_v =
 /// Wire-encoded failure payload (protocol-independent).
 ///
 /// When `has_code` is `false`, protocol adapters choose their default
-/// application error code (`-32000` in JSON-RPC 2.0). When `has_code` is
-/// `true`, `code` is preserved verbatim (including `0`). When `error` is
-/// `std::nullopt`, JSON-RPC 2.0 omits the `data` member.
+/// application error code (`-32000` in JSON-RPC 2.0, `0` in Effect). When
+/// `has_code` is `true`, `code` is preserved verbatim (including `0`).
+/// When `error` is `std::nullopt`, JSON-RPC 2.0 omits the `data` member.
 struct EncodedFailure {
   std::optional<json::Raw> error = std::nullopt;
   std::string message{};
@@ -206,6 +214,11 @@ struct Defect {
   int code = -32603;
 };
 
+/// Explicit interrupt exit signal.
+struct Interrupted {
+  std::optional<std::int64_t> fiber_id = std::nullopt;
+};
+
 /// Protocol-independent terminal outcome for a single RPC invocation.
 struct Response {
   struct Success {
@@ -217,8 +230,11 @@ struct Response {
   struct Die {
     Defect defect{};
   };
+  struct Interrupt {
+    std::optional<std::int64_t> fiber_id = std::nullopt;
+  };
 
-  std::variant<Success, Failure, Die> body;
+  std::variant<Success, Failure, Die, Interrupt> body;
 
   static Response ok(json::Raw _value) {
     return Response{Success{std::move(_value)}};
@@ -249,11 +265,16 @@ struct Response {
     return Response{
         Die{Defect{std::move(_message), std::move(_name), _code}}};
   }
+
+  static Response interrupt(
+      const std::optional<std::int64_t> _fiber_id = std::nullopt) {
+    return Response{Interrupt{_fiber_id}};
+  }
 };
 
 /// Standard untagged RPC error (`code`, `message`, optional raw JSON `data`).
 /// Aliased as `rfl::rpc::jsonrpc::Error` for standard JSON-RPC 2.0 APIs that
-/// do not wrap `error.data` in a `_tag` object.
+/// do not wrap `error.data` in an Effect `_tag` object.
 struct RpcError {
   int code = -32000;
   std::string message{};
@@ -286,23 +307,26 @@ namespace internal {
 
 template <bool IncludeRpcError, class SuccessType, class... ErrorTypes>
 struct OutcomeStorage {
-  using type = std::variant<SuccessType, ErrorTypes..., RpcError, Defect>;
+  using type =
+      std::variant<SuccessType, ErrorTypes..., RpcError, Defect, Interrupted>;
 };
 
 template <class SuccessType, class... ErrorTypes>
 struct OutcomeStorage<false, SuccessType, ErrorTypes...> {
-  using type = std::variant<SuccessType, ErrorTypes..., Defect>;
+  using type = std::variant<SuccessType, ErrorTypes..., Defect, Interrupted>;
 };
 
 }  // namespace internal
 
 /// Typed RPC handler result: either `Success`, one of the declared domain
-/// `Errors...`, an untagged `RpcError`, or a `Defect`.
+/// `Errors...`, an untagged `RpcError`, a `Defect`, or `Interrupted`.
 ///
+/// Mirrors Effect's `Exit<Success, Error>` model in C++20:
 /// - `Success` is serialized untagged as the RPC result.
 /// - Any `E` in `Errors...` is serialized tagged (`_tag`) as a typed failure
 ///   (except `RpcError`, which is emitted untagged).
-/// - `Defect` becomes a protocol defect (`-32603` in JSON-RPC 2.0).
+/// - `Defect` becomes a protocol defect (`Die` in Effect, `-32603` in
+///   JSON-RPC 2.0).
 template <class SuccessType, class... ErrorTypes>
 class Outcome {
  public:
@@ -327,6 +351,8 @@ class Outcome {
 
   Outcome(Defect _defect) : storage_(std::move(_defect)) {}
 
+  Outcome(Interrupted _interrupted) : storage_(std::move(_interrupted)) {}
+
   bool is_success() const noexcept { return storage_.index() == 0; }
 
   const storage_type& storage() const noexcept { return storage_; }
@@ -338,6 +364,8 @@ class Outcome {
         [&]<class T>(const T& _val) -> Response {
           if constexpr (std::same_as<T, Defect>) {
             return Response{Response::Die{_val}};
+          } else if constexpr (std::same_as<T, Interrupted>) {
+            return Response{Response::Interrupt{_val.fiber_id}};
           } else if constexpr (std::same_as<T, RpcError>) {
             return _val.to_response();
           } else if constexpr (std::same_as<T, SuccessType>) {
@@ -376,9 +404,41 @@ class Outcome {
   storage_type storage_;
 };
 
+/// Sink passed to streaming RPC handlers to emit chunks incrementally.
+template <class ChunkType, class... WirePs>
+class ChunkSink {
+ public:
+  using raw_emit_fn = std::function<void(std::vector<json::Raw>&&)>;
+
+  explicit ChunkSink(raw_emit_fn _emit) : emit_(std::move(_emit)) {}
+
+  /// Emits a single chunk element in its own Chunk frame.
+  void emit(const ChunkType& _chunk) const {
+    std::vector<json::Raw> batch;
+    batch.push_back(
+        json::Raw::from_trusted_string(json::write<WirePs...>(_chunk)));
+    emit_(std::move(batch));
+  }
+
+  /// Emits a non-empty batch of chunk elements in one Chunk frame.
+  void emit_batch(const std::vector<ChunkType>& _chunks) const {
+    if (_chunks.empty()) return;
+    std::vector<json::Raw> batch;
+    batch.reserve(_chunks.size());
+    for (const auto& chunk : _chunks) {
+      batch.push_back(
+          json::Raw::from_trusted_string(json::write<WirePs...>(chunk)));
+    }
+    emit_(std::move(batch));
+  }
+
+ private:
+  raw_emit_fn emit_;
+};
+
 /// Declarative unary RPC procedure contract whose JSON Schema matches the
-/// `{ payload, output: TaggedUnion<"_tag", Success, Errors...> }` shape used
-/// by schema and manifest code generators.
+/// standard `{ payload, output: TaggedUnion<"_tag", Success, Errors...> }`
+/// shape used by TypeScript/Effect code generators.
 template <rfl::internal::StringLiteral Name, class PayloadType,
           class SuccessType, class... ErrorTypes>
 struct Procedure {
@@ -390,6 +450,22 @@ struct Procedure {
   using OutcomeType = Outcome<SuccessType, ErrorTypes...>;
 
   PayloadType payload;
+  Output output;
+};
+
+/// Declarative streaming RPC procedure contract.
+template <rfl::internal::StringLiteral Name, class PayloadType,
+          class ChunkType, class... ErrorTypes>
+struct StreamProcedure {
+  static constexpr auto name = Name;
+  using Payload = PayloadType;
+  using Chunk = ChunkType;
+  using Errors = std::tuple<ErrorTypes...>;
+  using Output = TaggedUnion<"_tag", Nothing, ErrorTypes...>;
+  using OutcomeType = Outcome<Nothing, ErrorTypes...>;
+
+  PayloadType payload;
+  std::vector<ChunkType> chunks;
   Output output;
 };
 

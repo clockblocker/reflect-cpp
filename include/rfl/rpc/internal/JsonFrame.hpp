@@ -36,18 +36,20 @@ namespace rfl::rpc::internal {
 // `DirectJsonPrimitives.hpp`:
 //
 // 1. A single-pass top-level envelope scanner (`scan_json_object` /
-//    `scan_json_batch`) extracts known JSON-RPC 2.0 envelope keys (`jsonrpc`,
-//    `id`, `method`, `params`, `result`, `error`) directly as zero-copy
-//    `std::string_view` slices without allocating a `JsonDomDoc` DOM or heap
-//    buffers for typical short request IDs (which stay in `std::string` SSO).
-// 2. `"params"` is bounded and RFC-8259/UTF-8 validated by
+//    `scan_json_batch`) extracts known envelope keys (`jsonrpc`, `id`,
+//    `method`, `params`, `result`, `error`, and Effect v4 `_tag`/`tag`/
+//    `payload`/`requestId`/`isNotification`/`headers`/`traceId`/`spanId`/
+//    `sampled`) directly as zero-copy `std::string_view` slices without
+//    allocating a `JsonDomDoc` DOM or heap buffers for typical short request
+//    IDs (which stay in `std::string` SSO).
+// 2. `"params"` / `"payload"` is bounded and RFC-8259/UTF-8 validated by
 //    `skip_json_value_fast`, warming L1 cache before `Router` hands the raw
 //    `std::string_view` slice directly to `rfl::json::read<Request, WirePs...>`
-//    (`DirectJsonReader`). Tradeoff: the `"params"` bytes are read twice in L1
-//    (once to validate/slice the envelope before dispatch and once during
-//    typed deserialization), in exchange for zero DOM allocation, full-frame
-//    syntax validation prior to dispatching any batch entry, and keeping
-//    `Router.hpp` completely decoupled from JSON DOM parsing.
+//    (`DirectJsonReader`). Tradeoff: the `"params"`/`"payload"` bytes are read
+//    twice in L1 (once to validate/slice the envelope before dispatch and once
+//    during typed deserialization), in exchange for zero DOM allocation,
+//    full-frame syntax validation prior to dispatching any batch entry, and
+//    keeping `Router.hpp` completely decoupled from JSON DOM parsing.
 // 3. Any syntax error, invalid UTF-8, escaped/non-ASCII envelope key or
 //    control string, duplicate envelope key, extreme numeric literal, or
 //    non-canonical numeric ID bails out cleanly to a `RFL_COLD` native
@@ -218,6 +220,45 @@ inline std::optional<std::string_view> extract_string_view(
   return std::string_view(_val->as_str());
 }
 
+/// Extracts optional `headers: [[k, v], ...]` and optional tracing fields
+/// (`traceId`, `spanId`, `sampled`) from a native `JsonDomNode` envelope object.
+inline void extract_effect_metadata(
+    const rfl::json::internal::JsonDomNode* _obj, Context& _ctx) {
+  if (const auto* hdrs = dom_obj_get(_obj, "headers");
+      hdrs && hdrs->is_arr()) {
+    for (const auto* item = hdrs->arr_head(); item; item = item->next) {
+      const auto* entry = item->val;
+      if (entry && entry->is_arr() && entry->arr_size() == 2U) {
+        const auto* first = entry->arr_head();
+        const auto* second = first ? first->next : nullptr;
+        const auto* k = first ? first->val : nullptr;
+        const auto* v = second ? second->val : nullptr;
+        if (k && v && k->is_str() && v->is_str()) {
+          _ctx.headers.emplace_back(std::string(k->as_str()),
+                                    std::string(v->as_str()));
+        }
+      }
+    }
+  }
+  const auto* trace_val = dom_obj_get(_obj, "traceId");
+  const auto* span_val = dom_obj_get(_obj, "spanId");
+  const auto* sampled_val = dom_obj_get(_obj, "sampled");
+  if ((trace_val && trace_val->is_str()) || (span_val && span_val->is_str()) ||
+      (sampled_val && sampled_val->is_bool())) {
+    TraceContext tc{};
+    if (trace_val && trace_val->is_str()) {
+      tc.trace_id = std::string(trace_val->as_str());
+    }
+    if (span_val && span_val->is_str()) {
+      tc.span_id = std::string(span_val->as_str());
+    }
+    if (sampled_val && sampled_val->is_bool()) {
+      tc.sampled = sampled_val->as_bool();
+    }
+    _ctx.trace = std::move(tc);
+  }
+}
+
 // ============================================================================
 // Zero-DOM Top-Level JSON Envelope Scanner
 // ============================================================================
@@ -258,6 +299,34 @@ struct ScannedObject {
 
   ScannedValKind error_kind = ScannedValKind::Absent;
   std::string_view error_raw{};
+
+  // Effect v4 fields
+  ScannedValKind tag_disc_kind = ScannedValKind::Absent;  // "_tag"
+  std::string_view tag_disc_str{};
+
+  ScannedValKind tag_method_kind = ScannedValKind::Absent;  // "tag"
+  std::string_view tag_method_str{};
+
+  ScannedValKind payload_kind = ScannedValKind::Absent;  // "payload"
+  std::string_view payload_raw{};
+
+  ScannedValKind request_id_kind = ScannedValKind::Absent;  // "requestId"
+  std::string_view request_id_raw{};
+
+  ScannedValKind is_notif_kind = ScannedValKind::Absent;  // "isNotification"
+  bool is_notif_val = false;
+
+  ScannedValKind headers_kind = ScannedValKind::Absent;  // "headers"
+  std::string_view headers_raw{};
+
+  ScannedValKind trace_id_kind = ScannedValKind::Absent;  // "traceId"
+  std::string_view trace_id_str{};
+
+  ScannedValKind span_id_kind = ScannedValKind::Absent;  // "spanId"
+  std::string_view span_id_str{};
+
+  ScannedValKind sampled_kind = ScannedValKind::Absent;  // "sampled"
+  bool sampled_val = false;
 };
 
 inline const char* scan_clean_ascii_string(const char* p,
@@ -382,6 +451,21 @@ inline const char* scan_raw_slice_field(const char* p, const char* const _end,
   return next;
 }
 
+inline const char* scan_bool_field(const char* p, const char* const _end,
+                                   ScannedValKind& _kind, bool& _val) noexcept {
+  if (p >= _end) return nullptr;
+  if (*p == 't' || *p == 'f') {
+    const char* const next = rfl::json::internal::scan_bool_fast(p, _end, _val);
+    if (!next) return nullptr;
+    _kind = ScannedValKind::Bool;
+    return next;
+  }
+  const char* const next = rfl::json::internal::skip_json_value_fast(p, _end);
+  if (!next) return nullptr;
+  _kind = ScannedValKind::Other;
+  return next;
+}
+
 /// Scans a single top-level JSON object into `_out` without building a DOM.
 /// Returns pointer past closing `}`, or `nullptr` to request cold native
 /// `JsonDom` fallback.
@@ -415,10 +499,29 @@ inline const char* scan_json_object(const char* p, const char* const _end,
           p = skip_json_value_fast(p, _end);
         }
         break;
-      case 5:
-        if (key == "error") {
+      case 3:
+        if (key == "tag") {
           if (seen_mask & (1U << 1)) return nullptr;
           seen_mask |= (1U << 1);
+          p = scan_string_field(p, _end, _out.tag_method_kind,
+                                _out.tag_method_str);
+        } else {
+          p = skip_json_value_fast(p, _end);
+        }
+        break;
+      case 4:
+        if (key == "_tag") {
+          if (seen_mask & (1U << 2)) return nullptr;
+          seen_mask |= (1U << 2);
+          p = scan_string_field(p, _end, _out.tag_disc_kind, _out.tag_disc_str);
+        } else {
+          p = skip_json_value_fast(p, _end);
+        }
+        break;
+      case 5:
+        if (key == "error") {
+          if (seen_mask & (1U << 3)) return nullptr;
+          seen_mask |= (1U << 3);
           p = scan_raw_slice_field(p, _end, _out.error_kind, _out.error_raw);
         } else {
           p = skip_json_value_fast(p, _end);
@@ -426,26 +529,66 @@ inline const char* scan_json_object(const char* p, const char* const _end,
         break;
       case 6:
         if (key == "method") {
-          if (seen_mask & (1U << 2)) return nullptr;
-          seen_mask |= (1U << 2);
-          p = scan_string_field(p, _end, _out.method_kind, _out.method_str);
-        } else if (key == "params") {
-          if (seen_mask & (1U << 3)) return nullptr;
-          seen_mask |= (1U << 3);
-          p = scan_raw_slice_field(p, _end, _out.params_kind, _out.params_raw);
-        } else if (key == "result") {
           if (seen_mask & (1U << 4)) return nullptr;
           seen_mask |= (1U << 4);
+          p = scan_string_field(p, _end, _out.method_kind, _out.method_str);
+        } else if (key == "params") {
+          if (seen_mask & (1U << 5)) return nullptr;
+          seen_mask |= (1U << 5);
+          p = scan_raw_slice_field(p, _end, _out.params_kind, _out.params_raw);
+        } else if (key == "result") {
+          if (seen_mask & (1U << 6)) return nullptr;
+          seen_mask |= (1U << 6);
           p = scan_raw_slice_field(p, _end, _out.result_kind, _out.result_raw);
+        } else if (key == "spanId") {
+          if (seen_mask & (1U << 7)) return nullptr;
+          seen_mask |= (1U << 7);
+          p = scan_string_field(p, _end, _out.span_id_kind, _out.span_id_str);
         } else {
           p = skip_json_value_fast(p, _end);
         }
         break;
       case 7:
         if (key == "jsonrpc") {
-          if (seen_mask & (1U << 5)) return nullptr;
-          seen_mask |= (1U << 5);
+          if (seen_mask & (1U << 8)) return nullptr;
+          seen_mask |= (1U << 8);
           p = scan_string_field(p, _end, _out.jsonrpc_kind, _out.jsonrpc_str);
+        } else if (key == "payload") {
+          if (seen_mask & (1U << 9)) return nullptr;
+          seen_mask |= (1U << 9);
+          p = scan_raw_slice_field(p, _end, _out.payload_kind,
+                                   _out.payload_raw);
+        } else if (key == "headers") {
+          if (seen_mask & (1U << 10)) return nullptr;
+          seen_mask |= (1U << 10);
+          p = scan_raw_slice_field(p, _end, _out.headers_kind,
+                                   _out.headers_raw);
+        } else if (key == "traceId") {
+          if (seen_mask & (1U << 11)) return nullptr;
+          seen_mask |= (1U << 11);
+          p = scan_string_field(p, _end, _out.trace_id_kind, _out.trace_id_str);
+        } else if (key == "sampled") {
+          if (seen_mask & (1U << 12)) return nullptr;
+          seen_mask |= (1U << 12);
+          p = scan_bool_field(p, _end, _out.sampled_kind, _out.sampled_val);
+        } else {
+          p = skip_json_value_fast(p, _end);
+        }
+        break;
+      case 9:
+        if (key == "requestId") {
+          if (seen_mask & (1U << 13)) return nullptr;
+          seen_mask |= (1U << 13);
+          p = scan_id_value(p, _end, _out.request_id_kind, _out.request_id_raw);
+        } else {
+          p = skip_json_value_fast(p, _end);
+        }
+        break;
+      case 14:
+        if (key == "isNotification") {
+          if (seen_mask & (1U << 14)) return nullptr;
+          seen_mask |= (1U << 14);
+          p = scan_bool_field(p, _end, _out.is_notif_kind, _out.is_notif_val);
         } else {
           p = skip_json_value_fast(p, _end);
         }
@@ -495,6 +638,106 @@ inline ScanStatus scan_json_batch(const char* p, const char* const _end,
     if (*p != ',') return ScanStatus::Fallback;
     p = skip_ws_fast(p + 1, _end);
   }
+}
+
+/// Extracts Effect v4 `headers`, `traceId`, `spanId`, `sampled` from a
+/// zero-DOM `ScannedObject` without allocating a DOM.
+inline void extract_effect_metadata_scanned(const ScannedObject& _obj,
+                                            Context& _ctx) {
+  if (_obj.headers_kind == ScannedValKind::Array && !_obj.headers_raw.empty()) {
+    using rfl::json::internal::scan_string_view_or_unescape;
+    using rfl::json::internal::skip_json_value_fast;
+    using rfl::json::internal::skip_ws_fast;
+    const char* p = _obj.headers_raw.data();
+    const char* const end = p + _obj.headers_raw.size();
+    if (p < end && *p == '[') {
+      p = skip_ws_fast(p + 1, end);
+      if (p < end && *p != ']') {
+        std::string scratch_k;
+        std::string scratch_v;
+        for (;;) {
+          if (p < end && *p == '[') {
+            const char* const ep = skip_ws_fast(p + 1, end);
+            bool parsed_pair = false;
+            if (ep < end && *ep == '"') {
+              std::string_view k_sv;
+              const char* const after_k =
+                  scan_string_view_or_unescape(ep, end, k_sv, scratch_k);
+              if (after_k) {
+                const char* const comma = skip_ws_fast(after_k, end);
+                if (comma < end && *comma == ',') {
+                  const char* const vp = skip_ws_fast(comma + 1, end);
+                  if (vp < end && *vp == '"') {
+                    std::string_view v_sv;
+                    const char* const after_v =
+                        scan_string_view_or_unescape(vp, end, v_sv, scratch_v);
+                    if (after_v) {
+                      const char* const close = skip_ws_fast(after_v, end);
+                      if (close < end && *close == ']') {
+                        _ctx.headers.emplace_back(std::string(k_sv),
+                                                  std::string(v_sv));
+                        p = close + 1;
+                        parsed_pair = true;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            if (!parsed_pair) {
+              p = skip_json_value_fast(p, end);
+              if (!p) break;
+            }
+          } else {
+            p = skip_json_value_fast(p, end);
+            if (!p) break;
+          }
+          p = skip_ws_fast(p, end);
+          if (p >= end || *p == ']') break;
+          if (*p != ',') break;
+          p = skip_ws_fast(p + 1, end);
+        }
+      }
+    }
+  }
+
+  if (_obj.trace_id_kind == ScannedValKind::String ||
+      _obj.span_id_kind == ScannedValKind::String ||
+      _obj.sampled_kind == ScannedValKind::Bool) {
+    TraceContext tc{};
+    if (_obj.trace_id_kind == ScannedValKind::String) {
+      tc.trace_id = std::string(_obj.trace_id_str);
+    }
+    if (_obj.span_id_kind == ScannedValKind::String) {
+      tc.span_id = std::string(_obj.span_id_str);
+    }
+    if (_obj.sampled_kind == ScannedValKind::Bool) {
+      tc.sampled = _obj.sampled_val;
+    }
+    _ctx.trace = std::move(tc);
+  }
+}
+
+/// Extracts `requestId` from an Effect control `params` JSON object zero-DOM.
+inline ScanStatus extract_nested_request_id(
+    const std::string_view _params_obj, std::optional<RequestId>& _out_id) {
+  ScannedObject inner{};
+  const char* p = _params_obj.data();
+  const char* const end = p + _params_obj.size();
+  p = scan_json_object(p, end, inner);
+  if (!p) return ScanStatus::Fallback;
+  if (inner.request_id_kind == ScannedValKind::String ||
+      inner.request_id_kind == ScannedValKind::IntNumber ||
+      inner.request_id_kind == ScannedValKind::Null) {
+    _out_id = RequestId::from_raw(
+        json::Raw::from_trusted_string(inner.request_id_raw));
+    return ScanStatus::Ok;
+  }
+  if (inner.request_id_kind == ScannedValKind::Absent) {
+    _out_id = std::nullopt;
+    return ScanStatus::Ok;
+  }
+  return ScanStatus::Fallback;
 }
 
 /// Zero-DOM root classifier/scanner for a single JSON frame (object, array, or
@@ -547,6 +790,10 @@ inline ScanStatus scan_single_frame_root(const std::string_view _frame,
 struct ParsedMessage {
   enum class Kind {
     Request,
+    Ping,
+    Ack,
+    Interrupt,
+    Eof,
     Ignored,
     Invalid,
   };
@@ -557,6 +804,7 @@ struct ParsedMessage {
   std::optional<std::string_view> params = std::nullopt;
   /// Owned JSON text materialized from `JsonDomNode` (cold fallback only).
   std::optional<std::string> params_owned = std::nullopt;
+  std::optional<RequestId> control_request_id = std::nullopt;
   std::string error_message{};
   int error_code = -32600;
 
@@ -567,17 +815,44 @@ struct ParsedMessage {
   }
 };
 
-template <class Codec, class... WirePs>
+template <class Codec, class... WirePs, class EmitFn>
 std::optional<std::string> dispatch_parsed_sync(
-    const ParsedMessage& _msg, const Router<WirePs...>& _router) {
+    const ParsedMessage& _msg, const Router<WirePs...>& _router,
+    EmitFn&& _emit) {
   switch (_msg.kind) {
     case ParsedMessage::Kind::Invalid:
       return Codec::encode_invalid_message(_msg);
     case ParsedMessage::Kind::Ignored:
       return std::nullopt;
+    case ParsedMessage::Kind::Ping:
+      return Codec::encode_pong();
+    case ParsedMessage::Kind::Ack:
+      if (_msg.control_request_id) {
+        _router.notify_ack(*_msg.control_request_id);
+      }
+      return std::nullopt;
+    case ParsedMessage::Kind::Interrupt:
+      if (_msg.control_request_id) {
+        _router.notify_interrupt(*_msg.control_request_id);
+      }
+      return std::nullopt;
+    case ParsedMessage::Kind::Eof:
+      _router.notify_eof();
+      return std::nullopt;
     case ParsedMessage::Kind::Request: {
       const RequestId effective_id = _msg.ctx.id.value_or(RequestId{});
-      const Response resp = _router.dispatch(_msg.ctx, _msg.params_view());
+      typename Router<WirePs...>::ChunkEmitFn chunk_cb;
+      if (!_msg.ctx.is_notification) {
+        chunk_cb = [&](std::vector<json::Raw>&& _values) {
+          if (_values.empty()) return;
+          if (auto encoded =
+                  Codec::encode_chunk(effective_id, std::move(_values))) {
+            _emit(std::move(*encoded));
+          }
+        };
+      }
+      const Response resp =
+          _router.dispatch(_msg.ctx, _msg.params_view(), chunk_cb);
       if (_msg.ctx.is_notification) {
         return std::nullopt;
       }
@@ -617,7 +892,7 @@ RFL_COLD void handle_json_frame_dom_fallback(const std::string_view _frame,
     for (const auto* item = root->arr_head(); item; item = item->next) {
       ParsedMessage msg = Codec::parse_object(item->val);
       msg.ctx.user_data = _user_data;
-      if (auto response = dispatch_parsed_sync<Codec>(msg, _router)) {
+      if (auto response = dispatch_parsed_sync<Codec>(msg, _router, _emit)) {
         batch += batch.empty() ? "[" : ",";
         batch += *response;
       }
@@ -631,13 +906,14 @@ RFL_COLD void handle_json_frame_dom_fallback(const std::string_view _frame,
 
   ParsedMessage msg = Codec::parse_object(root);
   msg.ctx.user_data = _user_data;
-  if (auto response = dispatch_parsed_sync<Codec>(msg, _router)) {
+  if (auto response = dispatch_parsed_sync<Codec>(msg, _router, _emit)) {
     _emit(std::move(*response));
   }
 }
 
-/// Shared synchronous frame dispatcher used by JSON-based RPC protocol
-/// adapters (`rfl::rpc::jsonrpc`).
+/// Shared synchronous frame dispatcher used by all JSON-based RPC protocol
+/// adapters (`rfl::rpc::jsonrpc`, `rfl::rpc::effect::jsonrpc`,
+/// `rfl::rpc::effect::json`).
 ///
 /// Uses the zero-DOM scanner on the hot path (lock-free, zero DOM allocation)
 /// and falls back to native `parse_json_dom` on syntax/escaped/duplicate
@@ -658,7 +934,8 @@ void handle_json_frame(const std::string_view _frame,
         ParsedMessage msg{};
         if (Codec::parse_scanned(scanned, msg) == ScanStatus::Ok) [[likely]] {
           msg.ctx.user_data = _user_data;
-          if (auto response = dispatch_parsed_sync<Codec>(msg, _router)) {
+          if (auto response =
+                  dispatch_parsed_sync<Codec>(msg, _router, _emit)) {
             _emit(std::move(*response));
           }
           return;
@@ -692,7 +969,8 @@ void handle_json_frame(const std::string_view _frame,
         if (all_ok) [[likely]] {
           std::string batch;
           for (const auto& msg : msgs) {
-            if (auto response = dispatch_parsed_sync<Codec>(msg, _router)) {
+            if (auto response =
+                    dispatch_parsed_sync<Codec>(msg, _router, _emit)) {
               batch += batch.empty() ? "[" : ",";
               batch += *response;
             }
@@ -712,7 +990,8 @@ void handle_json_frame(const std::string_view _frame,
         ParsedMessage msg{};
         if (Codec::parse_scanned(non_obj, msg) == ScanStatus::Ok) {
           msg.ctx.user_data = _user_data;
-          if (auto response = dispatch_parsed_sync<Codec>(msg, _router)) {
+          if (auto response =
+                  dispatch_parsed_sync<Codec>(msg, _router, _emit)) {
             _emit(std::move(*response));
           }
           return;
@@ -725,7 +1004,8 @@ void handle_json_frame(const std::string_view _frame,
 }
 
 /// Convenience wrapper returning a single outgoing frame string (or
-/// `std::nullopt` for notifications that need no reply).
+/// `std::nullopt` for notifications / control frames that need no reply).
+/// If a streaming handler emits multiple frames, they are joined by `'\n'`.
 template <class Codec, class... WirePs>
 std::optional<std::string> handle_json_frame_single(
     const std::string_view _frame, const Router<WirePs...>& _router,
@@ -761,6 +1041,28 @@ void dispatch_parsed_async(const ParsedMessage& _msg,
     case ParsedMessage::Kind::Ignored:
       if (_on_done) _on_done();
       return;
+    case ParsedMessage::Kind::Ping:
+      if (auto pong = Codec::encode_pong()) {
+        _emit(std::move(*pong));
+      }
+      if (_on_done) _on_done();
+      return;
+    case ParsedMessage::Kind::Ack:
+      if (_msg.control_request_id) {
+        _router.notify_ack(*_msg.control_request_id);
+      }
+      if (_on_done) _on_done();
+      return;
+    case ParsedMessage::Kind::Interrupt:
+      if (_msg.control_request_id) {
+        _router.notify_interrupt(*_msg.control_request_id);
+      }
+      if (_on_done) _on_done();
+      return;
+    case ParsedMessage::Kind::Eof:
+      _router.notify_eof();
+      if (_on_done) _on_done();
+      return;
     case ParsedMessage::Kind::Request: {
       struct SingleAsyncState {
         SingleAsyncState(std::decay_t<EmitFn> _e, std::function<void()> _done,
@@ -774,21 +1076,39 @@ void dispatch_parsed_async(const ParsedMessage& _msg,
         std::function<void()> on_done;
         RequestId effective_id;
         bool is_notification;
+        std::mutex emit_mtx{};
       };
 
       auto state = std::make_shared<SingleAsyncState>(
           std::forward<EmitFn>(_emit), std::move(_on_done),
           _msg.ctx.id.value_or(RequestId{}), _msg.ctx.is_notification);
 
+      typename Router<WirePs...>::ChunkEmitFn chunk_cb;
+      if (!state->is_notification) {
+        chunk_cb = [state](std::vector<json::Raw>&& _values) {
+          if (_values.empty()) return;
+          if (auto encoded = Codec::encode_chunk(state->effective_id,
+                                                 std::move(_values))) {
+            std::lock_guard<std::mutex> lock(state->emit_mtx);
+            state->emit(std::move(*encoded));
+          }
+        };
+      }
+
       _router.dispatch_async(
-          _msg.ctx, _msg.params_view(), [state](Response _resp) {
+          _msg.ctx, _msg.params_view(),
+          [state](Response _resp) {
             if (!state->is_notification) {
-              state->emit(Codec::encode_response(state->effective_id, _resp));
+              std::string encoded =
+                  Codec::encode_response(state->effective_id, _resp);
+              std::lock_guard<std::mutex> lock(state->emit_mtx);
+              state->emit(std::move(encoded));
             }
             if (state->on_done) {
               state->on_done();
             }
-          });
+          },
+          std::move(chunk_cb));
       return;
     }
   }
@@ -809,6 +1129,7 @@ void dispatch_batch_async(const std::vector<ParsedMessage>& _msgs,
     std::decay_t<EmitFn> emit;
     std::function<void()> on_done;
     std::mutex mtx{};
+    std::mutex emit_mtx{};
     std::vector<std::optional<std::string>> slots;
     std::atomic<std::size_t> remaining;
 
@@ -837,7 +1158,10 @@ void dispatch_batch_async(const std::vector<ParsedMessage>& _msgs,
         }
         if (!batch.empty()) {
           batch.push_back(']');
-          emit(std::move(batch));
+          {
+            std::lock_guard<std::mutex> lock(emit_mtx);
+            emit(std::move(batch));
+          }
         }
         if (on_done) {
           on_done();
@@ -858,9 +1182,39 @@ void dispatch_batch_async(const std::vector<ParsedMessage>& _msgs,
       case ParsedMessage::Kind::Ignored:
         state->finish_slot(i, std::nullopt);
         break;
+      case ParsedMessage::Kind::Ping:
+        state->finish_slot(i, Codec::encode_pong());
+        break;
+      case ParsedMessage::Kind::Ack:
+        if (msg.control_request_id) {
+          _router.notify_ack(*msg.control_request_id);
+        }
+        state->finish_slot(i, std::nullopt);
+        break;
+      case ParsedMessage::Kind::Interrupt:
+        if (msg.control_request_id) {
+          _router.notify_interrupt(*msg.control_request_id);
+        }
+        state->finish_slot(i, std::nullopt);
+        break;
+      case ParsedMessage::Kind::Eof:
+        _router.notify_eof();
+        state->finish_slot(i, std::nullopt);
+        break;
       case ParsedMessage::Kind::Request: {
         const RequestId effective_id = msg.ctx.id.value_or(RequestId{});
         const bool is_notif = msg.ctx.is_notification;
+        typename Router<WirePs...>::ChunkEmitFn chunk_cb;
+        if (!is_notif) {
+          chunk_cb = [state, effective_id](std::vector<json::Raw>&& _values) {
+            if (_values.empty()) return;
+            if (auto encoded =
+                    Codec::encode_chunk(effective_id, std::move(_values))) {
+              std::lock_guard<std::mutex> lock(state->emit_mtx);
+              state->emit(std::move(*encoded));
+            }
+          };
+        }
         _router.dispatch_async(
             msg.ctx, msg.params_view(),
             [state, i, effective_id, is_notif](Response _resp) {
@@ -870,7 +1224,8 @@ void dispatch_batch_async(const std::vector<ParsedMessage>& _msgs,
                 state->finish_slot(i,
                                    Codec::encode_response(effective_id, _resp));
               }
-            });
+            },
+            std::move(chunk_cb));
         break;
       }
     }

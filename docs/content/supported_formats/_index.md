@@ -71,6 +71,6 @@ Non-serialization interfaces for configuration and command-line integration.
 {{< cards >}}
   {{< card link="cli" title="Command Line Interface" icon="book-open" subtitle="Parse command-line arguments into a reflectable struct." >}}
   {{< card link="env" title="Environment Variables" icon="book-open" subtitle="Flat, hierarchical key-value store for configuration. Standard for containerized and cloud-native applications." >}}
-  {{< card link="rpc" title="RPC (JSON-RPC 2.0)" icon="book-open" subtitle="Transport-agnostic RPC router and zero-DOM JSON-RPC 2.0 wire adapter." >}}
+  {{< card link="rpc" title="RPC (JSON-RPC 2.0 & Effect RPC)" icon="book-open" subtitle="Transport-agnostic RPC router and wire codecs for JSON-RPC 2.0 and Effect v4 RPC." >}}
   {{< card link="supporting_your_own_format" title="Supporting Your Own Format" icon="book-open" subtitle="Extend reflect-cpp to support custom serialization formats." >}}
 {{< /cards >}}

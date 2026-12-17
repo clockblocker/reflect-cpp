@@ -41,7 +41,7 @@ reflect-cpp and sqlgen fill important gaps in C++ development. They reduce boile
     - [More Comprehensive Example](#more-comprehensive-example)
     - [Tabular data](#tabular-data)
     - [CLI argument parsing](#cli-argument-parsing)
-    - [RPC (JSON-RPC 2.0)](#rpc-json-rpc-20)
+    - [RPC (JSON-RPC 2.0 & Effect RPC)](#rpc-json-rpc-20--effect-rpc)
     - [Error messages](#error-messages)
     - [JSON schema](#json-schema)
     - [Enums](#enums)
@@ -77,7 +77,7 @@ The following table lists the serialization formats currently supported by refle
 | CBOR                | [jsoncons](https://github.com/danielaparker/jsoncons)| >= 0.176.0   | BSL 1.0    | JSON-like binary format                              |
 | cli                 | *(none)*                                             | *(none)*     | MIT        | Command line interface                               |
 | env                 | *(none)*                                             | *(none)*     | MIT        | Environment variables                                |
-| rpc                 | *(none — uses JSON)*                                 | *(none)*     | MIT        | Transport-agnostic JSON-RPC 2.0                      |
+| rpc                 | *(none — uses JSON)*                                 | *(none)*     | MIT        | Transport-agnostic JSON-RPC 2.0 & Effect RPC         |
 | Cereal              | [Cereal](https://uscilab.github.io/cereal/)          | >= 1.3.2     | BSD        | C++ serialization library with multiple formats      |
 | CSV          | [Apache Arrow](https://arrow.apache.org/)            | >= 21.0.0    | Apache 2.0 | Tabular textual format                               |
 | flexbuffers  | [flatbuffers](https://github.com/google/flatbuffers) | >= 23.5.26   | Apache 2.0 | Schema-less version of flatbuffers, binary format    |
@@ -378,12 +378,13 @@ struct Config {
 
 Nested structs, `std::optional`, `std::vector`, enums, `rfl::Flatten` and `rfl::Rename` are all supported. Refer to the [documentation](https://munich-data-engineering.github.io/reflect-cpp/cli) for details.
 
-### RPC (JSON-RPC 2.0)
+### RPC (JSON-RPC 2.0 & Effect RPC)
 
-Opt-in `<rfl/rpc.hpp>` adds a transport-agnostic `rfl::rpc::Router` with a zero-DOM **JSON-RPC 2.0** wire adapter (`<rfl/rpc/jsonrpc.hpp>` — sync & async dispatch, batches, notifications, `before_dispatch` middleware, standard/typed errors, and bidirectional peer helpers):
+Opt-in `<rfl/rpc.hpp>` adds a transport-agnostic `rfl::rpc::Router` with wire adapters for standard **JSON-RPC 2.0** (`<rfl/rpc/jsonrpc.hpp>`) and **Effect v4 `effect/rpc`** (`<rfl/rpc/effect.hpp>` — both JSON-RPC and native NDJSON dialects, including typed failures, `Cause`/`Defect`, `Ping`/`Pong`, and streaming `Chunk` frames):
 
 ```cpp
 #include <rfl/rpc.hpp>
+#include <rfl/rpc/effect.hpp>
 #include <rfl/rpc/jsonrpc.hpp>
 
 struct AddReq { int left_val; int right_val; };
@@ -400,9 +401,10 @@ router
     });
 
 auto jsonrpc_reply = rfl::rpc::jsonrpc::handle_frame(frame, router);
+auto effect_reply  = rfl::rpc::effect::jsonrpc::handle_frame(frame, router);
 ```
 
-Refer to the [RPC documentation](docs/content/supported_formats/rpc.md) for async dispatch, custom error traits, bidirectional peers, and manifest/schema export.
+Refer to the [RPC documentation](docs/content/supported_formats/rpc.md) for streaming, custom error traits, and schema export.
 
 ### Error messages
 
