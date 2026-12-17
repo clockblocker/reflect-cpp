@@ -116,6 +116,20 @@ bool is_optional(const parsing::schema::Type& _t) {
   });
 }
 
+bool is_default_val(const parsing::schema::Type& _t) {
+  using Type = parsing::schema::Type;
+  return _t.variant_.visit([](const auto& _v) -> bool {
+    using T = std::remove_cvref_t<decltype(_v)>;
+    if constexpr (std::is_same_v<T, Type::Deprecated> ||
+                  std::is_same_v<T, Type::Description> ||
+                  std::is_same_v<T, Type::Validated>) {
+      return is_default_val(*_v.type_);
+    } else {
+      return std::is_same_v<T, Type::DefaultVal>;
+    }
+  });
+}
+
 std::string_view numeric_type_to_string(const parsing::schema::Type& _type) {
   using Type = parsing::schema::Type;
   return _type.variant_.visit([]<class RawT>(const RawT&) -> std::string_view {
@@ -521,7 +535,10 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
       for (const auto& [k, v] : _t.types_) {
         add_field(_doc, props, k,
                   emit_type_object(_doc, v, _no_required, {}, {}));
-        if (!is_optional(v) && !_no_required) {
+        const bool is_req =
+            !_no_required &&
+            (_t.all_required_ ? !is_default_val(v) : !is_optional(v));
+        if (is_req) {
           _doc.arr_push(req, _doc.alloc_string(k));
         }
       }
