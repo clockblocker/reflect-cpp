@@ -60,7 +60,9 @@ Type::Type(DescribedLiteral _v) : variant_(std::move(_v)) {}
 Type::Type(FixedSizeTypedArray _v) : variant_(std::move(_v)) {}
 Type::Type(Literal _v) : variant_(std::move(_v)) {}
 Type::Type(Object _v) : variant_(std::move(_v)) {}
+Type::Type(Omittable _v) : variant_(std::move(_v)) {}
 Type::Type(Optional _v) : variant_(std::move(_v)) {}
+Type::Type(Present _v) : variant_(std::move(_v)) {}
 Type::Type(Reference _v) : variant_(std::move(_v)) {}
 Type::Type(StringMap _v) : variant_(std::move(_v)) {}
 Type::Type(Tuple _v) : variant_(std::move(_v)) {}

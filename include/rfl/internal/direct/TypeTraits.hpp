@@ -37,7 +37,9 @@
 #include "../../Description.hpp"
 #include "../../Literal.hpp"
 #include "../../Object.hpp"
+#include "../../Omittable.hpp"
 #include "../../Positional.hpp"
+#include "../../Present.hpp"
 #include "../../Processors.hpp"
 #include "../../Ref.hpp"
 #include "../../Rename.hpp"
@@ -287,6 +289,14 @@ inline constexpr bool is_opt = false;
 template <class T>
 inline constexpr bool is_opt<std::optional<T>> = true;
 template <class T>
+inline constexpr bool is_omit = false;
+template <class T>
+inline constexpr bool is_omit<Omittable<T>> = true;
+template <class T>
+inline constexpr bool is_pres = false;
+template <class T>
+inline constexpr bool is_pres<Present<T>> = true;
+template <class T>
 inline constexpr bool is_uptr = false;
 template <class T, class D>
 inline constexpr bool is_uptr<std::unique_ptr<T, D>> = true;
@@ -367,6 +377,10 @@ struct is_array<std::array<T, N>> : std::true_type {
 
 template <class T>
 inline constexpr bool is_optional_v = detail::is_opt<std::remove_cvref_t<T>>;
+template <class T>
+inline constexpr bool is_omittable_v = detail::is_omit<std::remove_cvref_t<T>>;
+template <class T>
+inline constexpr bool is_present_v = detail::is_pres<std::remove_cvref_t<T>>;
 template <class T>
 inline constexpr bool is_unique_ptr_v = detail::is_uptr<std::remove_cvref_t<T>>;
 template <class T>
@@ -568,7 +582,8 @@ inline constexpr bool is_builtin_before_reflector_v = []() constexpr {
   return rfl::internal::is_basic_type_v<U> || is_bytestring_v<U> ||
          is_vectorstring_v<U> || parsing::is_string_map_v<U> ||
          parsing::is_vector_like_v<U> || is_shared_ptr_v<U> ||
-         is_unique_ptr_v<U> || is_optional_v<U> || is_box_v<U> || is_ref_v<U> ||
+         is_unique_ptr_v<U> || is_optional_v<U> || is_omittable_v<U> ||
+         is_present_v<U> || is_box_v<U> || is_ref_v<U> ||
          is_variant_v<U> || is_rfl_variant_v<U> || is_tagged_union_v<U> ||
          rfl::internal::is_rename<U>::value || is_result_v<U> ||
          is_expected_v<U> || is_duration_v<U> || is_filepath_v<U> ||
@@ -676,13 +691,15 @@ inline constexpr bool is_skip_deserialization_v = []() consteval {
 template <class T>
 inline constexpr bool should_reset_unseen_v = []() consteval {
   using P = peel_non_default_wrapper_t<T>;
-  return is_optional_v<P> || is_unique_ptr_v<P> || is_shared_ptr_v<P>;
+  return is_optional_v<P> || is_omittable_v<P> || is_unique_ptr_v<P> ||
+         is_shared_ptr_v<P>;
 }();
 
 template <class FieldT>
 RFL_ALWAYS_INLINE void reset_unseen_field(FieldT& _f) noexcept {
   using U = std::remove_cvref_t<FieldT>;
-  if constexpr (is_optional_v<U> || is_unique_ptr_v<U> || is_shared_ptr_v<U>) {
+  if constexpr (is_optional_v<U> || is_omittable_v<U> || is_unique_ptr_v<U> ||
+                is_shared_ptr_v<U>) {
     _f.reset();
   } else if constexpr (is_wrapper_v<U>) {
     reset_unseen_field(_f.value_);
@@ -782,9 +799,10 @@ RFL_ALWAYS_INLINE bool direct_output_may_alias(
     return detail::range_overlaps_out(_obj.data(), _obj.size_bytes(), _out);
   } else if constexpr (is_reference_wrapper_v<U>) {
     return direct_output_may_alias(_obj.get(), _out);
-  } else if constexpr (is_optional_v<U>) {
+  } else if constexpr (is_optional_v<U> || is_omittable_v<U>) {
     return _obj.has_value() && direct_output_may_alias(*_obj, _out);
-  } else if constexpr (is_wrapper_v<U> || rfl::internal::is_validator_v<U>) {
+  } else if constexpr (is_wrapper_v<U> || is_present_v<U> ||
+                       rfl::internal::is_validator_v<U>) {
     return direct_output_may_alias(_obj.value(), _out);
   } else if constexpr (is_unique_ptr_v<U> || is_shared_ptr_v<U> ||
                        is_box_v<U> || is_ref_v<U>) {
@@ -819,7 +837,8 @@ consteval auto single_child_probe() noexcept {
     return std::type_identity<typename is_ref<U>::element_type>{};
   } else if constexpr (is_wrapper_v<U>) {
     return std::type_identity<typename is_wrapper<U>::inner_type>{};
-  } else if constexpr (is_skip_v<U> || rfl::internal::is_extra_fields_v<U> ||
+  } else if constexpr (is_skip_v<U> || is_omittable_v<U> || is_present_v<U> ||
+                       rfl::internal::is_extra_fields_v<U> ||
                        rfl::internal::is_flatten_field<U>::value ||
                        rfl::internal::is_field_v<U> || is_commented_v<U>) {
     return std::type_identity<typename U::Type>{};

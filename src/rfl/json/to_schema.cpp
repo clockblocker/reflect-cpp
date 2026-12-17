@@ -132,12 +132,15 @@ bool is_optional(const parsing::schema::Type& _t) {
   using Type = parsing::schema::Type;
   return _t.variant_.visit([](const auto& _v) -> bool {
     using T = std::remove_cvref_t<decltype(_v)>;
-    if constexpr (std::is_same_v<T, Type::Deprecated> ||
-                  std::is_same_v<T, Type::Description> ||
-                  std::is_same_v<T, Type::Validated>) {
+    if constexpr (std::is_same_v<T, Type::Present>) {
+      return false;
+    } else if constexpr (std::is_same_v<T, Type::Deprecated> ||
+                         std::is_same_v<T, Type::Description> ||
+                         std::is_same_v<T, Type::Validated>) {
       return is_optional(*_v.type_);
     } else {
       return std::is_same_v<T, Type::Optional> ||
+             std::is_same_v<T, Type::Omittable> ||
              std::is_same_v<T, Type::DefaultVal>;
     }
   });
@@ -291,6 +294,8 @@ bool supports_size_validation(const parsing::schema::Type& _type) {
                   std::is_same_v<T, Type::TypedArray>) {
       return true;
     } else if constexpr (std::is_same_v<T, Type::DefaultVal> ||
+                         std::is_same_v<T, Type::Omittable> ||
+                         std::is_same_v<T, Type::Present> ||
                          std::is_same_v<T, Type::Deprecated> ||
                          std::is_same_v<T, Type::Description>) {
       return supports_size_validation(*_t.type_);
@@ -671,6 +676,10 @@ void emit_type_fields(EmitContext& _ctx, JsonDomNode* _obj,
           }
         });
       }
+
+    } else if constexpr (std::is_same_v<T, Type::Omittable> ||
+                         std::is_same_v<T, Type::Present>) {
+      emit_type_fields(_doc, _obj, *_t.type_, _no_required, _ann, _bounds);
 
     } else if constexpr (std::is_same_v<T, Type::Optional>) {
       if (_ctx.options.optional_style == OptionalStyle::unwrapped) {

@@ -431,6 +431,26 @@ struct DirectJsonReader {
       } else {
         return read_val_opt(p, _end, _out, _depth);
       }
+    } else if constexpr (direct::is_omittable_v<U>) {
+      // Key is present on the wire: read strictly as Inner (do NOT accept null
+      // unless Inner itself is nullable).
+      using RawInner = typename U::Type;
+      using Inner = std::remove_cv_t<RawInner>;
+      if constexpr (std::is_const_v<RawInner>) {
+        std::optional<Inner> tmp;
+        p = read_val_opt(p, _end, tmp, _depth);
+        if (!p) return nullptr;
+        _out.emplace(std::move(*tmp));
+        return p;
+      } else if constexpr (direct::is_default_init_safe<Inner>()) {
+        return read_val_fresh(p, _end, _out.emplace(), _depth);
+      } else {
+        std::optional<Inner> tmp;
+        p = read_val_opt(p, _end, tmp, _depth);
+        if (!p) return nullptr;
+        _out.emplace(std::move(*tmp));
+        return p;
+      }
     } else if constexpr (direct::is_unique_ptr_v<U> ||
                          direct::is_shared_ptr_v<U>) {
       if (static_cast<std::size_t>(_end - p) >= 4 &&
@@ -497,7 +517,7 @@ struct DirectJsonReader {
       } else {
         return signal_direct_bailout();
       }
-    } else if constexpr (direct::is_wrapper_v<U> ||
+    } else if constexpr (direct::is_wrapper_v<U> || direct::is_present_v<U> ||
                          (direct::is_skip_v<U> &&
                           !direct::is_skip_deserialization_v<U>)) {
       return read_val(p, _end, _out.value(), _depth);
@@ -692,7 +712,7 @@ struct DirectJsonReader {
         return nullptr;
       }
       return p;
-    } else if constexpr (direct::is_wrapper_v<U> ||
+    } else if constexpr (direct::is_wrapper_v<U> || direct::is_present_v<U> ||
                          (direct::is_skip_v<U> &&
                           !direct::is_skip_deserialization_v<U>)) {
       using Inner = std::remove_cvref_t<direct::single_child_t<U>>;
@@ -1152,6 +1172,7 @@ struct DirectJsonReader {
               }();
               using E = std::remove_cvref_t<decltype(elem)>;
               if constexpr (direct::is_optional_v<E> ||
+                            direct::is_omittable_v<E> ||
                             direct::is_unique_ptr_v<E> ||
                             direct::is_shared_ptr_v<E>) {
                 elem.reset();

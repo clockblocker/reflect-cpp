@@ -282,6 +282,18 @@ schema::Type type_to_capnproto_schema_type(
       return type_to_capnproto_schema_type(*_t.type_, _definitions, _parent,
                                            _cnp_types);
 
+    } else if constexpr (std::is_same<T, Type::Present>()) {
+      return type_to_capnproto_schema_type(*_t.type_, _definitions, _parent,
+                                           _cnp_types);
+
+    } else if constexpr (std::is_same<T, Type::Omittable>()) {
+      if (rfl::holds_alternative<Type::Optional>(_t.type_->variant_)) {
+        return type_to_capnproto_schema_type(*_t.type_, _definitions, _parent,
+                                             _cnp_types);
+      }
+      return optional_to_capnproto_schema_type(
+          Type::Optional{.type_ = _t.type_}, _definitions, _parent, _cnp_types);
+
     } else if constexpr (std::is_same<T, Type::Optional>()) {
       return optional_to_capnproto_schema_type(_t, _definitions, _parent,
                                                _cnp_types);
