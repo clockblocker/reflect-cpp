@@ -352,6 +352,11 @@ struct NamedTupleParser {
       const std::span<const FieldMeta> _field_meta = {},
       const std::span<const std::string_view> _raw_names = {}) noexcept {
     SchemaType schema;
+    if constexpr (!_no_field_names) {
+      schema.all_required_ =
+          _all_required && !internal::default_if_missing_v<ProcessorsType> &&
+          !internal::meta_struct_default_if_missing_v<MetaTraits>;
+    }
     constexpr size_t num_schema_fields = []<size_t... _is>(
                                              std::index_sequence<_is...>) {
       return (static_cast<size_t>(
@@ -459,7 +464,7 @@ struct NamedTupleParser {
                              is_required<U, false>()) {
           def_val = rfl::to_generic<ProcessorsType>(U{});
         }
-        if constexpr (is_required<U, false>()) {
+        if constexpr (is_required<U, false>() || _all_required) {
           s = schema::wrap_default_val(std::move(s), std::move(def_val));
         } else if (def_val.has_value()) {
           s = schema::wrap_default_val(std::move(s), std::move(def_val));
