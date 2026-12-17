@@ -1764,4 +1764,536 @@ TEST(rpc, structured_validation_and_field_issues) {
   }
 }
 
+TEST(rpc, jsonrpc_decode_message_and_responses) {
+  namespace jrpc = rfl::rpc::jsonrpc;
+
+  // 1. Request with params
+  {
+    const auto msg = jrpc::decode_message(
+        R"({"jsonrpc":"2.0","id":7,"method":"Add","params":{"leftVal":2,"rightVal":3}})");
+    ASSERT_TRUE(msg.has_value()) << msg.error().what();
+    ASSERT_TRUE(std::holds_alternative<jrpc::ParsedRequest>(*msg));
+    const auto& req = std::get<jrpc::ParsedRequest>(*msg);
+    EXPECT_EQ(req.id, rfl::rpc::RequestId(7));
+    EXPECT_EQ(req.method, "Add");
+    const auto args =
+        req.params_as<AddRequest, rfl::SnakeCaseToCamelCase>();
+    ASSERT_TRUE(args.has_value()) << args.error().what();
+    EXPECT_EQ(args->left_val, 2);
+    EXPECT_EQ(args->right_val, 3);
+  }
+
+  // 2. Notification without params
+  {
+    const auto msg = jrpc::decode_message(
+        R"({"jsonrpc":"2.0","method":"notifications/initialized"})");
+    ASSERT_TRUE(msg.has_value()) << msg.error().what();
+    ASSERT_TRUE(std::holds_alternative<jrpc::ParsedNotification>(*msg));
+    const auto& notif = std::get<jrpc::ParsedNotification>(*msg);
+    EXPECT_EQ(notif.method, "notifications/initialized");
+    EXPECT_FALSE(notif.params.has_value());
+    const auto nothing = notif.params_as<rfl::Nothing>();
+    EXPECT_TRUE(nothing.has_value());
+  }
+
+  // 3. Response with explicit `"result": null` preserves has_result == true.
+  {
+    const auto msg = jrpc::decode_message(
+        R"({"jsonrpc":"2.0","id":"req-1","result":null})");
+    ASSERT_TRUE(msg.has_value()) << msg.error().what();
+    ASSERT_TRUE(std::holds_alternative<jrpc::ParsedResponse>(*msg));
+    const auto& resp = std::get<jrpc::ParsedResponse>(*msg);
+    EXPECT_TRUE(resp.is_ok());
+    EXPECT_FALSE(resp.is_error());
+    EXPECT_TRUE(resp.has_result);
+    ASSERT_TRUE(resp.result.has_value());
+    EXPECT_EQ(resp.result->str(), "null");
+    EXPECT_TRUE(resp.result_as<rfl::Nothing>().has_value());
+  }
+
+  // 4. Cold DOM fallback (escaped method string & escaped key)
+  {
+    const auto msg = jrpc::decode_message(
+        R"({"jsonrpc":"2.0","id":1,"meth\u006fd":"P\u0069ng"})");
+    ASSERT_TRUE(msg.has_value()) << msg.error().what();
+    ASSERT_TRUE(std::holds_alternative<jrpc::ParsedRequest>(*msg));
+    EXPECT_EQ(std::get<jrpc::ParsedRequest>(*msg).method, "Ping");
+  }
+
+  // 5. Invalid frames rejected cleanly (batch array, params:null, mixed fields)
+  EXPECT_FALSE(jrpc::decode_message(R"([{"jsonrpc":"2.0","id":1,"result":1}])")
+                   .has_value());
+  EXPECT_FALSE(
+      jrpc::decode_message(
+          R"({"jsonrpc":"2.0","id":1,"method":"Ping","params":null})")
+          .has_value());
+  EXPECT_FALSE(
+      jrpc::decode_message(
+          R"({"jsonrpc":"2.0","id":1,"method":"Ping","result":true})")
+          .has_value());
+
+  // 6. decode_responses handles both single response and batch response arrays
+  {
+    const auto single =
+        jrpc::decode_responses(R"({"jsonrpc":"2.0","id":1,"result":42})");
+    ASSERT_TRUE(single.has_value()) << single.error().what();
+    ASSERT_EQ(single->size(), 1u);
+    EXPECT_EQ((*single)[0].result_as<int>().value(), 42);
+
+    const auto batch = jrpc::decode_responses(
+        R"([{"jsonrpc":"2.0","id":1,"result":null},{"jsonrpc":"2.0","id":"two","error":{"code":-32001,"message":"Denied","data":{"reason":"expired"}}}])");
+    ASSERT_TRUE(batch.has_value()) << batch.error().what();
+    ASSERT_EQ(batch->size(), 2u);
+    EXPECT_TRUE((*batch)[0].is_ok());
+    EXPECT_EQ((*batch)[0].result->str(), "null");
+    EXPECT_TRUE((*batch)[1].is_error());
+    EXPECT_EQ((*batch)[1].error->code, -32001);
+    const auto err_obj = (*batch)[1].error_data_as<rfl::Generic>();
+    ASSERT_TRUE(err_obj.has_value());
+    EXPECT_EQ(
+        err_obj->to_object().value().get("reason").value().to_string().value(),
+        "expired");
+
+    // Empty batch & malformed item fail cleanly.
+    EXPECT_FALSE(jrpc::decode_responses("[]").has_value());
+    EXPECT_FALSE(
+        jrpc::decode_responses(R"([{"jsonrpc":"2.0","id":1,"result":1},{}])")
+            .has_value());
+  }
+}
+
+TEST(rpc, jsonrpc_typed_procedure_encode_and_decode_outcome) {
+  namespace jrpc = rfl::rpc::jsonrpc;
+
+  // Procedure-contract encoding (with and without payload).
+  const auto req_frame = jrpc::encode_request<AddProc, rfl::SnakeCaseToCamelCase>(
+      rfl::rpc::RequestId(10), AddRequest{.left_val = 4, .right_val = 5});
+  EXPECT_EQ(
+      req_frame,
+      R"({"jsonrpc":"2.0","id":10,"method":"Add","params":{"leftVal":4,"rightVal":5}})");
+
+  const auto ping_req = jrpc::encode_request<PingProc>(rfl::rpc::RequestId(11));
+  EXPECT_EQ(ping_req, R"({"jsonrpc":"2.0","id":11,"method":"Ping"})");
+
+  const auto notif_frame =
+      jrpc::encode_notification<AddProc, rfl::SnakeCaseToCamelCase>(
+          AddRequest{.left_val = 1, .right_val = 2});
+  EXPECT_EQ(
+      notif_frame,
+      R"({"jsonrpc":"2.0","method":"Add","params":{"leftVal":1,"rightVal":2}})");
+
+  const auto ping_notif = jrpc::encode_notification<PingProc>();
+  EXPECT_EQ(ping_notif, R"({"jsonrpc":"2.0","method":"Ping"})");
+
+  // Full C++ server -> C++ client roundtrip via decode_outcome<CopyBatchProc>.
+  using WireRouter =
+      rfl::rpc::Router<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>;
+  WireRouter router;
+  router.add<CopyBatchProc>(
+      [](const CopyBatchRequest& _req) -> CopyBatchProc::OutcomeType {
+        if (_req.files.empty()) {
+          return jrpc::Error::make(401, "Unauthorized", "token expired");
+        }
+        if (_req.files[0].input_file == "secret.txt") {
+          return PermissionDenied{.message = "No access"};
+        }
+        return CopyBatchSuccess{
+            .copied_count = static_cast<int>(_req.files.size())};
+      });
+
+  // 1. Success -> CopyBatchSuccess
+  {
+    const auto wire_req =
+        jrpc::encode_request<CopyBatchProc, rfl::SnakeCaseToCamelCase,
+                             rfl::NoExtraFields>(
+            rfl::rpc::RequestId(1),
+            CopyBatchRequest{.files = {CopyFileEntry{.input_file = "ok.txt"}},
+                             .copy_options = {},
+                             .extra_tags = {}});
+    const auto wire_reply = jrpc::handle_frame(wire_req, router);
+    ASSERT_TRUE(wire_reply.has_value());
+    const auto parsed = jrpc::decode_response(*wire_reply);
+    ASSERT_TRUE(parsed.has_value());
+    const auto outcome =
+        parsed->decode_outcome<CopyBatchProc, rfl::SnakeCaseToCamelCase,
+                               rfl::NoExtraFields>();
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().what();
+    ASSERT_TRUE(outcome->is_success());
+    EXPECT_EQ(std::get<CopyBatchSuccess>(outcome->storage()).copied_count, 1);
+  }
+
+  // 2. Auto-mapped InvalidParams -> typed rfl::rpc::InvalidParams
+  {
+    const auto wire_reply = jrpc::handle_frame(
+        R"({"jsonrpc":"2.0","id":2,"method":"CopyBatch","params":{"files":[{"inputFile":123}]}})",
+        router);
+    ASSERT_TRUE(wire_reply.has_value());
+    const auto parsed = jrpc::decode_response(*wire_reply);
+    ASSERT_TRUE(parsed.has_value());
+    const auto outcome =
+        parsed->decode_outcome<CopyBatchProc, rfl::SnakeCaseToCamelCase,
+                               rfl::NoExtraFields>();
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().what();
+    ASSERT_TRUE(
+        std::holds_alternative<rfl::rpc::InvalidParams>(outcome->storage()));
+    const auto& inv = std::get<rfl::rpc::InvalidParams>(outcome->storage());
+    ASSERT_FALSE(inv.issues.value().empty());
+    ASSERT_EQ(inv.issues.value()[0].path.size(), 3u);
+  }
+
+  // 3. Domain error -> typed PermissionDenied
+  {
+    const auto wire_req =
+        jrpc::encode_request<CopyBatchProc, rfl::SnakeCaseToCamelCase,
+                             rfl::NoExtraFields>(
+            rfl::rpc::RequestId(3),
+            CopyBatchRequest{
+                .files = {CopyFileEntry{.input_file = "secret.txt"}},
+                .copy_options = {},
+                .extra_tags = {}});
+    const auto wire_reply = jrpc::handle_frame(wire_req, router);
+    ASSERT_TRUE(wire_reply.has_value());
+    const auto parsed = jrpc::decode_response(*wire_reply);
+    ASSERT_TRUE(parsed.has_value());
+    const auto outcome =
+        parsed->decode_outcome<CopyBatchProc, rfl::SnakeCaseToCamelCase,
+                               rfl::NoExtraFields>();
+    ASSERT_TRUE(outcome.has_value());
+    ASSERT_TRUE(std::holds_alternative<PermissionDenied>(outcome->storage()));
+    EXPECT_EQ(std::get<PermissionDenied>(outcome->storage()).message,
+              "No access");
+  }
+
+  // 4. Untagged JSON-RPC error -> lossless RpcError
+  {
+    const auto wire_req =
+        jrpc::encode_request<CopyBatchProc, rfl::SnakeCaseToCamelCase,
+                             rfl::NoExtraFields>(rfl::rpc::RequestId(4),
+                                                 CopyBatchRequest{
+                                                     .files = {},
+                                                     .copy_options = {},
+                                                     .extra_tags = {}});
+    const auto wire_reply = jrpc::handle_frame(wire_req, router);
+    ASSERT_TRUE(wire_reply.has_value());
+    const auto parsed = jrpc::decode_response(*wire_reply);
+    ASSERT_TRUE(parsed.has_value());
+    const auto outcome =
+        parsed->decode_outcome<CopyBatchProc, rfl::SnakeCaseToCamelCase,
+                               rfl::NoExtraFields>();
+    ASSERT_TRUE(outcome.has_value());
+    ASSERT_TRUE(std::holds_alternative<rfl::rpc::RpcError>(outcome->storage()));
+    const auto& err = std::get<rfl::rpc::RpcError>(outcome->storage());
+    EXPECT_EQ(err.code, 401);
+    EXPECT_EQ(err.message, "Unauthorized");
+    ASSERT_TRUE(err.data.has_value());
+    EXPECT_EQ(err.data->str(), R"("token expired")");
+  }
+}
+
+TEST(rpc, jsonrpc_client_correlation_batches_and_lifecycle) {
+  namespace jrpc = rfl::rpc::jsonrpc;
+
+  // Without sender, send_request / call / notify fail cleanly without leaking
+  // pending entries.
+  {
+    jrpc::Client no_sender;
+    EXPECT_FALSE(
+        no_sender.send_request("Ping", [](const jrpc::ParsedResponse&) {})
+            .has_value());
+    EXPECT_FALSE(
+        no_sender.call<PingProc>([](rfl::Result<PingProc::OutcomeType>) {})
+            .has_value());
+    EXPECT_FALSE(no_sender.notify("Ping").has_value());
+    EXPECT_EQ(no_sender.pending_count(), 0u);
+  }
+
+  // Out-of-order batch correlation via prepare_request + encode_batch +
+  // handle_response_frame.
+  {
+    jrpc::Client client;
+    int sum1 = 0;
+    int sum2 = 0;
+    const auto r1 = client.prepare_request<rfl::SnakeCaseToCamelCase>(
+        "Add", AddRequest{.left_val = 2, .right_val = 3},
+        [&](const jrpc::ParsedResponse& _resp) {
+          sum1 = _resp.result_as<AddSuccess, rfl::SnakeCaseToCamelCase>()
+                     .value()
+                     .sum_val;
+        });
+    const auto r2 = client.prepare_request<rfl::SnakeCaseToCamelCase>(
+        "Add", AddRequest{.left_val = 10, .right_val = 20},
+        [&](const jrpc::ParsedResponse& _resp) {
+          sum2 = _resp.result_as<AddSuccess, rfl::SnakeCaseToCamelCase>()
+                     .value()
+                     .sum_val;
+        });
+    EXPECT_EQ(client.pending_count(), 2u);
+    const std::string batch_req = jrpc::encode_batch({r1.frame, r2.frame});
+    EXPECT_EQ(jrpc::classify_frame(batch_req), jrpc::PeerMessageKind::Batch);
+
+    // Deliver responses in reverse order!
+    const auto matched = client.handle_response_frame(
+        R"([{"jsonrpc":"2.0","id":2,"result":{"sumVal":30}},{"jsonrpc":"2.0","id":1,"result":{"sumVal":5}}])");
+    ASSERT_TRUE(matched.has_value()) << matched.error().what();
+    EXPECT_EQ(*matched, 2u);
+    EXPECT_EQ(sum1, 5);
+    EXPECT_EQ(sum2, 30);
+    EXPECT_EQ(client.pending_count(), 0u);
+  }
+
+  // Reentrant callback (calling client methods from inside response callback)
+  // plus cancel / fail_pending / fail_all_pending.
+  {
+    std::vector<std::string> sent;
+    jrpc::Client client(
+        [&](std::string _frame) { sent.push_back(std::move(_frame)); });
+
+    bool follow_up_sent = false;
+    const auto first_id = client.send_request(
+        "Step1", [&](const jrpc::ParsedResponse& _resp) {
+          ASSERT_TRUE(_resp.is_ok());
+          // Mutex must already be released so reentrant send_request &
+          // pending_count do not deadlock!
+          EXPECT_EQ(client.pending_count(), 0u);
+          auto next = client.send_request(
+              "Step2", [](const jrpc::ParsedResponse&) {});
+          follow_up_sent = next.has_value();
+        });
+    ASSERT_TRUE(first_id.has_value());
+    EXPECT_EQ(sent.size(), 1u);
+
+    const auto matched = client.handle_response_frame(
+        R"({"jsonrpc":"2.0","id":1,"result":"ok"})");
+    ASSERT_TRUE(matched.has_value());
+    EXPECT_EQ(*matched, 1u);
+    EXPECT_TRUE(follow_up_sent);
+    EXPECT_EQ(client.pending_count(), 1u);
+    EXPECT_EQ(sent.size(), 2u);
+
+    // Cancel Step2 -> pending_count drops to 0 without invoking callback.
+    EXPECT_TRUE(client.cancel(rfl::rpc::RequestId(2)));
+    EXPECT_FALSE(client.cancel(rfl::rpc::RequestId(2)));
+    EXPECT_EQ(client.pending_count(), 0u);
+
+    // fail_pending (timeout) & fail_all_pending (disconnect).
+    int timeout_code = 0;
+    int disconnect_count = 0;
+    const auto id_a = client.send_request(
+        "SlowA", [&](const jrpc::ParsedResponse& _resp) {
+          ASSERT_TRUE(_resp.is_error());
+          timeout_code = _resp.error->code;
+        });
+    const auto id_b = client.send_request(
+        "SlowB", [&](const jrpc::ParsedResponse& _resp) {
+          ASSERT_TRUE(_resp.is_error());
+          ++disconnect_count;
+        });
+    const auto id_c = client.send_request(
+        "SlowC", [&](const jrpc::ParsedResponse& _resp) {
+          ASSERT_TRUE(_resp.is_error());
+          ++disconnect_count;
+        });
+    ASSERT_TRUE(id_a && id_b && id_c);
+    EXPECT_TRUE(client.fail_pending(*id_a, {-32000, "Timed out", std::nullopt}));
+    EXPECT_EQ(timeout_code, -32000);
+    EXPECT_EQ(client.pending_count(), 2u);
+
+    const std::size_t drained =
+        client.fail_all_pending({jrpc::kInternalError, "EOF", std::nullopt});
+    EXPECT_EQ(drained, 2u);
+    EXPECT_EQ(disconnect_count, 2);
+    EXPECT_EQ(client.pending_count(), 0u);
+  }
+}
+
+TEST(rpc, jsonrpc_bidirectional_peer_loopback_and_mixed_batches) {
+  namespace jrpc = rfl::rpc::jsonrpc;
+  using WireRouter =
+      rfl::rpc::Router<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>;
+
+  // 1. Two full-duplex Router-backed peers talking over an in-memory queue.
+  {
+    WireRouter router_a;
+    router_a.add<PingProc>([]() {});
+
+    WireRouter router_b;
+    router_b.add<AddProc>([](const AddRequest& _req)
+                              -> rfl::rpc::Outcome<AddSuccess, OverflowError> {
+      if (_req.left_val > 100) return OverflowError{.message = "too big"};
+      return AddSuccess{.sum_val = _req.left_val + _req.right_val};
+    });
+    int notif_count = 0;
+    router_b.add<"Notify">([&]() { ++notif_count; });
+
+    std::vector<std::string> a_to_b;
+    std::vector<std::string> b_to_a;
+    jrpc::Peer<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields> peer_a(
+        router_a, [&](std::string _f) { a_to_b.push_back(std::move(_f)); });
+    jrpc::Peer<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields> peer_b(
+        router_b, [&](std::string _f) { b_to_a.push_back(std::move(_f)); });
+
+    int unmatched = 0;
+    peer_b.on_unmatched_response(
+        [&](const jrpc::ParsedResponse&) { ++unmatched; });
+
+    // Peer A calls AddProc on Peer B; Peer B calls PingProc on Peer A.
+    int got_sum = 0;
+    bool got_pong = false;
+    ASSERT_TRUE(peer_a
+                    .call<AddProc>(AddRequest{.left_val = 19, .right_val = 23},
+                                   [&](rfl::Result<AddProc::OutcomeType> _res) {
+                                     ASSERT_TRUE(_res.has_value());
+                                     ASSERT_TRUE(_res->is_success());
+                                     got_sum =
+                                         std::get<AddSuccess>(_res->storage())
+                                             .sum_val;
+                                   })
+                    .has_value());
+    ASSERT_TRUE(
+        peer_b
+            .call<PingProc>([&](rfl::Result<PingProc::OutcomeType> _res) {
+              ASSERT_TRUE(_res.has_value());
+              got_pong = _res->is_success();
+            })
+            .has_value());
+
+    ASSERT_EQ(a_to_b.size(), 1u);
+    ASSERT_EQ(b_to_a.size(), 1u);
+
+    // Peer B handles Peer A's Add request -> pushes reply onto b_to_a.
+    peer_b.on_frame(a_to_b[0]);
+    ASSERT_EQ(b_to_a.size(), 2u);
+
+    // Peer A handles Peer B's Ping request (pushes reply onto a_to_b) AND
+    // Peer B's Add response (resolves got_sum!).
+    peer_a.on_frame(b_to_a[0]);
+    peer_a.on_frame(b_to_a[1]);
+    EXPECT_EQ(got_sum, 42);
+    ASSERT_EQ(a_to_b.size(), 2u);
+
+    // Send a MIXED batch to Peer B containing:
+    //  [Peer A's Ping response for B, a new Add request for B, a Notify]
+    const auto extra_add =
+        peer_a.prepare_call<AddProc>(AddRequest{.left_val = 5, .right_val = 6},
+                                     [&](rfl::Result<AddProc::OutcomeType> _r) {
+                                       ASSERT_TRUE(_r.has_value());
+                                       got_sum =
+                                           std::get<AddSuccess>(_r->storage())
+                                               .sum_val;
+                                     });
+    const std::string mixed_batch = jrpc::encode_batch(
+        {a_to_b[1], extra_add.frame, jrpc::encode_notification("Notify")});
+
+    std::vector<std::string> batch_replies;
+    peer_b.handle_frame(
+        mixed_batch, [&](std::string _f) { batch_replies.push_back(std::move(_f)); });
+    EXPECT_TRUE(got_pong);
+    EXPECT_EQ(notif_count, 1);
+    ASSERT_EQ(batch_replies.size(), 1u);
+
+    // Feed Peer B's batch reply back to Peer A -> resolves extra_add!
+    peer_a.on_frame(batch_replies[0]);
+    EXPECT_EQ(got_sum, 11);
+
+    // Unmatched response triggers callback cleanly.
+    peer_b.on_frame(R"({"jsonrpc":"2.0","id":999,"result":true})");
+    EXPECT_EQ(unmatched, 1);
+  }
+
+  // 2. Async mixed batch on Peer (response + out-of-order async handlers).
+  {
+    WireRouter router;
+    std::vector<std::function<void()>> deferred;
+    router.add_async<AddProc>(
+        [&](const rfl::rpc::Context&, const AddRequest& _req, auto _respond) {
+          deferred.push_back([_req, _respond]() {
+            _respond(AddSuccess{.sum_val = _req.left_val + _req.right_val});
+          });
+        });
+
+    jrpc::Peer<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields> peer(router);
+    bool resp_resolved = false;
+    (void)peer.prepare_request(
+        rfl::rpc::RequestId(77), "Outgoing",
+        [&](const jrpc::ParsedResponse& _r) { resp_resolved = _r.is_ok(); });
+
+    std::string emitted;
+    bool done_called = false;
+    const std::string mixed =
+        R"([{"jsonrpc":"2.0","id":77,"result":"done"},{"jsonrpc":"2.0","id":1,"method":"Add","params":{"leftVal":1,"rightVal":2}},{"jsonrpc":"2.0","id":2,"method":"Add","params":{"leftVal":10,"rightVal":20}}])";
+    peer.handle_frame_async(
+        mixed, [&](std::string _out) { emitted = std::move(_out); },
+        [&]() { done_called = true; });
+    EXPECT_TRUE(resp_resolved);
+    ASSERT_EQ(deferred.size(), 2u);
+    EXPECT_FALSE(done_called);
+
+    // Complete out of order (second first, then first) -> reply preserves order!
+    deferred[1]();
+    EXPECT_FALSE(done_called);
+    deferred[0]();
+    EXPECT_TRUE(done_called);
+    EXPECT_EQ(
+        emitted,
+        R"([{"jsonrpc":"2.0","id":1,"result":{"sumVal":3}},{"jsonrpc":"2.0","id":2,"result":{"sumVal":30}}])");
+  }
+
+  // 3. Raw callback Peer<> without a Router (Snapcast StreamControl pattern).
+  {
+    std::vector<std::string> wire_out;
+    jrpc::Peer<> raw_peer(
+        [&](std::string _f) { wire_out.push_back(std::move(_f)); });
+
+    std::string seen_req_method;
+    std::string seen_notif_method;
+    bool seen_null_result = false;
+    bool seen_invalid = false;
+
+    raw_peer
+        .on_request([&](const jrpc::ParsedRequest& _req) {
+          seen_req_method = _req.method;
+        })
+        .on_notification([&](const jrpc::ParsedNotification& _n) {
+          seen_notif_method = _n.method;
+        })
+        .on_invalid_frame(
+            [&](std::string_view, const rfl::Error&) { seen_invalid = true; });
+
+    ASSERT_TRUE(
+        raw_peer
+            .send_request("Plugin.Stream.Player.GetProperties",
+                          [&](const jrpc::ParsedResponse& _resp) {
+                            seen_null_result =
+                                _resp.is_ok() && _resp.result->str() == "null";
+                          })
+            .has_value());
+    ASSERT_EQ(wire_out.size(), 1u);
+    EXPECT_EQ(
+        wire_out[0],
+        R"({"jsonrpc":"2.0","id":1,"method":"Plugin.Stream.Player.GetProperties"})");
+
+    raw_peer.on_frame(R"({"jsonrpc":"2.0","id":1,"result":null})");
+    raw_peer.on_frame(
+        R"({"jsonrpc":"2.0","id":5,"method":"Plugin.Stream.Ready"})");
+    raw_peer.on_frame(
+        R"({"jsonrpc":"2.0","method":"Plugin.Stream.Log","params":{"level":"info"}})");
+    raw_peer.on_frame("{broken json");
+
+    EXPECT_TRUE(seen_null_result);
+    EXPECT_EQ(seen_req_method, "Plugin.Stream.Ready");
+    EXPECT_EQ(seen_notif_method, "Plugin.Stream.Log");
+    EXPECT_TRUE(seen_invalid);
+  }
+
+  // 4. rfl::rpc::to_schema accepts SchemaOptions directly.
+  {
+    const auto flat_group =
+        rfl::rpc::to_schema<rfl::rpc::Group<AddProc>, rfl::SnakeCaseToCamelCase>(
+            rfl::json::SchemaOptions::mcp());
+    EXPECT_EQ(flat_group.find("$schema"), std::string::npos);
+    EXPECT_EQ(flat_group.find("$defs"), std::string::npos);
+    EXPECT_NE(flat_group.find("leftVal"), std::string::npos);
+  }
+}
+
 }  // namespace test_rpc
