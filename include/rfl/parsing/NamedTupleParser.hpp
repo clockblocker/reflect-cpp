@@ -366,6 +366,9 @@ struct NamedTupleParser {
                            SchemaType* _schema,
                            View* _view,
                            std::integer_sequence<int, _is...>) noexcept {
+    (void)_definitions;
+    (void)_schema;
+    (void)_view;
     (add_field_to_schema<View, _is>(_definitions, _schema, _view), ...);
 
     if constexpr (NamedTupleType::pos_extra_fields() != -1) {

@@ -269,3 +269,49 @@ const std::string json_schema = rfl::json::to_schema<Person>(rfl::json::pretty);
 ```
 
 `rfl::Deprecated` behaves like a thin wrapper around the underlying type, just like `rfl::Description`. You can access the underlying value using `.get()`, `.value()`, `operator()()`, `operator*()`, `operator->()`, or the assignment operator.
+
+## Customizing output for MCP, OpenAI, and flat schemas (`SchemaOptions`)
+
+By default, `rfl::json::to_schema` emits a full JSON Schema Draft 2020-12 document with a top-level `"$schema"`, a root `"$ref"` pointing into `"$defs"`, and `{"anyOf": [<T>, {"type": "null"}]}` for `std::optional<T>`.
+
+Embedded schema consumers such as **MCP (`tools/list` `inputSchema`)** and **OpenAI Structured Outputs (`strict: true`)** require flatter dialects. Pass `rfl::json::SchemaOptions` (or one of the built-in presets) to customize emission without post-processing JSON at runtime:
+
+```cpp
+struct SearchArgs {
+  rfl::Description<"Search query", std::string> query;
+  rfl::Description<"Maximum results", std::optional<rfl::Validator<int, rfl::Minimum<1>>>>
+      max_results;
+};
+
+// MCP tools/list inputSchema: flat inline acyclic defs, unwrapped optionals,
+// no $schema, no empty $defs or required:
+const std::string mcp_schema =
+    rfl::json::to_schema<SearchArgs, rfl::NoExtraFields>(
+        rfl::json::SchemaOptions::mcp(rfl::json::pretty));
+
+// OpenAI Structured Outputs (strict: true): flat inline acyclic defs,
+// every property in required, additionalProperties: false on every object,
+// nullable type arrays (["integer", "null"]) where unambiguous, no $ref siblings:
+const std::string openai_schema =
+    rfl::json::to_schema<SearchArgs>(
+        rfl::json::SchemaOptions::openai_strict(rfl::json::pretty));
+```
+
+Or combine individual options directly:
+
+```cpp
+const std::string custom = rfl::json::to_schema<SearchArgs>({
+    .write_flags = rfl::json::pretty,
+    .omit_schema_keyword = true,
+    .omit_empty_defs = true,
+    .omit_empty_required = true,
+    .inline_defs = rfl::json::InlineDefs::all_acyclic,
+    .optional_style = rfl::json::OptionalStyle::unwrapped,
+});
+```
+
+- **`inline_defs`**: `InlineDefs::none` (default), `InlineDefs::root` (inline root `$ref` only), or `InlineDefs::all_acyclic` (inline root and every non-recursive `$ref`, automatically preserving `$ref` + `$defs` for self-recursive and mutually-recursive types).
+- **`optional_style`**: `OptionalStyle::nullable_any_of` (default), `OptionalStyle::unwrapped` (emit `<T>` directly and omit from `required`), or `OptionalStyle::nullable_type_array` (emit `{"type": ["<t>", "null"]}` when unambiguous, falling back to `anyOf` for `$ref`, `enum`/`const`, or combinators).
+- **`omit_schema_keyword`**, **`omit_empty_defs`**, **`omit_empty_required`**: trim wrapper keywords when embedding schemas.
+- **`all_properties_required`**, **`force_additional_properties_false`**, **`no_ref_siblings`**: enforce OpenAI strict-mode invariants directly during emission.
+
