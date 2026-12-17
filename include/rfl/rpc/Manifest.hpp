@@ -329,6 +329,7 @@ std::string to_manifest(const json::WriteFlag _flag = 0) {
 
   parsing::schema::Type::Tuple root_tuple;
   root_tuple.types_ = std::move(tuple_types);
+  parsing::schema::finalize_definition_names(definitions);
   const parsing::schema::Definition def{
       .root_ = parsing::schema::Type{std::move(root_tuple)},
       .definitions_ = std::move(definitions)};
