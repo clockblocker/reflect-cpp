@@ -868,21 +868,22 @@ struct Parser {
       std::map<std::string, schema::Type>* _definitions) {
     using Type = schema::Type;
     const auto name = make_type_name<U>();
+    const auto& key = definition_key<U>(name);
 
-    if (_definitions->find(name) == _definitions->end()) {
-      (*_definitions)[name] =
+    if (_definitions->find(key) == _definitions->end()) {
+      (*_definitions)[key] =
           Type{Type::Integer{}};  // Placeholder to avoid infinite loop.
 
       using MetaType = unwrap_tagged_union_wrapper_t<U>;
 
       if constexpr (internal::has_reflection_type_v<U>) {
-        (*_definitions)[name] =
+        (*_definitions)[key] =
             Parser<R, W, typename U::ReflectionType, ProcessorsType>::to_schema(
                 _definitions);
 
       } else if constexpr (internal::has_read_reflector<U> ||
                            internal::has_write_reflector<U>) {
-        (*_definitions)[name] = Parser<R, W, typename Reflector<U>::ReflType,
+        (*_definitions)[key] = Parser<R, W, typename Reflector<U>::ReflType,
                                        ProcessorsType>::to_schema(_definitions);
 
       } else {
@@ -937,12 +938,12 @@ struct Parser {
           auto defaults = DefaultsType{};
           auto view =
               ProcessorsType::template process<DefaultsType>(to_view(defaults));
-          (*_definitions)[name] =
+          (*_definitions)[key] =
               Parser<R, W, NamedTupleType, ProcessorsType>::template to_schema<
                   decltype(view), SchemaMetaTraits>(
                   _definitions, &view, field_meta, raw_names_span);
         } else {
-          (*_definitions)[name] =
+          (*_definitions)[key] =
               Parser<R, W, NamedTupleType, ProcessorsType>::template to_schema<
                   void, SchemaMetaTraits>(_definitions,
                                           static_cast<void*>(nullptr),
@@ -953,8 +954,8 @@ struct Parser {
       if constexpr (internal::has_struct_description_v<MetaType>) {
         auto desc = internal::get_struct_description<MetaType>();
         if (!desc.empty()) {
-          (*_definitions)[name] = schema::wrap_description(
-              std::move((*_definitions)[name]), std::move(desc));
+          (*_definitions)[key] = schema::wrap_description(
+              std::move((*_definitions)[key]), std::move(desc));
         }
       }
     }

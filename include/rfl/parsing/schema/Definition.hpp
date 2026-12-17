@@ -2,11 +2,31 @@
 #define RFL_PARSING_SCHEMA_DEFINITION_HPP_
 
 #include <map>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
+#include "../../internal/exceptions.hpp"
 #include "Type.hpp"
 
 namespace rfl::parsing::schema {
+
+// Publish the override keys created by definition_key after recursion has
+// finished. The prefix sorts before all normal names, so the common case
+// needs only a single check. Reuse map nodes without copying schema trees.
+inline void finalize_definition_names(std::map<std::string, Type>& _defs) {
+  while (!_defs.empty() && _defs.begin()->first.starts_with('!')) {
+    auto node = _defs.extract(_defs.begin());
+    auto& key = node.key();
+    key.erase(key.find(':'));
+    key.erase(0, 1);
+    auto result = _defs.insert(std::move(node));
+    if (!result.inserted) {
+      RFL_THROW_OR_ABORT(std::invalid_argument("Duplicate schema name: " +
+                                               result.position->first));
+    }
+  }
+}
 
 struct Definition {
   /// Contains the root element of the schema definition.
