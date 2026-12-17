@@ -27,6 +27,7 @@
 #include "../json/write.hpp"
 #include "../type_name_t.hpp"
 #include "Types.hpp"
+#include "Validation.hpp"
 
 namespace rfl::rpc {
 
@@ -268,6 +269,10 @@ struct tuple_contains<T, std::tuple<Ts...>>
 template <class T, class Tuple>
 inline constexpr bool tuple_contains_v =
     tuple_contains<std::remove_cvref_t<T>, Tuple>::value;
+
+template <class Procedure>
+inline constexpr bool procedure_has_invalid_params_v =
+    tuple_contains_v<InvalidParams, procedure_errors_t<Procedure>>;
 
 template <class... WirePs, class Ret>
 Response encode_error_return(Ret&& _ret) {
@@ -573,14 +578,23 @@ class Router {
     return *this;
   }
 
+  /// Creates a compile-time-checked field validation issue builder using this
+  /// router's `WirePs...` naming processors.
+  template <class Struct>
+  static FieldIssues<Struct, WirePs...> field_issues() noexcept {
+    return FieldIssues<Struct, WirePs...>{};
+  }
+
   /// Registers a unary handler for a Procedure contract type (such as
   /// `rfl::rpc::Procedure<"Name", Payload, Success, Errors...>` or any struct
   /// with a `payload` field).
   template <class Procedure, class Fn>
   Router& add(Fn&& _fn) {
     using Request = internal::procedure_payload_t<Procedure>;
-    return add_unary_impl<Request>(internal::procedure_name<Procedure>(),
-                                   std::forward<Fn>(_fn));
+    constexpr bool kAutoInvalidParams =
+        internal::procedure_has_invalid_params_v<Procedure>;
+    return add_unary_impl<Request, kAutoInvalidParams>(
+        internal::procedure_name<Procedure>(), std::forward<Fn>(_fn));
   }
 
   /// Registers a unary handler by compile-time string name, deducing the
@@ -614,14 +628,17 @@ class Router {
 
   /// Registers a two-stage checked unary handler for a Procedure contract:
   /// decode `Request` -> `_check` returning `rfl::Result<Checked>` (failures
-  /// routed through `on_decode_error`) -> `_act(const Checked&)`.
+  /// routed through `on_decode_error`, or automatically into `InvalidParams`
+  /// when declared on `Procedure`) -> `_act(const Checked&)`.
   template <class Procedure, class CheckFn, class ActFn>
     requires(!std::is_member_function_pointer_v<std::remove_cvref_t<CheckFn>>)
   Router& add(CheckFn&& _check, ActFn&& _act) {
     using Request = internal::procedure_payload_t<Procedure>;
-    return add_checked_impl<Request>(internal::procedure_name<Procedure>(),
-                                     std::forward<CheckFn>(_check),
-                                     std::forward<ActFn>(_act));
+    constexpr bool kAutoInvalidParams =
+        internal::procedure_has_invalid_params_v<Procedure>;
+    return add_checked_impl<Request, kAutoInvalidParams>(
+        internal::procedure_name<Procedure>(), std::forward<CheckFn>(_check),
+        std::forward<ActFn>(_act));
   }
 
   /// Registers a two-stage checked unary handler by compile-time name,
@@ -639,8 +656,10 @@ class Router {
     requires std::is_member_function_pointer_v<std::remove_cvref_t<MemFn>>
   Router& add(MemFn _mem_fn, Service* _instance) {
     using Request = internal::procedure_payload_t<Procedure>;
-    return add_member_impl<Request>(internal::procedure_name<Procedure>(),
-                                    _mem_fn, _instance);
+    constexpr bool kAutoInvalidParams =
+        internal::procedure_has_invalid_params_v<Procedure>;
+    return add_member_impl<Request, kAutoInvalidParams>(
+        internal::procedure_name<Procedure>(), _mem_fn, _instance);
   }
 
   /// Binds a C++ member function on `_instance` under a compile-time name.
@@ -659,7 +678,9 @@ class Router {
   Router& add_async(Fn&& _fn) {
     using Request = internal::procedure_payload_t<Procedure>;
     using ErrorsTuple = internal::procedure_errors_t<Procedure>;
-    return add_async_impl<Request, ErrorsTuple>(
+    constexpr bool kAutoInvalidParams =
+        internal::procedure_has_invalid_params_v<Procedure>;
+    return add_async_impl<Request, ErrorsTuple, kAutoInvalidParams>(
         internal::procedure_name<Procedure>(), std::forward<Fn>(_fn));
   }
 
@@ -937,15 +958,21 @@ class Router {
 #endif
   }
 
-  Response map_decode_error(const Context& _ctx, Error&& _err) const {
+  Response map_decode_error(const Context& _ctx, Error&& _err,
+                            const bool _auto_invalid_params = false) const {
     if (decode_error_mapper_) {
       return decode_error_mapper_(_ctx, std::move(_err));
+    }
+    if (_auto_invalid_params) {
+      return Outcome<Nothing, InvalidParams>::template encode_failure<
+          WirePs...>(InvalidParams::from_error(std::move(_err)));
     }
     return Response::die(_err.what(), -32602);
   }
 
-  Response map_decode_error(Error&& _err) const {
-    return map_decode_error(Context{}, std::move(_err));
+  Response map_decode_error(Error&& _err,
+                            const bool _auto_invalid_params = false) const {
+    return map_decode_error(Context{}, std::move(_err), _auto_invalid_params);
   }
 
  private:
@@ -969,7 +996,7 @@ class Router {
     }
   }
 
-  template <class Request, class Fn>
+  template <class Request, bool AutoInvalidParams = false, class Fn>
   Router& add_unary_impl(std::string _name, Fn&& _fn) {
     auto fn = std::forward<Fn>(_fn);
     HandlerEntry entry{};
@@ -982,7 +1009,8 @@ class Router {
       } else {
         auto parsed = decode_params<Request>(_params);
         if (!parsed) {
-          return _self.map_decode_error(_ctx, std::move(parsed).error());
+          return _self.map_decode_error(_ctx, std::move(parsed).error(),
+                                        AutoInvalidParams);
         }
         return invoke_unary(fn, _ctx, *parsed);
       }
@@ -991,7 +1019,8 @@ class Router {
     return *this;
   }
 
-  template <class Request, class ErrorsTuple, class Fn>
+  template <class Request, class ErrorsTuple, bool AutoInvalidParams = false,
+            class Fn>
   Router& add_async_impl(std::string _name, Fn&& _fn) {
     auto fn = std::forward<Fn>(_fn);
     HandlerEntry entry{};
@@ -1007,8 +1036,8 @@ class Router {
           } else {
             auto parsed = decode_params<Request>(_params);
             if (!parsed) {
-              responder(
-                  _self.map_decode_error(_ctx, std::move(parsed).error()));
+              responder(_self.map_decode_error(_ctx, std::move(parsed).error(),
+                                               AutoInvalidParams));
               return;
             }
             invoke_async(fn, _ctx, *parsed, responder);
@@ -1018,7 +1047,8 @@ class Router {
     return *this;
   }
 
-  template <class Request, class CheckFn, class ActFn>
+  template <class Request, bool AutoInvalidParams = false, class CheckFn,
+            class ActFn>
   Router& add_checked_impl(std::string _name, CheckFn&& _check, ActFn&& _act) {
     auto check = std::forward<CheckFn>(_check);
     auto act = std::forward<ActFn>(_act);
@@ -1033,7 +1063,8 @@ class Router {
         static_assert(internal::is_result_v<CheckRet>,
                       "Two-stage RPC check must return rfl::Result<T>.");
         if (!checked) {
-          return _self.map_decode_error(_ctx, std::move(checked).error());
+          return _self.map_decode_error(_ctx, std::move(checked).error(),
+                                        AutoInvalidParams);
         }
         using CheckedT = std::remove_cvref_t<decltype(*checked)>;
         if constexpr (std::same_as<CheckedT, Nothing>) {
@@ -1044,14 +1075,16 @@ class Router {
       } else {
         auto parsed = decode_params<Request>(_params);
         if (!parsed) {
-          return _self.map_decode_error(_ctx, std::move(parsed).error());
+          return _self.map_decode_error(_ctx, std::move(parsed).error(),
+                                        AutoInvalidParams);
         }
         auto checked = invoke_check(check, _ctx, *parsed);
         using CheckRet = std::remove_cvref_t<decltype(checked)>;
         static_assert(internal::is_result_v<CheckRet>,
                       "Two-stage RPC check must return rfl::Result<T>.");
         if (!checked) {
-          return _self.map_decode_error(_ctx, std::move(checked).error());
+          return _self.map_decode_error(_ctx, std::move(checked).error(),
+                                        AutoInvalidParams);
         }
         using CheckedT = std::remove_cvref_t<decltype(*checked)>;
         if constexpr (std::same_as<CheckedT, Nothing>) {
@@ -1096,10 +1129,11 @@ class Router {
     return std::nullopt;
   }
 
-  template <class Request, class Service, class MemFn>
+  template <class Request, bool AutoInvalidParams = false, class Service,
+            class MemFn>
   Router& add_member_impl(std::string _name, MemFn _mem_fn,
                           Service* _instance) {
-    return add_unary_impl<Request>(
+    return add_unary_impl<Request, AutoInvalidParams>(
         std::move(_name),
         [_mem_fn, _instance](auto&&... _args)
             -> decltype((_instance->*_mem_fn)(

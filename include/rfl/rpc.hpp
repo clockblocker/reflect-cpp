@@ -9,5 +9,6 @@
 #include "rpc/Manifest.hpp"
 #include "rpc/Router.hpp"
 #include "rpc/Types.hpp"
+#include "rpc/Validation.hpp"
 
 #endif

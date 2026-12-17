@@ -191,16 +191,54 @@ bool complete = router.has_all<Api>();         // true iff all procedures exist
 auto missing = router.missing_methods<Api>();  // static-lifetime string_views
 ```
 
+## Structured validation & compile-time field paths (`<rfl/rpc/Validation.hpp>`)
+
+Declare `rfl::rpc::InvalidParams` in a procedure's error list to turn JSON
+decode, `rfl::Validator`, `rfl::NoExtraFields`, and two-stage `check` failures
+into typed field-pointed issues (`[{ "message": "...", "path": ["files", 2,
+"inputFile"] }]`, matching Standard Schema v1's `{ message, path }` shape)
+automatically—carrying JSON-RPC code `-32602` with `_tag: "InvalidParams"` in
+`error.data`:
+
+```cpp
+using Copy = rfl::rpc::Procedure<"Copy", CopyRequest, CopySuccess,
+                                 rfl::rpc::InvalidParams, PermissionDenied>;
+
+using WireRouter =
+    rfl::rpc::Router<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>;
+WireRouter router;
+router.add<Copy>([](const CopyRequest& req) -> Copy::OutcomeType {
+  auto issues = WireRouter::field_issues<CopyRequest>();
+  for (std::size_t i = 0; i < req.files.size(); ++i) {
+    if (req.files[i].input_file == "forbidden.txt") {
+      issues.at<"files">(i).add<"input_file">("File is forbidden.");
+    }
+  }
+  if (!issues.empty()) return std::move(issues).to_invalid_params();
+  return CopySuccess{.count = static_cast<int>(req.files.size())};
+});
+```
+
+- `rfl::rpc::wire_name<Struct, "field", WirePs...>()` and
+  `rfl::rpc::FieldIssues<Struct, WirePs...>` resolve C++ member names through
+  `WirePs...` at compile time (failing to compile on typos) and support
+  arbitrarily nested `.at<"sub">()` and `.at<"array">(index)` paths.
+- Use `.to_invalid_params()` from a `Procedure::OutcomeType` handler or
+  `.to_error()` from a two-stage `check` callback returning `rfl::Result<T>`.
+- Calling `router.on_decode_error(...)` always overrides the automatic
+  `InvalidParams` mapping.
+
 ## Exporting schemas & RPC manifests for client codegen
 
 Group your procedure contracts into `rfl::rpc::Group<...>` and export either:
 
-- **`rfl::rpc::to_manifest<Api, WirePs...>(flag)`** — a structured JSON RPC
-  manifest (`{ "$schema", "procedures": [{ "name", "kind", "payload",
-  "success", "errors": [{ "tag", "schema" }] }], "$defs": { ... } }`)
-  where success and error schemas are untagged in `$defs` and every error's
-  wire `_tag` is declared explicitly (no `__tagged` reverse-engineering in
-  downstream generators).
+- **`rfl::rpc::to_manifest<Api, WirePs...>(flag)`** — a versioned JSON RPC
+  manifest (`{ "manifestVersion": 1, "jsonSchemaDialect":
+  "https://json-schema.org/draft/2020-12/schema", "procedures": [{ "name",
+  "kind", "payload", "success", "errors": [{ "tag", "schema" }] }],
+  "$defs": { ... } }`) where success and error schemas are untagged Draft
+  2020-12 JSON Schemas in `$defs` and every error's wire `_tag` is declared
+  explicitly (no `__tagged` reverse-engineering in downstream generators).
 - **`rfl::rpc::to_schema<Api, WirePs...>(flag)`** — a standard Draft 2020-12
   tuple JSON Schema of the group.
 

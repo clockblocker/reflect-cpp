@@ -234,7 +234,8 @@ inline std::string build_manifest_json(
   // `prefixItems[i]` and `$defs` subtrees in place without deep copies.
   JsonDomNode* root = doc.alloc_object();
   doc.root = root;
-  doc.obj_push(root, "$schema",
+  doc.obj_push(root, "manifestVersion", doc.alloc_int(1));
+  doc.obj_push(root, "jsonSchemaDialect",
                doc.alloc_string("https://json-schema.org/draft/2020-12/schema"));
 
   auto reuse_slot = [&](const std::optional<std::size_t> _idx) -> JsonDomNode* {
@@ -275,7 +276,8 @@ inline std::string build_manifest_json(
 ///
 /// ```json
 /// {
-///   "$schema": "https://json-schema.org/draft/2020-12/schema",
+///   "manifestVersion": 1,
+///   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
 ///   "procedures": [
 ///     {
 ///       "name": "CustomCat",
