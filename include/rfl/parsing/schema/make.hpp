@@ -23,6 +23,7 @@ template <class R, class W, class T, class ProcessorsType>
 Definition make() {
   std::map<std::string, Type> definitions;
   auto root = Parser<R, W, T, ProcessorsType>::to_schema(&definitions);
+  finalize_definition_names(definitions);
   return Definition{.root_ = std::move(root),
                     .definitions_ = std::move(definitions)};
 }

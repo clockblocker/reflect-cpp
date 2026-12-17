@@ -74,6 +74,44 @@ This will result in the following JSON schema:
 
 You can insert this into the tools mentioned above and see the generated code.
 
+## Stable definition names
+
+Specialize `rfl::SchemaName<T>` before the first schema generation for a type
+to give its definition and all references a stable name. For example, a plugin
+can expose an instantiation of a C++ template as `PluginProperties`.
+
+```cpp
+#include <optional>
+#include <rfl/SchemaName.hpp>
+#include <rfl/json.hpp>
+
+template <class Flag>
+struct Properties {
+  Flag muted;
+};
+using PluginProperties = Properties<std::optional<bool>>;
+
+template <>
+struct rfl::SchemaName<PluginProperties> {
+  static constexpr std::string_view value = "PluginProperties";
+};
+
+const auto schema = rfl::json::to_schema<PluginProperties>();
+```
+
+The root references `#/$defs/PluginProperties`. The setting affects named
+schema definitions across formats. It leaves JSON field names, values and
+union discriminators unchanged. Tagged alternatives with generated wrappers
+use the suffix `__tagged`. A C++ alias shares its underlying type's name.
+
+You can also provide a static `value()` function returning `std::string` or
+`std::string_view`. Return the same name on every call. An empty name selects
+the default. Use ASCII letters, digits, underscores, dots or hyphens and
+observe any tighter restrictions of the target format. Choose unique names
+within each schema, including the automatically generated names. Invalid
+characters and collisions raise `std::invalid_argument` or abort in builds
+with exceptions disabled.
+
 ## Variants and tagged unions
 
 `rfl::TaggedUnion` becomes `oneOf`: every alternative has a different tag, so a value

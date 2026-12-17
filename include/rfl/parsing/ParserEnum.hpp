@@ -179,9 +179,10 @@ struct ParserEnum {
       std::map<std::string, schema::Type>* _definitions) {
     using Type = schema::Type;
     const auto name = make_type_name<U>();
+    const auto& key = definition_key<U>(name);
 
-    if (_definitions->find(name) == _definitions->end()) {
-      (*_definitions)[name] = Parser<R, W, typename Reflector<U>::ReflType,
+    if (_definitions->find(key) == _definitions->end()) {
+      (*_definitions)[key] = Parser<R, W, typename Reflector<U>::ReflType,
                                      ProcessorsType>::to_schema(_definitions);
     }
     return Type{Type::Reference{name}};
