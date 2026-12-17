@@ -25,6 +25,8 @@ auto to_named_tuple(auto&& _t) {
   using T = std::remove_cvref_t<decltype(_t)>;
   if constexpr (internal::is_named_tuple_v<T>) {
     return std::forward<decltype(_t)>(_t);
+  } else if constexpr (requires { typename T::RflReadonlyTag; }) {
+    return _t.named_tuple();
   } else if constexpr (internal::is_field_v<T>) {
     return make_named_tuple(std::forward<decltype(_t)>(_t));
   } else if constexpr (std::is_lvalue_reference_v<decltype(_t)>) {
@@ -48,6 +50,8 @@ auto to_named_tuple(const auto& _t) {
   using T = std::remove_cvref_t<decltype(_t)>;
   if constexpr (internal::is_named_tuple_v<std::remove_cvref_t<T>>) {
     return _t;
+  } else if constexpr (requires { typename std::remove_cvref_t<T>::RflReadonlyTag; }) {
+    return _t.named_tuple();
   } else if constexpr (internal::is_field_v<std::remove_cvref_t<T>>) {
     return make_named_tuple(_t);
   } else {
