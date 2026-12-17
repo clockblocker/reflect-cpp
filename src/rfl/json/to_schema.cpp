@@ -679,7 +679,7 @@ void emit_type_fields(EmitContext& _ctx, JsonDomNode* _obj,
 
     } else if constexpr (std::is_same_v<T, Type::Omittable> ||
                          std::is_same_v<T, Type::Present>) {
-      emit_type_fields(_doc, _obj, *_t.type_, _no_required, _ann, _bounds);
+      emit_type_fields(_ctx, _obj, *_t.type_, _ann, _bounds, _is_root_pos);
 
     } else if constexpr (std::is_same_v<T, Type::Optional>) {
       if (_ctx.options.optional_style == OptionalStyle::unwrapped) {
