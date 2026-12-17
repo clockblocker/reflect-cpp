@@ -221,7 +221,8 @@ const char* parse_dom_number(const char* const p, const char* const _end,
 template <bool _build_dom, bool _whole_doc>
 const char* run_json_iterative(const char* p, const char* const _end,
                                JsonDomDoc* const _doc, std::string* const _err,
-                               const bool _allow_inf_nan) {
+                               const bool _allow_inf_nan,
+                               const std::size_t _max_depth = 0) {
   auto fail = [&](const char* const _msg) -> const char* {
     if constexpr (_whole_doc) {
       if (_err) *_err = _msg;
@@ -295,6 +296,15 @@ const char* run_json_iterative(const char* p, const char* const _end,
     if (p >= _end) return fail_eof();
     const char c = *p;
     if (c == '{') {
+      if (_max_depth > 0 && stack.size() + 1U > _max_depth) [[unlikely]] {
+        if constexpr (_whole_doc) {
+          if (_err) {
+            *_err = "Maximum nesting depth of " + std::to_string(_max_depth) +
+                    " exceeded.";
+          }
+        }
+        return nullptr;
+      }
       JsonDomNode* obj = nullptr;
       if constexpr (_build_dom) {
         obj = _doc->alloc_object();
@@ -315,6 +325,15 @@ const char* run_json_iterative(const char* p, const char* const _end,
         continue;
       }
     } else if (c == '[') {
+      if (_max_depth > 0 && stack.size() + 1U > _max_depth) [[unlikely]] {
+        if constexpr (_whole_doc) {
+          if (_err) {
+            *_err = "Maximum nesting depth of " + std::to_string(_max_depth) +
+                    " exceeded.";
+          }
+        }
+        return nullptr;
+      }
       JsonDomNode* arr = nullptr;
       if constexpr (_build_dom) {
         arr = _doc->alloc_array();
@@ -831,7 +850,8 @@ namespace {
 template <bool _build_dom>
 bool run_json_doc_with_flags(const std::string_view _json_str,
                              const ReadFlag _flag, JsonDomDoc* const _doc,
-                             std::string& _err_out) {
+                             std::string& _err_out,
+                             const std::size_t _max_depth = 0) {
   if constexpr (_build_dom) {
     _doc->reset();
   }
@@ -845,9 +865,9 @@ bool run_json_doc_with_flags(const std::string_view _json_str,
   }
   const bool allow_inf_nan = (_flag & allow_inf_and_nan) != 0U;
   DirectAllowInfNanGuard inf_guard(allow_inf_nan);
-  return run_json_iterative<_build_dom, true>(sv.data(), sv.data() + sv.size(),
-                                              _doc, &_err_out,
-                                              allow_inf_nan) != nullptr;
+  return run_json_iterative<_build_dom, true>(
+             sv.data(), sv.data() + sv.size(), _doc, &_err_out, allow_inf_nan,
+             _max_depth) != nullptr;
 }
 
 }  // namespace
@@ -859,8 +879,10 @@ RFL_COLD bool validate_json_syntax_cold(const std::string_view _json_str,
 }
 
 bool parse_json_dom(const std::string_view _json_str, const ReadFlag _flag,
-                    JsonDomDoc& _doc, std::string& _err) {
-  return run_json_doc_with_flags<true>(_json_str, _flag, &_doc, _err);
+                    JsonDomDoc& _doc, std::string& _err,
+                    const std::size_t _max_depth) {
+  return run_json_doc_with_flags<true>(_json_str, _flag, &_doc, _err,
+                                       _max_depth);
 }
 
 const char* scan_string_slow(const char* p, const char* const _end,
