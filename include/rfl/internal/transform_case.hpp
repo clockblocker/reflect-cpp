@@ -93,6 +93,34 @@ consteval auto transform_snake_to_kebab() {
   return StringLiteral<src.size() + 1>(result);
 }
 
+/// Transforms the field name from camelCase (or PascalCase) to kebab-case
+/// (matching `CamelCaseToSnakeCase` followed by `SnakeCaseToKebabCase`).
+template <internal::StringLiteral _name>
+consteval auto transform_camel_to_kebab() {
+  constexpr auto src = _name.string_view();
+  constexpr auto len = [&]() {
+    std::size_t n = src.size();
+    for (const char c : src) {
+      if (is_upper(c)) ++n;
+    }
+    return n;
+  }();
+
+  auto result = std::array<char, len + 1>{};
+  std::size_t shift = len;
+  for (std::size_t i = src.size(); i > 0; --i) {
+    const char c = src[i - 1];
+    result[--shift] = (c == '_') ? '-' : to_lower(c);
+    if (is_upper(c)) result[--shift] = '-';
+  }
+
+  if constexpr (!src.empty() && is_upper(src[0])) {
+    return StringLiteral<len>(result.data() + 1);
+  } else {
+    return StringLiteral<len + 1>(result);
+  }
+}
+
 }  // namespace rfl::internal
 
 #endif

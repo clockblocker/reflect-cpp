@@ -49,6 +49,9 @@ reflect-cpp currently supports the following processors:
 - `rfl::VariantsAsOneOf`
 - `rfl::SnakeCaseToCamelCase`
 - `rfl::SnakeCaseToPascalCase`
+- `rfl::CamelCaseToSnakeCase`
+- `rfl::CamelCaseToKebabCase`
+- `rfl::SnakeCaseToKebabCase`
 
 ### `rfl::FailFast`
 

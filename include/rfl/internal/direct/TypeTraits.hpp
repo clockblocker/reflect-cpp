@@ -77,6 +77,7 @@ struct AllowRawPtrs;
 struct SnakeCaseToCamelCase;
 struct SnakeCaseToPascalCase;
 struct CamelCaseToSnakeCase;
+struct CamelCaseToKebabCase;
 struct SnakeCaseToKebabCase;
 struct ToAllCaps;
 struct VariantsAsOneOf;
@@ -101,7 +102,8 @@ struct is_known_direct_processor
           T, DefaultIfMissing, NoExtraFields, NoOptionals, FailFast,
           UnderlyingEnums, EnumNamesOnly, DurationsAsCount, AllowRawPtrs,
           SnakeCaseToCamelCase, SnakeCaseToPascalCase, CamelCaseToSnakeCase,
-          SnakeCaseToKebabCase, ToAllCaps, VariantsAsOneOf, IntegerBounds>> {};
+          CamelCaseToKebabCase, SnakeCaseToKebabCase, ToAllCaps,
+          VariantsAsOneOf, IntegerBounds>> {};
 
 template <class T>
 struct is_known_direct_processor_pack : is_known_direct_processor<T> {};

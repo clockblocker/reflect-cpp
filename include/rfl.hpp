@@ -16,6 +16,7 @@
 #include "rfl/Binary.hpp"
 #include "rfl/Box.hpp"
 #include "rfl/Bytestring.hpp"
+#include "rfl/CamelCaseToKebabCase.hpp"
 #include "rfl/CamelCaseToSnakeCase.hpp"
 #include "rfl/CodePoints.hpp"
 #include "rfl/Commented.hpp"
