@@ -15,11 +15,17 @@ namespace rfl::parsing::schema {
 // finished. The prefix sorts before all normal names, so the common case
 // needs only a single check. Reuse map nodes without copying schema trees.
 inline void finalize_definition_names(std::map<std::string, Type>& _defs) {
-  while (!_defs.empty() && _defs.begin()->first.starts_with('!')) {
+  while (!_defs.empty() && _defs.begin()->first.starts_with('\0')) {
     auto node = _defs.extract(_defs.begin());
     auto& key = node.key();
-    key.erase(key.find(':'));
-    key.erase(0, 1);
+    key.erase(0, key.find('\0', 1) + 1);
+    // Nested schema builders can be noexcept. Validate here, outside those
+    // calls, before using an override as a JSON Pointer / URI fragment.
+    constexpr auto allowed =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
+    if (key.find_first_not_of(allowed) != std::string::npos) {
+      RFL_THROW_OR_ABORT(std::invalid_argument("Invalid schema name: " + key));
+    }
     auto result = _defs.insert(std::move(node));
     if (!result.inserted) {
       RFL_THROW_OR_ABORT(std::invalid_argument("Duplicate schema name: " +
