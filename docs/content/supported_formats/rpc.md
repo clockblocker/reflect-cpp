@@ -1,0 +1,371 @@
+---
+breadcrumbs: true
+---
+
+# rfl::rpc — Transport-Agnostic JSON-RPC 2.0
+
+`<rfl/rpc.hpp>` provides a header-only, transport-agnostic RPC router and
+**JSON-RPC 2.0** wire adapter (`<rfl/rpc/jsonrpc.hpp>`).
+
+It contains no sockets, HTTP server, or event loop: you pass an incoming JSON
+frame (`std::string_view`) in and receive outgoing JSON frame(s) out, over
+stdio/pipes, Unix/TCP sockets, WebSockets, or FFI buffers. Incoming envelopes
+are scanned on a zero-DOM hot path and handed directly to `DirectJsonReader`,
+while JSON-RPC 2.0 responses are written in a single pass via `DirectJsonBuf`.
+
+## Defining procedures and registering handlers
+
+Register handlers on an `rfl::rpc::Router<WireProcessors...>` using either a
+declarative `rfl::rpc::Procedure` contract, a plain `{ payload, output }`
+struct, a compile-time method name, or a member function pointer:
+
+```cpp
+#include <rfl.hpp>
+#include <rfl/rpc.hpp>
+#include <rfl/rpc/jsonrpc.hpp>
+
+struct AddRequest {
+  int left_val;
+  int right_val;
+};
+
+struct AddSuccess {
+  using Tag = rfl::Literal<"Success">;
+  int sum_val;
+};
+
+struct OverflowError {
+  std::string message;
+};
+
+using AddProc = rfl::rpc::Procedure<"Add", AddRequest, AddSuccess, OverflowError>;
+
+rfl::rpc::Router<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields> router;
+
+router.add<AddProc>(
+    [](const AddRequest& req) -> rfl::rpc::Outcome<AddSuccess, OverflowError> {
+      if (req.left_val > 1000) return OverflowError{.message = "too big"};
+      return AddSuccess{.sum_val = req.left_val + req.right_val};
+    });
+```
+
+### Handling frames
+
+Pass any incoming JSON-RPC 2.0 frame (`std::string_view`) to `handle_frame`:
+
+```cpp
+// Returns std::optional<std::string> (std::nullopt for notifications)
+auto reply = rfl::rpc::jsonrpc::handle_frame(frame, router);
+
+// Or emit directly to a transport callback:
+rfl::rpc::jsonrpc::handle_frame(frame, router, [&](const std::string& out) {
+  write_line(fd, out);
+});
+```
+
+Omitted `"params"` succeeds automatically for `rfl::Nothing`, `std::optional`,
+empty structs, and structs whose fields are all optional/defaulted (while
+required-field structs still report `-32602`). Under `rfl::rpc::jsonrpc`,
+JSON-RPC 2.0 §4.2 is enforced: present `"params"` must be a JSON object or
+array (primitives/null are rejected with `-32600 Invalid Request`).
+
+## Per-call `user_data`, `before_dispatch` middleware, and error mapping
+
+Pass a per-connection or per-request `void* user_data` pointer into any
+`handle_frame` / `handle_frame_async` / `Router::dispatch` call and read it back
+via `ctx.user_data_as<Session>()`. Composable `before_dispatch` hooks run
+**after** method lookup (`-32601`) and **before** parameter decoding (`-32602`),
+so authentication/authorization failures short-circuit before exposing parameter
+validation errors:
+
+```cpp
+rfl::rpc::Router<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields> router;
+router
+    .before_dispatch([](const rfl::rpc::Context& ctx)
+                         -> std::optional<rfl::rpc::Response> {
+      auto* session = ctx.user_data_as<Session>();
+      if (!session || !session->authenticated) {
+        return rfl::rpc::jsonrpc::error(401, "Unauthorized");
+      }
+      return std::nullopt;
+    })
+    .on_decode_error([](const rfl::rpc::Context& ctx, rfl::Error&& err) {
+      return rfl::rpc::jsonrpc::Error::make(
+          -32602, "Invalid params for " + std::string(ctx.method), err.what());
+    })
+    .on_exception<IoFailure>([](const IoFailure& ex) {
+      return ex.failed;  // auto-wrapped via Router::fail
+    })
+    .add<CustomCat>(custom_cat::check, custom_cat::copy)
+    .add<CustomWc>(custom_wc::check, custom_wc::count);
+
+auto reply = rfl::rpc::jsonrpc::handle_frame(frame, router, &session);
+```
+
+- **`rfl::rpc::jsonrpc::error(code, message[, data])` & `jsonrpc::Error`**:
+  First-class standard untagged JSON-RPC 2.0 errors. Omits `"data"` when absent,
+  emits untagged raw JSON strings/numbers/objects when provided, preserves
+  explicit `code == 0`, and can be returned directly from handlers, `Outcome`,
+  `before_dispatch`, `on_decode_error`, `on_exception<Ex>`, and async
+  `respond(...)`.
+- **`rfl::rpc::ErrorTraits<E>`**: By default, `rfl::rpc` extracts `.message`
+  (including wrapped `rfl::Description` / `rfl::Validator`) and integral `.code`
+  fields automatically. Specialize `rfl::rpc::ErrorTraits<E>` when an error
+  computes its summary message differently.
+- **`router.on_decode_error(fn)`**: Accepts `(rfl::Error&&)` or
+  `(const Context&, rfl::Error&&)` and translates deserialization / validation
+  failures (with full `error.details()` paths) into `Response`,
+  `jsonrpc::Error`, `Defect`, or any domain error struct `E`
+  (auto-wrapped via `Router::fail`).
+- **`router.on_exception<Ex>(fn)`**: Composable typed exception mappers tried
+  in registration order. Return a domain error `E`, `std::optional<E>`,
+  `jsonrpc::Error`, `std::optional<jsonrpc::Error>`, `Response`,
+  `std::optional<Response>`, or `Defect`. Returning `std::nullopt` falls
+  through to the next mapper or default `Die`.
+- **`router.add<Procedure>(check, act)`**: Two-stage handler for cross-field or
+  filesystem preconditions: decodes `Request`, runs `check` returning
+  `rfl::Result<Checked>` (routing failures through `on_decode_error`), then
+  invokes `act(const Checked&)`.
+
+## Asynchronous / deferred dispatch
+
+Use `router.add_async` with `handle_frame_async` when handlers complete on an
+event loop, Boost.Asio strand, or worker pool:
+
+```cpp
+router.add_async<AddProc>(
+    [&pool](const rfl::rpc::Context& ctx, const AddRequest& req, auto respond) {
+      pool.post([req, respond]() {
+        if (req.left_val > 1000) {
+          respond(OverflowError{.message = "too big"});
+          return;
+        }
+        respond(AddSuccess{.sum_val = req.left_val + req.right_val});
+      });
+    });
+
+rfl::rpc::jsonrpc::handle_frame_async(
+    frame, router,
+    [&](std::string out) { transport.send(std::move(out)); },
+    [&]() { /* optional on_done callback */ },
+    &session);
+```
+
+- The `respond` handle is thread-safe, copyable, and delivers at most once. It
+  accepts `Success`, procedure-declared `Errors...`, `Outcome`, `Result`,
+  `Response`, `jsonrpc::Error`, `Defect`, or `rfl::Nothing`.
+- `rfl::rpc::jsonrpc::handle_frame_async` supports single sync/async requests,
+  notifications, and **mixed sync + async batch arrays**, preserving exact
+  input batch order even when handlers complete out of order.
+- Synchronous `handle_frame` remains completely lock-free with zero heap
+  overhead on the sync path; invoking a deferred async handler through sync
+  `handle_frame` returns a `-32603` defect unless the handler completes before
+  returning.
+
+## Outgoing frames & bidirectional JSON-RPC 2.0 peers
+
+`rfl::rpc::jsonrpc` provides zero-DOM helpers for clients and bidirectional
+peers that both send requests and receive responses on the same connection
+(stdio plugins, LSP/MCP peers, WebSocket/TCP full-duplex links):
+
+- **Encoding:** `encode_request(id, method[, payload])`,
+  `encode_notification(method[, payload])`, typed contract overloads
+  `encode_request<Proc, WirePs...>(id[, payload])` &
+  `encode_notification<Proc, WirePs...>([payload])` (automatically omitting
+  `"params"` when `Payload` is `rfl::Nothing`), plus `encode_response` and
+  `encode_batch`.
+- **Single-pass decoding:**
+  - `classify_frame(frame) -> PeerMessageKind` (`Request`, `Notification`,
+    `Response`, `Batch`, `Invalid`).
+  - `decode_message(frame) -> rfl::Result<PeerMessage>` (`std::variant<
+    ParsedRequest, ParsedNotification, ParsedResponse>`).
+  - `decode_response(frame) -> rfl::Result<ParsedResponse>` and
+    `decode_responses(frame) -> rfl::Result<std::vector<ParsedResponse>>`
+    (handles both single responses and response batch arrays).
+  - `ParsedResponse` preserves `"result": null` faithfully via `has_result`,
+    and offers `is_ok()`, `is_error()`, `result_as<T, WirePs...>()`,
+    `error_data_as<E, WirePs...>()`, and
+    `decode_outcome<Proc, WirePs...>()` (decoding `Success`, tagged domain
+    `Errors...`, or lossless `RpcError` directly into `Proc::OutcomeType`).
+- **Transport-agnostic `Client` & `Peer<WirePs...>`:**
+  - `Client` manages monotonic `RequestId` allocation, thread-safe pending
+    request correlation (`prepare_request`, `prepare_call<Proc>`,
+    `send_request`, `call<Proc>`, `notify`), single & batch response matching
+    (`handle_response`, `handle_response_frame`), per-request cancellation /
+    timeouts (`cancel`, `fail_pending`), and disconnect cleanup
+    (`fail_all_pending`). Internal mutexes are always released before invoking
+    user callbacks.
+  - `Peer<WirePs...>` pairs a `Client` with an optional `Router<WirePs...>` (or
+    raw `on_request` / `on_notification` callbacks) to demux incoming
+    requests, notifications, responses, response batches, and mixed
+    request+response batches over `handle_frame` / `on_frame` and
+    `handle_frame_async` / `on_frame_async`:
+
+```cpp
+rfl::rpc::jsonrpc::Peer<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields> peer(
+    router, [&](std::string frame) { transport.send(std::move(frame)); });
+
+// Outgoing typed call using the exact same Procedure contract as the server:
+peer.call<AddProc>(AddRequest{.left_val = 2, .right_val = 3},
+                   [](rfl::Result<AddProc::OutcomeType> outcome) {
+                     // Handles AddSuccess, OverflowError, or untagged RpcError
+                   });
+
+// Incoming wire frame (request, notification, response, or mixed batch):
+peer.on_frame(incoming_line);
+
+// On EOF / disconnect:
+peer.fail_all_pending({rfl::rpc::jsonrpc::kInternalError, "Disconnected"});
+```
+
+### Strict JSON-RPC 2.0 §4.2 `params` handling (`params: null` migration)
+
+Per [JSON-RPC 2.0 §4.2](https://www.jsonrpc.org/specification#parameter_structures),
+`"params"` may be omitted, and when present **must** be a structured JSON value
+(Object or Array). Accordingly, `rfl::rpc::jsonrpc` strictly rejects primitive
+values including `"params": null` with `-32600 Invalid Request`.
+
+- New clients and `rfl::rpc::jsonrpc::encode_request` / `encode_notification`
+  omit `"params"` for parameterless (`rfl::Nothing`) procedures automatically.
+- When migrating an existing server that must keep accepting legacy clients
+  sending `"params": null` for parameterless methods, keep strict core framing
+  intact and strip `"params": null` at your transport boundary **only** for an
+  explicit allowlist of parameterless methods before calling `handle_frame` /
+  `handle_frame_async`.
+
+### Custom `rfl::json::Raw` wrappers & `rfl::DefaultVal` in schemas
+
+When wrapping `rfl::json::Raw` inside a custom struct (for example, an optional
+object-only `arguments` wrapper with a custom `from_json_obj` or `Parser`
+specialization that defaults to `{}`), expose `ReflectionType` and
+`reflection()`:
+
+```cpp
+struct RawArgsObject {
+  using ReflectionType = rfl::json::Raw;
+  const ReflectionType& reflection() const { return raw; }
+  rfl::json::Raw raw = rfl::json::Raw::from_trusted_string("{}");
+  static rfl::Result<RawArgsObject> from_json_obj(
+      const rfl::json::Reader::InputVarType& var) noexcept;
+};
+```
+
+Without `ReflectionType` + `reflection()`, `rfl::DefaultVal<RawArgsObject>`
+falls back to normal struct reflection and emits `"default": {"raw": {}}` in
+generated JSON Schemas instead of `"default": {}`.
+
+### Interop with untagged JSON-RPC & MCP `result.isError` servers
+
+- **Untagged JSON-RPC 2.0 errors:** Servers that emit `{ code, message, data }`
+  without a `_tag` discriminator should be mapped at the client adapter
+  boundary (falling back to a raw protocol defect for unrecognized codes so
+  unknown errors and `data` are never lost or guessed).
+- **MCP `tools/call` `result.isError`:** MCP returns tool execution errors
+  inside a successful JSON-RPC `result` with `isError: true`. Typed field paths
+  can only be recovered automatically when the server emits machine-readable
+  `issues` (e.g. via `rfl::rpc::InvalidParams` or `structuredContent.issues`);
+  when a server embeds paths only in prose text, clients can validate inputs
+  locally before dispatch but must treat the server reply as opaque error text.
+
+## Router introspection & startup verification
+
+Verify at startup that every procedure in a contract `rfl::rpc::Group<...>` has
+a registered handler:
+
+```cpp
+using Api = rfl::rpc::Group<AddProc, PingProc>;
+
+auto names = router.methods();                 // sorted registered method names
+bool ok = router.has_method("Add");            // O(1) lookup
+bool complete = router.has_all<Api>();         // true iff all procedures exist
+auto missing = router.missing_methods<Api>();  // static-lifetime string_views
+```
+
+## Structured validation & compile-time field paths (`<rfl/rpc/Validation.hpp>`)
+
+Declare `rfl::rpc::InvalidParams` in a procedure's error list to turn JSON
+decode, `rfl::Validator`, `rfl::NoExtraFields`, and two-stage `check` failures
+into typed field-pointed issues (`[{ "message": "...", "path": ["files", 2,
+"inputFile"] }]`, matching Standard Schema v1's `{ message, path }` shape)
+automatically—carrying JSON-RPC code `-32602` with `_tag: "InvalidParams"` in
+`error.data`:
+
+```cpp
+using Copy = rfl::rpc::Procedure<"Copy", CopyRequest, CopySuccess,
+                                 rfl::rpc::InvalidParams, PermissionDenied>;
+
+using WireRouter =
+    rfl::rpc::Router<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>;
+WireRouter router;
+router.add<Copy>([](const CopyRequest& req) -> Copy::OutcomeType {
+  auto issues = WireRouter::field_issues<CopyRequest>();
+  for (std::size_t i = 0; i < req.files.size(); ++i) {
+    if (req.files[i].input_file == "forbidden.txt") {
+      issues.at<"files">(i).add<"input_file">("File is forbidden.");
+    }
+  }
+  if (!issues.empty()) return std::move(issues).to_invalid_params();
+  return CopySuccess{.count = static_cast<int>(req.files.size())};
+});
+```
+
+- `rfl::rpc::wire_name<Struct, "field", WirePs...>()` and
+  `rfl::rpc::FieldIssues<Struct, WirePs...>` resolve C++ member names through
+  `WirePs...` at compile time (failing to compile on typos) and support
+  arbitrarily nested `.at<"sub">()` and `.at<"array">(index)` paths.
+- Use `.to_invalid_params()` from a `Procedure::OutcomeType` handler or
+  `.to_error()` from a two-stage `check` callback returning `rfl::Result<T>`.
+- Calling `router.on_decode_error(...)` always overrides the automatic
+  `InvalidParams` mapping.
+
+## Exporting schemas & RPC manifests for client codegen
+
+Group your procedure contracts into `rfl::rpc::Group<...>` and export either:
+
+- **`rfl::rpc::to_manifest<Api, WirePs...>(flag)`** — a versioned JSON RPC
+  manifest (`{ "manifestVersion": 1, "jsonSchemaDialect":
+  "https://json-schema.org/draft/2020-12/schema", "procedures": [{ "name",
+  "kind", "payload", "success", "errors": [{ "tag", "schema" }] }],
+  "$defs": { ... } }`) where success and error schemas are untagged Draft
+  2020-12 JSON Schemas in `$defs` and every error's wire `_tag` is declared
+  explicitly (no `__tagged` reverse-engineering in downstream generators).
+- **`rfl::rpc::to_schema<Api, WirePs...>(flag)`** — a standard Draft 2020-12
+  tuple JSON Schema of the group.
+
+```cpp
+using Api = rfl::rpc::Group<AddProc, PingProc>;
+
+// Structured RPC manifest (recommended for TS / client codegen):
+const std::string manifest = rfl::rpc::to_manifest<
+    Api, rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>(rfl::json::pretty);
+
+// Or plain tuple JSON Schema:
+const std::string schema = rfl::rpc::to_schema<
+    Api, rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>(rfl::json::pretty);
+```
+
+## Performance & Zero-DOM Tradeoffs
+
+- **Zero-DOM incoming envelope scan**: `handle_frame`, `handle_frame_async`,
+  `classify_frame`, and `decode_response` scan top-level envelopes in a single
+  pass using `DirectJsonPrimitives` (`skip_ws_fast`, `find_json_str_special`,
+  `skip_json_value_fast`), eliminating DOM allocation and heap churn for short
+  request IDs (which stay in `std::string` SSO).
+- **L1-warming `params` pre-scan tradeoff**: During the envelope scan,
+  `skip_json_value_fast` bounds and RFC-8259/UTF-8 validates `"params"` and
+  slices it as a zero-copy `std::string_view`, which `Router` then passes
+  directly into `rfl::json::read<Request, WirePs...>` (`DirectJsonReader`).
+  The `"params"` bytes are therefore touched twice in L1 cache (once to
+  validate/slice the full frame before dispatching any batch entry and once to
+  deserialize into C++ fields) in exchange for zero DOM allocations, atomic
+  whole-batch syntax checking, and keeping `Router.hpp` completely decoupled
+  from JSON DOM parsing.
+- **Cold native `JsonDom` fallback**: Any syntax error, invalid UTF-8, escaped
+  or non-ASCII envelope key/control string, duplicate envelope key, extreme
+  numeric literal, or non-canonical numeric ID falls back cleanly to a cold
+  native `parse_json_dom` path so RFC `-32700 Parse error` and `-32600 Invalid
+  Request` diagnostics remain exact.
+- **Single-pass JSON-RPC 2.0 writes**: `encode_response`, `encode_request`, and
+  `encode_notification` write compact envelopes directly into a stack-backed
+  `DirectJsonBuf` in a single pass with no intermediate DOM (streaming typed
+  request/notification payloads directly into the same buffer).

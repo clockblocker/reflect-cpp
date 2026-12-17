@@ -41,6 +41,7 @@ reflect-cpp and sqlgen fill important gaps in C++ development. They reduce boile
     - [More Comprehensive Example](#more-comprehensive-example)
     - [Tabular data](#tabular-data)
     - [CLI argument parsing](#cli-argument-parsing)
+    - [RPC (JSON-RPC 2.0)](#rpc-json-rpc-20)
     - [Error messages](#error-messages)
     - [JSON schema](#json-schema)
     - [Enums](#enums)
@@ -76,6 +77,7 @@ The following table lists the serialization formats currently supported by refle
 | CBOR                | [jsoncons](https://github.com/danielaparker/jsoncons)| >= 0.176.0   | BSL 1.0    | JSON-like binary format                              |
 | cli                 | *(none)*                                             | *(none)*     | MIT        | Command line interface                               |
 | env                 | *(none)*                                             | *(none)*     | MIT        | Environment variables                                |
+| rpc                 | *(none — uses JSON)*                                 | *(none)*     | MIT        | Transport-agnostic JSON-RPC 2.0                      |
 | Cereal              | [Cereal](https://uscilab.github.io/cereal/)          | >= 1.3.2     | BSD        | C++ serialization library with multiple formats      |
 | CSV          | [Apache Arrow](https://arrow.apache.org/)            | >= 21.0.0    | Apache 2.0 | Tabular textual format                               |
 | flexbuffers  | [flatbuffers](https://github.com/google/flatbuffers) | >= 23.5.26   | Apache 2.0 | Schema-less version of flatbuffers, binary format    |
@@ -376,6 +378,32 @@ struct Config {
 
 Nested structs, `std::optional`, `std::vector`, enums, `rfl::Flatten` and `rfl::Rename` are all supported. Refer to the [documentation](https://munich-data-engineering.github.io/reflect-cpp/cli) for details.
 
+### RPC (JSON-RPC 2.0)
+
+Opt-in `<rfl/rpc.hpp>` adds a transport-agnostic `rfl::rpc::Router` with a zero-DOM **JSON-RPC 2.0** wire adapter (`<rfl/rpc/jsonrpc.hpp>` — sync & async dispatch, batches, notifications, `before_dispatch` middleware, standard/typed errors, and bidirectional peer helpers):
+
+```cpp
+#include <rfl/rpc.hpp>
+#include <rfl/rpc/jsonrpc.hpp>
+
+struct AddReq { int left_val; int right_val; };
+struct AddOk  { int sum_val; };
+struct TooBig { std::string message; };
+
+rfl::rpc::Router<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields> router;
+router
+    .on_decode_error([](rfl::Error&& err) { return InvalidRequest{.message = err.what()}; })
+    .on_exception<IoFailure>([](const IoFailure& ex) { return ex.failed; })
+    .add<"Add">([](const AddReq& r) -> rfl::rpc::Outcome<AddOk, TooBig> {
+      if (r.left_val > 1000) return TooBig{.message = "too big"};
+      return AddOk{.sum_val = r.left_val + r.right_val};
+    });
+
+auto jsonrpc_reply = rfl::rpc::jsonrpc::handle_frame(frame, router);
+```
+
+Refer to the [RPC documentation](docs/content/supported_formats/rpc.md) for async dispatch, custom error traits, bidirectional peers, and manifest/schema export.
+
 ### Error messages
 
 reflect-cpp returns clear and comprehensive error messages:
@@ -672,6 +700,7 @@ In addition, it supports the following custom containers:
 - `rfl::Tuple`: An alternative to `std::tuple` that compiles considerably faster.
 - `rfl::Validator`: Allows for automatic input validation.
 - `rfl::Variant`: An alternative to `std::variant` that compiles considerably faster.
+- `rfl::json::Raw`: Holds a raw JSON value for passthrough serialization and deserialization (JSON only; [details](https://munich-data-engineering.github.io/reflect-cpp/supported_formats/json/#raw-json-passthrough-rfljsonraw)).
 
 #### Custom classes
 

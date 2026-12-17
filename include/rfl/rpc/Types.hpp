@@ -1,0 +1,424 @@
+#ifndef RFL_RPC_TYPES_HPP_
+#define RFL_RPC_TYPES_HPP_
+
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "../Literal.hpp"
+#include "../Result.hpp"
+#include "../TaggedUnion.hpp"
+#include "../internal/StringLiteral.hpp"
+#include "../json/Raw.hpp"
+#include "../json/write.hpp"
+
+namespace rfl::rpc {
+
+/// Preserves an RPC request identifier verbatim as raw JSON (number, string,
+/// or null) without loss of wire type (e.g. `0` stays `0`, `"1"` stays `"1"`).
+class RequestId {
+ public:
+  RequestId() = default;
+
+  static RequestId from_raw(json::Raw _raw) {
+    return RequestId(std::move(_raw));
+  }
+
+  explicit RequestId(const std::int64_t _id)
+      : raw_(json::Raw::from_trusted_string(std::to_string(_id))) {}
+
+  explicit RequestId(const std::uint64_t _id)
+      : raw_(json::Raw::from_trusted_string(std::to_string(_id))) {}
+
+  explicit RequestId(const int _id)
+      : raw_(json::Raw::from_trusted_string(std::to_string(_id))) {}
+
+  explicit RequestId(const std::string_view _id)
+      : raw_(json::Raw::from_trusted_string(json::write(std::string(_id)))) {}
+
+  explicit RequestId(const std::string& _id)
+      : raw_(json::Raw::from_trusted_string(json::write(_id))) {}
+
+  explicit RequestId(const char* _id)
+      : raw_(json::Raw::from_trusted_string(
+            json::write(std::string(_id ? _id : "")))) {}
+
+  const json::Raw& raw() const noexcept { return raw_; }
+
+  const std::string& str() const noexcept { return raw_.str(); }
+
+  bool is_null() const noexcept { return raw_.str() == "null"; }
+
+  bool operator==(const RequestId&) const = default;
+  auto operator<=>(const RequestId& _other) const noexcept {
+    return raw_.str() <=> _other.raw_.str();
+  }
+
+ private:
+  explicit RequestId(json::Raw _raw) : raw_(std::move(_raw)) {}
+
+  json::Raw raw_{};
+};
+
+/// Per-request metadata passed to handlers that accept `(const Context&, ...)`.
+struct Context {
+  std::optional<RequestId> id = std::nullopt;
+  std::string_view method = {};
+  std::vector<std::pair<std::string, std::string>> headers = {};
+  bool is_notification = false;
+  void* user_data = nullptr;
+
+  template <class T>
+  T* user_data_as() const noexcept {
+    return static_cast<T*>(user_data);
+  }
+};
+
+/// Customization point for mapping domain error structs to human-readable
+/// messages and optional numeric error codes (used in JSON-RPC `error.message`
+/// and `error.code`).
+///
+/// By default, if `E` has a `.message` field (plain `std::string` or wrapped
+/// in `rfl::Description` / `rfl::Validator`) it is extracted automatically,
+/// and likewise for an integral `.code` field (defaulting to `0`).
+template <class E>
+struct ErrorTraits {};
+
+namespace internal {
+
+template <class E>
+std::string extract_error_message(const E& _err,
+                                  const std::string& _fallback_json) {
+  if constexpr (requires { ErrorTraits<E>::message(_err); }) {
+    return std::string(ErrorTraits<E>::message(_err));
+  } else if constexpr (requires { _err.message; }) {
+    if constexpr (std::convertible_to<decltype(_err.message),
+                                      std::string_view>) {
+      return std::string(std::string_view(_err.message));
+    } else if constexpr (requires { _err.message.value(); }) {
+      if constexpr (std::convertible_to<decltype(_err.message.value()),
+                                        std::string_view>) {
+        return std::string(std::string_view(_err.message.value()));
+      } else {
+        return _fallback_json;
+      }
+    } else {
+      return _fallback_json;
+    }
+  } else {
+    return _fallback_json;
+  }
+}
+
+template <class E>
+std::optional<int> extract_error_code_opt(const E& _err) {
+  if constexpr (requires { ErrorTraits<E>::code(_err); }) {
+    return static_cast<int>(ErrorTraits<E>::code(_err));
+  } else if constexpr (requires { _err.code; }) {
+    using CodeT = std::remove_cvref_t<decltype(_err.code)>;
+    if constexpr (std::integral<CodeT> && !std::same_as<CodeT, bool>) {
+      return static_cast<int>(_err.code);
+    } else if constexpr (requires { _err.code.value(); }) {
+      using InnerT = std::remove_cvref_t<decltype(_err.code.value())>;
+      if constexpr (std::integral<InnerT> && !std::same_as<InnerT, bool>) {
+        return static_cast<int>(_err.code.value());
+      } else {
+        return std::nullopt;
+      }
+    } else {
+      return std::nullopt;
+    }
+  } else {
+    return std::nullopt;
+  }
+}
+
+template <class E>
+int extract_error_code(const E& _err) {
+  return extract_error_code_opt(_err).value_or(0);
+}
+
+template <class... WirePs, class Data>
+std::optional<json::Raw> serialize_untagged_data(const Data& _data) {
+  using D = std::remove_cvref_t<Data>;
+  if constexpr (std::same_as<D, json::Raw>) {
+    return _data;
+  } else if constexpr (std::same_as<D, std::nullopt_t>) {
+    return std::nullopt;
+  } else if constexpr (std::same_as<D, std::nullptr_t>) {
+    return json::Raw{};
+  } else if constexpr (std::same_as<D, const char*> ||
+                       std::same_as<D, char*>) {
+    if (!_data) return json::Raw{};
+    return json::Raw::from_trusted_string(
+        json::write<WirePs...>(std::string(_data)));
+  } else if constexpr (std::is_array_v<D> &&
+                       std::same_as<std::remove_cv_t<std::remove_extent_t<D>>,
+                                    char>) {
+    return json::Raw::from_trusted_string(
+        json::write<WirePs...>(std::string(_data)));
+  } else if constexpr (std::same_as<D, std::string_view>) {
+    return json::Raw::from_trusted_string(
+        json::write<WirePs...>(std::string(_data)));
+  } else {
+    return json::Raw::from_trusted_string(json::write<WirePs...>(_data));
+  }
+}
+
+template <class T>
+struct is_tagged_union : std::false_type {};
+
+template <rfl::internal::StringLiteral Discriminator, class... Alts>
+struct is_tagged_union<TaggedUnion<Discriminator, Alts...>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_tagged_union_v =
+    is_tagged_union<std::remove_cvref_t<T>>::value;
+
+}  // namespace internal
+
+/// Wire-encoded failure payload (protocol-independent).
+///
+/// When `has_code` is `false`, protocol adapters choose their default
+/// application error code (`-32000` in JSON-RPC 2.0). When `has_code` is
+/// `true`, `code` is preserved verbatim (including `0`). When `error` is
+/// `std::nullopt`, JSON-RPC 2.0 omits the `data` member.
+struct EncodedFailure {
+  std::optional<json::Raw> error = std::nullopt;
+  std::string message{};
+  int code = 0;
+  bool has_code = false;
+};
+
+/// Unexpected defect (uncaught exception, unknown method, internal bug).
+struct Defect {
+  std::string message{};
+  std::string name{"Error"};
+  int code = -32603;
+};
+
+/// Protocol-independent terminal outcome for a single RPC invocation.
+struct Response {
+  struct Success {
+    json::Raw value{};
+  };
+  struct Failure {
+    EncodedFailure failure{};
+  };
+  struct Die {
+    Defect defect{};
+  };
+
+  std::variant<Success, Failure, Die> body;
+
+  static Response ok(json::Raw _value) {
+    return Response{Success{std::move(_value)}};
+  }
+
+  static Response fail(json::Raw _error, std::string _message) {
+    return Response{Failure{
+        EncodedFailure{std::move(_error), std::move(_message), 0, false}}};
+  }
+
+  static Response fail(json::Raw _error, std::string _message,
+                       const int _code) {
+    return Response{Failure{
+        EncodedFailure{std::move(_error), std::move(_message), _code, true}}};
+  }
+
+  /// Creates an untagged RPC error response (`code`, `message`, optional raw
+  /// JSON `data`). Preserves `code == 0` verbatim and omits `data` when
+  /// `std::nullopt`.
+  static Response error(const int _code, std::string _message,
+                        std::optional<json::Raw> _data = std::nullopt) {
+    return Response{Failure{
+        EncodedFailure{std::move(_data), std::move(_message), _code, true}}};
+  }
+
+  static Response die(std::string _message, const int _code = -32603,
+                      std::string _name = "Error") {
+    return Response{
+        Die{Defect{std::move(_message), std::move(_name), _code}}};
+  }
+};
+
+/// Standard untagged RPC error (`code`, `message`, optional raw JSON `data`).
+/// Aliased as `rfl::rpc::jsonrpc::Error` for standard JSON-RPC 2.0 APIs that
+/// do not wrap `error.data` in a `_tag` object.
+struct RpcError {
+  int code = -32000;
+  std::string message{};
+  std::optional<json::Raw> data = std::nullopt;
+
+  Response to_response() const {
+    return Response::error(code, message, data);
+  }
+
+  operator Response() const { return to_response(); }
+
+  template <class... WirePs, class Data>
+  static RpcError make(const int _code, std::string _message,
+                       const Data& _data) {
+    return RpcError{
+        .code = _code,
+        .message = std::move(_message),
+        .data = internal::serialize_untagged_data<WirePs...>(_data),
+    };
+  }
+};
+
+/// Helper for creating a defect outcome inside a handler.
+inline Defect die(std::string _message, const int _code = -32603,
+                  std::string _name = "Error") {
+  return Defect{std::move(_message), std::move(_name), _code};
+}
+
+namespace internal {
+
+template <bool IncludeRpcError, class SuccessType, class... ErrorTypes>
+struct OutcomeStorage {
+  using type = std::variant<SuccessType, ErrorTypes..., RpcError, Defect>;
+};
+
+template <class SuccessType, class... ErrorTypes>
+struct OutcomeStorage<false, SuccessType, ErrorTypes...> {
+  using type = std::variant<SuccessType, ErrorTypes..., Defect>;
+};
+
+}  // namespace internal
+
+/// Typed RPC handler result: either `Success`, one of the declared domain
+/// `Errors...`, an untagged `RpcError`, or a `Defect`.
+///
+/// - `Success` is serialized untagged as the RPC result.
+/// - Any `E` in `Errors...` is serialized tagged (`_tag`) as a typed failure
+///   (except `RpcError`, which is emitted untagged).
+/// - `Defect` becomes a protocol defect (`-32603` in JSON-RPC 2.0).
+template <class SuccessType, class... ErrorTypes>
+class Outcome {
+ public:
+  static constexpr bool kHasExplicitRpcError =
+      std::same_as<SuccessType, RpcError> ||
+      (std::same_as<ErrorTypes, RpcError> || ...);
+  using success_type = SuccessType;
+  using storage_type = typename internal::OutcomeStorage<
+      !kHasExplicitRpcError, SuccessType, ErrorTypes...>::type;
+
+  Outcome(SuccessType _value)
+      : storage_(std::in_place_index<0>, std::move(_value)) {}
+
+  template <class E>
+    requires((std::same_as<std::remove_cvref_t<E>, ErrorTypes> || ...) &&
+             !std::same_as<std::remove_cvref_t<E>, SuccessType>)
+  Outcome(E&& _error) : storage_(std::forward<E>(_error)) {}
+
+  Outcome(RpcError _error)
+    requires(!kHasExplicitRpcError)
+      : storage_(std::move(_error)) {}
+
+  Outcome(Defect _defect) : storage_(std::move(_defect)) {}
+
+  bool is_success() const noexcept { return storage_.index() == 0; }
+
+  const storage_type& storage() const noexcept { return storage_; }
+  storage_type& storage() noexcept { return storage_; }
+
+  template <class... WirePs>
+  Response encode() const {
+    return std::visit(
+        [&]<class T>(const T& _val) -> Response {
+          if constexpr (std::same_as<T, Defect>) {
+            return Response{Response::Die{_val}};
+          } else if constexpr (std::same_as<T, RpcError>) {
+            return _val.to_response();
+          } else if constexpr (std::same_as<T, SuccessType>) {
+            if constexpr (std::same_as<SuccessType, Nothing>) {
+              return Response::ok(json::Raw{});
+            } else {
+              return Response::ok(
+                  json::Raw::from_trusted_string(json::write<WirePs...>(_val)));
+            }
+          } else {
+            return encode_failure<WirePs...>(_val);
+          }
+        },
+        storage_);
+  }
+
+  template <class... WirePs, class E>
+  static Response encode_failure(const E& _err) {
+    std::string raw_json;
+    if constexpr (internal::is_tagged_union_v<E>) {
+      raw_json = json::write<WirePs...>(_err);
+    } else {
+      raw_json = json::write<WirePs...>(TaggedUnion<"_tag", E>(_err));
+    }
+    const std::string msg = internal::extract_error_message(_err, raw_json);
+    const std::optional<int> code = internal::extract_error_code_opt(_err);
+    if (code.has_value()) {
+      return Response::fail(json::Raw::from_trusted_string(std::move(raw_json)),
+                            msg, *code);
+    }
+    return Response::fail(json::Raw::from_trusted_string(std::move(raw_json)),
+                          msg);
+  }
+
+ private:
+  storage_type storage_;
+};
+
+/// Declarative unary RPC procedure contract whose JSON Schema matches the
+/// `{ payload, output: TaggedUnion<"_tag", Success, Errors...> }` shape used
+/// by schema and manifest code generators.
+template <rfl::internal::StringLiteral Name, class PayloadType,
+          class SuccessType, class... ErrorTypes>
+struct Procedure {
+  static constexpr auto name = Name;
+  using Payload = PayloadType;
+  using Success = SuccessType;
+  using Errors = std::tuple<ErrorTypes...>;
+  using Output = TaggedUnion<"_tag", SuccessType, ErrorTypes...>;
+  using OutcomeType = Outcome<SuccessType, ErrorTypes...>;
+
+  PayloadType payload;
+  Output output;
+};
+
+/// A tuple of procedure contracts, ready for `rfl::rpc::to_schema<Group>()`.
+template <class... Procedures>
+using Group = std::tuple<Procedures...>;
+
+namespace internal {
+
+template <class T>
+struct is_outcome : std::false_type {};
+
+template <class S, class... Es>
+struct is_outcome<Outcome<S, Es...>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_outcome_v = is_outcome<std::remove_cvref_t<T>>::value;
+
+template <class T>
+struct is_result : std::false_type {};
+
+template <class T>
+struct is_result<Result<T>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_result_v = is_result<std::remove_cvref_t<T>>::value;
+
+}  // namespace internal
+
+}  // namespace rfl::rpc
+
+#endif
