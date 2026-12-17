@@ -16,6 +16,7 @@
 #include "../internal/exceptions.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/is_validator.hpp"
+#include "../internal/no_duplicate_keys_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
 #include "StringMapKey.hpp"
@@ -32,6 +33,12 @@ class MapReader {
       std::remove_cvref_t<typename MapType::value_type::second_type>;
 
  public:
+  static constexpr bool no_duplicate_keys =
+      internal::no_duplicate_keys_v<ProcessorsType>;
+  static_assert(!no_duplicate_keys ||
+                    internal::reader_supports_no_duplicate_keys_v<R>,
+                "rfl::NoDuplicateKeys is not supported by this reader.");
+
   /**
    * @brief Constructor.
    *
@@ -71,6 +78,14 @@ class MapReader {
         errors_->emplace_back(wrap_field_error(_name, std::move(res).error()));
       }
     }
+  }
+
+  /**
+   * @brief Records a field-level error reported directly by the reader (for
+   * example, a duplicate key).
+   */
+  void add_error(Error&& _err) const {
+    errors_->emplace_back(std::move(_err));
   }
 
  private:
