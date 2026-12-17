@@ -8,10 +8,12 @@
 
 #include "../Metadata.hpp"
 #include "../NamedTuple.hpp"
+#include "../SchemaName.hpp"
 #include "../internal/no_field_names_v.hpp"
 #include "../internal/no_optionals_v.hpp"
 #include "NamedTupleParser.hpp"
 #include "Parser_base.hpp"
+#include "make_type_name.hpp"
 #include "schema/Type.hpp"
 
 namespace rfl::parsing {
@@ -38,19 +40,33 @@ struct Parser<R, W, NamedTuple<FieldTypes...>, ProcessorsType>
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions) noexcept {
     using NT = NamedTuple<FieldTypes...>;
-    std::span<const FieldMeta> field_meta;
-    if constexpr (internal::has_field_metadata_v<NT>) {
-      field_meta = internal::get_field_metadata<NT>();
-    }
-    auto s = Base::template to_schema<void, void>(_definitions, nullptr,
-                                                  field_meta);
-    if constexpr (internal::has_struct_description_v<NT>) {
-      const auto desc = internal::get_struct_description<NT>();
-      if (!desc.empty()) {
-        s = schema::wrap_description(std::move(s), std::string(desc));
+    const auto build_inline = [&]() {
+      std::span<const FieldMeta> field_meta;
+      if constexpr (internal::has_field_metadata_v<NT>) {
+        field_meta = internal::get_field_metadata<NT>();
+      }
+      auto s = Base::template to_schema<void, void>(_definitions, nullptr,
+                                                    field_meta);
+      if constexpr (internal::has_struct_description_v<NT>) {
+        const auto desc = internal::get_struct_description<NT>();
+        if (!desc.empty()) {
+          s = schema::wrap_description(std::move(s), std::string(desc));
+        }
+      }
+      return s;
+    };
+    if constexpr (internal::has_schema_name_v<NT>) {
+      const auto name = internal::get_schema_name<NT>();
+      if (!name.empty()) {
+        const auto key = definition_key<NT>(name);
+        if (_definitions->find(key) == _definitions->end()) {
+          (*_definitions)[key] = schema::Type{schema::Type::Integer{}};
+          (*_definitions)[key] = build_inline();
+        }
+        return schema::Type{schema::Type::Reference{name}};
       }
     }
-    return s;
+    return build_inline();
   }
 };
 

@@ -87,6 +87,11 @@ struct rfl::Metadata<test_no_exceptions_rtti::OobProfile> {
   }};
 };
 
+template <>
+struct rfl::SchemaName<test_no_exceptions_rtti::OobProfile> {
+  static constexpr std::string_view value = "OobProfile";
+};
+
 int main() {
   using namespace test_no_exceptions_rtti;
 
@@ -208,6 +213,14 @@ int main() {
   RFL_NOEX_CHECK(frozen.has_value());
   RFL_NOEX_CHECK(frozen->get<"percent">() == 80);
   RFL_NOEX_CHECK(*rfl::to_view(*frozen).get<"online">() == true);
+
+  // 7. Stable SchemaName overrides under -fno-exceptions -fno-rtti
+  const std::string named_schema = rfl::json::to_schema<OobProfile>();
+  RFL_NOEX_CHECK(named_schema.find(R"("$ref":"#/$defs/OobProfile")") !=
+                 std::string::npos);
+  RFL_NOEX_CHECK(named_schema.find(R"("OobProfile":{)") != std::string::npos);
+  RFL_NOEX_CHECK(named_schema.find("test_no_exceptions_rtti") ==
+                 std::string::npos);
 
   return 0;
 }

@@ -59,6 +59,7 @@
 #include "rfl/Ref.hpp"
 #include "rfl/Rename.hpp"
 #include "rfl/Required.hpp"
+#include "rfl/SchemaName.hpp"
 #include "rfl/Settings.hpp"
 #include "rfl/Short.hpp"
 #include "rfl/Size.hpp"

@@ -9,9 +9,11 @@
 #include "../Metadata.hpp"
 #include "../Readonly.hpp"
 #include "../Result.hpp"
+#include "../SchemaName.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "Parser_base.hpp"
 #include "Parser_named_tuple.hpp"
+#include "make_type_name.hpp"
 #include "schema/Type.hpp"
 
 namespace rfl::parsing {
@@ -37,24 +39,38 @@ struct Parser<R, W, internal::ReadonlyNamedTuple<FieldTypes...>,
 
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions) noexcept {
-    if constexpr (internal::has_field_metadata_v<RoType> ||
-                  internal::has_struct_description_v<RoType>) {
-      std::span<const FieldMeta> field_meta;
-      if constexpr (internal::has_field_metadata_v<RoType>) {
-        field_meta = internal::get_field_metadata<RoType>();
-      }
-      auto s = InnerParser::Base::template to_schema<void, void>(
-          _definitions, nullptr, field_meta);
-      if constexpr (internal::has_struct_description_v<RoType>) {
-        const auto desc = internal::get_struct_description<RoType>();
-        if (!desc.empty()) {
-          s = schema::wrap_description(std::move(s), std::string(desc));
+    const auto build_inline = [&]() {
+      if constexpr (internal::has_field_metadata_v<RoType> ||
+                    internal::has_struct_description_v<RoType>) {
+        std::span<const FieldMeta> field_meta;
+        if constexpr (internal::has_field_metadata_v<RoType>) {
+          field_meta = internal::get_field_metadata<RoType>();
         }
+        auto s = InnerParser::Base::template to_schema<void, void>(
+            _definitions, nullptr, field_meta);
+        if constexpr (internal::has_struct_description_v<RoType>) {
+          const auto desc = internal::get_struct_description<RoType>();
+          if (!desc.empty()) {
+            s = schema::wrap_description(std::move(s), std::string(desc));
+          }
+        }
+        return s;
+      } else {
+        return InnerParser::to_schema(_definitions);
       }
-      return s;
-    } else {
-      return InnerParser::to_schema(_definitions);
+    };
+    if constexpr (internal::has_schema_name_v<RoType>) {
+      const auto name = internal::get_schema_name<RoType>();
+      if (!name.empty()) {
+        const auto key = definition_key<RoType>(name);
+        if (_definitions->find(key) == _definitions->end()) {
+          (*_definitions)[key] = schema::Type{schema::Type::Integer{}};
+          (*_definitions)[key] = build_inline();
+        }
+        return schema::Type{schema::Type::Reference{name}};
+      }
     }
+    return build_inline();
   }
 };
 
