@@ -25,6 +25,7 @@ SOFTWARE.
 */
 
 #include "rfl/Generic.hpp"
+#include "rfl/internal/exceptions.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -52,7 +53,9 @@ RFL_COLD void drain_generic_iterative(Generic& _root) noexcept {
     }
     return false;
   };
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     std::vector<Generic> worklist;
     auto drain_children = [&](Generic& _node) {
       if (auto* obj = std::get_if<Generic::Object>(&_node.get())) {
@@ -79,8 +82,10 @@ RFL_COLD void drain_generic_iterative(Generic& _root) noexcept {
       worklist.pop_back();
       drain_children(cur);
     }
+#if RFL_HAS_EXCEPTIONS
   } catch (...) {
   }
+#endif
 }
 
 }  // namespace

@@ -13,6 +13,7 @@
 #include <type_traits>
 
 #include "../Result.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/direct/TypeTraits.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
@@ -203,7 +204,9 @@ struct ParserTimePoint {
   }
 
   static Result<TimePointType> from_string(const std::string& _str) noexcept {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       std::tm tm{};
       const char* str = _str.c_str();
       const char* rest = parse_datetime(str, &tm);
@@ -243,11 +246,13 @@ struct ParserTimePoint {
       }
 
       return from_secs_and_ns(total_secs, frac_ns);
+#if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       return error(e.what());
     } catch (...) {
       return error("Unknown exception while parsing time point.");
     }
+#endif
   }
 
   static bool is_digit(const char c) noexcept { return c >= '0' && c <= '9'; }

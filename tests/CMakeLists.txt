@@ -22,6 +22,7 @@ if (REFLECTCPP_JSON)
     add_subdirectory(cli)
     add_subdirectory(env)
     add_subdirectory(rpc)
+    add_subdirectory(no_exceptions)
 endif ()
 
 if (REFLECTCPP_AVRO)

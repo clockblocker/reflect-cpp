@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "../Metadata.hpp"
 #include "../Result.hpp"
 #include "../Tuple.hpp"
 #include "../internal/is_array.hpp"
@@ -17,7 +18,8 @@
 
 namespace rfl::parsing {
 
-template <class R, class W, class _ViewType, class ProcessorsType>
+template <class R, class W, class _ViewType, class ProcessorsType,
+          class MetaTraits = void>
 class ViewReaderWithStrippedFieldNames {
  public:
   using InputVarType = typename R::InputVarType;
@@ -86,21 +88,36 @@ class ViewReaderWithStrippedFieldNames {
     constexpr auto name = FieldType::name();
     if (_i == i) {
       std::get<i>(*_found) = true;
-      auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
-      if (!res) {
-        if (variant_probe_suppress_errors()) [[unlikely]] {
-          _errors->mark_suppressed_failure();
+      if constexpr (internal::meta_field_skip_read_v<MetaTraits, i>) {
+        if constexpr (std::is_pointer_v<OriginalType>) {
+          using RawTarget = std::remove_pointer_t<OriginalType>;
+          using NonConstT = std::remove_const_t<RawTarget>;
+          if constexpr (std::is_default_constructible_v<NonConstT>) {
+            ::new (const_cast<NonConstT*>(rfl::get<i>(*_view))) NonConstT();
+            std::get<i>(*_set) = true;
+          }
         } else {
-          _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
+          std::get<i>(*_set) = true;
         }
         return;
-      }
-      if constexpr (std::is_pointer_v<OriginalType>) {
-        move_to(rfl::get<i>(*_view), &(*res));
       } else {
-        rfl::get<i>(*_view) = std::move(*res);
+        auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
+        if (!res) {
+          if (variant_probe_suppress_errors()) [[unlikely]] {
+            _errors->mark_suppressed_failure();
+          } else {
+            _errors->emplace_back(
+                wrap_field_error(name, std::move(res).error()));
+          }
+          return;
+        }
+        if constexpr (std::is_pointer_v<OriginalType>) {
+          move_to(rfl::get<i>(*_view), &(*res));
+        } else {
+          rfl::get<i>(*_view) = std::move(*res);
+        }
+        std::get<i>(*_set) = true;
       }
-      std::get<i>(*_set) = true;
     }
   }
 

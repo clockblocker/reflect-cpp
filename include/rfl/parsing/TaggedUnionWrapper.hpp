@@ -16,6 +16,8 @@ template <class T, class TagType, internal::StringLiteral _discriminator,
           bool _as_const_pointer = true>
 struct TaggedUnionWrapperNoFields {
   using Type = std::remove_cvref_t<T>;
+  using RflMetadataTarget = std::remove_cvref_t<T>;
+  static constexpr std::size_t kRflMetadataFieldOffset = 1;
   using FlattenedType =
       std::conditional_t<_as_const_pointer, const Type*, Type>;
   rfl::Rename<_discriminator, TagType> tag;
@@ -26,6 +28,8 @@ template <class T, class TagType, internal::StringLiteral _discriminator,
           bool _as_const_pointer = true>
 struct TaggedUnionWrapperWithFields {
   using Type = T;
+  using RflMetadataTarget = std::remove_cvref_t<T>;
+  static constexpr std::size_t kRflMetadataFieldOffset = 1;
   using FlattenedType =
       std::conditional_t<_as_const_pointer, const Type*, Type>;
   rfl::Field<_discriminator, TagType> tag;

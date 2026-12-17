@@ -3,6 +3,7 @@ MIT License
 */
 
 #include "rfl/json/internal/DirectGeneric.hpp"
+#include "rfl/internal/exceptions.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -545,7 +546,7 @@ RFL_COLD void write_generic_iterative(DirectJsonBuf& _buf,
         break;
       }
       default:
-        throw std::bad_variant_access();
+        RFL_THROW_OR_ABORT(std::bad_variant_access());
     }
   }
 }
@@ -584,7 +585,7 @@ void write_generic_impl(DirectJsonBuf& _buf, const Generic& _val,
       return;
     }
     default:
-      throw std::bad_variant_access();
+      RFL_THROW_OR_ABORT(std::bad_variant_access());
   }
 }
 

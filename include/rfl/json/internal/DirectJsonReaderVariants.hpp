@@ -12,6 +12,7 @@
 
 #include "../../Generic.hpp"
 #include "../../internal/bind_to_tuple.hpp"
+#include "../../internal/default_tag.hpp"
 #include "../../internal/direct/KeyHash.hpp"
 #include "../../internal/direct/StructMeta.hpp"
 #include "../../internal/direct/TypeTraits.hpp"
@@ -141,6 +142,20 @@ struct DirectJsonReaderVariants {
     static_assert(!Lookup::has_duplicates(),
                   "Duplicate tags are not allowed inside tagged unions.");
     static constexpr std::string_view kDisc = Info::kDisc.string_view();
+    static constexpr bool kHasDefaultTag =
+        rfl::internal::has_default_tag_v<ProcessorsType, Info::kDisc>;
+    if constexpr (kHasDefaultTag) {
+      static_assert(
+          rfl::internal::default_tag_count_v<ProcessorsType, Info::kDisc> <= 1,
+          "Multiple rfl::DefaultTag processors for the same discriminator are "
+          "not allowed.");
+      static_assert(
+          Lookup::find(rfl::internal::default_tag_literal_v<ProcessorsType,
+                                                            Info::kDisc>
+                           .string_view()) >= 0,
+          "rfl::DefaultTag default value must match one of the TaggedUnion "
+          "alternatives' tags.");
+    }
 
     if (p >= _end || *p != '{') [[unlikely]]
       return nullptr;
@@ -148,40 +163,66 @@ struct DirectJsonReaderVariants {
       return signal_direct_depth_exceeded();
     const char* const obj_start = p;
     p = skip_ws_fast(p + 1, _end);
-    if (p >= _end || *p == '}') [[unlikely]]
+    if (p >= _end) [[unlikely]]
       return nullptr;
+    if constexpr (!kHasDefaultTag) {
+      if (*p == '}') [[unlikely]]
+        return nullptr;
+    }
 
     bool disc_was_first = false;
+    bool disc_defaulted = false;
     std::string_view tag_sv;
     const char* after_disc_val = nullptr;
     int alt_idx = -1;
 
-    if constexpr (is_simple_json_key(kDisc)) {
-      constexpr auto kCk = make_prefixed_key_colon<',', kDisc.size()>(kDisc);
-      constexpr std::size_t kKeyColonLen = kDisc.size() + 3U;
-      if (static_cast<std::size_t>(_end - p) >= kKeyColonLen &&
-          std::memcmp(p, kCk.data + 1, kKeyColonLen) == 0) [[likely]] {
-        const char* vp = skip_ws_fast(p + kKeyColonLen, _end);
-        if (vp < _end && *vp == '"') [[likely]] {
-          const char* const tstart = vp + 1;
-          const char* const tsp = find_json_str_special(tstart, _end);
-          if (tsp < _end && *tsp == '"') [[likely]] {
-            tag_sv = std::string_view(tstart,
-                                      static_cast<std::size_t>(tsp - tstart));
-            after_disc_val = tsp + 1;
-            disc_was_first = true;
-            alt_idx = Lookup::find(tag_sv);
+    if (*p != '}') {
+      if constexpr (is_simple_json_key(kDisc)) {
+        constexpr auto kCk = make_prefixed_key_colon<',', kDisc.size()>(kDisc);
+        constexpr std::size_t kKeyColonLen = kDisc.size() + 3U;
+        if (static_cast<std::size_t>(_end - p) >= kKeyColonLen &&
+            std::memcmp(p, kCk.data + 1, kKeyColonLen) == 0) [[likely]] {
+          const char* vp = skip_ws_fast(p + kKeyColonLen, _end);
+          if (vp < _end && *vp == '"') [[likely]] {
+            const char* const tstart = vp + 1;
+            const char* const tsp = find_json_str_special(tstart, _end);
+            if (tsp < _end && *tsp == '"') [[likely]] {
+              tag_sv = std::string_view(tstart,
+                                        static_cast<std::size_t>(tsp - tstart));
+              after_disc_val = tsp + 1;
+              disc_was_first = true;
+              alt_idx = Lookup::find(tag_sv);
+            }
           }
         }
       }
-    }
-    if (!disc_was_first) [[unlikely]] {
-      std::string tag_scratch;
-      if (!peek_discriminator_in_object(p, _end, kDisc, tag_sv, tag_scratch,
-                                        _depth + 1)) {
-        return nullptr;
+      if (!disc_was_first) [[unlikely]] {
+        std::string tag_scratch;
+        bool key_missing = false;
+        if (!peek_discriminator_in_object(p, _end, kDisc, tag_sv, tag_scratch,
+                                          _depth + 1, &key_missing)) {
+          if constexpr (kHasDefaultTag) {
+            if (key_missing) {
+              tag_sv = rfl::internal::default_tag_literal_v<ProcessorsType,
+                                                            Info::kDisc>
+                           .string_view();
+              alt_idx = Lookup::find(tag_sv);
+              disc_defaulted = true;
+            } else {
+              return nullptr;
+            }
+          } else {
+            return nullptr;
+          }
+        } else {
+          alt_idx = Lookup::find(tag_sv);
+        }
       }
+    } else if constexpr (kHasDefaultTag) {
+      tag_sv = rfl::internal::default_tag_literal_v<ProcessorsType, Info::kDisc>
+                   .string_view();
       alt_idx = Lookup::find(tag_sv);
+      disc_defaulted = true;
     }
     if (alt_idx < 0) [[unlikely]]
       return nullptr;
@@ -224,7 +265,7 @@ struct DirectJsonReaderVariants {
           }
         } else if constexpr (is_direct_struct_v<CleanAlt, ProcessorsType>) {
           const char* field_p = p;
-          const std::string_view* ign = &kDisc;
+          const std::string_view* ign = disc_defaulted ? nullptr : &kDisc;
           if (disc_was_first) {
             const char* q = skip_ws_fast(after_disc_val, _end);
             if (q >= _end) return;
@@ -267,7 +308,13 @@ struct DirectJsonReaderVariants {
           }
         } else if constexpr (direct::is_direct_empty_struct_v<CleanAlt> &&
                              std::is_default_constructible_v<CleanAlt>) {
-          if (disc_was_first) {
+          if (disc_defaulted) {
+            if (p < _end && *p == '}') [[likely]] {
+              assign_or_emplace(CleanAlt{});
+              res_end = p + 1;
+              return;
+            }
+          } else if (disc_was_first) {
             const char* q = skip_ws_fast(after_disc_val, _end);
             if (q < _end && *q == '}') [[likely]] {
               assign_or_emplace(CleanAlt{});
@@ -281,7 +328,7 @@ struct DirectJsonReaderVariants {
               assign_or_emplace(CleanAlt{});
               res_end = end_obj;
             }
-          } else if (!disc_was_first) {
+          } else if (!disc_was_first && !disc_defaulted) {
             // Verify the object contains ONLY the single discriminator key.
             std::string_view ksv;
             std::string kscratch;

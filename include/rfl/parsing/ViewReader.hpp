@@ -9,9 +9,11 @@
 #include <type_traits>
 #include <utility>
 
+#include "../Metadata.hpp"
 #include "../Tuple.hpp"
 #include "../internal/always_inline.hpp"
 #include "../internal/is_array.hpp"
+#include "../internal/no_duplicate_keys_v.hpp"
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
@@ -21,11 +23,18 @@
 
 namespace rfl::parsing {
 
-template <class R, class W, class _ViewType, class ProcessorsType>
+template <class R, class W, class _ViewType, class ProcessorsType,
+          class MetaTraits = void>
 class ViewReader {
  public:
   using InputVarType = typename R::InputVarType;
   using ViewType = _ViewType;
+
+  static constexpr bool no_duplicate_keys =
+      internal::no_duplicate_keys_v<ProcessorsType>;
+  static_assert(!no_duplicate_keys ||
+                    internal::reader_supports_no_duplicate_keys_v<R>,
+                "rfl::NoDuplicateKeys is not supported by this reader.");
 
   static constexpr size_t size_ = ViewType::size();
 
@@ -55,6 +64,16 @@ class ViewReader {
     if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
     assign_to_matching_field(*r_, _name, _var, view_, errors_, found_, set_,
                              std::make_integer_sequence<int, size_>());
+  }
+
+  /**
+   * @brief Records a field-level error reported directly by the reader (for
+   * example, a duplicate key).
+   */
+  void add_error(Error&& _err) const {
+    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
+    errors_->reserve(size_);
+    errors_->emplace_back(std::move(_err));
   }
 
   /**
@@ -114,25 +133,40 @@ class ViewReader {
         is_matching<i, FieldType>(_current_name_or_index)) {
       std::get<i>(*_found) = true;
       *_already_assigned = true;
-      auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
-      if (!res) [[unlikely]] {
-        constexpr auto name = FieldType::name();
-        // Reserve lazily to avoid error-vector reallocations while keeping
-        // successful reads allocation-free.
-        if (variant_probe_suppress_errors()) [[unlikely]] {
-          _errors->mark_suppressed_failure();
+      if constexpr (internal::meta_field_skip_read_v<MetaTraits, i>) {
+        if constexpr (std::is_pointer_v<OriginalType>) {
+          using RawTarget = std::remove_pointer_t<OriginalType>;
+          using NonConstT = std::remove_const_t<RawTarget>;
+          if constexpr (std::is_default_constructible_v<NonConstT>) {
+            ::new (const_cast<NonConstT*>(rfl::get<i>(*_view))) NonConstT();
+            std::get<i>(*_set) = true;
+          }
         } else {
-          _errors->reserve(size_);
-          _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
+          std::get<i>(*_set) = true;
         }
         return;
-      }
-      if constexpr (std::is_pointer_v<OriginalType>) {
-        move_to(rfl::get<i>(*_view), &(*res));
       } else {
-        rfl::get<i>(*_view) = std::move(*res);
+        auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
+        if (!res) [[unlikely]] {
+          constexpr auto name = FieldType::name();
+          // Reserve lazily to avoid error-vector reallocations while keeping
+          // successful reads allocation-free.
+          if (variant_probe_suppress_errors()) [[unlikely]] {
+            _errors->mark_suppressed_failure();
+          } else {
+            _errors->reserve(size_);
+            _errors->emplace_back(
+                wrap_field_error(name, std::move(res).error()));
+          }
+          return;
+        }
+        if constexpr (std::is_pointer_v<OriginalType>) {
+          move_to(rfl::get<i>(*_view), &(*res));
+        } else {
+          rfl::get<i>(*_view) = std::move(*res);
+        }
+        std::get<i>(*_set) = true;
       }
-      std::get<i>(*_set) = true;
     }
   }
 

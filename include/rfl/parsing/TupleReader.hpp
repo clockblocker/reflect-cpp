@@ -10,6 +10,7 @@
 #include "../Result.hpp"
 #include "../Tuple.hpp"
 #include "../internal/always_inline.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/is_array.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "Parser_base.hpp"
@@ -112,9 +113,12 @@ class TupleReader {
       } else {
         // The default value can throw, for instance a Validator whose
         // default value is invalid.
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           ::new (&(rfl::get<_i>(*tuple_))) CurrentType();
           ++num_set_;
+#if RFL_HAS_EXCEPTIONS
         } catch (const std::exception& e) {
           if (variant_probe_suppress_errors()) [[unlikely]] {
             _err->emplace();
@@ -132,6 +136,7 @@ class TupleReader {
           }
           return;
         }
+#endif
       }
     }
   }

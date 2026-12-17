@@ -36,6 +36,7 @@ SOFTWARE.
 #include <utility>
 #include <vector>
 
+#include "rfl/internal/exceptions.hpp"
 #include "rfl/json/internal/DirectGeneric.hpp"
 #include "rfl/json/internal/DirectJsonBuf.hpp"
 #define RFL_JSON_DIAG_IMPL_ONLY
@@ -242,8 +243,11 @@ Result<Raw> Raw::from_json_obj(const Reader::InputVarType& _var) {
   if (!_var.val_) {
     return error("Cannot construct rfl::json::Raw from null JSON value.");
   }
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     return Raw(internal::write_dom_node_to_string(_var.val_, 0));
+#if RFL_HAS_EXCEPTIONS
   } catch (const std::exception& _e) {
     return error(
         std::string("Could not serialize JSON value into rfl::json::Raw: ") +
@@ -251,6 +255,7 @@ Result<Raw> Raw::from_json_obj(const Reader::InputVarType& _var) {
   } catch (...) {
     return error("Could not serialize JSON value into rfl::json::Raw.");
   }
+#endif
 }
 
 Result<Generic> Raw::to_generic() const {
@@ -261,8 +266,11 @@ Result<Generic> Raw::to_generic() const {
 }
 
 Result<Raw> Raw::from_generic(const Generic& _g) noexcept {
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     return Raw(internal::write_generic_direct_str(_g));
+#if RFL_HAS_EXCEPTIONS
   } catch (const std::exception& _e) {
     return error(
         std::string("Could not serialize rfl::Generic into rfl::json::Raw: ") +
@@ -270,6 +278,7 @@ Result<Raw> Raw::from_generic(const Generic& _g) noexcept {
   } catch (...) {
     return error("Could not serialize rfl::Generic into rfl::json::Raw.");
   }
+#endif
 }
 
 }  // namespace rfl::json

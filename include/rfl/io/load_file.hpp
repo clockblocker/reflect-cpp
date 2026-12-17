@@ -11,13 +11,16 @@
 #include <system_error>
 
 #include "../Result.hpp"
+#include "../internal/exceptions.hpp"
 
 namespace rfl::io::internal {
 
 template <class Container>
 Result<Container> load_file(const std::string& _fname,
                             const std::ios::openmode _mode) {
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     std::ifstream input(_fname, _mode);
     if (!input.is_open()) {
       return error("Unable to open file '" + _fname + "' for reading.");
@@ -56,9 +59,11 @@ Result<Container> load_file(const std::string& _fname,
       bytes.insert(bytes.end(), buffer.data(), buffer.data() + input.gcount());
     } while (!input.eof());
     return bytes;
+#if RFL_HAS_EXCEPTIONS
   } catch (const std::exception& e) {
     return error("Unable to read file '" + _fname + "': " + e.what());
   }
+#endif
 }
 
 }  // namespace rfl::io::internal

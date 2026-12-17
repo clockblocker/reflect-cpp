@@ -9,6 +9,7 @@
 
 #include "../Error.hpp"
 #include "../always_inline.hpp"
+#include "../exceptions.hpp"
 
 namespace rfl::internal::cpp20 {
 
@@ -380,7 +381,7 @@ class Result {
     if (success_) {
       return std::move(*this).get_t();
     } else {
-      throw std::runtime_error(get_err().what());
+      RFL_THROW_OR_ABORT(std::runtime_error(get_err().what()));
     }
   }
 
@@ -399,7 +400,7 @@ class Result {
     if (success_) {
       return get_t();
     } else {
-      throw std::runtime_error(get_err().what());
+      RFL_THROW_OR_ABORT(std::runtime_error(get_err().what()));
     }
   }
 
@@ -418,7 +419,7 @@ class Result {
     if (success_) {
       return get_t();
     } else {
-      throw std::runtime_error(get_err().what());
+      RFL_THROW_OR_ABORT(std::runtime_error(get_err().what()));
     }
   }
 
@@ -502,7 +503,8 @@ class Result {
   /// @throws std::runtime_error if the Expected contains a value instead of an
   /// error.
   Error&& error() && {
-    if (success_) throw std::runtime_error("Expected does not contain value");
+    if (success_)
+      RFL_THROW_OR_ABORT(std::runtime_error("Expected does not contain value"));
     return std::move(*this).get_err();
   }
 
@@ -511,7 +513,8 @@ class Result {
   /// @throws std::runtime_error if the Expected contains a value instead of an
   /// error.
   Error& error() & {
-    if (success_) throw std::runtime_error("Expected does not contain value");
+    if (success_)
+      RFL_THROW_OR_ABORT(std::runtime_error("Expected does not contain value"));
     return get_err();
   }
 
@@ -520,7 +523,8 @@ class Result {
   /// @throws std::runtime_error if the Expected contains a value instead of an
   /// error.
   const Error& error() const& {
-    if (success_) throw std::runtime_error("Expected does not contain value");
+    if (success_)
+      RFL_THROW_OR_ABORT(std::runtime_error("Expected does not contain value"));
     return get_err();
   }
 

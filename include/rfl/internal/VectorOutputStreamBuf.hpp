@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "exceptions.hpp"
+
 namespace rfl::internal {
 
 /// A lightweight std::streambuf that writes directly into a single
@@ -56,7 +58,7 @@ class VectorOutputStreamBuf final : public std::streambuf {
     if constexpr (sizeof(std::streamsize) > sizeof(std::size_t)) {
       if (_count >
           static_cast<std::streamsize>(std::numeric_limits<std::size_t>::max())) {
-        throw std::length_error("VectorOutputStreamBuf overflow");
+        RFL_THROW_OR_ABORT(std::length_error("VectorOutputStreamBuf overflow"));
       }
     }
     const auto n = static_cast<std::size_t>(_count);
@@ -73,7 +75,7 @@ class VectorOutputStreamBuf final : public std::streambuf {
     }
     flush_put_area();
     if (n > std::numeric_limits<std::size_t>::max() - written_) {
-      throw std::length_error("VectorOutputStreamBuf overflow");
+      RFL_THROW_OR_ABORT(std::length_error("VectorOutputStreamBuf overflow"));
     }
     grow(written_ + n);
     std::memcpy(buf_.data() + written_, _s, n);

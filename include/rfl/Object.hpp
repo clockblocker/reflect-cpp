@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "Result.hpp"
+#include "internal/exceptions.hpp"
 
 namespace rfl {
 
@@ -189,12 +190,16 @@ class Object {
   template <class... Args>
   void insert(const Args&... _values) {
     const std::size_t old_size = data_.size();
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       (data_.push_back(_values), ...);
+#if RFL_HAS_EXCEPTIONS
     } catch (...) {
       drop_live_index();
       throw;
     }
+#endif
     on_appended(old_size);
   }
 
@@ -204,12 +209,16 @@ class Object {
   template <class... Args>
   void insert(Args&&... _values) {
     const std::size_t old_size = data_.size();
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       (data_.emplace_back(std::move(_values)), ...);
+#if RFL_HAS_EXCEPTIONS
     } catch (...) {
       drop_live_index();
       throw;
     }
+#endif
     on_appended(old_size);
   }
 
@@ -582,7 +591,9 @@ class Object {
     if (_min_entries >= HashIndex::kEmpty) [[unlikely]] {
       return nullptr;
     }
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       std::size_t cap = 16;
       while (cap < _min_entries * 2) {
         cap <<= 1U;
@@ -592,9 +603,11 @@ class Object {
         insert_index_entry(*fresh, i);
       }
       return fresh;
+#if RFL_HAS_EXCEPTIONS
     } catch (...) {
       return nullptr;
     }
+#endif
   }
 
   /// Maintains an already-built lazy index on append. When no lookup has ever
@@ -690,8 +703,8 @@ class Object {
   T& at_sv(const std::string_view _key) {
     const auto i = find(_key);
     if (i == size()) {
-      throw std::runtime_error("Key named '" + std::string(_key) +
-                               "' not found.");
+      RFL_THROW_OR_ABORT(std::runtime_error("Key named '" + std::string(_key) +
+                                            "' not found."));
     }
     return data_[i].second;
   }
@@ -699,8 +712,8 @@ class Object {
   const T& at_sv(const std::string_view _key) const {
     const auto i = find(_key);
     if (i == size()) {
-      throw std::runtime_error("Key named '" + std::string(_key) +
-                               "' not found.");
+      RFL_THROW_OR_ABORT(std::runtime_error("Key named '" + std::string(_key) +
+                                            "' not found."));
     }
     return data_[i].second;
   }

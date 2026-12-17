@@ -12,7 +12,12 @@
 
 #ifndef ENCHANTUM_THROW
   // additional info such as local variables are here
-  #define ENCHANTUM_THROW(exception, ...) throw exception
+  #if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+    #define ENCHANTUM_THROW(exception, ...) throw exception
+  #else
+    #include <cstdlib>
+    #define ENCHANTUM_THROW(exception, ...) std::abort()
+  #endif
 #endif
 
 #ifndef ENCHANTUM_MAX_RANGE

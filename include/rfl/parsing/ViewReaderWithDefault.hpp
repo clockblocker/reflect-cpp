@@ -10,9 +10,12 @@
 #include <type_traits>
 #include <utility>
 
+#include "../Metadata.hpp"
 #include "../Ref.hpp"
 #include "../Tuple.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/is_array.hpp"
+#include "../internal/no_duplicate_keys_v.hpp"
 #include "../internal/no_extra_fields_v.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
@@ -21,11 +24,18 @@
 
 namespace rfl::parsing {
 
-template <class R, class W, class _ViewType, class ProcessorsType>
+template <class R, class W, class _ViewType, class ProcessorsType,
+          class MetaTraits = void>
 class ViewReaderWithDefault {
  public:
   using InputVarType = typename R::InputVarType;
   using ViewType = _ViewType;
+
+  static constexpr bool no_duplicate_keys =
+      internal::no_duplicate_keys_v<ProcessorsType>;
+  static_assert(!no_duplicate_keys ||
+                    internal::reader_supports_no_duplicate_keys_v<R>,
+                "rfl::NoDuplicateKeys is not supported by this reader.");
 
   static constexpr size_t size_ = ViewType::size();
 
@@ -64,6 +74,15 @@ class ViewReaderWithDefault {
   }
 
   /**
+   * @brief Records a field-level error reported directly by the reader (for
+   * example, a duplicate key).
+   */
+  void add_error(Error&& _err) const {
+    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
+    errors_->emplace_back(std::move(_err));
+  }
+
+  /**
    * @brief Returns the size of the view.
    *
    * @return The size of the view.
@@ -93,19 +112,24 @@ class ViewReaderWithDefault {
         _current_name == name) {
       std::get<i>(*_found) = true;
       *_already_assigned = true;
-      auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
-      if (!res) {
-        if (variant_probe_suppress_errors()) [[unlikely]] {
-          _errors->mark_suppressed_failure();
-        } else {
-          _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
-        }
+      if constexpr (internal::meta_field_skip_read_v<MetaTraits, i>) {
         return;
-      }
-      if constexpr (std::is_pointer_v<OriginalType>) {
-        move_to(rfl::get<i>(*_view), &(*res));
       } else {
-        rfl::get<i>(*_view) = std::move(*res);
+        auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
+        if (!res) {
+          if (variant_probe_suppress_errors()) [[unlikely]] {
+            _errors->mark_suppressed_failure();
+          } else {
+            _errors->emplace_back(
+                wrap_field_error(name, std::move(res).error()));
+          }
+          return;
+        }
+        if constexpr (std::is_pointer_v<OriginalType>) {
+          move_to(rfl::get<i>(*_view), &(*res));
+        } else {
+          rfl::get<i>(*_view) = std::move(*res);
+        }
       }
     }
   }
@@ -179,12 +203,16 @@ class ViewReaderWithDefault {
         } else if constexpr (std::is_nothrow_default_constructible_v<
                                  NonConstTarget>) {
           std::destroy_at(ptr);
+#if RFL_HAS_EXCEPTIONS
           try {
+#endif
             ::new (ptr) NonConstTarget(std::move(*_s));
+#if RFL_HAS_EXCEPTIONS
           } catch (...) {
             ::new (ptr) NonConstTarget();
             throw;
           }
+#endif
         } else {
           // Neither move-construction nor default-restoration is noexcept;
           // terminate rather than unwind with a destroyed sub-object.

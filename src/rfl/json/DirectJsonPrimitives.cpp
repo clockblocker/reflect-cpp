@@ -1,4 +1,5 @@
 #include "rfl/json/internal/DirectJsonPrimitives.hpp"
+#include "rfl/internal/exceptions.hpp"
 
 #include <cstring>
 #include <limits>
@@ -220,7 +221,8 @@ const char* parse_dom_number(const char* const p, const char* const _end,
 template <bool _build_dom, bool _whole_doc>
 const char* run_json_iterative(const char* p, const char* const _end,
                                JsonDomDoc* const _doc, std::string* const _err,
-                               const bool _allow_inf_nan) {
+                               const bool _allow_inf_nan,
+                               const std::size_t _max_depth = 0) {
   auto fail = [&](const char* const _msg) -> const char* {
     if constexpr (_whole_doc) {
       if (_err) *_err = _msg;
@@ -294,6 +296,15 @@ const char* run_json_iterative(const char* p, const char* const _end,
     if (p >= _end) return fail_eof();
     const char c = *p;
     if (c == '{') {
+      if (_max_depth > 0 && stack.size() + 1U > _max_depth) [[unlikely]] {
+        if constexpr (_whole_doc) {
+          if (_err) {
+            *_err = "Maximum nesting depth of " + std::to_string(_max_depth) +
+                    " exceeded.";
+          }
+        }
+        return nullptr;
+      }
       JsonDomNode* obj = nullptr;
       if constexpr (_build_dom) {
         obj = _doc->alloc_object();
@@ -314,6 +325,15 @@ const char* run_json_iterative(const char* p, const char* const _end,
         continue;
       }
     } else if (c == '[') {
+      if (_max_depth > 0 && stack.size() + 1U > _max_depth) [[unlikely]] {
+        if constexpr (_whole_doc) {
+          if (_err) {
+            *_err = "Maximum nesting depth of " + std::to_string(_max_depth) +
+                    " exceeded.";
+          }
+        }
+        return nullptr;
+      }
       JsonDomNode* arr = nullptr;
       if constexpr (_build_dom) {
         arr = _doc->alloc_array();
@@ -425,12 +445,16 @@ const char* run_json_iterative(const char* p, const char* const _end,
 /// (`_depth >= 256`), avoiding stack overflow and avoiding any bailout.
 const char* skip_json_value_iterative(const char* p,
                                       const char* const _end) noexcept {
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     return run_json_iterative<false, false>(p, _end, nullptr, nullptr,
                                             direct_reader_allow_inf_nan_flag());
+#if RFL_HAS_EXCEPTIONS
   } catch (...) {
     return nullptr;
   }
+#endif
 }
 
 /// Fast non-validating string-skip used only by `count_json_array_elements`
@@ -558,10 +582,14 @@ RFL_COLD void record_definitive_error(rfl::internal::Error _err) noexcept {
 RFL_COLD void record_definitive_error_msg(const char* const _msg) noexcept {
   auto& tls = direct_reader_tls();
   if (tls.variant_probe_depth == 0 && !tls.definitive_error.has_value()) {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       tls.definitive_error.emplace(_msg ? std::string(_msg) : std::string());
+#if RFL_HAS_EXCEPTIONS
     } catch (...) {
     }
+#endif
   }
 }
 
@@ -569,7 +597,9 @@ RFL_COLD void wrap_definitive_field_error(
     const std::string_view _field_name) noexcept {
   auto& slot = direct_reader_tls().definitive_error;
   if (!slot.has_value()) return;
+#if RFL_HAS_EXCEPTIONS
   try {
+#endif
     const std::string prev = slot->what();
     std::string msg;
     msg.reserve(25U + _field_name.size() + prev.size());
@@ -583,8 +613,10 @@ RFL_COLD void wrap_definitive_field_error(
                      _field_name);
     }
     slot.emplace(std::move(msg), std::move(details));
+#if RFL_HAS_EXCEPTIONS
   } catch (...) {
   }
+#endif
 }
 
 bool& direct_reader_allow_inf_nan_flag() noexcept {
@@ -818,7 +850,8 @@ namespace {
 template <bool _build_dom>
 bool run_json_doc_with_flags(const std::string_view _json_str,
                              const ReadFlag _flag, JsonDomDoc* const _doc,
-                             std::string& _err_out) {
+                             std::string& _err_out,
+                             const std::size_t _max_depth = 0) {
   if constexpr (_build_dom) {
     _doc->reset();
   }
@@ -832,9 +865,9 @@ bool run_json_doc_with_flags(const std::string_view _json_str,
   }
   const bool allow_inf_nan = (_flag & allow_inf_and_nan) != 0U;
   DirectAllowInfNanGuard inf_guard(allow_inf_nan);
-  return run_json_iterative<_build_dom, true>(sv.data(), sv.data() + sv.size(),
-                                              _doc, &_err_out,
-                                              allow_inf_nan) != nullptr;
+  return run_json_iterative<_build_dom, true>(
+             sv.data(), sv.data() + sv.size(), _doc, &_err_out, allow_inf_nan,
+             _max_depth) != nullptr;
 }
 
 }  // namespace
@@ -846,8 +879,10 @@ RFL_COLD bool validate_json_syntax_cold(const std::string_view _json_str,
 }
 
 bool parse_json_dom(const std::string_view _json_str, const ReadFlag _flag,
-                    JsonDomDoc& _doc, std::string& _err) {
-  return run_json_doc_with_flags<true>(_json_str, _flag, &_doc, _err);
+                    JsonDomDoc& _doc, std::string& _err,
+                    const std::size_t _max_depth) {
+  return run_json_doc_with_flags<true>(_json_str, _flag, &_doc, _err,
+                                       _max_depth);
 }
 
 const char* scan_string_slow(const char* p, const char* const _end,
@@ -1097,10 +1132,16 @@ std::size_t count_json_array_elements(const char* p, const char* const _end,
 
 RFL_COLD const char* peek_discriminator_in_object(
     const char* p, const char* const _end, const std::string_view _disc,
-    std::string_view& _tag_sv, std::string& _tag_scratch, const int _depth) {
+    std::string_view& _tag_sv, std::string& _tag_scratch, const int _depth,
+    bool* const _key_missing) {
+  if (_key_missing) *_key_missing = false;
   std::string kscratch;
   for (;;) {
-    if (p >= _end || *p == '}') return nullptr;
+    if (p >= _end) return nullptr;
+    if (*p == '}') {
+      if (_key_missing) *_key_missing = true;
+      return nullptr;
+    }
     std::string_view ksv;
     p = scan_string_view_or_unescape(p, _end, ksv, kscratch);
     if (!p) return nullptr;
@@ -1113,7 +1154,12 @@ RFL_COLD const char* peek_discriminator_in_object(
     p = skip_json_value_fast(p, _end, _depth);
     if (!p) return nullptr;
     p = skip_ws_fast(p, _end);
-    if (p >= _end || *p != ',') return nullptr;
+    if (p >= _end) return nullptr;
+    if (*p == '}') {
+      if (_key_missing) *_key_missing = true;
+      return nullptr;
+    }
+    if (*p != ',') return nullptr;
     p = skip_ws_fast(p + 1, _end);
   }
 }

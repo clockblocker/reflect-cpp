@@ -315,3 +315,83 @@ const std::string custom = rfl::json::to_schema<SearchArgs>({
 - **`omit_schema_keyword`**, **`omit_empty_defs`**, **`omit_empty_required`**: trim wrapper keywords when embedding schemas.
 - **`all_properties_required`**, **`force_additional_properties_false`**, **`no_ref_siblings`**: enforce OpenAI strict-mode invariants directly during emission.
 
+## Out-of-band metadata (`rfl::Metadata`)
+
+When you have many documented fields or long descriptions, wrapping every field in `rfl::Description<"...", T>` or `rfl::Deprecated<"...">` embeds long string literals into your C++ field types, which can increase compile times and symbol sizes. As an opt-in alternative, you can specialize `rfl::Metadata<T>` to attach struct-level and per-field descriptions and deprecation messages out of band without changing the struct definition:
+
+```cpp
+struct Person {
+  std::string first_name;
+  std::string last_name;
+  rfl::Email email;
+  std::optional<int> wage;
+};
+
+template <>
+struct rfl::Metadata<Person> {
+  static constexpr std::string_view description =
+      "Attributes describing a person.";
+  static constexpr std::array<rfl::FieldMeta, 2> fields = {{
+      {.name = "email",
+       .description = "Must be a proper email in the form xxx@xxx.xxx."},
+      {.name = "wage",
+       .description = "Wage in dollars",
+       .deprecation_message = "Use salary instead."},
+  }};
+};
+```
+
+You can also provide `static std::span<const rfl::FieldMeta> fields()` (or return a `const` lvalue reference to a contiguous container) and `static std::string_view description()`, and define them out-of-line in a `.cpp` file so schema prose is kept out of headers entirely. Returning a container by value (such as `std::vector<rfl::FieldMeta>`) is rejected at compile time to prevent dangling views.
+
+### Out-of-band wire traits (`rename`, `default_if_missing`, `skip_read`, `skip_write`)
+
+When `rfl::Metadata<T>::fields` is usable in a constant expression (`static constexpr`), the same specialization can also configure wire names, defaults, and skip behavior without wrapping fields in `rfl::Rename`, `rfl::DefaultVal`, or `rfl::Skip*` — keeping public domain headers completely free of `reflect-cpp` wrapper types:
+
+```cpp
+// Public domain header (zero reflect-cpp includes or wrappers):
+struct ProfileOptions {
+  bool supportResourceCounts = true;
+  bool emitQir = false;
+  int maxRetries = 3;
+};
+
+struct BackendEntry {
+  std::string name;
+  bool isDefault = false;
+  std::string apiSecret;
+  void* runtimeHandle = nullptr;
+};
+
+// Private serialization adapter header:
+template <>
+struct rfl::Metadata<ProfileOptions> {
+  // Scoped equivalent of rfl::DefaultIfMissing for ProfileOptions only.
+  static constexpr bool default_if_missing = true;
+};
+
+template <>
+struct rfl::Metadata<BackendEntry> {
+  static constexpr std::array<rfl::FieldMeta, 3> fields = {{
+      {.name = "isDefault",
+       .description = "Whether this backend is selected by default.",
+       .rename = "default",
+       .default_if_missing = true},
+      {.name = "apiSecret", .skip_write = true},
+      {.name = "runtimeHandle", .skip_read = true, .skip_write = true},
+  }};
+};
+```
+
+- **Scoped `default_if_missing`:** `static constexpr bool default_if_missing = true` makes all fields of `T` optional with their C++ defaults during deserialization and schema generation without applying globally to enclosing structs.
+- **Per-field `default_if_missing`:** Makes a single field optional on input (preserving its C++ in-class initializer when `T` is default-constructible, or value-initializing `FieldType{}` when `T` contains non-default-constructible required fields such as `rfl::Ref` or `rfl::TaggedUnion`).
+- **Explicit `rename`:** Overrides the wire name and takes precedence over case-transform processors (such as `rfl::CamelCaseToKebabCase`), matching `rfl::Rename`.
+- **`skip_read` / `skip_write`:** Ignores a field during deserialization and/or omits it from serialization and generated schemas. Skipped non-serializable fields (such as raw pointers or runtime handles) are never instantiated in the corresponding parser/writer/schema path.
+- **Compile-time typo checking:** Unlike documentation-only entries, any `constexpr` `FieldMeta` entry that sets `rename`, `default_if_missing`, `skip_read`, or `skip_write` is checked at compile time (`static_assert`) against the pre-processor member names of `T`.
+
+### Lookup rules and limitations
+
+- **Name matching:** Each `rfl::FieldMeta::name` is matched against the processed wire field name first (for example, `firstName` under `rfl::SnakeCaseToCamelCase`), falling back to the pre-processor field name (the C++ member name or explicit `rfl::Rename` name). Entries that set wire traits (`rename`, `default_if_missing`, `skip_read`, `skip_write`) must match the pre-processor field name.
+- **Documentation-only entries vs wire traits:** Documentation-only entries (including out-of-line runtime `fields()`) keep field names out of C++ template signatures and silently ignore unmatched names; `constexpr` entries with wire traits are checked at compile time.
+- **`rfl::Flatten`:** `rfl::Metadata<Inner>` attaches to `Inner`'s own schema definition (`$defs/Inner`) and serialization. When `Inner` is flattened into `Outer` via `rfl::Flatten<Inner>`, flattened fields are looked up on `rfl::Metadata<Outer>`, not on `rfl::Metadata<Inner>`.
+- **Enums:** `rfl::Metadata<MyEnum>` is ignored for enums. Use [`rfl::EnumNames`](../enums/) for wire names and [`rfl::config::enum_descriptions`](../enum_descriptions/) for enum descriptions.
+- **`rfl::TaggedUnion`:** Specializing `rfl::Metadata<Alternative>` on a tagged-union alternative struct is picked up automatically (while keeping the tagged-union discriminator field required).

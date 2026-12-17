@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "../Metadata.hpp"
 #include "../Result.hpp"
 #include "../Tuple.hpp"
 #include "../internal/is_array.hpp"
@@ -18,7 +19,8 @@
 
 namespace rfl::parsing {
 
-template <class R, class W, class _ViewType, class ProcessorsType>
+template <class R, class W, class _ViewType, class ProcessorsType,
+          class MetaTraits = void>
 class ViewReaderWithDefaultAndStrippedFieldNames {
  public:
   using InputVarType = typename R::InputVarType;
@@ -90,19 +92,24 @@ class ViewReaderWithDefaultAndStrippedFieldNames {
         std::remove_cvref_t<std::remove_pointer_t<typename FieldType::Type>>;
     constexpr auto name = FieldType::name();
     if (_i == i) {
-      auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
-      if (!res) {
-        if (variant_probe_suppress_errors()) [[unlikely]] {
-          _errors->mark_suppressed_failure();
-        } else {
-          _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
-        }
+      if constexpr (internal::meta_field_skip_read_v<MetaTraits, i>) {
         return;
-      }
-      if constexpr (std::is_pointer_v<OriginalType>) {
-        move_to(rfl::get<i>(*_view), &(*res));
       } else {
-        rfl::get<i>(*_view) = std::move(*res);
+        auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
+        if (!res) {
+          if (variant_probe_suppress_errors()) [[unlikely]] {
+            _errors->mark_suppressed_failure();
+          } else {
+            _errors->emplace_back(
+                wrap_field_error(name, std::move(res).error()));
+          }
+          return;
+        }
+        if constexpr (std::is_pointer_v<OriginalType>) {
+          move_to(rfl::get<i>(*_view), &(*res));
+        } else {
+          rfl::get<i>(*_view) = std::move(*res);
+        }
       }
     }
   }

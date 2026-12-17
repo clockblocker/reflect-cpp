@@ -22,6 +22,7 @@
 #include "../../internal/direct/KeyHash.hpp"
 #include "../../internal/direct/StructMeta.hpp"
 #include "../../internal/direct/TypeTraits.hpp"
+#include "../../internal/enum_name_transform_v.hpp"
 #include "../../internal/enums/is_flag_enum.hpp"
 #include "../../internal/enums/is_scoped_enum.hpp"
 #include "../../internal/has_reflection_method_v.hpp"
@@ -95,54 +96,58 @@ struct DirectJsonWriter {
     }
 
     auto emit_field = [&]<std::size_t _i>() {
-      const auto& f = direct::get_slot<_i>(refs);
-      using CleanF = std::remove_cvref_t<decltype(f)>;
-      if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
-        for (const auto& [ek, ev] : f) {
-          _buf.write_key(ek, kHasPriorEmitted[_i] ? true : comma);
-          if constexpr (!kHasPriorEmitted[_i]) comma = true;
-          write_val(_buf, ev);
-        }
+      if constexpr (M::kMetaSkipWriteMask.template test_c<_i>()) {
+        return;
       } else {
-        constexpr bool kIsSkipSer = direct::is_skip_serialization_v<CleanF>;
-        [[maybe_unused]] constexpr bool kAlways = kAlwaysEmitArr[_i];
-        [[maybe_unused]] constexpr bool kPrior = kHasPriorEmitted[_i];
-        if constexpr (!kAlways) {
-          if constexpr (kIsSkipSer) {
-            return;
-          } else if (parsing::is_empty(f)) {
-            return;
+        const auto& f = direct::get_slot<_i>(refs);
+        using CleanF = std::remove_cvref_t<decltype(f)>;
+        if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
+          for (const auto& [ek, ev] : f) {
+            _buf.write_key(ek, kHasPriorEmitted[_i] ? true : comma);
+            if constexpr (!kHasPriorEmitted[_i]) comma = true;
+            write_val(_buf, ev);
           }
-        }
-        constexpr std::string_view kName = Names::names_[_i];
-        constexpr bool kSimple = is_simple_json_key(kName);
-        if constexpr (_i == 0 && kFirstBakedOpen) {
-          constexpr auto kOpen =
-              make_prefixed_key_colon<'{', kName.size()>(kName);
-          _buf.ensure(kOpen.size);
-          std::memcpy(_buf.ptr, kOpen.data, kOpen.size);
-          _buf.ptr += kOpen.size;
-        } else if constexpr (kPrior && kSimple) {
-          constexpr auto kCk =
-              make_prefixed_key_colon<',', kName.size()>(kName);
-          _buf.ensure(kCk.size);
-          std::memcpy(_buf.ptr, kCk.data, kCk.size);
-          _buf.ptr += kCk.size;
-        } else if constexpr (kSimple) {
-          constexpr auto kCk =
-              make_prefixed_key_colon<',', kName.size()>(kName);
-          _buf.ensure(kCk.size);
-          const std::size_t off = comma ? 0U : 1U;
-          std::memcpy(_buf.ptr, kCk.data + off, kCk.size - off);
-          _buf.ptr += kCk.size - off;
         } else {
-          _buf.write_key(kName, kPrior ? true : comma);
-        }
-        if constexpr (!kPrior) comma = true;
-        if constexpr (kIsSkipSer) {
-          _buf.write_null();
-        } else {
-          write_val(_buf, f);
+          constexpr bool kIsSkipSer = direct::is_skip_serialization_v<CleanF>;
+          [[maybe_unused]] constexpr bool kAlways = kAlwaysEmitArr[_i];
+          [[maybe_unused]] constexpr bool kPrior = kHasPriorEmitted[_i];
+          if constexpr (!kAlways) {
+            if constexpr (kIsSkipSer) {
+              return;
+            } else if (parsing::is_empty(f)) {
+              return;
+            }
+          }
+          constexpr std::string_view kName = Names::names_[_i];
+          constexpr bool kSimple = is_simple_json_key(kName);
+          if constexpr (_i == 0 && kFirstBakedOpen) {
+            constexpr auto kOpen =
+                make_prefixed_key_colon<'{', kName.size()>(kName);
+            _buf.ensure(kOpen.size);
+            std::memcpy(_buf.ptr, kOpen.data, kOpen.size);
+            _buf.ptr += kOpen.size;
+          } else if constexpr (kPrior && kSimple) {
+            constexpr auto kCk =
+                make_prefixed_key_colon<',', kName.size()>(kName);
+            _buf.ensure(kCk.size);
+            std::memcpy(_buf.ptr, kCk.data, kCk.size);
+            _buf.ptr += kCk.size;
+          } else if constexpr (kSimple) {
+            constexpr auto kCk =
+                make_prefixed_key_colon<',', kName.size()>(kName);
+            _buf.ensure(kCk.size);
+            const std::size_t off = comma ? 0U : 1U;
+            std::memcpy(_buf.ptr, kCk.data + off, kCk.size - off);
+            _buf.ptr += kCk.size - off;
+          } else {
+            _buf.write_key(kName, kPrior ? true : comma);
+          }
+          if constexpr (!kPrior) comma = true;
+          if constexpr (kIsSkipSer) {
+            _buf.write_null();
+          } else {
+            write_val(_buf, f);
+          }
         }
       }
     };
@@ -323,7 +328,9 @@ struct DirectJsonWriter {
         } else {
           _buf.write_i64(static_cast<std::int64_t>(_v));
         }
-      } else if constexpr (!rfl::internal::enums::is_flag_enum<U>) {
+      } else if constexpr (!rfl::internal::enums::is_flag_enum<U> &&
+                           !rfl::internal::has_custom_enum_names_v<
+                               U, ProcessorsType>) {
         if (const auto sv = direct::lookup_enum_single_wire_name<U>(_v);
             sv.has_value()) [[likely]] {
           _buf.write_string(sv->data(), sv->size());
@@ -339,7 +346,8 @@ struct DirectJsonWriter {
           _buf.append(tmp, static_cast<std::size_t>(next - tmp));
         }
       } else {
-        const auto s = rfl::enum_to_string(_v);
+        const auto s = rfl::internal::enum_to_string_with_transform<
+            U, rfl::internal::enum_name_transform_v<ProcessorsType>>(_v);
         _buf.write_string(s.data(), s.size());
       }
     } else if constexpr (direct::direct_std_vector_any<U>::value) {

@@ -12,6 +12,7 @@
 
 #include "../../Flatten.hpp"
 #include "../../Generic.hpp"
+#include "../../Metadata.hpp"
 #include "../../Processors.hpp"
 #include "../../enums.hpp"
 #include "../../num_fields.hpp"
@@ -21,6 +22,7 @@
 #include "../bind_to_tuple.hpp"
 #include "../cold.hpp"
 #include "../default_if_missing_v.hpp"
+#include "../exceptions.hpp"
 #include "../enums/is_scoped_enum.hpp"
 #include "../has_default_val_v.hpp"
 #include "../has_reflection_type_v.hpp"
@@ -467,8 +469,14 @@ inline constexpr bool is_direct_struct_base_v = []() consteval {
         return false;
       } else if constexpr (rfl::internal::default_if_missing_v<
                                ProcessorsType> ||
+                           rfl::internal::metadata_struct_default_if_missing_v<
+                               U> ||
                            rfl::internal::has_default_val_v<U>) {
         return !Checks::has_const_field && std::is_default_constructible_v<U>;
+      } else if constexpr ((rfl::internal::metadata_has_field_defaults_v<U> ||
+                            rfl::internal::metadata_has_field_skip_read_v<U>) &&
+                           std::is_default_constructible_v<U>) {
+        return !Checks::has_const_field;
       } else {
         return is_default_init_safe<U>() ||
                is_recursively_brace_reconstructible<U>();
@@ -525,7 +533,7 @@ RFL_ALWAYS_INLINE S reconstruct_from_slots(SlotsT& _slots) {
 }
 
 template <std::size_t _kN>
-consteval FieldMask<_kN> mask_from_flags(
+constexpr FieldMask<_kN> mask_from_flags(
     const std::array<bool, _kN>& _flags) noexcept {
   FieldMask<_kN> mask{};
   for (std::size_t i = 0; i < _kN; ++i) {
@@ -548,7 +556,7 @@ inline constexpr auto skip_deser_mask_v =
     skip_deser_mask_helper<FlatList>::value;
 
 template <class Fs, bool _kAllRequired>
-consteval bool field_is_required() noexcept {
+constexpr bool field_is_required() noexcept {
   return !rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fs>> &&
          !is_default_val_v<Fs> &&
          (_kAllRequired ||
@@ -557,7 +565,7 @@ consteval bool field_is_required() noexcept {
 }
 
 template <class Fs>
-consteval bool field_is_resettable() noexcept {
+constexpr bool field_is_resettable() noexcept {
   return !rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fs>> &&
          !is_default_val_v<Fs> && !is_skip_v<Fs> &&
          !is_skip_deserialization_v<Fs> && should_reset_unseen_v<Fs>;
@@ -596,30 +604,84 @@ struct StructLayoutMeta {
   static constexpr std::size_t kN =
       rfl::internal::direct_flattened_field_count_v<CleanS>;
   static constexpr int kPosExtra = ExtraInfo::pos_;
+  static constexpr bool kStructMetaDefaultIfMissing =
+      rfl::internal::metadata_struct_default_if_missing_v<CleanS>;
+  static constexpr bool kHasMetaFieldDefaults =
+      rfl::internal::metadata_has_field_defaults_v<CleanS>;
+  static constexpr bool kHasMetaSkipRead =
+      rfl::internal::metadata_has_field_skip_read_v<CleanS>;
+  static constexpr bool kHasMetaSkipWrite =
+      rfl::internal::metadata_has_field_skip_write_v<CleanS>;
+  static_assert(
+      !kStructMetaDefaultIfMissing || std::is_default_constructible_v<CleanS>,
+      "A struct with rfl::Metadata<T>::default_if_missing = true must be "
+      "default-constructible.");
   static constexpr bool kHasDefaultVal =
-      rfl::internal::has_default_val_v<CleanS>;
+      rfl::internal::has_default_val_v<CleanS> ||
+      ((kHasMetaFieldDefaults || kHasMetaSkipRead) &&
+       std::is_default_constructible_v<CleanS>);
   static constexpr bool kDefaultIfMissing =
-      rfl::internal::default_if_missing_v<ProcessorsType>;
+      rfl::internal::default_if_missing_v<ProcessorsType> ||
+      kStructMetaDefaultIfMissing;
   static constexpr bool kAllRequired =
       rfl::internal::no_optionals_v<ProcessorsType>;
   using MaskT = FieldMask<kN>;
 
-  static constexpr MaskT kSkipDeserMask = skip_deser_mask_v<FlatList>;
+  static constexpr MaskT kMetaSkipReadMask =
+      mask_from_flags(Names::meta_skip_read_);
+  static constexpr MaskT kMetaSkipWriteMask =
+      mask_from_flags(Names::meta_skip_write_);
+
+  static constexpr MaskT kSkipDeserMask = []() consteval {
+    MaskT m = skip_deser_mask_v<FlatList>;
+    for (std::size_t i = 0; i < kN; ++i) {
+      if (Names::meta_skip_read_[i]) m.set(i);
+    }
+    return m;
+  }();
+
+  static_assert(
+      std::is_default_constructible_v<CleanS> ||
+          (!kHasMetaFieldDefaults && !kHasMetaSkipRead) ||
+          []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+            std::size_t idx = 0;
+            bool ok = true;
+            ((ok = ok &&
+                   (!(Names::meta_default_if_missing_[idx] ||
+                      Names::meta_skip_read_[idx]) ||
+                    std::is_default_constructible_v<std::remove_cvref_t<Fs>>),
+              ++idx),
+             ...);
+            return ok;
+          }(FlatList{}),
+      "rfl::Metadata<T> marks a field as default_if_missing or skip_read, so "
+      "either T or that field must be default-constructible.");
 
   static constexpr MaskT kRequiredMask =
-      []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+      []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) constexpr {
         if constexpr (kDefaultIfMissing) return MaskT{};
-        return mask_from_flags(std::array<bool, sizeof...(Fs)>{
-            field_is_required<Fs, kAllRequired>()...});
+        std::array<bool, sizeof...(Fs)> req{
+            field_is_required<Fs, kAllRequired>()...};
+        for (std::size_t i = 0; i < sizeof...(Fs); ++i) {
+          if (Names::meta_default_if_missing_[i] || Names::meta_skip_read_[i]) {
+            req[i] = false;
+          }
+        }
+        return mask_from_flags(req);
       }(FlatList{});
 
   static constexpr MaskT kResettableMask =
-      []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+      []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) constexpr {
         if constexpr (kDefaultIfMissing || kAllRequired || kHasDefaultVal) {
           return MaskT{};
         }
-        return mask_from_flags(
-            std::array<bool, sizeof...(Fs)>{field_is_resettable<Fs>()...});
+        std::array<bool, sizeof...(Fs)> rst{field_is_resettable<Fs>()...};
+        for (std::size_t i = 0; i < sizeof...(Fs); ++i) {
+          if (Names::meta_default_if_missing_[i] || Names::meta_skip_read_[i]) {
+            rst[i] = false;
+          }
+        }
+        return mask_from_flags(rst);
       }(FlatList{});
 
   static constexpr MaskT kNonExtraMask = []() consteval {
@@ -635,12 +697,16 @@ struct StructLayoutMeta {
       []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
         std::array<bool, sizeof...(Fs)> arr{};
         std::size_t idx = 0;
-        ((arr[idx++] =
-              !rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fs>> &&
-              (kAllRequired ||
-               (!is_skip_serialization_v<std::remove_cvref_t<Fs>> &&
-                parsing::is_required<const std::remove_cvref_t<Fs>*,
-                                     false>()))),
+        (([&]() {
+           const std::size_t cur = idx++;
+           arr[cur] =
+               !rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fs>> &&
+               !Names::meta_skip_write_[cur] &&
+               (kAllRequired ||
+                (!is_skip_serialization_v<std::remove_cvref_t<Fs>> &&
+                 parsing::is_required<const std::remove_cvref_t<Fs>*,
+                                      false>()));
+         }()),
          ...);
         return arr;
       }(FlatList{});
@@ -750,11 +816,15 @@ RFL_COLD inline bool fill_unseen_slots_cold(SlotsT& _slots) {
         if (!sl.has_value()) {
           using FT = typename std::remove_cvref_t<decltype(sl)>::value_type;
           if constexpr (std::is_default_constructible_v<FT>) {
+#if RFL_HAS_EXCEPTIONS
             try {
+#endif
               sl.emplace();
+#if RFL_HAS_EXCEPTIONS
             } catch (...) {
               init_ok = false;
             }
+#endif
           } else {
             init_ok = false;
           }
@@ -775,11 +845,15 @@ RFL_COLD inline bool restore_nested_defaults_cold(
   if constexpr (std::is_default_constructible_v<S> &&
                 (!_extra_only || M::kPosExtra >= 0)) {
     std::optional<S> def_opt;
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       def_opt.emplace();
+#if RFL_HAS_EXCEPTIONS
     } catch (...) {
       return false;
     }
+#endif
     const DirectFieldPtrs<typename M::FlatList, false> refs =
         tie_flattened_fields(_out);
     const DirectFieldPtrs<typename M::FlatList, false> def_refs =

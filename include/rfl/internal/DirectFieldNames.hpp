@@ -7,6 +7,7 @@
 #include <string_view>
 #include <type_traits>
 
+#include "../Metadata.hpp"
 #include "../Processors.hpp"
 #include "../num_fields.hpp"
 #include "bind_to_tuple.hpp"
@@ -23,6 +24,7 @@ namespace rfl {
 struct SnakeCaseToCamelCase;
 struct SnakeCaseToPascalCase;
 struct CamelCaseToSnakeCase;
+struct CamelCaseToKebabCase;
 struct SnakeCaseToKebabCase;
 struct ToAllCaps;
 }  // namespace rfl
@@ -40,6 +42,7 @@ enum class DirectCaseOp : unsigned char {
   snake_to_camel,
   snake_to_pascal,
   camel_to_snake,
+  camel_to_kebab,
   snake_to_kebab,
   to_all_caps,
 };
@@ -71,6 +74,10 @@ struct extract_case_pipeline<SnakeCaseToPascalCase> {
 template <>
 struct extract_case_pipeline<CamelCaseToSnakeCase> {
   using type = DirectCasePipeline<DirectCaseOp::camel_to_snake>;
+};
+template <>
+struct extract_case_pipeline<CamelCaseToKebabCase> {
+  using type = DirectCasePipeline<DirectCaseOp::camel_to_kebab>;
 };
 template <>
 struct extract_case_pipeline<SnakeCaseToKebabCase> {
@@ -189,7 +196,7 @@ constexpr void append_flattened_flags(bool* _out, std::size_t& _pos) {
 }
 
 template <template <class> class Pred, class T>
-consteval std::array<bool, direct_flattened_field_count_v<T>>
+constexpr std::array<bool, direct_flattened_field_count_v<T>>
 extract_flattened_flags() {
   std::array<bool, direct_flattened_field_count_v<T>> out{};
   if constexpr (direct_flattened_field_count_v<T> > 0) {
@@ -255,6 +262,18 @@ constexpr std::size_t apply_one_case_op(const DirectCaseOp _op,
       }
       return out_len;
     }
+    case DirectCaseOp::camel_to_kebab: {
+      std::size_t out_len = 0;
+      for (std::size_t i = 0; i < _src_len; ++i) {
+        if (ascii_is_upper(_src[i])) {
+          if (i > 0) _dst[out_len++] = '-';
+          _dst[out_len++] = ascii_to_lower(_src[i]);
+        } else {
+          _dst[out_len++] = (_src[i] == '_') ? '-' : _src[i];
+        }
+      }
+      return out_len;
+    }
   }
   return _src_len;
 }
@@ -265,7 +284,10 @@ constexpr std::size_t worst_case_scratch_for_len(const std::size_t _raw_len,
   std::size_t cap = _raw_len > 0 ? _raw_len : 1;
   if constexpr (sizeof...(Ops) > 0) {
     for (const auto op : std::array<DirectCaseOp, sizeof...(Ops)>{Ops...}) {
-      if (op == DirectCaseOp::camel_to_snake) cap *= 2;
+      if (op == DirectCaseOp::camel_to_snake ||
+          op == DirectCaseOp::camel_to_kebab) {
+        cap *= 2;
+      }
     }
   }
   return cap;
@@ -370,11 +392,53 @@ struct DirectFieldNames {
   static constexpr auto raw_views_ =
       direct_field_names::extract_flattened_name_views<CleanT>();
 
-  static constexpr auto is_renamed_ = []() consteval {
+  static_assert(
+      !metadata_has_field_wire_traits_v<CleanT> ||
+          metadata_validate_wire_trait_names<CleanT>(raw_views_),
+      "rfl::Metadata<T>::fields specifies a wire trait "
+      "(rename/default_if_missing/skip_read/skip_write) for an unknown "
+      "field name.");
+
+  static constexpr auto meta_flags_ = []() constexpr {
+    if constexpr (metadata_has_wire_traits_v<CleanT>) {
+      return metadata_extract_field_flags<CleanT, size_>(raw_views_);
+    } else {
+      return MetadataFieldFlagsTable<size_>{};
+    }
+  }();
+
+  static constexpr auto effective_raw_views_ = []() constexpr {
+    if constexpr (!metadata_has_field_renames_v<CleanT>) {
+      return raw_views_;
+    } else {
+      auto out = raw_views_;
+      for (std::size_t i = 0; i < size_; ++i) {
+        if (const auto meta =
+                metadata_find_constexpr_field<CleanT>(raw_views_[i]);
+            meta.has_value() && !meta->rename.empty()) {
+          out[i] = meta->rename;
+        }
+      }
+      return out;
+    }
+  }();
+
+  static constexpr auto is_renamed_ = []() constexpr {
     if constexpr (kIdentityPipeline) {
       return std::array<bool, size_>{};
     } else {
-      return direct_field_names::extract_flattened_flags<is_rename, CleanT>();
+      auto flags =
+          direct_field_names::extract_flattened_flags<is_rename, CleanT>();
+      if constexpr (metadata_has_field_renames_v<CleanT>) {
+        for (std::size_t i = 0; i < size_; ++i) {
+          if (const auto meta =
+                  metadata_find_constexpr_field<CleanT>(raw_views_[i]);
+              meta.has_value() && !meta->rename.empty()) {
+            flags[i] = true;
+          }
+        }
+      }
+      return flags;
     }
   }();
 
@@ -386,7 +450,7 @@ struct DirectFieldNames {
       return std::size_t{1};
     } else {
       std::size_t max_len = 1;
-      for (const auto sv : raw_views_) {
+      for (const auto sv : effective_raw_views_) {
         if (sv.size() > max_len) max_len = sv.size();
       }
       return direct_field_names::worst_case_scratch_for_len(max_len,
@@ -403,14 +467,15 @@ struct DirectFieldNames {
     LengthsMeta meta{};
     if constexpr (kIdentityPipeline) {
       for (std::size_t i = 0; i < size_; ++i) {
-        meta.lengths[i] = raw_views_[i].size();
+        meta.lengths[i] = effective_raw_views_[i].size();
         meta.total_buf_size += meta.lengths[i];
       }
     } else {
       std::array<char, scratch_cap_> scratch{};
       for (std::size_t i = 0; i < size_; ++i) {
         meta.lengths[i] = direct_field_names::transform_name_into<scratch_cap_>(
-            raw_views_[i], is_renamed_[i], scratch.data(), CasePipeline{});
+            effective_raw_views_[i], is_renamed_[i], scratch.data(),
+            CasePipeline{});
         meta.total_buf_size += meta.lengths[i];
       }
     }
@@ -422,7 +487,8 @@ struct DirectFieldNames {
     std::size_t offset = 0;
     for (std::size_t i = 0; i < size_; ++i) {
       offset += direct_field_names::transform_name_into<scratch_cap_>(
-          raw_views_[i], is_renamed_[i], buf.data() + offset, CasePipeline{});
+          effective_raw_views_[i], is_renamed_[i], buf.data() + offset,
+          CasePipeline{});
       buf[offset++] = '\0';
     }
     return buf;
@@ -467,6 +533,10 @@ struct DirectFieldNames {
 
  public:
   static constexpr auto names_ = make_names();
+  static constexpr auto meta_default_if_missing_ =
+      meta_flags_.default_if_missing;
+  static constexpr auto meta_skip_read_ = meta_flags_.skip_read;
+  static constexpr auto meta_skip_write_ = meta_flags_.skip_write;
   static_assert(has_unique_names(), "Duplicate field names are not allowed.");
 };
 

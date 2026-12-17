@@ -38,9 +38,12 @@ reflect-cpp currently supports the following processors:
 - `rfl::AddNamespacedTagsToVariants`
 - `rfl::AllowRawPtrs`
 - `rfl::DefaultIfMissing`
+- `rfl::DefaultTag`
 - `rfl::DurationsAsCount`
 - `rfl::EnumNamesOnly`
 - `rfl::FailFast`
+- `rfl::MaxDepth`
+- `rfl::NoDuplicateKeys`
 - `rfl::NoExtraFields`
 - `rfl::NoFieldNames`
 - `rfl::NoOptionals`
@@ -49,6 +52,9 @@ reflect-cpp currently supports the following processors:
 - `rfl::VariantsAsOneOf`
 - `rfl::SnakeCaseToCamelCase`
 - `rfl::SnakeCaseToPascalCase`
+- `rfl::CamelCaseToSnakeCase`
+- `rfl::CamelCaseToKebabCase`
+- `rfl::SnakeCaseToKebabCase`
 
 ### `rfl::FailFast`
 
@@ -368,6 +374,63 @@ Failed to parse field 'color': Invalid enum value: '2'. Must be one of [red, gre
 This processor only affects reading. Enum values that cannot be matched to
 a declared name are still written as their integer representation.
 
+### `rfl::DefaultTag`
+
+By default, reading an `rfl::TaggedUnion` fails if the discriminator field is
+missing from the input object. Pass `rfl::DefaultTag<"_discriminator", "_tag">`
+to fall back to a specific tag when that discriminator field is absent:
+
+```cpp
+using Schema = rfl::TaggedUnion<"version", ConfigV1, ConfigV2>;
+
+// Unversioned input defaults to ConfigV1 ("1"); explicit "version" still
+// dispatches (and rejects invalid/non-string values).
+const auto cfg =
+    rfl::yaml::read<Schema, rfl::DefaultTag<"version", "1">>(yaml_str);
+```
+
+The default tag is validated at compile time against the union's allowed tags.
+`DefaultTag` is a read-side fallback: writing always emits the explicit
+discriminator field (and `to_schema` keeps it required). Multiple
+`rfl::DefaultTag` processors with distinct discriminators may be combined in one
+`rfl::Processors<...>` bundle.
+
+### `rfl::MaxDepth`
+
+By default, deserialization does not enforce a nesting depth limit. Pass
+`rfl::MaxDepth<N>` to bound container and struct nesting depth and return an
+`rfl::Error` instead of overflowing the C++ call stack on deeply nested
+untrusted inputs (such as `rfl::Generic` or recursive `rfl::Box<Node>` structs):
+
+```cpp
+const auto result =
+    rfl::json::read<rfl::Generic, rfl::MaxDepth<64>>(untrusted_json);
+```
+
+When `rfl::MaxDepth` is not passed, there is zero runtime overhead. For JSON,
+`MaxDepth` is enforced directly inside reflect-cpp's native iterative JSON
+scanner (rejecting deeply nested inputs — including skipped extra fields —
+before building deep DOM trees) as well as during parser traversal; formats
+backed by recursive third-party parsers (`yaml-cpp`, `pugixml`, `toml++`) may
+still hit stack limits inside the underlying parser before reflect-cpp walks
+the DOM.
+
+### `rfl::NoDuplicateKeys`
+
+By default, `rfl::json::read` and `rfl::yaml::read` keep their existing behavior
+when an input object or mapping contains repeated keys. Pass
+`rfl::NoDuplicateKeys` to reject duplicate keys and report each repeated key as
+an error. Works across structs, maps, `rfl::Object`, `rfl::Generic`,
+`rfl::FieldVariant`, and `rfl::TaggedUnion`. Passing `rfl::NoDuplicateKeys` to a
+reader that does not support duplicate-key detection fails at compile time
+(`static_assert`):
+
+```cpp
+const auto json_res =
+    rfl::json::read<Config, rfl::NoExtraFields, rfl::NoDuplicateKeys>(json_str);
+const auto yaml_res =
+    rfl::yaml::read<Config, rfl::NoExtraFields, rfl::NoDuplicateKeys>(yaml_str);
+```
 ### `rfl::NoExtraFields`
 
 When reading an object and the object contains a field that cannot be
@@ -608,6 +671,30 @@ keywords in JSON Schema for signed and unsigned integer types (`int8_t`–`int64
 struct NetConfig { uint16_t port; };
 const auto schema = rfl::json::to_schema<NetConfig, rfl::IntegerBounds>();
 // "port": {"type":"integer","minimum":0,"maximum":65535}
+```
+
+## `rfl::TransformEnumNames` (`EnumSnakeCaseToKebabCase`, etc.)
+
+Applies a whole-enum wire-name casing transform to enum fields during reading,
+writing, and JSON Schema generation. Resolved wire-name tables are cached once
+per `(EnumType, EnumNameTransform)` pair.
+
+Built-in aliases:
+- `rfl::EnumSnakeCaseToKebabCase`
+- `rfl::EnumSnakeCaseToCamelCase`
+- `rfl::EnumSnakeCaseToPascalCase`
+- `rfl::EnumCamelCaseToSnakeCase`
+- `rfl::EnumCamelCaseToKebabCase`
+- `rfl::EnumToLowerCase`
+- `rfl::EnumToUpperCase`
+
+```cpp
+enum class CostModel { t_count, two_qubit_gate_count, gate_count };
+struct Config { CostModel cost_model; };
+
+const auto json_str = rfl::json::write<rfl::EnumSnakeCaseToKebabCase>(
+    Config{.cost_model = CostModel::two_qubit_gate_count});
+// {"cost_model":"two-qubit-gate-count"}
 ```
 
 ## Writing your own processors

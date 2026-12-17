@@ -16,11 +16,15 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../common.hpp"
+#include "../internal/exceptions.hpp"
+#include "../parsing/to_single_error_message.hpp"
+#include "../parsing/wrap_error.hpp"
 
 namespace rfl {
 namespace yaml {
@@ -61,6 +65,9 @@ struct Reader {
   template <class T>
   static constexpr bool has_custom_constructor =
       (requires(InputVarType var) { T::from_yaml_obj(var); });
+
+  /// @brief Advertises support for the opt-in rfl::NoDuplicateKeys processor.
+  static constexpr bool supports_no_duplicate_keys = true;
 
   /// @brief Constructs a Reader from a YAML string view.
   /// @param _yaml_str The YAML document as a string view.
@@ -107,7 +114,9 @@ struct Reader {
   /// fails.
   template <class T>
   rfl::Result<T> to_basic_type(const InputVarType& _var) const noexcept {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       using Target = std::remove_cvref_t<T>;
       if constexpr (std::is_same<Target, std::string>() ||
                     std::is_same<Target, bool>() ||
@@ -174,10 +183,11 @@ struct Reader {
       } else {
         static_assert(rfl::always_false_v<T>, "Unsupported type.");
       }
-
+#if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       return error(e.what());
     }
+#endif
   }
 
   /// @brief Converts a YAMLInputVar to a YAMLInputArray if it is a sequence.
@@ -231,22 +241,68 @@ struct Reader {
     if (guard.is_cycle()) {
       return Error("Recursive YAML alias detected.");
     }
-    for (const auto& p : _obj.node_) {
-      std::string_view key;
-      try {
-        if (p.first.IsScalar()) {
-          key = p.first.Scalar();
-        } else if (p.first.IsNull()) {
-          key = "null";
-        } else {
-          return Error("YAML mapping key must be a scalar.");
+    if constexpr (is_no_duplicate_keys<ObjectReader>()) {
+      std::unordered_map<std::string, bool> seen_keys;
+      seen_keys.reserve(_obj.node_.size());
+      std::vector<Error> duplicate_errors;
+      for (const auto& p : _obj.node_) {
+        std::string_view key;
+#if RFL_HAS_EXCEPTIONS
+        try {
+#endif
+          if (p.first.IsScalar()) {
+            key = p.first.Scalar();
+          } else if (p.first.IsNull()) {
+            key = "null";
+          } else {
+            return Error("YAML mapping key must be a scalar.");
+          }
+#if RFL_HAS_EXCEPTIONS
+        } catch (const std::exception& e) {
+          return Error(e.what());
         }
-      } catch (const std::exception& e) {
-        return Error(e.what());
+#endif
+        const std::string k(key);
+        if (!seen_keys.emplace(k, true).second) {
+          auto dup_err =
+              parsing::make_nested_error(k, "Duplicate key '" + k + "'.");
+          if constexpr (requires {
+                          _object_reader.add_error(std::move(dup_err));
+                        }) {
+            _object_reader.add_error(std::move(dup_err));
+          } else {
+            duplicate_errors.emplace_back(std::move(dup_err));
+          }
+          continue;
+        }
+        _object_reader.read(key, InputVarType(p.second));
       }
-      _object_reader.read(key, InputVarType(p.second));
+      if (!duplicate_errors.empty()) {
+        return parsing::to_single_error(std::move(duplicate_errors));
+      }
+      return std::nullopt;
+    } else {
+      for (const auto& p : _obj.node_) {
+        std::string_view key;
+#if RFL_HAS_EXCEPTIONS
+        try {
+#endif
+          if (p.first.IsScalar()) {
+            key = p.first.Scalar();
+          } else if (p.first.IsNull()) {
+            key = "null";
+          } else {
+            return Error("YAML mapping key must be a scalar.");
+          }
+#if RFL_HAS_EXCEPTIONS
+        } catch (const std::exception& e) {
+          return Error(e.what());
+        }
+#endif
+        _object_reader.read(key, InputVarType(p.second));
+      }
+      return std::nullopt;
     }
-    return std::nullopt;
   }
 
   /// @brief Converts a YAMLInputVar to a YAMLInputObject if it is a mapping.
@@ -269,11 +325,15 @@ struct Reader {
   template <class T>
   rfl::Result<T> use_custom_constructor(
       const InputVarType _var) const noexcept {
+#if RFL_HAS_EXCEPTIONS
     try {
+#endif
       return T::from_yaml_obj(_var);
+#if RFL_HAS_EXCEPTIONS
     } catch (std::exception& e) {
       return error(e.what());
     }
+#endif
   }
 
  private:
@@ -293,6 +353,15 @@ struct Reader {
     bool is_cycle_;
     bool pushed_;
   };
+
+  template <class ObjectReader>
+  static constexpr bool is_no_duplicate_keys() noexcept {
+    if constexpr (requires { ObjectReader::no_duplicate_keys; }) {
+      return ObjectReader::no_duplicate_keys;
+    } else {
+      return false;
+    }
+  }
 
   /// @brief The YAML document as a string view, used for context and error
   /// reporting.

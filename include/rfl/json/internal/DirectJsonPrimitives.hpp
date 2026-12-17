@@ -199,9 +199,12 @@ RFL_API std::size_t count_json_array_elements(
 
 /// Zero-alloc scan through a JSON object starting after `{` (ws skipped) to
 /// locate `"<_disc>":"<tag>"` at depth 0 for TaggedUnion dispatch.
+/// If `_key_missing` is non-null, sets `*_key_missing = true` ONLY when the
+/// object terminates cleanly at `}` without containing key `_disc`.
 RFL_API RFL_COLD const char* peek_discriminator_in_object(
     const char* _p, const char* _end, std::string_view _disc,
-    std::string_view& _tag_sv, std::string& _tag_scratch, int _depth = 0);
+    std::string_view& _tag_sv, std::string& _tag_scratch, int _depth = 0,
+    bool* _key_missing = nullptr);
 
 /// Thread-local flag enabling non-standard `NaN` / `Infinity` / `-Infinity`
 /// literals when `rfl::json::allow_inf_and_nan` is passed to `read()`.

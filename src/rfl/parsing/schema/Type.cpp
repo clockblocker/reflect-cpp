@@ -89,11 +89,16 @@ Type wrap_description(Type _inner, std::string _description) {
 }
 
 Type wrap_deprecated(Type _inner, std::string _deprecation_message,
-                     std::string _description) {
+                     std::optional<std::string> _description) {
   return Type{Type::Deprecated{
       .deprecation_message_ = std::move(_deprecation_message),
       .description_ = std::move(_description),
       .type_ = Ref<Type>::make(std::move(_inner))}};
+}
+
+Type wrap_default_val(Type _inner, std::optional<Generic> _default_value) {
+  return Type{Type::DefaultVal{.type_ = Ref<Type>::make(std::move(_inner)),
+                               .default_value_ = std::move(_default_value)}};
 }
 
 }  // namespace rfl::parsing::schema

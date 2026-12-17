@@ -8,6 +8,7 @@
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/Skip.hpp"
+#include "../internal/exceptions.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
 #include "schema/Type.hpp"
@@ -42,12 +43,16 @@ struct ParserSkip {
     if constexpr (_skip_deserialization) {
       // The default value can throw, for instance a Validator whose default
       // value is invalid.
+#if RFL_HAS_EXCEPTIONS
       try {
+#endif
         return internal::Skip<T, _skip_serialization, _skip_deserialization>(
             std::remove_cvref_t<T>());
+#if RFL_HAS_EXCEPTIONS
       } catch (std::exception& e) {
         return error(e.what());
       }
+#endif
     } else {
       const auto to_skip = [&](auto&& _t) {
         return internal::Skip<T, _skip_serialization, _skip_deserialization>(
