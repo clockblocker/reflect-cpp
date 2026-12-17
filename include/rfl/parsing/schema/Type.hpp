@@ -18,6 +18,8 @@
 namespace rfl::parsing::schema {
 
 struct RFL_API Type {
+  struct Any {};
+
   struct Boolean {};
 
   struct Bytestring {};
@@ -126,7 +128,7 @@ struct RFL_API Type {
   };
 
   using VariantType =
-      rfl::Variant<Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
+      rfl::Variant<Any, Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
                    UInt64, Integer, BoundedInteger, Float, Double, String,
                    AnyOf, DefaultVal, Deprecated, Description, DescribedLiteral,
                    FixedSizeTypedArray, Literal, Object, Optional, Reference,
@@ -154,6 +156,7 @@ struct RFL_API Type {
   /// Out-of-line per-alternative constructors so callers constructing
   /// `Type{Type::Foo{...}}` do not instantiate `Variant<25>` constructors or
   /// `~Variant<25>()` inline in every `to_schema` translation unit.
+  Type(Any _v) noexcept;
   Type(Boolean _v) noexcept;
   Type(Bytestring _v) noexcept;
   Type(Vectorstring _v) noexcept;

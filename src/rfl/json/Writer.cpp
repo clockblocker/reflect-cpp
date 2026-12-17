@@ -140,6 +140,15 @@ bool try_write_dom_scalar(DirectJsonBuf& _buf, const JsonDomNode& _node) {
       _buf.write_string(s.data(), s.size());
       return true;
     }
+    case JsonDomNode::Kind::Raw: {
+      const auto r = _node.as_raw();
+      if (r.empty()) {
+        _buf.write_null();
+      } else {
+        _buf.append(r.data(), r.size());
+      }
+      return true;
+    }
     default:
       return false;
   }
@@ -271,6 +280,12 @@ JsonDomNode* JsonDomDoc::alloc_string(const std::string_view _sv) {
   return n;
 }
 
+JsonDomNode* JsonDomDoc::alloc_raw(const std::string_view _sv) {
+  JsonDomNode* const n = dom_alloc_node(*this, JsonDomNode::Kind::Raw);
+  n->storage.s = JsonDomNode::StrVal{dom_copy_str(*this, _sv), _sv.size()};
+  return n;
+}
+
 JsonDomNode* JsonDomDoc::alloc_array() {
   JsonDomNode* const n = dom_alloc_node(*this, JsonDomNode::Kind::Array);
   n->storage.a = JsonDomNode::ArrVal{nullptr, nullptr, 0U};
@@ -370,11 +385,16 @@ Result<Nothing> save_file_via_stream(const std::string& _fname,
   return rfl::io::save_string(_fname, _ctx, write_cb);
 }
 
-std::string write_doc_to_string(const JsonDomDoc* _doc, const WriteFlag _flag) {
+std::string write_dom_node_to_string(const JsonDomNode* _node,
+                                     const WriteFlag _flag) {
   DirectJsonBuf buf;
   buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
-  write_dom_iterative(buf, _doc ? _doc->root : nullptr);
+  write_dom_iterative(buf, _node);
   return buf.finish_flags_str(_flag);
+}
+
+std::string write_doc_to_string(const JsonDomDoc* _doc, const WriteFlag _flag) {
+  return write_dom_node_to_string(_doc ? _doc->root : nullptr, _flag);
 }
 
 void write_doc_to_string_into(const JsonDomDoc* _doc, const WriteFlag _flag,
@@ -415,6 +435,12 @@ Writer::OutputVarType Writer::null_as_root() const {
   auto* const null = doc_->alloc_null();
   doc_->root = null;
   return OutputVarType(null);
+}
+
+Writer::OutputVarType Writer::raw_as_root(const std::string_view& _str) const {
+  auto* const raw = doc_->alloc_raw(_str);
+  doc_->root = raw;
+  return OutputVarType(raw);
 }
 
 Writer::OutputArrayType Writer::add_array_to_array(
@@ -459,6 +485,21 @@ Writer::OutputVarType Writer::add_null_to_object(
   auto* const null = doc_->alloc_null();
   doc_->obj_push(_parent->val_, _name, null);
   return OutputVarType(null);
+}
+
+Writer::OutputVarType Writer::add_raw_to_array(const std::string_view& _str,
+                                               OutputArrayType* _parent) const {
+  auto* const raw = doc_->alloc_raw(_str);
+  doc_->arr_push(_parent->val_, raw);
+  return OutputVarType(raw);
+}
+
+Writer::OutputVarType Writer::add_raw_to_object(
+    const std::string_view& _name, const std::string_view& _str,
+    OutputObjectType* _parent) const {
+  auto* const raw = doc_->alloc_raw(_str);
+  doc_->obj_push(_parent->val_, _name, raw);
+  return OutputVarType(raw);
 }
 
 void Writer::end_array(OutputArrayType*) const noexcept {}

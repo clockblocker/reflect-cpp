@@ -40,6 +40,7 @@ struct JsonDomNode {
     String = 5,
     Array = 6,
     Object = 7,
+    Raw = 8,
   };
 
   struct StrVal {
@@ -79,6 +80,7 @@ struct JsonDomNode {
   bool is_str() const noexcept { return kind_ == Kind::String; }
   bool is_arr() const noexcept { return kind_ == Kind::Array; }
   bool is_obj() const noexcept { return kind_ == Kind::Object; }
+  bool is_raw() const noexcept { return kind_ == Kind::Raw; }
 
   bool as_bool() const noexcept { return storage.b; }
   std::int64_t as_sint() const noexcept { return storage.i; }
@@ -96,6 +98,9 @@ struct JsonDomNode {
     }
   }
   std::string_view as_str() const noexcept {
+    return {storage.s.ptr, storage.s.len};
+  }
+  std::string_view as_raw() const noexcept {
     return {storage.s.ptr, storage.s.len};
   }
   const JsonDomArrItem* arr_head() const noexcept { return storage.a.head; }
@@ -146,6 +151,7 @@ struct JsonDomDoc {
   RFL_API JsonDomNode* alloc_uint(std::uint64_t _v);
   RFL_API JsonDomNode* alloc_double(double _v);
   RFL_API JsonDomNode* alloc_string(std::string_view _sv);
+  RFL_API JsonDomNode* alloc_raw(std::string_view _sv);
   RFL_API JsonDomNode* alloc_array();
   RFL_API JsonDomNode* alloc_object();
   RFL_API void arr_push(JsonDomNode* _arr, JsonDomNode* _val);
@@ -158,6 +164,11 @@ struct JsonDomDoc {
 /// diagnostic.
 RFL_API bool parse_json_dom(std::string_view _json_str, ReadFlag _flag,
                             JsonDomDoc& _doc, std::string& _err);
+
+/// Serializes a single `JsonDomNode` subtree to JSON text according to `_flag`
+/// (default compact RFC 8259).
+RFL_API std::string write_dom_node_to_string(const JsonDomNode* _node,
+                                             WriteFlag _flag = 0);
 
 }  // namespace rfl::json::internal
 

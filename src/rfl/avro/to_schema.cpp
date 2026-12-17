@@ -28,6 +28,7 @@ SOFTWARE.
 
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 
 #include "rfl/avro/schema/Type.hpp"
 #include "rfl/json.hpp"
@@ -55,7 +56,12 @@ schema::Type type_to_avro_schema_type(
   auto handle_variant = [&](const auto& _t) -> schema::Type {
     using T = std::remove_cvref_t<decltype(_t)>;
     using Type = parsing::schema::Type;
-    if constexpr (std::is_same<T, Type::Boolean>()) {
+    if constexpr (std::is_same<T, Type::Any>()) {
+      throw std::runtime_error(
+          "Unconstrained raw/any JSON values are not supported in Avro "
+          "schemas.");
+
+    } else if constexpr (std::is_same<T, Type::Boolean>()) {
       return schema::Type{.value = schema::Type::Boolean{}};
 
     } else if constexpr (std::is_same<T, Type::Bytestring>() ||

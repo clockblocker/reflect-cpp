@@ -401,7 +401,10 @@ void emit_type_fields(JsonDomDoc& _doc, JsonDomNode* _obj,
   using Type = parsing::schema::Type;
   _type.variant_.visit([&](const auto& _t) {
     using T = std::remove_cvref_t<decltype(_t)>;
-    if constexpr (std::is_same_v<T, Type::Boolean>) {
+    if constexpr (std::is_same_v<T, Type::Any>) {
+      emit_annotations(_doc, _obj, _ann);
+
+    } else if constexpr (std::is_same_v<T, Type::Boolean>) {
       emit_annotations(_doc, _obj, _ann);
       add_str_field(_doc, _obj, "type", "boolean");
 

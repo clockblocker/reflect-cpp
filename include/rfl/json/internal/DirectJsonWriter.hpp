@@ -246,7 +246,14 @@ struct DirectJsonWriter {
   template <class T>
   static void write_val(DirectJsonBuf& _buf, const T& _v) {
     using U = std::remove_cvref_t<T>;
-    if constexpr (direct::has_effective_write_reflector_v<U>) {
+    if constexpr (is_json_raw_v<U>) {
+      const auto& s = _v.str();
+      if (s.empty()) {
+        _buf.write_null();
+      } else {
+        _buf.append(s.data(), s.size());
+      }
+    } else if constexpr (direct::has_effective_write_reflector_v<U>) {
       if constexpr (requires { typename Reflector<U>::ReflType; }) {
         using ReflT = std::remove_cvref_t<typename Reflector<U>::ReflType>;
         const ReflT& reflected = Reflector<U>::from(_v);
