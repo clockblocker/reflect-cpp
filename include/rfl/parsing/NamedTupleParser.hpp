@@ -500,6 +500,10 @@ struct NamedTupleParser {
                            const std::span<const FieldMeta> _field_meta,
                            const std::span<const std::string_view> _raw_names,
                            std::integer_sequence<int, _is...>) noexcept {
+    static_cast<void>(_definitions);
+    static_cast<void>(_view);
+    static_cast<void>(_field_meta);
+    static_cast<void>(_raw_names);
     (add_field_to_schema<View, _is, MetaTraits>(_definitions, _schema, _view,
                                                 _field_meta, _raw_names),
      ...);
