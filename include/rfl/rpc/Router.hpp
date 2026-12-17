@@ -1278,6 +1278,14 @@ std::string to_schema(const json::WriteFlag _flag = 0) {
   return json::to_schema<Procedures, Ps...>(_flag);
 }
 
+/// Emits the JSON Schema for a procedure group using customizable
+/// `rfl::json::SchemaOptions` (e.g. `SchemaOptions::mcp()`,
+/// `SchemaOptions::openai_strict()`).
+template <class Procedures, class... Ps>
+std::string to_schema(const json::SchemaOptions& _options) {
+  return json::to_schema<Procedures, Ps...>(_options);
+}
+
 }  // namespace rfl::rpc
 
 #endif

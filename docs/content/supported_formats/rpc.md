@@ -164,18 +164,59 @@ rfl::rpc::jsonrpc::handle_frame_async(
 
 ## Outgoing frames & bidirectional JSON-RPC 2.0 peers
 
-`rfl::rpc::jsonrpc` provides helpers for clients and bidirectional peers that
-both send requests and receive responses on the same connection:
+`rfl::rpc::jsonrpc` provides zero-DOM helpers for clients and bidirectional
+peers that both send requests and receive responses on the same connection
+(stdio plugins, LSP/MCP peers, WebSocket/TCP full-duplex links):
 
-- **`encode_request(id, method[, payload])`** &
-  **`encode_notification(method[, payload])`** (omits `"params"` when omitted or
-  when `Payload` is `rfl::Nothing`).
-- **`encode_response(id, response)`** & **`encode_batch(frames)`**.
-- **`classify_frame(frame) -> PeerMessageKind`** (`Request`, `Notification`,
-  `Response`, `Batch`, `Invalid`).
-- **`decode_response(frame) -> rfl::Result<ParsedResponse>`** — preserves
-  `"result": null` faithfully via `ParsedResponse::has_result` and provides
-  `resp->result_as<T, WirePs...>()`.
+- **Encoding:** `encode_request(id, method[, payload])`,
+  `encode_notification(method[, payload])`, typed contract overloads
+  `encode_request<Proc, WirePs...>(id[, payload])` &
+  `encode_notification<Proc, WirePs...>([payload])` (automatically omitting
+  `"params"` when `Payload` is `rfl::Nothing`), plus `encode_response` and
+  `encode_batch`.
+- **Single-pass decoding:**
+  - `classify_frame(frame) -> PeerMessageKind` (`Request`, `Notification`,
+    `Response`, `Batch`, `Invalid`).
+  - `decode_message(frame) -> rfl::Result<PeerMessage>` (`std::variant<
+    ParsedRequest, ParsedNotification, ParsedResponse>`).
+  - `decode_response(frame) -> rfl::Result<ParsedResponse>` and
+    `decode_responses(frame) -> rfl::Result<std::vector<ParsedResponse>>`
+    (handles both single responses and response batch arrays).
+  - `ParsedResponse` preserves `"result": null` faithfully via `has_result`,
+    and offers `is_ok()`, `is_error()`, `result_as<T, WirePs...>()`,
+    `error_data_as<E, WirePs...>()`, and
+    `decode_outcome<Proc, WirePs...>()` (decoding `Success`, tagged domain
+    `Errors...`, or lossless `RpcError` directly into `Proc::OutcomeType`).
+- **Transport-agnostic `Client` & `Peer<WirePs...>`:**
+  - `Client` manages monotonic `RequestId` allocation, thread-safe pending
+    request correlation (`prepare_request`, `prepare_call<Proc>`,
+    `send_request`, `call<Proc>`, `notify`), single & batch response matching
+    (`handle_response`, `handle_response_frame`), per-request cancellation /
+    timeouts (`cancel`, `fail_pending`), and disconnect cleanup
+    (`fail_all_pending`). Internal mutexes are always released before invoking
+    user callbacks.
+  - `Peer<WirePs...>` pairs a `Client` with an optional `Router<WirePs...>` (or
+    raw `on_request` / `on_notification` callbacks) to demux incoming
+    requests, notifications, responses, response batches, and mixed
+    request+response batches over `handle_frame` / `on_frame` and
+    `handle_frame_async` / `on_frame_async`:
+
+```cpp
+rfl::rpc::jsonrpc::Peer<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields> peer(
+    router, [&](std::string frame) { transport.send(std::move(frame)); });
+
+// Outgoing typed call using the exact same Procedure contract as the server:
+peer.call<AddProc>(AddRequest{.left_val = 2, .right_val = 3},
+                   [](rfl::Result<AddProc::OutcomeType> outcome) {
+                     // Handles AddSuccess, OverflowError, or untagged RpcError
+                   });
+
+// Incoming wire frame (request, notification, response, or mixed batch):
+peer.on_frame(incoming_line);
+
+// On EOF / disconnect:
+peer.fail_all_pending({rfl::rpc::jsonrpc::kInternalError, "Disconnected"});
+```
 
 ### Strict JSON-RPC 2.0 §4.2 `params` handling (`params: null` migration)
 
