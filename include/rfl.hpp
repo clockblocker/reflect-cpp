@@ -55,6 +55,7 @@
 #include "rfl/Positional.hpp"
 #include "rfl/Present.hpp"
 #include "rfl/Processors.hpp"
+#include "rfl/Readonly.hpp"
 #include "rfl/Ref.hpp"
 #include "rfl/Rename.hpp"
 #include "rfl/Required.hpp"
