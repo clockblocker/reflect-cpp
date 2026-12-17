@@ -238,6 +238,12 @@ struct DirectJsonDiag {
     }
   }
 
+  RFL_COLD static const char* diag_skip_val_fn(
+      const char* _p, const char* _end, DirectDiagCtx&, const int _depth,
+      std::optional<Error>&) {
+    return skip_json_value_cold(_p, _end, _depth);
+  }
+
   template <class U>
   RFL_COLD static const char* diag_fallback_slice_fn(
       const char* _p, const char* _end, DirectDiagCtx&, const int _depth,
@@ -295,6 +301,8 @@ struct DirectJsonDiag {
           auto get_fn = []<class F, std::size_t _i>() -> DirectDiagFn {
             if constexpr (static_cast<int>(_i) == M::kPosExtra)
               return nullptr;
+            else if constexpr (M::kMetaSkipReadMask.template test_c<_i>())
+              return &diag_skip_val_fn;
             else
               return diag_fn_for<F>();
           };
@@ -303,7 +311,7 @@ struct DirectJsonDiag {
         }(typename M::FlatList{}, std::make_index_sequence<kN>{});
 
     constexpr bool kAnyNonNothrowDefault =
-        (!kDefaultIfMissing && !M::kHasDefaultVal) &&
+        (!M::kDefaultIfMissing && !M::kHasDefaultVal) &&
         []<class... Fs, std::size_t... Is>(
             rfl::internal::MemberTypeList<Fs...>,
             std::index_sequence<Is...>) consteval {
@@ -346,7 +354,7 @@ struct DirectJsonDiag {
     }();
 
     constexpr bool kNeedStructDefCheck =
-        (kDefaultIfMissing || M::kHasDefaultVal) &&
+        (M::kDefaultIfMissing || M::kHasDefaultVal) &&
         std::is_default_constructible_v<CleanS> &&
         !std::is_nothrow_default_constructible_v<CleanS>;
 
@@ -378,7 +386,7 @@ struct DirectJsonDiag {
         M::kPosExtra,
         kExtraFn,
         kNoExtraFields,
-        kDefaultIfMissing,
+        M::kDefaultIfMissing,
         M::kHasDefaultVal,
     };
     return kDesc;

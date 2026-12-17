@@ -1,3 +1,4 @@
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -70,7 +71,21 @@ struct Config {
   std::map<double, std::string> weights;
 };
 
+struct OobProfile {
+  std::string targetName;
+  bool isDefault = true;
+  void* runtimeHandle = nullptr;
+};
+
 }  // namespace test_no_exceptions_rtti
+
+template <>
+struct rfl::Metadata<test_no_exceptions_rtti::OobProfile> {
+  static constexpr std::array<rfl::FieldMeta, 2> fields = {{
+      {.name = "isDefault", .rename = "default", .default_if_missing = true},
+      {.name = "runtimeHandle", .skip_read = true, .skip_write = true},
+  }};
+};
 
 int main() {
   using namespace test_no_exceptions_rtti;
@@ -123,7 +138,7 @@ int main() {
       R"({"name":"x","mode":"fast","threads":1,"batch_size":-5,"created_at":"2026-01-01","shape":{"kind":"circle","radius":1.0},"weights":{}})");
   RFL_NOEX_CHECK(!bad_from_refl);
   RFL_NOEX_CHECK(bad_from_refl.error().what().find("PositiveInt must be > 0") !=
-         std::string::npos);
+                 std::string::npos);
 
   const auto bad_ts = rfl::json::read<Config>(
       R"({"name":"x","mode":"fast","threads":1,"batch_size":4,"created_at":"not-a-date","shape":{"kind":"circle","radius":1.0},"weights":{}})");
@@ -145,6 +160,19 @@ int main() {
   const std::string schema = rfl::json::to_schema<Config>();
   RFL_NOEX_CHECK(schema.find("\"threads\"") != std::string::npos);
   RFL_NOEX_CHECK(schema.find("\"minimum\"") != std::string::npos);
+
+  // 5. Out-of-band Metadata wire traits + CamelCaseToKebabCase under
+  // -fno-exceptions -fno-rtti
+  const auto oob =
+      rfl::json::read<OobProfile, rfl::CamelCaseToKebabCase>(
+          R"({"target-name":"cudaq"})");
+  RFL_NOEX_CHECK(oob.has_value());
+  RFL_NOEX_CHECK(oob->targetName == "cudaq");
+  RFL_NOEX_CHECK(oob->isDefault == true);
+  RFL_NOEX_CHECK(oob->runtimeHandle == nullptr);
+  const std::string oob_out =
+      rfl::json::write<rfl::CamelCaseToKebabCase>(*oob);
+  RFL_NOEX_CHECK(oob_out == R"({"target-name":"cudaq","default":true})");
 
   return 0;
 }

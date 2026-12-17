@@ -429,7 +429,7 @@ struct DirectJsonReader {
       constexpr bool kInplaceSafe =
           !direct::flat_list_member_checks<
               typename M::FlatList>::has_const_field &&
-          (direct::is_default_init_safe<U>() || kDefaultIfMissing ||
+          (direct::is_default_init_safe<U>() || M::kDefaultIfMissing ||
            M::kHasDefaultVal ||
            !M::kNonExtraMask.and_not(M::kRequiredMask)
                 .and_not(M::kResettableMask)
@@ -520,7 +520,11 @@ struct DirectJsonReader {
         if (p >= _end || *p != '{') [[unlikely]]
           return nullptr;
       }
-      if constexpr (kDefaultIfMissing || rfl::internal::has_default_val_v<U>) {
+      if constexpr (kDefaultIfMissing ||
+                    rfl::internal::metadata_struct_default_if_missing_v<U> ||
+                    rfl::internal::has_default_val_v<U> ||
+                    rfl::internal::metadata_has_field_defaults_v<U> ||
+                    rfl::internal::metadata_has_field_skip_read_v<U>) {
 #if RFL_HAS_EXCEPTIONS
         try {
 #endif
@@ -1290,7 +1294,7 @@ struct DirectJsonReader {
 
     constexpr bool kHasConstField =
         direct::flat_list_member_checks<typename M::FlatList>::has_const_field;
-    if constexpr (!_inplace && (kDefaultIfMissing || M::kHasDefaultVal) &&
+    if constexpr (!_inplace && (M::kDefaultIfMissing || M::kHasDefaultVal) &&
                   !kHasConstField) {
 #if RFL_HAS_EXCEPTIONS
       try {
@@ -1337,7 +1341,7 @@ struct DirectJsonReader {
       };
       auto storage = make_storage();
       if constexpr (_inplace && M::kPosExtra >= 0) {
-        if constexpr (kDefaultIfMissing || M::kHasDefaultVal) {
+        if constexpr (M::kDefaultIfMissing || M::kHasDefaultVal) {
           if (!_fresh_default) {
             if (!direct::restore_nested_defaults_cold<true, CleanS,
                                                       ProcessorsType>(
@@ -1468,7 +1472,9 @@ struct DirectJsonReader {
             p = direct::dispatch_field_index<0U, kN>(
                 idx, [&]<std::size_t _k>() -> const char* {
                   if constexpr (static_cast<int>(_k) != M::kPosExtra) {
-                    if constexpr (_inplace) {
+                    if constexpr (M::kMetaSkipReadMask.template test_c<_k>()) {
+                      return skip_json_value_fast(p, _end, _depth);
+                    } else if constexpr (_inplace) {
                       return read_val(p, _end, direct::get_slot<_k>(storage),
                                       _depth);
                     } else {
@@ -1577,7 +1583,7 @@ struct DirectJsonReader {
       }
 
       if constexpr (_inplace) {
-        if constexpr (!kDefaultIfMissing && !M::kHasDefaultVal &&
+        if constexpr (!M::kDefaultIfMissing && !M::kHasDefaultVal &&
                       M::kResettableMask.any()) {
           const MaskT unseen_reset = M::kResettableMask.and_not(seen);
           if (unseen_reset.any()) {
@@ -1585,7 +1591,7 @@ struct DirectJsonReader {
                 storage, unseen_reset);
           }
         }
-        if constexpr (kDefaultIfMissing || M::kHasDefaultVal) {
+        if constexpr (M::kDefaultIfMissing || M::kHasDefaultVal) {
           if (!_fresh_default && _depth > 1) {
             const MaskT unseen = M::kNonExtraMask.and_not(seen);
             if (unseen.any()) [[unlikely]] {
@@ -1598,9 +1604,10 @@ struct DirectJsonReader {
           }
         }
       } else {
-        if constexpr ((kDefaultIfMissing || M::kHasDefaultVal) &&
+        if constexpr ((M::kDefaultIfMissing || M::kHasDefaultVal) &&
                       kHasConstField) {
-          if (M::kNonExtraMask.and_not(seen).any()) {
+          if (M::kNonExtraMask.and_not(seen).any() ||
+              M::kMetaSkipReadMask.any()) {
 #if RFL_HAS_EXCEPTIONS
             try {
 #endif
@@ -1623,7 +1630,8 @@ struct DirectJsonReader {
             }
 #endif
           }
-        } else if (M::kNonExtraMask.and_not(seen).any()) {
+        } else if (M::kNonExtraMask.and_not(seen).any() ||
+                   M::kMetaSkipReadMask.any()) {
           if (!direct::fill_unseen_slots_cold<CleanS, ProcessorsType>(storage))
               [[unlikely]] {
             return nullptr;
@@ -1720,7 +1728,7 @@ struct DirectJsonReader {
               return ok;
             }(typename M::FlatList{});
         constexpr bool kCanFastMissing =
-            !kDefaultIfMissing && (M::kN <= 64U) && M::kRequiredMask.any();
+            !M::kDefaultIfMissing && (M::kN <= 64U) && M::kRequiredMask.any();
         constexpr bool kCanFastUnused = kNoExtraFields && (M::kPosExtra < 0);
         return kUnseenNonReqNothrow && (kCanFastMissing || kCanFastUnused);
       } else {
@@ -1753,7 +1761,7 @@ struct DirectJsonReader {
           _out.reset();
           _fast_err.emplace(
               finish_no_extra_fast_err < kFailFast,
-              kDefaultIfMissing ||
+              StructMeta<T>::kDefaultIfMissing ||
                   StructMeta<T>::kHasDefaultVal >
                       (fast_err, StructMeta<T>::Names::names_.data(),
                        StructMeta<T>::kN));

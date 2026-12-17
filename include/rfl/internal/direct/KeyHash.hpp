@@ -170,7 +170,13 @@ struct StructKeyTable {
   static constexpr int kPosExtra = ExtraInfo::pos_;
   using MaskT = FieldMask<kN>;
 
-  static constexpr MaskT kSkipDeserMask = skip_deser_mask_v<FlatList>;
+  static constexpr MaskT kSkipDeserMask = []() consteval {
+    MaskT m = skip_deser_mask_v<FlatList>;
+    for (std::size_t i = 0; i < kN; ++i) {
+      if (Names::meta_skip_read_[i]) m.set(i);
+    }
+    return m;
+  }();
 
   static constexpr std::size_t kMaxKeyLen = []() consteval {
     std::size_t mx = 0;
