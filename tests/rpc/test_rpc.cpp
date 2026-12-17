@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -14,6 +15,9 @@
 
 #include <rfl.hpp>
 #include <rfl/json.hpp>
+#if __has_include(<rfl/Metadata.hpp>)
+#include <rfl/Metadata.hpp>
+#endif
 #include <rfl/rpc.hpp>
 #include <rfl/rpc/effect.hpp>
 #include <rfl/rpc/jsonrpc.hpp>
@@ -2295,5 +2299,381 @@ TEST(rpc, jsonrpc_bidirectional_peer_loopback_and_mixed_batches) {
     EXPECT_NE(flat_group.find("leftVal"), std::string::npos);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Compile-time C++ field-name resolution & unknown-name rejection probes
+// ---------------------------------------------------------------------------
+
+template <class S, rfl::internal::StringLiteral F, class... Ps>
+concept can_wire_name = requires { rfl::rpc::wire_name<S, F, Ps...>(); };
+
+template <class S, rfl::internal::StringLiteral F, class... Ps>
+concept can_field_issues_add =
+    requires(rfl::rpc::FieldIssues<S, Ps...>& _issues) {
+      _issues.template add<F>("bad");
+    };
+
+template <class S, rfl::internal::StringLiteral F, class... Ps>
+concept can_field_issues_at =
+    requires(rfl::rpc::FieldIssues<S, Ps...>& _issues) {
+      _issues.template at<F>();
+    };
+
+template <class S, rfl::internal::StringLiteral F, class... Ps>
+concept can_field_issues_at_idx =
+    requires(rfl::rpc::FieldIssues<S, Ps...>& _issues) {
+      _issues.template at<F>(0U);
+    };
+
+template <class S, rfl::internal::StringLiteral OuterF,
+          rfl::internal::StringLiteral InnerF, class... Ps>
+concept can_nested_add = requires(rfl::rpc::FieldIssues<S, Ps...>& _issues) {
+  _issues.template at<OuterF>().template add<InnerF>("bad");
+};
+
+template <class S, rfl::internal::StringLiteral F, class... Ps>
+concept can_field_error = requires { rfl::rpc::field_error<S, F, Ps...>("bad"); };
+
+template <class S, rfl::internal::StringLiteral F, class... Ps>
+concept can_invalid_field =
+    requires { rfl::rpc::invalid_field<S, F, Ps...>("bad"); };
+
+struct FlattenedBase {
+  int base_timeout = 30;
+};
+
+struct FlattenedAndBoxedRequest {
+  rfl::Flatten<FlattenedBase> base;
+  rfl::Box<CopyOptions> boxed_options;
+  const int max_clients = 8;
+};
+
+// Custom post-processor that overrides a specific field name after case
+// conversion (mirrors out-of-band rename precedence over case processors).
+struct OverrideMaxClientsWireName {
+  template <class StructType, class NamedTupleType>
+  static auto process(NamedTupleType&& _nt) {
+    const auto rename_one = [](auto&& _f) {
+      using FieldT = std::remove_cvref_t<decltype(_f)>;
+      if constexpr (FieldT::name() == "maxClients" ||
+                    FieldT::name() == "max_clients") {
+        return rfl::make_field<"max-clients-v2">(std::move(_f.value()));
+      } else {
+        return std::forward<decltype(_f)>(_f);
+      }
+    };
+    return _nt.transform(rename_one);
+  }
+};
+
+TEST(rpc, validation_cpp_field_lookup_and_compile_time_rejection) {
+  // Positive C++ member lookups across plain, flattened, boxed, const fields.
+  static_assert(can_wire_name<CopyBatchRequest, "copy_options",
+                              rfl::SnakeCaseToCamelCase>);
+  static_assert(can_field_issues_add<CopyBatchRequest, "copy_options",
+                                     rfl::SnakeCaseToCamelCase>);
+  static_assert(can_field_issues_at<CopyBatchRequest, "copy_options",
+                                    rfl::SnakeCaseToCamelCase>);
+  static_assert(can_field_issues_at_idx<CopyBatchRequest, "files",
+                                        rfl::SnakeCaseToCamelCase>);
+  static_assert(can_nested_add<CopyBatchRequest, "copy_options", "max_retries",
+                               rfl::SnakeCaseToCamelCase>);
+  static_assert(can_field_error<CopyBatchRequest, "copy_options",
+                                rfl::SnakeCaseToCamelCase>);
+  static_assert(can_invalid_field<CopyBatchRequest, "copy_options",
+                                  rfl::SnakeCaseToCamelCase>);
+
+  // Unknown member names AND wire-cased spellings are rejected at compile time.
+  static_assert(!can_wire_name<CopyBatchRequest, "no_such_field",
+                               rfl::SnakeCaseToCamelCase>);
+  static_assert(!can_wire_name<CopyBatchRequest, "copyOptions",
+                               rfl::SnakeCaseToCamelCase>);
+  static_assert(!can_field_issues_add<CopyBatchRequest, "no_such_field",
+                                      rfl::SnakeCaseToCamelCase>);
+  static_assert(!can_field_issues_add<CopyBatchRequest, "copyOptions",
+                                      rfl::SnakeCaseToCamelCase>);
+  static_assert(!can_field_issues_at<CopyBatchRequest, "copyOptions",
+                                     rfl::SnakeCaseToCamelCase>);
+  static_assert(!can_nested_add<CopyBatchRequest, "copy_options", "maxRetries",
+                                rfl::SnakeCaseToCamelCase>);
+  static_assert(!can_nested_add<CopyBatchRequest, "copy_options", "unknown",
+                                rfl::SnakeCaseToCamelCase>);
+  static_assert(!can_field_error<CopyBatchRequest, "copyOptions",
+                                 rfl::SnakeCaseToCamelCase>);
+  static_assert(!can_invalid_field<CopyBatchRequest, "unknown",
+                                   rfl::SnakeCaseToCamelCase>);
+
+  // Flattened, boxed, const fields + override precedence over case processor.
+  static_assert(
+      rfl::rpc::wire_name<FlattenedAndBoxedRequest, "base_timeout",
+                          rfl::SnakeCaseToCamelCase,
+                          OverrideMaxClientsWireName>() == "baseTimeout");
+  static_assert(
+      rfl::rpc::wire_name<FlattenedAndBoxedRequest, "max_clients",
+                          rfl::SnakeCaseToCamelCase,
+                          OverrideMaxClientsWireName>() == "max-clients-v2");
+  static_assert(
+      !can_wire_name<FlattenedAndBoxedRequest, "max-clients-v2",
+                     rfl::SnakeCaseToCamelCase, OverrideMaxClientsWireName>);
+
+  rfl::rpc::FieldIssues<FlattenedAndBoxedRequest, rfl::SnakeCaseToCamelCase,
+                        OverrideMaxClientsWireName>
+      issues;
+  issues.add<"base_timeout">("too short");
+  issues.add<"max_clients">("exceeds quota");
+  issues.at<"boxed_options">().add<"max_retries">("must be >= 0");
+  const auto invalid = std::move(issues).to_invalid_params();
+  ASSERT_EQ(invalid.issues.value().size(), 3u);
+  EXPECT_EQ(invalid.issues.value()[0].path,
+            (std::vector<rfl::rpc::PathSegment>{std::string("baseTimeout")}));
+  EXPECT_EQ(
+      invalid.issues.value()[1].path,
+      (std::vector<rfl::rpc::PathSegment>{std::string("max-clients-v2")}));
+  EXPECT_EQ(invalid.issues.value()[2].path,
+            (std::vector<rfl::rpc::PathSegment>{std::string("boxedOptions"),
+                                                std::string("maxRetries")}));
+}
+
+#if __has_include(<rfl/Metadata.hpp>)
+
+struct MetaServer {
+  std::string name;
+  int max_clients = 8;
+  int runtime_id = 0;
+};
+
+struct MetaOverrideConfig {
+  int max_clients = 8;
+  int retry_delay = 5;
+};
+
+struct MetaClusterRequest {
+  MetaServer primary_server;
+  std::optional<MetaOverrideConfig> opt_config;
+  std::vector<MetaServer> replica_servers;
+  rfl::Box<MetaOverrideConfig> boxed_config;
+};
+
+struct MetaFlattenedService {
+  rfl::Flatten<FlattenedBase> base;
+  int max_clients = 8;
+};
+
+struct MetaSwapped {
+  int alpha = 1;
+  int beta = 2;
+};
+
+}  // namespace test_rpc
+
+template <>
+struct rfl::Metadata<test_rpc::MetaServer> {
+  static constexpr std::array<rfl::FieldMeta, 2> fields{{
+      {.name = "max_clients", .rename = "maxClients", .default_if_missing = true},
+      {.name = "runtime_id", .skip_read = true, .skip_write = true},
+  }};
+};
+
+template <>
+struct rfl::Metadata<test_rpc::MetaOverrideConfig> {
+  static constexpr std::array<rfl::FieldMeta, 1> fields{{
+      {.name = "max_clients", .rename = "max-clients-v2"},
+  }};
+};
+
+template <>
+struct rfl::Metadata<test_rpc::MetaClusterRequest> {
+  static constexpr std::array<rfl::FieldMeta, 4> fields{{
+      {.name = "primary_server", .rename = "primaryNode"},
+      {.name = "opt_config", .rename = "opt-config"},
+      {.name = "replica_servers", .rename = "replicas"},
+      {.name = "boxed_config", .rename = "boxed-cfg"},
+  }};
+};
+
+template <>
+struct rfl::Metadata<test_rpc::MetaFlattenedService> {
+  static constexpr std::array<rfl::FieldMeta, 2> fields{{
+      {.name = "base_timeout", .rename = "timeout-ms"},
+      {.name = "max_clients", .rename = "maxClients"},
+  }};
+};
+
+template <>
+struct rfl::Metadata<test_rpc::MetaSwapped> {
+  static constexpr std::array<rfl::FieldMeta, 2> fields{{
+      {.name = "alpha", .rename = "beta"},
+      {.name = "beta", .rename = "alpha"},
+  }};
+};
+
+namespace test_rpc {
+
+TEST(rpc, out_of_band_metadata_validation_and_wire_names) {
+  // 1. Direct C++ member-name lookup with out-of-band rfl::Metadata renames,
+  //    skip_read/skip_write, and default_if_missing.
+  static_assert(rfl::rpc::wire_name<MetaServer, "name">() == "name");
+  static_assert(rfl::rpc::wire_name<MetaServer, "max_clients">() ==
+                "maxClients");
+  static_assert(rfl::rpc::wire_name<MetaServer, "runtime_id">() ==
+                "runtime_id");
+  static_assert(
+      rfl::rpc::wire_name<MetaServer, "max_clients", rfl::NoExtraFields>() ==
+      "maxClients");
+
+  // 2. Metadata rename takes precedence over case-transform processors while
+  //    unrenamed fields still undergo case conversion.
+  static_assert(
+      rfl::rpc::wire_name<MetaOverrideConfig, "max_clients",
+                          rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>() ==
+      "max-clients-v2");
+  static_assert(
+      rfl::rpc::wire_name<MetaOverrideConfig, "retry_delay",
+                          rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>() ==
+      "retryDelay");
+  static_assert(
+      rfl::rpc::wire_name<MetaServer, "max_clients",
+                          rfl::SnakeCaseToCamelCase>() == "maxClients");
+  static_assert(
+      rfl::rpc::wire_name<MetaServer, "runtime_id",
+                          rfl::SnakeCaseToCamelCase>() == "runtimeId");
+
+  // 3. Flattened structs and swapped C++<->wire names.
+  static_assert(
+      rfl::rpc::wire_name<MetaFlattenedService, "base_timeout",
+                          rfl::SnakeCaseToCamelCase>() == "timeout-ms");
+  static_assert(
+      rfl::rpc::wire_name<MetaFlattenedService, "max_clients",
+                          rfl::SnakeCaseToCamelCase>() == "maxClients");
+  static_assert(rfl::rpc::wire_name<MetaSwapped, "alpha">() == "beta");
+  static_assert(rfl::rpc::wire_name<MetaSwapped, "beta">() == "alpha");
+
+  // 4. Compile-time rejection of unknown names AND wire keys (must use C++ name).
+  static_assert(!can_wire_name<MetaServer, "unknown_field">);
+  static_assert(!can_wire_name<MetaServer, "maxClients">);
+  static_assert(!can_wire_name<MetaOverrideConfig, "max-clients-v2",
+                               rfl::SnakeCaseToCamelCase>);
+  static_assert(!can_field_issues_add<MetaServer, "unknown_field">);
+  static_assert(!can_field_issues_add<MetaServer, "maxClients">);
+  static_assert(!can_field_issues_at<MetaClusterRequest, "primaryNode">);
+  static_assert(!can_field_issues_at_idx<MetaClusterRequest, "replicas">);
+  static_assert(!can_nested_add<MetaClusterRequest, "primary_server",
+                                "maxClients">);
+  static_assert(!can_nested_add<MetaClusterRequest, "primary_server",
+                                "no_such_field">);
+  static_assert(!can_field_error<MetaServer, "maxClients">);
+  static_assert(!can_invalid_field<MetaServer, "no_such_field">);
+
+  // 5. Direct and nested FieldIssues (no processors and with SnakeCaseToCamelCase).
+  {
+    rfl::rpc::FieldIssues<MetaClusterRequest> issues;
+    issues.add<"primary_server">("unreachable");
+    issues.at<"primary_server">().add<"max_clients">("must be positive");
+    issues.at<"opt_config">().add<"max_clients">("out of range");
+    issues.at<"opt_config">().add<"retry_delay">("negative");
+    issues.at<"replica_servers">(1).add<"max_clients">("exceeds cap");
+    issues.at<"boxed_config">().add<"max_clients">("invalid");
+
+    const auto invalid = std::move(issues).to_invalid_params();
+    const auto& list = invalid.issues.value();
+    ASSERT_EQ(list.size(), 6u);
+    EXPECT_EQ(list[0].path,
+              (std::vector<rfl::rpc::PathSegment>{std::string("primaryNode")}));
+    EXPECT_EQ(list[1].path,
+              (std::vector<rfl::rpc::PathSegment>{std::string("primaryNode"),
+                                                  std::string("maxClients")}));
+    EXPECT_EQ(
+        list[2].path,
+        (std::vector<rfl::rpc::PathSegment>{std::string("opt-config"),
+                                            std::string("max-clients-v2")}));
+    EXPECT_EQ(list[3].path,
+              (std::vector<rfl::rpc::PathSegment>{std::string("opt-config"),
+                                                  std::string("retry_delay")}));
+    EXPECT_EQ(list[4].path, (std::vector<rfl::rpc::PathSegment>{
+                                std::string("replicas"), std::size_t{1},
+                                std::string("maxClients")}));
+    EXPECT_EQ(
+        list[5].path,
+        (std::vector<rfl::rpc::PathSegment>{std::string("boxed-cfg"),
+                                            std::string("max-clients-v2")}));
+  }
+
+  {
+    rfl::rpc::FieldIssues<MetaClusterRequest, rfl::SnakeCaseToCamelCase,
+                          rfl::NoExtraFields>
+        issues;
+    issues.at<"opt_config">().add<"max_clients">("metadata wins");
+    issues.at<"opt_config">().add<"retry_delay">("case transform applies");
+    issues.at<"replica_servers">(2).add<"max_clients">("nested metadata");
+    const auto invalid = std::move(issues).to_invalid_params();
+    const auto& list = invalid.issues.value();
+    ASSERT_EQ(list.size(), 3u);
+    EXPECT_EQ(
+        list[0].path,
+        (std::vector<rfl::rpc::PathSegment>{std::string("opt-config"),
+                                            std::string("max-clients-v2")}));
+    EXPECT_EQ(list[1].path,
+              (std::vector<rfl::rpc::PathSegment>{std::string("opt-config"),
+                                                  std::string("retryDelay")}));
+    EXPECT_EQ(list[2].path, (std::vector<rfl::rpc::PathSegment>{
+                                std::string("replicas"), std::size_t{2},
+                                std::string("maxClients")}));
+  }
+
+  // 6. Shorthands field_error / invalid_field agree on metadata wire names.
+  {
+    const auto err = rfl::rpc::field_error<MetaServer, "max_clients">("too low");
+    ASSERT_EQ(err.error().details().size(), 1u);
+    EXPECT_EQ(err.error().details()[0].path,
+              (std::vector<rfl::rpc::PathSegment>{std::string("maxClients")}));
+
+    const auto inv =
+        rfl::rpc::invalid_field<MetaOverrideConfig, "max_clients",
+                                rfl::SnakeCaseToCamelCase>("too high");
+    ASSERT_EQ(inv.issues.value().size(), 1u);
+    EXPECT_EQ(
+        inv.issues.value()[0].path,
+        (std::vector<rfl::rpc::PathSegment>{std::string("max-clients-v2")}));
+  }
+
+  // 7. End-to-end JSON-RPC 2.0 + manifest parity: decode error path and
+  //    handler FieldIssues path agree on ["primaryNode", "maxClients"].
+  using UpdateCluster =
+      rfl::rpc::Procedure<"cluster.update", MetaClusterRequest, MetaServer,
+                          rfl::rpc::InvalidParams>;
+  const auto manifest = rfl::rpc::to_manifest<UpdateCluster>();
+  EXPECT_NE(manifest.find("maxClients"), std::string::npos);
+  EXPECT_NE(manifest.find("primaryNode"), std::string::npos);
+  EXPECT_EQ(manifest.find("runtime_id"), std::string::npos);
+
+  rfl::rpc::Router<> router;
+  router.add<UpdateCluster>(
+      [](const MetaClusterRequest& _req) -> UpdateCluster::OutcomeType {
+        if (_req.primary_server.max_clients <= 0) {
+          rfl::rpc::FieldIssues<MetaClusterRequest> issues;
+          issues.at<"primary_server">().add<"max_clients">("must be > 0");
+          return std::move(issues).to_invalid_params();
+        }
+        return _req.primary_server;
+      });
+
+  const std::string bad_val_frame =
+      R"({"jsonrpc":"2.0","id":1,"method":"cluster.update","params":{"primaryNode":{"name":"A","maxClients":0},"replicas":[],"boxed-cfg":{"max-clients-v2":4,"retry_delay":1}}})";
+  const auto handler_reply = rfl::rpc::jsonrpc::handle_frame(bad_val_frame, router);
+  ASSERT_TRUE(handler_reply.has_value());
+  EXPECT_NE(handler_reply->find(R"("path":["primaryNode","maxClients"])"),
+            std::string::npos)
+      << *handler_reply;
+
+  const std::string bad_type_frame =
+      R"({"jsonrpc":"2.0","id":2,"method":"cluster.update","params":{"primaryNode":{"name":"A","maxClients":"oops"},"replicas":[],"boxed-cfg":{"max-clients-v2":4,"retry_delay":1}}})";
+  const auto decode_reply = rfl::rpc::jsonrpc::handle_frame(bad_type_frame, router);
+  ASSERT_TRUE(decode_reply.has_value());
+  EXPECT_NE(decode_reply->find(R"("path":["primaryNode","maxClients"])"),
+            std::string::npos)
+      << *decode_reply;
+}
+
+#endif  // __has_include(<rfl/Metadata.hpp>)
 
 }  // namespace test_rpc
