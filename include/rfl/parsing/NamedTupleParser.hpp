@@ -7,11 +7,13 @@
 #include <map>
 #include <new>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 
+#include "../Metadata.hpp"
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
 #include "../internal/always_inline.hpp"
@@ -85,6 +87,22 @@ concept CanEmitDefault =
 }  // namespace rfl
 
 namespace rfl::parsing {
+
+/// Applies out-of-band `rfl::FieldMeta` (description / deprecation) to a field
+/// schema node without embedding long StringLiteral NTTPs in field types.
+inline void apply_field_metadata(schema::Type* _schema,
+                                 const FieldMeta& _meta) {
+  if (!_meta.deprecation_message.empty()) {
+    *_schema = schema::wrap_deprecated(
+        std::move(*_schema), std::string(_meta.deprecation_message),
+        _meta.description.empty()
+            ? std::nullopt
+            : std::optional<std::string>(_meta.description));
+  } else if (!_meta.description.empty()) {
+    *_schema = schema::wrap_description(std::move(*_schema),
+                                        std::string(_meta.description));
+  }
+}
 
 template <class FieldErrorsType>
 RFL_COLD inline void record_missing_required_field(
@@ -310,12 +328,16 @@ struct NamedTupleParser {
    * @brief Generates the schema for the named tuple.
    *
    * @param _definitions The map of definitions to add to.
+   * @param _view Optional view into a default-constructed instance.
+   * @param _field_meta Optional out-of-band field metadata (`rfl::Metadata<U>`).
+   * @param _raw_names Optional pre-processor field names for metadata lookup.
    * @return The schema type.
    */
   template <typename View = void>
   static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions,
-      View* _view = nullptr) noexcept {
+      std::map<std::string, schema::Type>* _definitions, View* _view = nullptr,
+      const std::span<const FieldMeta> _field_meta = {},
+      const std::span<const std::string_view> _raw_names = {}) noexcept {
     SchemaType schema;
     constexpr size_t num_schema_fields =
         (static_cast<size_t>(
@@ -327,7 +349,7 @@ struct NamedTupleParser {
     if constexpr (num_schema_fields > 0) {
       schema.types_.reserve(num_schema_fields);
     }
-    build_schema(_definitions, &schema, _view,
+    build_schema(_definitions, &schema, _view, _field_meta, _raw_names,
                  std::make_integer_sequence<int, size_>());
     return schema::Type{std::move(schema)};
   }
@@ -372,17 +394,29 @@ struct NamedTupleParser {
 
   template <typename View, size_t _i>
   static void add_field_to_schema(
-      std::map<std::string, schema::Type>* _definitions,
-      SchemaType* _schema,
-      View* _view) noexcept {
+      std::map<std::string, schema::Type>* _definitions, SchemaType* _schema,
+      View* _view, const std::span<const FieldMeta> _field_meta,
+      const std::span<const std::string_view> _raw_names) noexcept {
     using F = internal::nth_element_t<_i, FieldTypes...>;
     using U = std::remove_cvref_t<typename F::Type>;
     if constexpr (!internal::is_skip_v<U> && !internal::is_extra_fields_v<U>) {
       // Add default value here
       auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
       if constexpr (!std::is_same_v<View, void> && internal::CanEmitDefault<U>) {
-        schema::set_default_value(
-            rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get()), &s);
+        if (_view != nullptr) {
+          schema::set_default_value(
+              rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get()),
+              &s);
+        }
+      }
+      if (!_field_meta.empty()) {
+        const auto raw_name =
+            _i < _raw_names.size() ? _raw_names[_i] : std::string_view{};
+        if (const auto meta =
+                internal::find_field_metadata(_field_meta, F::name(), raw_name);
+            meta.has_value()) {
+          apply_field_metadata(&s, *meta);
+        }
       }
       if constexpr (_no_field_names) {
         _schema->types_.emplace_back(std::move(s));
@@ -399,12 +433,15 @@ struct NamedTupleParser {
     (add_field_to_object<_is>(_w, _tup, _ptr), ...);
   }
 
-  template <typename View,  int... _is>
+  template <typename View, int... _is>
   static void build_schema(std::map<std::string, schema::Type>* _definitions,
-                           SchemaType* _schema,
-                           View* _view,
+                           SchemaType* _schema, View* _view,
+                           const std::span<const FieldMeta> _field_meta,
+                           const std::span<const std::string_view> _raw_names,
                            std::integer_sequence<int, _is...>) noexcept {
-    (add_field_to_schema<View, _is>(_definitions, _schema, _view), ...);
+    (add_field_to_schema<View, _is>(_definitions, _schema, _view, _field_meta,
+                                    _raw_names),
+     ...);
 
     if constexpr (NamedTupleType::pos_extra_fields() != -1) {
       using F = internal::nth_element_t<NamedTupleType::pos_extra_fields(),
