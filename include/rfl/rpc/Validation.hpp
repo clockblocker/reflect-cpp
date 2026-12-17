@@ -17,6 +17,7 @@
 #include "../Validator.hpp"
 #include "../comparisons.hpp"
 #include "../internal/StringLiteral.hpp"
+#include "../internal/ptr_named_tuple_t.hpp"
 #include "../named_tuple_t.hpp"
 #include "Types.hpp"
 
@@ -147,12 +148,22 @@ struct ErrorTraits<InvalidParams> {
   }
 };
 
+namespace internal {
+
+template <class Struct, rfl::internal::StringLiteral Field>
+inline constexpr bool has_cpp_field_v =
+    rfl::internal::ptr_named_tuple_t<Struct>::Names::template contains<Field>();
+
+}  // namespace internal
+
 /// Resolves a C++ struct's member name `Field` to its wire spelling under
-/// `WirePs...` (e.g. `rfl::SnakeCaseToCamelCase`) at compile time. Fails to
-/// compile if `Field` is not a member of `Struct`.
+/// `WirePs...` (e.g. `rfl::SnakeCaseToCamelCase` or out-of-band
+/// `rfl::Metadata<Struct>` renames) at compile time. Fails to compile if
+/// `Field` is not a member of `Struct`.
 template <class Struct, rfl::internal::StringLiteral Field, class... WirePs>
+  requires(internal::has_cpp_field_v<Struct, Field>)
 constexpr std::string_view wire_name() noexcept {
-  using CppNames = typename rfl::named_tuple_t<Struct>::Names;
+  using CppNames = typename rfl::internal::ptr_named_tuple_t<Struct>::Names;
   using WireNames = typename rfl::named_tuple_t<Struct, WirePs...>::Names;
   static_assert(
       CppNames::num_fields_ == WireNames::num_fields_,
@@ -185,6 +196,7 @@ struct UnwrapField<T> {
 
 template <class T>
   requires(!requires { typename T::ReflectionType; }) &&
+          (!requires { typename T::element_type; }) &&
           requires { typename T::Type; } &&
           (!std::same_as<T, std::remove_cvref_t<typename T::Type>>) &&
           requires(const T& _v) { _v.value(); }
@@ -200,10 +212,29 @@ struct UnwrapField<T> {
   using type = unwrap_field_t<typename T::element_type>;
 };
 
+template <class T>
+  requires(!requires { typename T::ReflectionType; }) &&
+          (!requires { typename T::Type; }) &&
+          (!requires { typename T::element_type; }) &&
+          requires(const T& _v) {
+            typename std::remove_cvref_t<decltype(_v.ptr())>::element_type;
+            _v.get();
+          } &&
+          (!std::same_as<
+              T, std::remove_cvref_t<typename std::remove_cvref_t<
+                     decltype(std::declval<const T&>().ptr())>::element_type>>)
+struct UnwrapField<T> {
+  using type = unwrap_field_t<typename std::remove_cvref_t<
+      decltype(std::declval<const T&>().ptr())>::element_type>;
+};
+
 template <class Struct, rfl::internal::StringLiteral Field>
-using unwrapped_member_t = unwrap_field_t<rfl::tuple_element_t<
-    rfl::named_tuple_t<Struct>::Names::template value_of<Field>(),
-    typename rfl::named_tuple_t<Struct>::Values>>;
+  requires(has_cpp_field_v<Struct, Field>)
+using unwrapped_member_t = unwrap_field_t<std::remove_pointer_t<
+    rfl::tuple_element_t<
+        rfl::internal::ptr_named_tuple_t<Struct>::Names::template value_of<
+            Field>(),
+        typename rfl::internal::ptr_named_tuple_t<Struct>::Values>>>;
 
 template <class Seq>
 using unwrapped_element_t =
@@ -232,6 +263,7 @@ class ScopedFieldIssues {
   /// Records an issue on compile-time-checked field `Field` of `Target`,
   /// resolved through `WirePs...`.
   template <rfl::internal::StringLiteral Field>
+    requires(internal::has_cpp_field_v<Target, Field>)
   ScopedFieldIssues& add(std::string _message) {
     std::vector<PathSegment> full = prefix_;
     full.emplace_back(std::string(wire_name<Target, Field, WirePs...>()));
@@ -242,6 +274,7 @@ class ScopedFieldIssues {
 
   /// Descends into a nested struct field `Field` of `Target`.
   template <rfl::internal::StringLiteral Field>
+    requires(internal::has_cpp_field_v<Target, Field>)
   auto at() const {
     using MemberT = internal::unwrapped_member_t<Target, Field>;
     std::vector<PathSegment> next = prefix_;
@@ -251,6 +284,7 @@ class ScopedFieldIssues {
 
   /// Descends into element `_index` of a sequence field `Field` of `Target`.
   template <rfl::internal::StringLiteral Field>
+    requires(internal::has_cpp_field_v<Target, Field>)
   auto at(const std::size_t _index) const {
     using MemberT = internal::unwrapped_member_t<Target, Field>;
     using ElemT = internal::unwrapped_element_t<MemberT>;
@@ -287,6 +321,7 @@ class FieldIssues {
  public:
   /// Records an issue on compile-time-checked field `Field` of `Struct`.
   template <rfl::internal::StringLiteral Field>
+    requires(internal::has_cpp_field_v<Struct, Field>)
   FieldIssues& add(std::string _message) {
     details_.push_back(rfl::ErrorDetail{
         .path = {std::string(wire_name<Struct, Field, WirePs...>())},
@@ -303,6 +338,7 @@ class FieldIssues {
 
   /// Descends into a nested struct field `Field` of `Struct`.
   template <rfl::internal::StringLiteral Field>
+    requires(internal::has_cpp_field_v<Struct, Field>)
   auto at() {
     using MemberT = internal::unwrapped_member_t<Struct, Field>;
     return ScopedFieldIssues<MemberT, WirePs...>(
@@ -311,6 +347,7 @@ class FieldIssues {
 
   /// Descends into element `_index` of a sequence field `Field` of `Struct`.
   template <rfl::internal::StringLiteral Field>
+    requires(internal::has_cpp_field_v<Struct, Field>)
   auto at(const std::size_t _index) {
     using MemberT = internal::unwrapped_member_t<Struct, Field>;
     using ElemT = internal::unwrapped_element_t<MemberT>;
@@ -372,6 +409,7 @@ class FieldIssues {
 /// Shorthand for a single compile-time-checked field `rfl::Unexpected<rfl::Error>`
 /// (for two-stage `check` functions returning `rfl::Result<Checked>`).
 template <class Struct, rfl::internal::StringLiteral Field, class... WirePs>
+  requires(internal::has_cpp_field_v<Struct, Field>)
 rfl::Unexpected<rfl::Error> field_error(std::string _message) {
   FieldIssues<Struct, WirePs...> issues;
   issues.template add<Field>(std::move(_message));
@@ -381,6 +419,7 @@ rfl::Unexpected<rfl::Error> field_error(std::string _message) {
 /// Shorthand for a single compile-time-checked field `InvalidParams` failure
 /// (for returning directly from a `Procedure::OutcomeType` handler).
 template <class Struct, rfl::internal::StringLiteral Field, class... WirePs>
+  requires(internal::has_cpp_field_v<Struct, Field>)
 InvalidParams invalid_field(std::string _message) {
   FieldIssues<Struct, WirePs...> issues;
   issues.template add<Field>(std::move(_message));
