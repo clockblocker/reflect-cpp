@@ -6,7 +6,9 @@
 #include <type_traits>
 
 #include "../Generic.hpp"
+#include "../Omittable.hpp"
 #include "../Positional.hpp"
+#include "../Present.hpp"
 #include "../Rename.hpp"
 #include "../Short.hpp"
 #include "../internal/StringLiteral.hpp"
@@ -35,6 +37,9 @@ template <class T>
 class is_never_required<std::optional<T>> : public std::true_type {};
 
 template <class T>
+class is_never_required<Omittable<T>> : public std::true_type {};
+
+template <class T>
 class is_never_required<std::shared_ptr<T>> : public std::true_type {};
 
 template <class T>
@@ -42,6 +47,16 @@ class is_never_required<std::unique_ptr<T>> : public std::true_type {};
 
 template <class T>
 constexpr bool is_never_required_v = is_never_required<T>::value;
+
+template <class T>
+struct is_always_present : std::false_type {};
+
+template <class T>
+struct is_always_present<Present<T>> : std::true_type {};
+
+template <class T>
+constexpr bool is_always_present_v =
+    is_always_present<std::remove_cvref_t<T>>::value;
 
 /**
  * @brief Checks if a field of type T is required.
@@ -53,8 +68,10 @@ constexpr bool is_never_required_v = is_never_required<T>::value;
 template <class T, bool _ignore_empty_containers>
 consteval bool is_required() {
   using Type = std::remove_cvref_t<std::remove_pointer_t<T>>;
-  if constexpr (internal::has_reflection_type_v<Type> &&
-                !std::is_same_v<Type, rfl::Generic>) {
+  if constexpr (is_always_present_v<Type>) {
+    return true;
+  } else if constexpr (internal::has_reflection_type_v<Type> &&
+                       !std::is_same_v<Type, rfl::Generic>) {
     return is_required<typename Type::ReflectionType,
                        _ignore_empty_containers>();
   } else if constexpr (internal::is_rename_v<Type>) {

@@ -55,9 +55,11 @@
 #include "ParserExpected.hpp"
 #include "ParserFilepath.hpp"
 #include "ParserGeneric.hpp"
+#include "ParserOmittable.hpp"
 #include "ParserOptional.hpp"
 #include "ParserPair.hpp"
 #include "ParserPositional.hpp"
+#include "ParserPresent.hpp"
 #include "ParserPtr.hpp"
 #include "ParserRef.hpp"
 #include "ParserReferenceWrapper.hpp"
@@ -199,6 +201,14 @@ struct Parser {
     } else if constexpr (is_optional_v<T>) {
       return ParserOptional<R, W, typename std::remove_cvref_t<T>::value_type,
                             ProcessorsType>::read(_r, _var);
+
+    } else if constexpr (is_omittable_v<T>) {
+      return ParserOmittable<R, W, typename std::remove_cvref_t<T>::Type,
+                             ProcessorsType>::read(_r, _var);
+
+    } else if constexpr (is_present_v<T>) {
+      return ParserPresent<R, W, typename std::remove_cvref_t<T>::Type,
+                           ProcessorsType>::read(_r, _var);
 
     } else if constexpr (is_box_v<T>) {
       using IsBox = is_box<std::remove_cvref_t<T>>;
@@ -444,6 +454,14 @@ struct Parser {
       ParserOptional<R, W, typename std::remove_cvref_t<T>::value_type,
                      ProcessorsType>::write(_w, _var, _parent);
 
+    } else if constexpr (is_omittable_v<T>) {
+      ParserOmittable<R, W, typename std::remove_cvref_t<T>::Type,
+                      ProcessorsType>::write(_w, _var, _parent);
+
+    } else if constexpr (is_present_v<T>) {
+      ParserPresent<R, W, typename std::remove_cvref_t<T>::Type,
+                    ProcessorsType>::write(_w, _var, _parent);
+
     } else if constexpr (is_box_v<T>) {
       using IsBox = is_box<std::remove_cvref_t<T>>;
       ParserBox<R, W, typename IsBox::element_type, IsBox::copyability,
@@ -631,6 +649,14 @@ struct Parser {
     } else if constexpr (is_optional_v<U>) {
       return ParserOptional<R, W, typename U::value_type,
                             ProcessorsType>::to_schema(_definitions);
+
+    } else if constexpr (is_omittable_v<U>) {
+      return ParserOmittable<R, W, typename U::Type,
+                             ProcessorsType>::to_schema(_definitions);
+
+    } else if constexpr (is_present_v<U>) {
+      return ParserPresent<R, W, typename U::Type,
+                           ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_box_v<U>) {
       using IsBox = is_box<U>;

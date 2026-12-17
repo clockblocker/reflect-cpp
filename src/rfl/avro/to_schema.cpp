@@ -142,6 +142,21 @@ schema::Type type_to_avro_schema_type(
       return type_to_avro_schema_type(*_t.type_, _definitions, _already_known,
                                       _num_unnamed);
 
+    } else if constexpr (std::is_same<T, Type::Present>()) {
+      return type_to_avro_schema_type(*_t.type_, _definitions, _already_known,
+                                      _num_unnamed);
+
+    } else if constexpr (std::is_same<T, Type::Omittable>()) {
+      if (rfl::holds_alternative<Type::Optional>(_t.type_->variant_)) {
+        return type_to_avro_schema_type(*_t.type_, _definitions, _already_known,
+                                        _num_unnamed);
+      }
+      return schema::Type{
+          .value = std::vector<schema::Type>(
+              {type_to_avro_schema_type(*_t.type_, _definitions, _already_known,
+                                        _num_unnamed),
+               schema::Type{schema::Type::Null{}}})};
+
     } else if constexpr (std::is_same<T, Type::Optional>()) {
       return schema::Type{
           .value = std::vector<schema::Type>(

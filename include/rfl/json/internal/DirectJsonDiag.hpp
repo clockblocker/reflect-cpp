@@ -451,6 +451,9 @@ struct DirectJsonDiag {
     } else if constexpr (direct::is_optional_v<U>) {
       return diag_nullable_cold(_p, _end, diag_fn_for<typename U::value_type>(),
                                 _ctx, _depth, _err_out);
+    } else if constexpr (direct::is_omittable_v<U> ||
+                         direct::is_present_v<U>) {
+      return diag_fn_for<typename U::Type>()(_p, _end, _ctx, _depth, _err_out);
     } else if constexpr (direct::is_unique_ptr_v<U> ||
                          direct::is_shared_ptr_v<U>) {
       using Inner = std::remove_cv_t<typename U::element_type>;

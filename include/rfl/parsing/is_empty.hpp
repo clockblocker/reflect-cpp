@@ -4,6 +4,8 @@
 #include <type_traits>
 
 #include "../Generic.hpp"
+#include "../Omittable.hpp"
+#include "../Present.hpp"
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/is_positional.hpp"
@@ -15,6 +17,17 @@
 
 namespace rfl {
 namespace parsing {
+
+namespace detail {
+template <class T>
+inline constexpr bool is_empty_omittable_v = false;
+template <class T>
+inline constexpr bool is_empty_omittable_v<Omittable<T>> = true;
+template <class T>
+inline constexpr bool is_empty_present_v = false;
+template <class T>
+inline constexpr bool is_empty_present_v<Present<T>> = true;
+}  // namespace detail
 
 /**
  * @brief Checks if a variable is empty.
@@ -28,6 +41,10 @@ static bool is_empty(const T& _var) {
   using Type = std::remove_cvref_t<T>;
   if constexpr (std::is_pointer_v<Type>) {
     return !_var || is_empty(*_var);
+  } else if constexpr (detail::is_empty_present_v<Type>) {
+    return false;
+  } else if constexpr (detail::is_empty_omittable_v<Type>) {
+    return !_var.has_value();
   } else if constexpr (internal::is_skip_v<Type>) {
     return Type::skip_serialization_;
   } else if constexpr (std::is_same_v<Type, Generic>) {

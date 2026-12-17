@@ -79,7 +79,8 @@ consteval std::uint8_t direct_json_token_mask() noexcept {
     return kTokNull | direct_json_token_mask<direct::single_child_t<U>,
                                              ProcessorsType, Visited..., U>();
   } else if constexpr (direct::is_box_v<U> || direct::is_ref_v<U> ||
-                       direct::is_wrapper_v<U> ||
+                       direct::is_wrapper_v<U> || direct::is_omittable_v<U> ||
+                       direct::is_present_v<U> ||
                        rfl::internal::is_validator_v<U>) {
     return direct_json_token_mask<direct::single_child_t<U>, ProcessorsType,
                                   Visited..., U>();
