@@ -100,17 +100,24 @@ const auto schema = rfl::json::to_schema<PluginProperties>();
 ```
 
 The root references `#/$defs/PluginProperties`. The setting affects named
-schema definitions across formats. It leaves JSON field names, values and
-union discriminators unchanged. Tagged alternatives with generated wrappers
-use the suffix `__tagged`. A C++ alias shares its underlying type's name.
+schema definitions across formats, and can also promote `rfl::NamedTuple`
+aliases (such as `rfl::Pick`, `rfl::Omit`, `rfl::Partial`, `rfl::Required`,
+or `rfl::Readonly`) and plain enums into reusable `$defs` entries. It leaves
+JSON field names, values, and union discriminators unchanged. Tagged
+alternatives with generated wrappers use the suffix `__tagged` (two tagged
+unions with different discriminators wrapping the same named type are rejected
+as a collision rather than silently sharing one wrapper schema). A C++ alias
+shares its underlying type's name.
 
-You can also provide a static `value()` function returning `std::string` or
-`std::string_view`. Return the same name on every call. An empty name selects
-the default. Use ASCII letters, digits, underscores, dots or hyphens and
-observe any tighter restrictions of the target format. Choose unique names
-within each schema, including the automatically generated names. Invalid
-characters and collisions raise `std::invalid_argument` or abort in builds
-with exceptions disabled.
+You can also provide a static `value()` function returning `std::string`,
+`std::string_view`, or `const char*`. Return the same name on every call. An
+empty or null name selects the default. Names must start with an ASCII letter,
+digit, or underscore, use only ASCII letters, digits, underscores, dots, or
+hyphens, and observe any tighter restrictions of the target format. Choose
+unique names within each schema, including automatically generated names.
+Invalid names and collisions raise `std::invalid_argument` (including when
+nested inside structs, tuples, DTOs, or tagged unions) or abort in builds with
+exceptions disabled.
 
 ## Variants and tagged unions
 

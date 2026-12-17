@@ -36,17 +36,28 @@ static std::string make_type_name() {
   }
 }
 
+template <class T>
+inline constexpr bool has_schema_name_for_v = []() consteval {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (is_tagged_union_wrapper_v<U>) {
+    return internal::has_schema_name_v<typename U::Type>;
+  } else {
+    return internal::has_schema_name_v<U>;
+  }
+}();
+
 // A public name alone cannot distinguish a recursive reference from a second
 // type claiming the same name. Only overrides need a private key while building
-// the map. Separate the type and its public name with NULs so even malformed
-// names reach the final validation step intact.
+// the map. Separate the full type (including tagged-union discriminator
+// wrappers) and its public name with NULs so malformed names and conflicting
+// wrappers reach the final validation step intact while true recursive
+// references still hit their own placeholder.
 template <class T>
 decltype(auto) definition_key(const std::string& _name) {
-  if constexpr (is_tagged_union_wrapper_v<T>) {
-    return definition_key<typename T::Type>(_name);
-  } else if constexpr (internal::has_schema_name_v<T>) {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (has_schema_name_for_v<U>) {
     std::string key(1, '\0');
-    key.append(internal::get_type_name_str_view<T>());
+    key.append(internal::get_type_name_str_view<U>());
     key.push_back('\0');
     key.append(_name);
     return key;
