@@ -42,7 +42,7 @@ inline constexpr int kDefaultAppError = -32000;
 /// Standard untagged JSON-RPC 2.0 error (`code`, `message`, optional raw JSON
 /// `data`). Can be returned directly from handlers, `Outcome`,
 /// `on_decode_error`, `on_exception<Ex>`, `before_dispatch`, or async
-/// `respond(...)` without wrapping `data` in a `_tag` object.
+/// `respond(...)` without wrapping `data` in an Effect `_tag` object.
 using Error = rfl::rpc::RpcError;
 
 /// Decoded JSON-RPC 2.0 `error` object (`{ code, message, data? }`).
@@ -454,6 +454,13 @@ struct Codec {
                                               std::nullopt);
   }
 
+  static std::optional<std::string> encode_pong() { return std::nullopt; }
+
+  static std::optional<std::string> encode_chunk(
+      const RequestId&, std::vector<rfl::json::Raw>&&) {
+    return std::nullopt;
+  }
+
   static std::string encode_response(const RequestId& _id,
                                      const Response& _resp) {
     return std::visit(
@@ -466,10 +473,13 @@ struct Codec {
                 _body.failure.has_code ? _body.failure.code : kDefaultAppError;
             return rpc::internal::write_jsonrpc_error(
                 _id.str(), code, _body.failure.message, _body.failure.error);
-          } else {
+          } else if constexpr (std::same_as<T, Response::Die>) {
             return rpc::internal::write_jsonrpc_error(
                 _id.str(), _body.defect.code, _body.defect.message,
                 std::nullopt);
+          } else {
+            return rpc::internal::write_jsonrpc_error(
+                _id.str(), kInternalError, "Request interrupted", std::nullopt);
           }
         },
         _resp.body);
