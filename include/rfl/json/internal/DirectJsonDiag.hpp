@@ -25,6 +25,7 @@
 #include "../../enums.hpp"
 #include "../../internal/HasFromReflectionMethod.hpp"
 #include "../../internal/default_if_missing_v.hpp"
+#include "../../internal/default_tag.hpp"
 #include "../../internal/direct/StructMeta.hpp"
 #include "../../internal/direct/TypeTraits.hpp"
 #include "../../internal/enum_name_transform_v.hpp"
@@ -96,6 +97,7 @@ struct DirectDiagTaggedUnionDesc {
   const bool* alt_owns_disc;
   DirectDiagFn fallback_tu_fn;
   std::size_t n_alts;
+  std::string_view default_tag;
 };
 
 // Out-of-line non-templated cold diagnostic walkers
@@ -641,10 +643,21 @@ struct DirectJsonDiag {
         }
         return tags;
       }();
+      static constexpr std::string_view kDefaultTag = []() consteval {
+        if constexpr (rfl::internal::has_default_tag_v<ProcessorsType,
+                                                       Info::kDisc>) {
+          return rfl::internal::default_tag_literal_v<ProcessorsType,
+                                                      Info::kDisc>
+              .string_view();
+        } else {
+          return std::string_view{};
+        }
+      }();
       static const DirectDiagTaggedUnionDesc kDesc{
           Info::kDisc.string_view(), &Lookup::find,  kAllowedTags.data(),
           Lookup::total_tags_,       kAltFns.data(), kAltDescs.data(),
           kOwnsDisc.data(),          kFallbackTuFn,  kAlts,
+          kDefaultTag,
       };
       return diag_tagged_union_cold(_p, _end, kDesc, _ctx, _depth, _err_out);
     } else if constexpr (direct::is_variant_v<U> ||

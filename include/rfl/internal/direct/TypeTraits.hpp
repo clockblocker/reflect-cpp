@@ -31,6 +31,7 @@
 #include "../../Box.hpp"
 #include "../../Bytestring.hpp"
 #include "../../Commented.hpp"
+#include "../../DefaultTag.hpp"
 #include "../../DefaultVal.hpp"
 #include "../../Deprecated.hpp"
 #include "../../Description.hpp"
@@ -110,6 +111,11 @@ template <EnumNameTransform _transform>
 struct is_known_direct_processor<TransformEnumNames<_transform>>
     : std::true_type {};
 
+template <rfl::internal::StringLiteral _discriminator,
+          rfl::internal::StringLiteral _default_tag>
+struct is_known_direct_processor<DefaultTag<_discriminator, _default_tag>>
+    : std::true_type {};
+
 template <class T>
 struct is_known_direct_processor_pack : is_known_direct_processor<T> {};
 
@@ -130,6 +136,11 @@ struct is_direct_writer_relevant_processor
     : std::bool_constant<
           !is_one_of_v<P, DefaultIfMissing, NoExtraFields, FailFast,
                        EnumNamesOnly, VariantsAsOneOf, IntegerBounds>> {};
+
+template <rfl::internal::StringLiteral _discriminator,
+          rfl::internal::StringLiteral _default_tag>
+struct is_direct_writer_relevant_processor<
+    DefaultTag<_discriminator, _default_tag>> : std::false_type {};
 
 template <class P>
 struct is_direct_reader_relevant_processor

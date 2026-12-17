@@ -586,15 +586,23 @@ RFL_COLD const char* diag_tagged_union_cold(
   const char* const inner_p = skip_ws_fast(_p + 1, _end);
   std::string_view tag_sv;
   std::string tag_scratch;
+  bool key_missing = false;
   const char* const found =
       (inner_p < _end && *inner_p != '}')
           ? peek_discriminator_in_object(inner_p, _end, _desc.disc, tag_sv,
-                                         tag_scratch, _depth + 1)
-          : nullptr;
+                                         tag_scratch, _depth + 1, &key_missing)
+          : (key_missing = (inner_p < _end && *inner_p == '}'), nullptr);
+  bool defaulted = false;
   if (!found) {
-    return fail_and_skip(_p, _end, _depth, _err_out,
-                         parsing::make_tagged_union_missing_discriminator_error(
-                             _desc.disc, false));
+    if (key_missing && !_desc.default_tag.empty()) {
+      tag_sv = _desc.default_tag;
+      defaulted = true;
+    } else {
+      return fail_and_skip(
+          _p, _end, _depth, _err_out,
+          parsing::make_tagged_union_missing_discriminator_error(_desc.disc,
+                                                                 false));
+    }
   }
   const int alt_idx = _desc.lookup_tag(tag_sv);
   if (alt_idx < 0 || static_cast<std::size_t>(alt_idx) >= _desc.n_alts) {
@@ -614,7 +622,8 @@ RFL_COLD const char* diag_tagged_union_cold(
     next = _desc.alt_fns[uidx](_p, _end, _ctx, _depth + 1, alt_err);
   } else if (_desc.alt_struct_descs[uidx]) {
     next = diag_struct_cold(_p, _end, *_desc.alt_struct_descs[uidx],
-                            &_desc.disc, _ctx, _depth + 1, alt_err);
+                            defaulted ? nullptr : &_desc.disc, _ctx, _depth + 1,
+                            alt_err);
   } else {
     return _desc.fallback_tu_fn(_p, _end, _ctx, _depth + 1, _err_out);
   }
