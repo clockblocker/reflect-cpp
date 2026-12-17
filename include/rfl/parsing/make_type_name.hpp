@@ -2,12 +2,10 @@
 #define RFL_PARSING_MAKETYPENAME_HPP_
 
 #include <cctype>
-#include <stdexcept>
 #include <string>
 #include <type_traits>
 
 #include "../SchemaName.hpp"
-#include "../internal/exceptions.hpp"
 #include "../type_name_t.hpp"
 #include "is_tagged_union_wrapper.hpp"
 
@@ -31,13 +29,6 @@ static std::string make_type_name() {
     if constexpr (internal::has_schema_name_v<T>) {
       auto name = internal::get_schema_name<T>();
       if (!name.empty()) {
-        // Keep the identifier safe as a single JSON Pointer / URI fragment.
-        if (name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq"
-                                   "rstuvwxyz0123456789_.-") !=
-            std::string::npos) {
-          RFL_THROW_OR_ABORT(
-              std::invalid_argument("Invalid schema name: " + name));
-        }
         return name;
       }
     }
@@ -47,14 +38,18 @@ static std::string make_type_name() {
 
 // A public name alone cannot distinguish a recursive reference from a second
 // type claiming the same name. Only overrides need a private key while building
-// the map. '!' and ':' never occur in generated or user-specified identifiers.
+// the map. Separate the type and its public name with NULs so even malformed
+// names reach the final validation step intact.
 template <class T>
 decltype(auto) definition_key(const std::string& _name) {
   if constexpr (is_tagged_union_wrapper_v<T>) {
     return definition_key<typename T::Type>(_name);
   } else if constexpr (internal::has_schema_name_v<T>) {
-    return "!" + _name + ":" +
-           std::string(internal::get_type_name_str_view<T>());
+    std::string key(1, '\0');
+    key.append(internal::get_type_name_str_view<T>());
+    key.push_back('\0');
+    key.append(_name);
+    return key;
   } else {
     return (_name);
   }

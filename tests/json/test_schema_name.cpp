@@ -27,6 +27,9 @@ struct Collision {
 struct Invalid {
   int id;
 };
+struct NestedInvalid {
+  Invalid value;
+};
 struct Empty {
   int id;
 };
@@ -74,7 +77,7 @@ TEST(json, schema_name_recursive_and_repeated) {
   EXPECT_NE(json.find(R"("Tree.v1":{)"), std::string::npos);
   EXPECT_NE(json.find(R"("PublicNode":{)"), std::string::npos);
   EXPECT_EQ(json.find("test_schema_name"), std::string::npos);
-  EXPECT_EQ(json.find('!'), std::string::npos);
+  EXPECT_EQ(json.find(R"(\u0000)"), std::string::npos);
   std::size_t refs = 0;
   for (auto pos = json.find("#/$defs/PublicNode"); pos != std::string::npos;
        pos = json.find("#/$defs/PublicNode", pos + 1))
@@ -98,6 +101,7 @@ TEST(json, schema_name_rejects_collisions_and_invalid_paths) {
   EXPECT_THROW(rfl::json::to_schema<Collision>(), std::invalid_argument);
   EXPECT_THROW(rfl::json::to_schema<Mixed>(), std::invalid_argument);
   EXPECT_THROW(rfl::json::to_schema<Invalid>(), std::invalid_argument);
+  EXPECT_THROW(rfl::json::to_schema<NestedInvalid>(), std::invalid_argument);
 }
 #endif
 }  // namespace test_schema_name
