@@ -276,7 +276,8 @@ struct DirectJsonWriter {
       _buf.write_string(enc.data(), enc.size());
     } else if constexpr (std::is_same_v<U, Generic>) {
       write_generic_into_buf(_buf, _v);
-    } else if constexpr (direct::is_optional_v<U>) {
+    } else if constexpr (direct::is_optional_v<U> ||
+                         direct::is_omittable_v<U>) {
       if (!_v.has_value())
         _buf.write_null();
       else
@@ -289,7 +290,7 @@ struct DirectJsonWriter {
         write_val(_buf, *_v);
     } else if constexpr (direct::is_box_v<U> || direct::is_ref_v<U>) {
       write_val(_buf, *_v);
-    } else if constexpr (direct::is_wrapper_v<U> ||
+    } else if constexpr (direct::is_wrapper_v<U> || direct::is_present_v<U> ||
                          rfl::internal::is_validator_v<U>) {
       write_val(_buf, _v.value());
     } else if constexpr (direct::is_skip_v<U>) {

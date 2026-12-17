@@ -45,7 +45,8 @@ inline constexpr bool is_direct_json_root_base_v = []() consteval {
                        direct::is_direct_any_container_v<U> ||
                        direct::is_tagged_union_v<U> ||
                        direct::is_variant_v<U> || direct::is_rfl_variant_v<U> ||
-                       direct::is_optional_v<U> || direct::is_unique_ptr_v<U> ||
+                       direct::is_optional_v<U> || direct::is_omittable_v<U> ||
+                       direct::is_present_v<U> || direct::is_unique_ptr_v<U> ||
                        direct::is_shared_ptr_v<U> || direct::is_box_v<U> ||
                        direct::is_ref_v<U> || direct::is_filepath_v<U> ||
                        (!_is_write &&

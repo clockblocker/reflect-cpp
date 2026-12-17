@@ -101,9 +101,21 @@ struct RFL_API Type {
     bool all_required_ = false;
   };
 
+  /// Marks a field as omittable on the wire without widening its value type
+  /// to accept `null` (produced by `rfl::Omittable<T>` / `rfl::Partial<T>`).
+  struct Omittable {
+    Ref<Type> type_;
+  };
+
   /// All values are assumed to be required unless explicitly stated otherwise
-  /// using this wrapper or the DefaultVal wrapper.
+  /// using this wrapper, Omittable, or the DefaultVal wrapper.
   struct Optional {
+    Ref<Type> type_;
+  };
+
+  /// Marks a field as required on the wire independently of whether its inner
+  /// type is nullable (produced by `rfl::Present<T>` / `rfl::Required<T>`).
+  struct Present {
     Ref<Type> type_;
   };
 
@@ -135,8 +147,8 @@ struct RFL_API Type {
       rfl::Variant<Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
                    UInt64, Integer, BoundedInteger, Float, Double, String,
                    AnyOf, DefaultVal, Deprecated, Description, DescribedLiteral,
-                   FixedSizeTypedArray, Literal, Object, Optional, Reference,
-                   StringMap, Tuple, TypedArray, Validated>;
+                   FixedSizeTypedArray, Literal, Object, Omittable, Optional,
+                   Present, Reference, StringMap, Tuple, TypedArray, Validated>;
 
   /**
    * @brief Default constructor.
@@ -180,7 +192,9 @@ struct RFL_API Type {
   Type(FixedSizeTypedArray _v);
   Type(Literal _v);
   Type(Object _v);
+  Type(Omittable _v);
   Type(Optional _v);
+  Type(Present _v);
   Type(Reference _v);
   Type(StringMap _v);
   Type(Tuple _v);

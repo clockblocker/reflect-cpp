@@ -385,14 +385,16 @@ consteval bool is_default_init_safe() noexcept {
       return false;
     } else if constexpr (rfl::internal::is_basic_type_v<U> ||
                          std::is_same_v<U, Generic> || is_optional_v<U> ||
-                         is_unique_ptr_v<U> || is_shared_ptr_v<U> ||
-                         is_direct_any_container_v<U> ||
+                         is_omittable_v<U> || is_unique_ptr_v<U> ||
+                         is_shared_ptr_v<U> || is_direct_any_container_v<U> ||
                          rfl::internal::is_extra_fields_v<U> ||
                          rfl::internal::is_literal_v<U> || is_filepath_v<U> ||
                          rfl::internal::enums::is_non_byte_enum<U>) {
       return true;
     } else if constexpr (is_wrapper_v<U>) {
       return is_default_init_safe<typename is_wrapper<U>::inner_type>();
+    } else if constexpr (is_present_v<U>) {
+      return is_default_init_safe<typename U::Type>();
     } else if constexpr (is_array_v<U>) {
       return is_default_init_safe<typename is_array<U>::element_type>();
     } else if constexpr (is_rfl_array_v<U>) {
