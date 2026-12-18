@@ -541,3 +541,27 @@ rfl::for_each_field<MyRequest, rfl::SnakeCaseToCamelCase,
   // fd.for_each_constraint(...)
 });
 ```
+
+## Custom validator schema types and map size bounds
+
+- **Map / object size constraints:** `rfl::Size<rfl::Minimum<N>>`, `rfl::Size<rfl::Maximum<N>>`, and `rfl::Size<rfl::EqualTo<N>>` on `std::map<std::string, T>`, `std::unordered_map<std::string, T>`, `rfl::Object<T>`, or custom validators whose schema type is `Type::StringMap` emit JSON Schema `minProperties` and `maxProperties`.
+- **Empty `AllOf` identity:** A custom validator whose `to_schema()` returns an empty `ValidationType::AllOf{}` acts as a schema identity (preserving the underlying schema without emitting invalid `{"allOf":[]}`), and empty `AllOf{}` branches inside multi-validator `rfl::AllOf` stacks are stripped automatically.
+- **Custom base schema types (`to_schema_type`):** Custom validators (for example, validated wrappers around `rfl::json::Raw` that restrict values to JSON objects or non-null values) may define a static template `to_schema_type` returning `rfl::parsing::schema::Type` to override the base schema type while still composing `to_schema()` (and single-override multi-validator `rfl::Validator<T, V1, V2, ...>` stacks). Using a dependent `SchemaType` template parameter keeps DTO headers free of `#include <rfl/parsing/schema/Type.hpp>`:
+
+```cpp
+struct JsonObjectConstraint {
+  static rfl::Result<rfl::json::Raw> validate(rfl::json::Raw _raw) noexcept;
+
+  template <class T>
+  static rfl::parsing::schema::ValidationType to_schema() {
+    return rfl::parsing::schema::ValidationType{
+        rfl::parsing::schema::ValidationType::AllOf{}};
+  }
+
+  template <class T, class SchemaType>
+  static SchemaType to_schema_type() {
+    return SchemaType{typename SchemaType::StringMap{
+        rfl::Ref<SchemaType>::make(SchemaType{typename SchemaType::Any{}})}};
+  }
+};
+```
