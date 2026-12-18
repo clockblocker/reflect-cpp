@@ -107,6 +107,12 @@ concept IsDirectDocPolicyMarker = requires {
 };
 
 template <class T>
+concept IsDirectSchemaNamePolicyMarker = requires {
+  requires T::is_marker_processor;
+  requires T::is_schema_name_policy;
+};
+
+template <class T>
 struct is_known_direct_processor
     : std::bool_constant<is_one_of_v<
                              T, DefaultIfMissing, NoExtraFields, NoOptionals,
@@ -116,7 +122,8 @@ struct is_known_direct_processor
                              CamelCaseToSnakeCase, CamelCaseToKebabCase,
                              SnakeCaseToKebabCase, ToAllCaps, VariantsAsOneOf,
                              IntegerBounds> ||
-                         IsDirectDocPolicyMarker<T>> {};
+                         IsDirectDocPolicyMarker<T> ||
+                         IsDirectSchemaNamePolicyMarker<T>> {};
 
 template <EnumNameTransform _transform>
 struct is_known_direct_processor<TransformEnumNames<_transform>>
@@ -147,7 +154,7 @@ struct is_direct_writer_relevant_processor
     : std::bool_constant<
           !is_one_of_v<P, DefaultIfMissing, NoExtraFields, FailFast,
                        EnumNamesOnly, VariantsAsOneOf, IntegerBounds> &&
-          !IsDirectDocPolicyMarker<P>> {};
+          !IsDirectDocPolicyMarker<P> && !IsDirectSchemaNamePolicyMarker<P>> {};
 
 template <rfl::internal::StringLiteral _discriminator,
           rfl::internal::StringLiteral _default_tag>
@@ -157,7 +164,8 @@ struct is_direct_writer_relevant_processor<
 template <class P>
 struct is_direct_reader_relevant_processor
     : std::bool_constant<!is_one_of_v<P, VariantsAsOneOf, IntegerBounds> &&
-                         !IsDirectDocPolicyMarker<P>> {};
+                         !IsDirectDocPolicyMarker<P> &&
+                         !IsDirectSchemaNamePolicyMarker<P>> {};
 
 template <class P>
 struct is_direct_enum_processor

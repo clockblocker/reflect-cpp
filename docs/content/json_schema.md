@@ -471,28 +471,48 @@ struct rfl::WireMetadata<AudioTracks> {
 #include <rfl/Documentation.hpp>
 #include "my_dto.hpp"
 
-struct MyCatalog {};
+// Concise catalog-owned variable template (stays in your own namespace):
+struct MyCatalog {
+  template <class T>
+  static constexpr auto doc = rfl::no_doc;
+};
 
 template <>
-struct rfl::Documentation<AudioTracks, MyCatalog> {
-  static constexpr std::string_view description = "Per-track routing flags.";
-  static constexpr rfl::FieldDoc fields[] = {
-      {.name = "track1", .description = "Audio track 1 enabled."},
-      {.name = "track2", .description = "Audio track 2 enabled."},
-  };
-};
+inline constexpr auto MyCatalog::doc<AudioTracks> =
+    rfl::checked_doc<AudioTracks>("Per-track routing flags.", {
+        {"track1", "Audio track 1 enabled."},
+        {"track2", "Audio track 2 enabled."},
+    });
 ```
 
-- **ODR safety by construction:** Runtime TUs never include `my_docs.hpp` and call `rfl::json::read`, `rfl::json::write`, `rfl::json::to_schema<T>()`, or `rfl::for_each_field<T>(...)` with the default `rfl::MetadataDocs` policy, which never inspects `rfl::Documentation<T, Catalog>`. Exporter TUs pass `rfl::CatalogDocs<MyCatalog>`, instantiating distinct template specializations and requiring `MyCatalog` to be complete at the point of use.
-- **Compile-time catalogs and out-of-line `.cpp` prose:** `rfl::Documentation<T, Catalog>` supports both `static constexpr` tables (usable in `consteval` via `rfl::wire_metadata<T>()`, `rfl::constexpr_struct_description<T, Policy>()`, `rfl::constexpr_field_docs<T, Policy>()`, and `constexpr rfl::for_each_field<T, Policy>(...)`) and out-of-line `.cpp` `static std::string_view description();` / `static std::span<const rfl::FieldDoc> fields();` functions (accessed via `rfl::struct_doc<T, Policy>()`, `rfl::field_docs<T, Policy>()`, `to_schema`, and `for_each_field`).
+- **Concise declarations and compile-time checking:** Catalogs may attach docs either via `template <> struct rfl::Documentation<T, MyCatalog>` or directly in the catalog's namespace via `MyCatalog::doc<T>` (variable template or `static constexpr auto doc<T>()` function template) using `rfl::doc(...)`, declaration-site-checked `rfl::checked_doc<T>(...)`, or out-of-line `.cpp` `rfl::doc_provider(&fn)` returning `rfl::DocView`. Defining both `rfl::Documentation<T, MyCatalog>` and `MyCatalog::doc<T>` for the same type fails at compile time. All `constexpr` catalog field docs are automatically checked at compile time for empty, unknown, or duplicate field names (including rejecting documenting the same wire-renamed field under both its C++ member name and wire name) when consumed by `to_schema`, `for_each_field`, or `constexpr_field_doc`. Use `rfl::validate_field_docs<T, Policy>()` / `rfl::field_docs_are_valid_v<T, Policy>` for compile-time assertions and `rfl::find_invalid_field_doc<T, Policy>()` for out-of-line runtime prose tests.
+- **ODR safety by construction:** Runtime TUs never include `my_docs.hpp` and call `rfl::json::read`, `rfl::json::write`, `rfl::json::to_schema<T>()`, or `rfl::for_each_field<T>(...)` with the default `rfl::MetadataDocs` policy, which never inspects `rfl::Documentation<T, Catalog>` or `Catalog::doc<T>`. Exporter TUs pass `rfl::CatalogDocs<MyCatalog>`, instantiating distinct template specializations and requiring `MyCatalog` to be complete at the point of use.
+- **Compile-time catalogs and out-of-line `.cpp` prose:** Both `rfl::Documentation<T, Catalog>` and `Catalog::doc<T>` support `static constexpr` tables (usable in `consteval` via `rfl::wire_metadata<T>()`, `rfl::constexpr_struct_description<T, Policy>()`, `rfl::constexpr_field_docs<T, Policy>()`, `rfl::constexpr_field_doc<T, Policy>(index, wire_name, raw_name)`, and `constexpr rfl::for_each_field<T, Policy>(...)`) as well as out-of-line `.cpp` providers (`description()` / `fields()` or `rfl::doc_provider(&fn)`).
 - **Precedence, fallback, and conflict rules:**
   - Wire traits from `rfl::WireMetadata<T>` and legacy `rfl::Metadata<T>` merge per field (`WireMetadata<T>` checked first, falling back to `Metadata<T>`). Conflicting struct `default_if_missing`, conflicting non-empty field `rename`, unknown or duplicate field names in `WireMetadata<T>::fields`, or non-`constexpr` `WireMetadata<T>` fail at compile time with `static_assert`.
   - Documentation policies:
     - `rfl::MetadataDocs` (default): `Metadata<T>` prose > inline `Description`/`Deprecated`.
-    - `rfl::CatalogDocs<Catalog>`: `Documentation<T, Catalog>` > `Metadata<T>` prose > `rfl::Flatten<Sub>` fallback > inline wrappers.
-    - `rfl::CatalogDocsOnly<Catalog>`: `Documentation<T, Catalog>` > `rfl::Flatten<Sub>` fallback > inline wrappers (ignores `Metadata<T>` prose while preserving all wire traits).
+    - `rfl::CatalogDocs<Catalog>`: `Documentation<T, Catalog>` / `Catalog::doc<T>` > `Metadata<T>` prose > `rfl::Flatten<Sub>` fallback > inline wrappers.
+    - `rfl::CatalogDocsOnly<Catalog>`: `Documentation<T, Catalog>` / `Catalog::doc<T>` > `rfl::Flatten<Sub>` fallback > inline wrappers (ignores `Metadata<T>` prose while preserving all wire traits).
     - `rfl::NoDocs`: inline wrappers only (preserves all wire traits).
   - Specifying two different documentation policies in the same processor list fails at compile time with `static_assert`.
+
+## Opt-in unqualified schema names (`rfl::UnqualifiedSchemaNames`)
+
+By default, `rfl::json::to_schema` and `rfl::rpc::to_manifest` emit namespace-qualified sanitized `$defs` keys (such as `my__ns__ExportConfig`) unless `rfl::SchemaName<T>` is specialized explicitly. To infer clean unqualified identifiers (`ExportConfig`) for plain non-template named structs and reflected enums without repeating `rfl::SchemaName<T>` on every DTO, pass the opt-in marker processor `rfl::UnqualifiedSchemaNames` (`<rfl/UnqualifiedSchemaNames.hpp>` / `<rfl/SchemaName.hpp>`):
+
+```cpp
+const auto schema = rfl::json::to_schema<my::ns::ExportConfig,
+                                         rfl::UnqualifiedSchemaNames>();
+const auto manifest = rfl::rpc::to_manifest<MyRpcGroup,
+                                            rfl::UnqualifiedSchemaNames,
+                                            rfl::CatalogDocs<MyCatalog>>();
+```
+
+- **Precedence & safety:** Explicit `rfl::SchemaName<T>` always wins. Inferred names route through private per-type definition keys, so cross-namespace collisions (`ns1::Foo` and `ns2::Foo` in the same schema or manifest) fail loudly with `Duplicate schema name: Foo` until disambiguated with `rfl::SchemaName<T>`, while recursive self-references remain intact.
+- **Conservative fallback:** Templates (`Box<int>`), anonymous/local/unnamed types, projected `rfl::NamedTuple` aliases (`Partial`/`Pick`/`Omit`/`Extend`), `rfl::Readonly<T>`, and non-reflected enums do not infer unqualified names and preserve their existing behavior unless `rfl::SchemaName<T>` is specialized explicitly.
+- **Zero runtime cost:** `rfl::UnqualifiedSchemaNames` is a marker processor stripped by `Processors`, `DirectJson`, and `DirectMsgPack`.
+- **Public queries (`<rfl/SchemaName.hpp>`):** `rfl::inferred_schema_name<T>()` (`constexpr std::string_view`), `rfl::has_inferred_schema_name_v<T>`, and `rfl::resolved_schema_name<T, Ps...>()` (returning the exact `$defs` name published under `Ps...`, or empty for inline-only types without explicit `rfl::SchemaName<T>`).
 
 ## Public metadata and field introspection
 
@@ -500,9 +520,9 @@ For custom schema exporters, protocol catalogs, or documentation generators, `re
 
 - **Wire metadata, documentation, legacy metadata & schema-name getters** (`<rfl/WireMetadata.hpp>`, `<rfl/Documentation.hpp>`, `<rfl/Metadata.hpp>`, `<rfl/SchemaName.hpp>`):
   - `rfl::wire_metadata<T>()` and `rfl::wire_struct_default_if_missing_v<T>` return `constexpr` wire-trait views and struct defaults.
-  - `rfl::field_docs<T, Policy>()`, `rfl::constexpr_field_docs<T, Policy>()`, `rfl::struct_doc<T, Policy>()`, `rfl::constexpr_struct_description<T, Policy>()`, and swap-safe `rfl::find_field_doc(...)` query catalog documentation for both `consteval` tables and out-of-line `.cpp` prose.
+  - `rfl::field_docs<T, Policy>()`, `rfl::constexpr_field_docs<T, Policy>()`, `rfl::constexpr_field_doc<T, Policy>(index, wire_name, raw_name)` (lightweight `consteval` field lookup including `rfl::Flatten<Sub>` inheritance without `FieldDescriptor` instantiation), `rfl::struct_doc<T, Policy>()`, `rfl::constexpr_struct_description<T, Policy>()`, and swap-safe `rfl::find_field_doc(...)` query catalog documentation for both `consteval` tables and out-of-line `.cpp` prose.
   - `rfl::field_metadata<T>()` returns a borrowed `std::span<const rfl::FieldMeta>` (statically rejecting owning by-value `fields()` providers so the view cannot dangle).
-  - `rfl::struct_description<T>()` and `rfl::schema_name<T>()` return owned `std::string` values (safe for both static string literals, nullable C-strings, and by-value `std::string` provider functions).
+  - `rfl::struct_description<T>()`, `rfl::schema_name<T>()`, `rfl::inferred_schema_name<T>()`, and `rfl::resolved_schema_name<T, Ps...>()` query struct descriptions and schema names.
   - `rfl::struct_default_if_missing_v<T>` and `rfl::find_field_metadata(entries, wire_name, raw_name)` query struct defaults and field entries while honoring `FieldWireMeta::rename` / `FieldMeta::rename`.
   - All getters unwrap `rfl::Readonly<T>` automatically when no specialization is defined directly on the readonly wrapper.
 - **Typed field traversal** (`<rfl/introspect.hpp>`):

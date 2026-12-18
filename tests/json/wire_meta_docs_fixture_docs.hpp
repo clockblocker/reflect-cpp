@@ -14,7 +14,75 @@ namespace test_wire_meta_docs {
 
 struct FixtureCatalog {};
 struct AltCatalog {};
+struct ConciseCatalog {
+  template <class T>
+  static constexpr auto doc = rfl::no_doc;
+};
+struct FnCatalog {
+  template <class T>
+  static constexpr auto doc() noexcept {
+    return rfl::no_doc;
+  }
+};
+rfl::DocView concise_out_of_line_docs();
+rfl::DocView concise_invalid_out_of_line_docs();
 using ReadonlyWireDto = rfl::Readonly<ReadonlyWireTarget>;
+
+template <>
+inline constexpr auto ConciseCatalog::doc<SharedWireDto> =
+    rfl::checked_doc<SharedWireDto>(
+        "Concise catalog description for SharedWireDto.",
+        {
+            {"max_clients", "Concise max simultaneous clients."},
+            {"display_name", "Concise node label.",
+             "Use node_title instead."},
+            {"nullable_port", "Concise optional bound TCP port."},
+        });
+
+template <>
+inline constexpr auto ConciseCatalog::doc<SwapRenameDto> =
+    rfl::checked_doc<SwapRenameDto>(
+        "Concise swapped rename DTO.",
+        {
+            {"a", "Concise doc for C++ member a (wire b)."},
+            {"b", "Concise doc for C++ member b (wire a)."},
+        });
+
+template <>
+inline constexpr auto ConciseCatalog::doc<ReusableSelectorDto> =
+    rfl::checked_doc<ReusableSelectorDto>({
+        {"input_name", "Concise reusable selector input name."},
+        {"input_uuid", "Concise reusable selector input UUID."},
+    });
+
+template <>
+inline constexpr auto ConciseCatalog::doc<FlattenedRequestDto> =
+    rfl::checked_doc<FlattenedRequestDto>(
+        "Concise request reusing ReusableSelectorDto via Flatten.",
+        {
+            {"enabled", "Concise whether the target is enabled."},
+        });
+
+template <>
+inline constexpr auto ConciseCatalog::doc<FlattenedOverrideDto> =
+    rfl::checked_doc<FlattenedOverrideDto>({
+        {"input_name", "Concise overridden outer input name."},
+        {"level", "Concise configured level."},
+    });
+
+template <>
+inline constexpr auto ConciseCatalog::doc<OutOfLineProseDto> =
+    rfl::doc_provider(&concise_out_of_line_docs);
+
+template <>
+constexpr auto FnCatalog::doc<ReusableSelectorDto>() noexcept {
+  return rfl::checked_doc<ReusableSelectorDto>(
+      "Function-template catalog selector.",
+      {
+          {"input_name", "Fn-catalog input name."},
+          {"input_uuid", "Fn-catalog input UUID."},
+      });
+}
 
 }  // namespace test_wire_meta_docs
 

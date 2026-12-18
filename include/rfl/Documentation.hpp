@@ -1,6 +1,7 @@
 #ifndef RFL_DOCUMENTATION_HPP_
 #define RFL_DOCUMENTATION_HPP_
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -34,6 +35,93 @@ struct FieldDoc {
   /// in generated schemas and `rfl::for_each_field`.
   std::string_view deprecation_message = {};
 };
+
+/// Sentinel tag returned by an unspecialized `Catalog::doc<T>` declaration.
+struct NoDocTag {
+  static constexpr bool is_rfl_no_doc = true;
+};
+
+/// Default initializer for catalog-owned variable templates:
+/// ```cpp
+/// struct MyCatalog {
+///   template <class T>
+///   static constexpr auto doc = rfl::no_doc;
+/// };
+/// ```
+inline constexpr NoDocTag no_doc{};
+
+/// Compile-time struct + field documentation bundle produced by `rfl::doc(...)`
+/// or `rfl::checked_doc<T>(...)`. Usable in `constexpr` / `consteval` contexts
+/// with zero heap allocations.
+template <std::size_t _n>
+struct StaticDoc {
+  static constexpr bool is_rfl_static_doc = true;
+  static constexpr std::size_t field_count = _n;
+  std::string_view description{};
+  std::array<FieldDoc, _n> fields{};
+
+  constexpr std::span<const FieldDoc> field_span() const noexcept {
+    return fields;
+  }
+};
+
+template <>
+struct StaticDoc<0> {
+  static constexpr bool is_rfl_static_doc = true;
+  static constexpr std::size_t field_count = 0;
+  std::string_view description{};
+
+  constexpr std::span<const FieldDoc> field_span() const noexcept { return {}; }
+};
+
+/// Non-owning runtime documentation view returned by out-of-line `.cpp`
+/// functions registered with `rfl::doc_provider(&fn)`.
+struct DocView {
+  std::string_view description{};
+  std::span<const FieldDoc> fields{};
+};
+
+/// Out-of-line runtime documentation provider wrapper for `Catalog::doc<T>`.
+/// Keeps prose edits out of headers while preserving ODR-safe catalog lookup.
+struct DocProvider {
+  static constexpr bool is_rfl_doc_provider = true;
+  using Fn = DocView (*)();
+  Fn fn = nullptr;
+};
+
+/// Constructs a compile-time struct-only documentation bundle.
+constexpr StaticDoc<0> doc(const std::string_view _description) noexcept {
+  return StaticDoc<0>{.description = _description};
+}
+
+/// Constructs a compile-time field-only documentation bundle, deducing the
+/// field count automatically from a braced `rfl::FieldDoc` array.
+template <std::size_t _n>
+constexpr StaticDoc<_n> doc(const FieldDoc (&_fields)[_n]) noexcept {
+  StaticDoc<_n> out{};
+  for (std::size_t i = 0; i < _n; ++i) {
+    out.fields[i] = _fields[i];
+  }
+  return out;
+}
+
+/// Constructs a compile-time struct + field documentation bundle, deducing the
+/// field count automatically from a braced `rfl::FieldDoc` array.
+template <std::size_t _n>
+constexpr StaticDoc<_n> doc(const std::string_view _description,
+                            const FieldDoc (&_fields)[_n]) noexcept {
+  StaticDoc<_n> out{.description = _description};
+  for (std::size_t i = 0; i < _n; ++i) {
+    out.fields[i] = _fields[i];
+  }
+  return out;
+}
+
+/// Wraps an out-of-line `.cpp` prose function returning `rfl::DocView` for use
+/// in `Catalog::doc<T>`.
+constexpr DocProvider doc_provider(const DocProvider::Fn _fn) noexcept {
+  return DocProvider{_fn};
+}
 
 /// Specialize `rfl::Documentation<T, Catalog>` in exporter-only headers or TUs
 /// to attach human-readable prose and deprecation messages to `T` under an
@@ -323,6 +411,108 @@ constexpr std::size_t field_doc_constexpr_probe(const R& _r) noexcept {
   return acc;
 }
 
+template <class T>
+struct is_static_doc_type : std::false_type {};
+
+template <std::size_t _n>
+struct is_static_doc_type<StaticDoc<_n>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_static_doc_v =
+    is_static_doc_type<std::remove_cvref_t<T>>::value;
+
+template <class T>
+inline constexpr bool is_no_doc_v =
+    std::is_same_v<std::remove_cvref_t<T>, NoDocTag>;
+
+template <class T>
+inline constexpr bool is_doc_provider_v =
+    std::is_same_v<std::remove_cvref_t<T>, DocProvider>;
+
+template <class T>
+inline constexpr bool is_doc_view_v =
+    std::is_same_v<std::remove_cvref_t<T>, DocView>;
+
+// Catalog-owned concise declarations (`Catalog::template doc<T>` variable
+// template or `Catalog::template doc<T>()` static function template).
+template <class T, class Catalog>
+concept HasCatalogDocVar = requires {
+  Catalog::template doc<T>;
+  requires !std::is_member_object_pointer_v<decltype(&Catalog::template doc<T>)>;
+  requires !is_no_doc_v<decltype(Catalog::template doc<T>)>;
+  requires(is_static_doc_v<decltype(Catalog::template doc<T>)> ||
+           is_doc_provider_v<decltype(Catalog::template doc<T>)>);
+};
+
+template <class T, class Catalog>
+concept HasCatalogDocFn = requires {
+  Catalog::template doc<T>();
+  requires !is_no_doc_v<decltype(Catalog::template doc<T>())>;
+  requires(is_static_doc_v<decltype(Catalog::template doc<T>())> ||
+           is_doc_provider_v<decltype(Catalog::template doc<T>())> ||
+           is_doc_view_v<decltype(Catalog::template doc<T>())>);
+};
+
+template <class T, class Catalog>
+concept HasCatalogStaticDocVar =
+    HasCatalogDocVar<T, Catalog> &&
+    is_static_doc_v<decltype(Catalog::template doc<T>)>;
+
+template <class T, class Catalog>
+concept HasCatalogProviderDocVar =
+    HasCatalogDocVar<T, Catalog> &&
+    is_doc_provider_v<decltype(Catalog::template doc<T>)>;
+
+template <class T, class Catalog>
+concept HasCatalogStaticDocFn =
+    HasCatalogDocFn<T, Catalog> &&
+    is_static_doc_v<decltype(Catalog::template doc<T>())>;
+
+template <class T, class Catalog>
+concept HasCatalogProviderDocFn =
+    HasCatalogDocFn<T, Catalog> &&
+    is_doc_provider_v<decltype(Catalog::template doc<T>())>;
+
+template <class T, class Catalog>
+concept HasCatalogViewDocFn =
+    HasCatalogDocFn<T, Catalog> &&
+    is_doc_view_v<decltype(Catalog::template doc<T>())>;
+
+// Materializes a `StaticDoc<N>` from `Catalog::doc<T>` (variable template) or
+// `Catalog::doc<T>()` (function template) into class-template static constexpr
+// storage so `std::span<const FieldDoc>` never dangles and never relies on
+// out-of-class member variable template ODR linkage across compilers.
+template <class T, class Catalog>
+struct CatalogStaticDocVarStorage {
+  static constexpr auto value = Catalog::template doc<T>;
+};
+
+template <class T, class Catalog>
+struct CatalogStaticDocFnStorage {
+  static constexpr auto value = Catalog::template doc<T>();
+};
+
+template <class T, class Catalog>
+concept HasCatalogStaticFieldsVar =
+    HasCatalogStaticDocVar<T, Catalog> &&
+    (std::remove_cvref_t<decltype(Catalog::template doc<T>)>::field_count > 0);
+
+template <class T, class Catalog>
+concept HasCatalogStaticFieldsFn =
+    HasCatalogStaticDocFn<T, Catalog> &&
+    (std::remove_cvref_t<decltype(Catalog::template doc<T>())>::field_count >
+     0);
+
+template <class T, class Catalog>
+concept HasCatalogStaticDescVar =
+    HasCatalogStaticDocVar<T, Catalog> &&
+    (!Catalog::template doc<T>.description.empty());
+
+template <class T, class Catalog>
+concept HasCatalogStaticDescFn =
+    HasCatalogStaticDocFn<T, Catalog> &&
+    (!CatalogStaticDocFnStorage<T, Catalog>::value.description.empty());
+
 template <class T, class Catalog>
 concept HasFieldDocVar = requires {
   { Documentation<T, Catalog>::fields } -> ContiguousFieldDocCollection;
@@ -359,87 +549,6 @@ concept HasConstexprFieldDocFn =
     };
 
 template <class T, class Catalog>
-inline constexpr bool has_catalog_field_docs_direct_v =
-    HasFieldDocVar<std::remove_cvref_t<T>, Catalog> ||
-    HasAnyFieldDocFn<std::remove_cvref_t<T>, Catalog>;
-
-template <class T, class Catalog>
-inline constexpr bool has_borrowed_catalog_field_docs_direct_v =
-    HasFieldDocVar<std::remove_cvref_t<T>, Catalog> ||
-    HasFieldDocFn<std::remove_cvref_t<T>, Catalog>;
-
-template <class T, class Catalog>
-inline constexpr bool has_constexpr_catalog_field_docs_direct_v =
-    HasConstexprFieldDocVar<std::remove_cvref_t<T>, Catalog> ||
-    HasConstexprFieldDocFn<std::remove_cvref_t<T>, Catalog>;
-
-template <class T, class Catalog>
-inline constexpr bool has_catalog_field_docs_v =
-    has_catalog_field_docs_direct_v<std::remove_cvref_t<T>, Catalog> ||
-    has_catalog_field_docs_direct_v<metadata_fallback_target_t<T>, Catalog>;
-
-template <class T, class Catalog>
-inline constexpr bool has_constexpr_catalog_field_docs_with_fallback_v =
-    has_constexpr_catalog_field_docs_direct_v<std::remove_cvref_t<T>,
-                                              Catalog> ||
-    (!has_catalog_field_docs_direct_v<std::remove_cvref_t<T>, Catalog> &&
-     has_constexpr_catalog_field_docs_direct_v<metadata_fallback_target_t<T>,
-                                               Catalog>);
-
-template <class T, class Catalog>
-constexpr std::span<const FieldDoc> get_catalog_field_docs() {
-  using Raw = std::remove_cvref_t<T>;
-  using Fallback = metadata_fallback_target_t<Raw>;
-  static_assert(
-      !HasAnyFieldDocFn<Raw, Catalog> || HasFieldDocFn<Raw, Catalog>,
-      "rfl::Documentation<T, Catalog>::fields() must return a borrowed "
-      "contiguous range (for example, std::span<const rfl::FieldDoc> or const "
-      "auto&) so the returned view does not dangle.");
-  static_assert(
-      std::is_same_v<Raw, Fallback> || !HasAnyFieldDocFn<Fallback, Catalog> ||
-          HasFieldDocFn<Fallback, Catalog>,
-      "rfl::Documentation<T, Catalog>::fields() must return a borrowed "
-      "contiguous range (for example, std::span<const rfl::FieldDoc> or const "
-      "auto&) so the returned view does not dangle.");
-  if constexpr (HasFieldDocFn<Raw, Catalog>) {
-    auto&& r = Documentation<Raw, Catalog>::fields();
-    return to_field_doc_span(r);
-  } else if constexpr (HasFieldDocVar<Raw, Catalog>) {
-    return to_field_doc_span(Documentation<Raw, Catalog>::fields);
-  } else if constexpr (!std::is_same_v<Raw, Fallback> &&
-                       HasFieldDocFn<Fallback, Catalog>) {
-    auto&& r = Documentation<Fallback, Catalog>::fields();
-    return to_field_doc_span(r);
-  } else if constexpr (!std::is_same_v<Raw, Fallback> &&
-                       HasFieldDocVar<Fallback, Catalog>) {
-    return to_field_doc_span(Documentation<Fallback, Catalog>::fields);
-  } else {
-    return {};
-  }
-}
-
-template <class T, class Catalog>
-constexpr std::span<const FieldDoc> get_constexpr_catalog_field_docs() noexcept {
-  using Raw = std::remove_cvref_t<T>;
-  using Fallback = metadata_fallback_target_t<Raw>;
-  if constexpr (HasConstexprFieldDocFn<Raw, Catalog>) {
-    return to_field_doc_span(Documentation<Raw, Catalog>::fields());
-  } else if constexpr (HasConstexprFieldDocVar<Raw, Catalog>) {
-    return to_field_doc_span(Documentation<Raw, Catalog>::fields);
-  } else if constexpr (!has_catalog_field_docs_direct_v<Raw, Catalog> &&
-                       !std::is_same_v<Raw, Fallback> &&
-                       HasConstexprFieldDocFn<Fallback, Catalog>) {
-    return to_field_doc_span(Documentation<Fallback, Catalog>::fields());
-  } else if constexpr (!has_catalog_field_docs_direct_v<Raw, Catalog> &&
-                       !std::is_same_v<Raw, Fallback> &&
-                       HasConstexprFieldDocVar<Fallback, Catalog>) {
-    return to_field_doc_span(Documentation<Fallback, Catalog>::fields);
-  } else {
-    return {};
-  }
-}
-
-template <class T, class Catalog>
 concept HasCatalogStructDescVar = requires {
   Documentation<T, Catalog>::description;
   requires std::is_convertible_v<decltype(Documentation<T, Catalog>::description),
@@ -472,14 +581,172 @@ concept HasConstexprCatalogStructDescFn =
     };
 
 template <class T, class Catalog>
-inline constexpr bool has_catalog_struct_desc_direct_v =
+inline constexpr bool has_documentation_spec_direct_v =
+    HasFieldDocVar<std::remove_cvref_t<T>, Catalog> ||
+    HasAnyFieldDocFn<std::remove_cvref_t<T>, Catalog> ||
     HasCatalogStructDescVar<std::remove_cvref_t<T>, Catalog> ||
     HasCatalogStructDescFn<std::remove_cvref_t<T>, Catalog>;
 
 template <class T, class Catalog>
+inline constexpr bool has_catalog_doc_member_direct_v =
+    HasCatalogDocVar<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogDocFn<std::remove_cvref_t<T>, Catalog>;
+
+template <class T, class Catalog>
+constexpr void check_catalog_doc_conflict() noexcept {
+  using U = std::remove_cvref_t<T>;
+  static_assert(
+      !(has_documentation_spec_direct_v<U, Catalog> &&
+        has_catalog_doc_member_direct_v<U, Catalog>),
+      "Conflicting catalog documentation for T: define either "
+      "rfl::Documentation<T, Catalog> or Catalog::doc<T>, not both.");
+}
+
+template <class T, class Catalog>
+inline constexpr bool has_catalog_field_docs_direct_v =
+    HasFieldDocVar<std::remove_cvref_t<T>, Catalog> ||
+    HasAnyFieldDocFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStaticFieldsVar<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStaticFieldsFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogProviderDocVar<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogProviderDocFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogViewDocFn<std::remove_cvref_t<T>, Catalog>;
+
+template <class T, class Catalog>
+inline constexpr bool has_borrowed_catalog_field_docs_direct_v =
+    HasFieldDocVar<std::remove_cvref_t<T>, Catalog> ||
+    HasFieldDocFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStaticFieldsVar<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStaticFieldsFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogProviderDocVar<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogProviderDocFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogViewDocFn<std::remove_cvref_t<T>, Catalog>;
+
+template <class T, class Catalog>
+inline constexpr bool has_constexpr_catalog_field_docs_direct_v =
+    HasConstexprFieldDocVar<std::remove_cvref_t<T>, Catalog> ||
+    HasConstexprFieldDocFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStaticFieldsVar<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStaticFieldsFn<std::remove_cvref_t<T>, Catalog>;
+
+template <class T, class Catalog>
+inline constexpr bool has_catalog_field_docs_v =
+    has_catalog_field_docs_direct_v<std::remove_cvref_t<T>, Catalog> ||
+    has_catalog_field_docs_direct_v<metadata_fallback_target_t<T>, Catalog>;
+
+template <class T, class Catalog>
+inline constexpr bool has_constexpr_catalog_field_docs_with_fallback_v =
+    has_constexpr_catalog_field_docs_direct_v<std::remove_cvref_t<T>,
+                                              Catalog> ||
+    (!has_catalog_field_docs_direct_v<std::remove_cvref_t<T>, Catalog> &&
+     has_constexpr_catalog_field_docs_direct_v<metadata_fallback_target_t<T>,
+                                               Catalog>);
+
+inline DocView invoke_doc_provider(const DocProvider _provider) {
+  return _provider.fn != nullptr ? _provider.fn() : DocView{};
+}
+
+template <class T, class Catalog>
+constexpr std::span<const FieldDoc> get_catalog_field_docs_direct() {
+  using Raw = std::remove_cvref_t<T>;
+  check_catalog_doc_conflict<Raw, Catalog>();
+  static_assert(
+      !HasAnyFieldDocFn<Raw, Catalog> || HasFieldDocFn<Raw, Catalog>,
+      "rfl::Documentation<T, Catalog>::fields() must return a borrowed "
+      "contiguous range (for example, std::span<const rfl::FieldDoc> or const "
+      "auto&) so the returned view does not dangle.");
+  if constexpr (HasFieldDocFn<Raw, Catalog>) {
+    auto&& r = Documentation<Raw, Catalog>::fields();
+    return to_field_doc_span(r);
+  } else if constexpr (HasFieldDocVar<Raw, Catalog>) {
+    return to_field_doc_span(Documentation<Raw, Catalog>::fields);
+  } else if constexpr (HasCatalogStaticFieldsVar<Raw, Catalog>) {
+    return CatalogStaticDocVarStorage<Raw, Catalog>::value.field_span();
+  } else if constexpr (HasCatalogStaticFieldsFn<Raw, Catalog>) {
+    return CatalogStaticDocFnStorage<Raw, Catalog>::value.field_span();
+  } else if constexpr (HasCatalogProviderDocVar<Raw, Catalog>) {
+    return invoke_doc_provider(Catalog::template doc<Raw>).fields;
+  } else if constexpr (HasCatalogProviderDocFn<Raw, Catalog>) {
+    return invoke_doc_provider(Catalog::template doc<Raw>()).fields;
+  } else if constexpr (HasCatalogViewDocFn<Raw, Catalog>) {
+    return Catalog::template doc<Raw>().fields;
+  } else {
+    return {};
+  }
+}
+
+template <class T, class Catalog>
+constexpr std::span<const FieldDoc> get_catalog_field_docs() {
+  using Raw = std::remove_cvref_t<T>;
+  using Fallback = metadata_fallback_target_t<Raw>;
+  check_catalog_doc_conflict<Raw, Catalog>();
+  if constexpr (!std::is_same_v<Raw, Fallback>) {
+    check_catalog_doc_conflict<Fallback, Catalog>();
+  }
+  if constexpr (has_catalog_field_docs_direct_v<Raw, Catalog>) {
+    return get_catalog_field_docs_direct<Raw, Catalog>();
+  } else if constexpr (!std::is_same_v<Raw, Fallback> &&
+                       has_catalog_field_docs_direct_v<Fallback, Catalog>) {
+    return get_catalog_field_docs_direct<Fallback, Catalog>();
+  } else {
+    return {};
+  }
+}
+
+template <class T, class Catalog>
+constexpr std::span<const FieldDoc>
+get_constexpr_catalog_field_docs_direct() noexcept {
+  using Raw = std::remove_cvref_t<T>;
+  check_catalog_doc_conflict<Raw, Catalog>();
+  if constexpr (HasConstexprFieldDocFn<Raw, Catalog>) {
+    return to_field_doc_span(Documentation<Raw, Catalog>::fields());
+  } else if constexpr (HasConstexprFieldDocVar<Raw, Catalog>) {
+    return to_field_doc_span(Documentation<Raw, Catalog>::fields);
+  } else if constexpr (HasCatalogStaticFieldsVar<Raw, Catalog>) {
+    return CatalogStaticDocVarStorage<Raw, Catalog>::value.field_span();
+  } else if constexpr (HasCatalogStaticFieldsFn<Raw, Catalog>) {
+    return CatalogStaticDocFnStorage<Raw, Catalog>::value.field_span();
+  } else {
+    return {};
+  }
+}
+
+template <class T, class Catalog>
+constexpr std::span<const FieldDoc> get_constexpr_catalog_field_docs() noexcept {
+  using Raw = std::remove_cvref_t<T>;
+  using Fallback = metadata_fallback_target_t<Raw>;
+  check_catalog_doc_conflict<Raw, Catalog>();
+  if constexpr (!std::is_same_v<Raw, Fallback>) {
+    check_catalog_doc_conflict<Fallback, Catalog>();
+  }
+  if constexpr (has_constexpr_catalog_field_docs_direct_v<Raw, Catalog>) {
+    return get_constexpr_catalog_field_docs_direct<Raw, Catalog>();
+  } else if constexpr (!has_catalog_field_docs_direct_v<Raw, Catalog> &&
+                       !std::is_same_v<Raw, Fallback> &&
+                       has_constexpr_catalog_field_docs_direct_v<Fallback,
+                                                                 Catalog>) {
+    return get_constexpr_catalog_field_docs_direct<Fallback, Catalog>();
+  } else {
+    return {};
+  }
+}
+
+template <class T, class Catalog>
+inline constexpr bool has_catalog_struct_desc_direct_v =
+    HasCatalogStructDescVar<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStructDescFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStaticDescVar<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStaticDescFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogProviderDocVar<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogProviderDocFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogViewDocFn<std::remove_cvref_t<T>, Catalog>;
+
+template <class T, class Catalog>
 inline constexpr bool has_constexpr_catalog_struct_desc_direct_v =
     HasConstexprCatalogStructDescVar<std::remove_cvref_t<T>, Catalog> ||
-    HasConstexprCatalogStructDescFn<std::remove_cvref_t<T>, Catalog>;
+    HasConstexprCatalogStructDescFn<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStaticDescVar<std::remove_cvref_t<T>, Catalog> ||
+    HasCatalogStaticDescFn<std::remove_cvref_t<T>, Catalog>;
 
 template <class T, class Catalog>
 inline constexpr bool has_catalog_struct_desc_v =
@@ -489,6 +756,7 @@ inline constexpr bool has_catalog_struct_desc_v =
 template <class T, class Catalog>
 std::string get_catalog_struct_desc_direct() {
   using U = std::remove_cvref_t<T>;
+  check_catalog_doc_conflict<U, Catalog>();
   auto to_owned = [](auto&& _d) -> std::string {
     using S = std::remove_cvref_t<decltype(_d)>;
     if constexpr (std::is_same_v<S, std::string>) {
@@ -503,6 +771,17 @@ std::string get_catalog_struct_desc_direct() {
     return to_owned(Documentation<U, Catalog>::description());
   } else if constexpr (HasCatalogStructDescVar<U, Catalog>) {
     return to_owned(Documentation<U, Catalog>::description);
+  } else if constexpr (HasCatalogStaticDescVar<U, Catalog>) {
+    return std::string(Catalog::template doc<U>.description);
+  } else if constexpr (HasCatalogStaticDescFn<U, Catalog>) {
+    return std::string(CatalogStaticDocFnStorage<U, Catalog>::value.description);
+  } else if constexpr (HasCatalogProviderDocVar<U, Catalog>) {
+    return std::string(invoke_doc_provider(Catalog::template doc<U>).description);
+  } else if constexpr (HasCatalogProviderDocFn<U, Catalog>) {
+    return std::string(
+        invoke_doc_provider(Catalog::template doc<U>()).description);
+  } else if constexpr (HasCatalogViewDocFn<U, Catalog>) {
+    return std::string(Catalog::template doc<U>().description);
   } else {
     return {};
   }
@@ -511,10 +790,15 @@ std::string get_catalog_struct_desc_direct() {
 template <class T, class Catalog>
 constexpr std::string_view get_constexpr_catalog_struct_desc_direct() noexcept {
   using U = std::remove_cvref_t<T>;
+  check_catalog_doc_conflict<U, Catalog>();
   if constexpr (HasConstexprCatalogStructDescFn<U, Catalog>) {
     return struct_desc_to_view(Documentation<U, Catalog>::description());
   } else if constexpr (HasConstexprCatalogStructDescVar<U, Catalog>) {
     return struct_desc_to_view(Documentation<U, Catalog>::description);
+  } else if constexpr (HasCatalogStaticDescVar<U, Catalog>) {
+    return Catalog::template doc<U>.description;
+  } else if constexpr (HasCatalogStaticDescFn<U, Catalog>) {
+    return CatalogStaticDocFnStorage<U, Catalog>::value.description;
   } else {
     return {};
   }
@@ -1000,5 +1284,7 @@ inline constexpr std::optional<FieldDoc> find_field_doc(
 }
 
 }  // namespace rfl
+
+#include "internal/flattened_field_docs.hpp"
 
 #endif  // RFL_DOCUMENTATION_HPP_

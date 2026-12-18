@@ -44,6 +44,7 @@ struct Parser<R, W, NamedTuple<FieldTypes...>, ProcessorsType>
     using NT = NamedTuple<FieldTypes...>;
     using DocPolicy = internal::doc_policy_t<ProcessorsType>;
     const auto build_inline = [&]() {
+      internal::assert_valid_constexpr_catalog_docs<NT, DocPolicy>();
       const auto doc_lookup = internal::make_field_doc_lookup<NT, DocPolicy>();
       auto s = Base::template to_schema_with_docs<void, void>(
           _definitions, nullptr, doc_lookup);

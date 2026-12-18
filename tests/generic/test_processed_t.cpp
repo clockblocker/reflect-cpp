@@ -89,6 +89,63 @@ struct Flattened {
   int tail;
 };
 
+struct FlatSubA {
+  std::optional<std::string> inputName;
+  std::optional<std::string> inputUuid;
+};
+
+struct FlatSubB {
+  std::array<int, 2> arr;
+  rfl::Omittable<bool> enabled;
+};
+
+struct FlatMid {
+  int head;
+  rfl::Flatten<FlatSubA> sel;
+  double tail;
+};
+
+struct FlatTrail {
+  int head;
+  rfl::Flatten<FlatSubB> sub;
+};
+
+struct FlatMulti {
+  rfl::Flatten<FlatSubA> a;
+  int mid;
+  rfl::Flatten<FlatSubB> b;
+};
+
+struct FlatNestedOuter {
+  rfl::Flatten<FlatMid> inner;
+  std::string extra_label;
+};
+
+struct FlatWithPtr {
+  rfl::Flatten<FlatSubA*> sub_ptr;
+  int tail;
+};
+
+struct FlatWithNamedTuple {
+  rfl::Flatten<rfl::NamedTuple<rfl::Field<"nt_a", int>>> nt;
+  rfl::Field<"tail", int> tail;
+};
+
+struct FlatWithAnnotated {
+  rfl::Flatten<Annotated> ann;
+  rfl::Field<"tail", int> tail;
+};
+
+struct FlatWithEmpty {
+  rfl::Flatten<Empty> empty;
+  int tail;
+};
+
+struct FlatWithConst {
+  const rfl::Flatten<FlatSubA> sub;
+  int tail;
+};
+
 struct NonAggregate {
   explicit NonAggregate(int _x) : x(_x) {}
   rfl::Field<"x", int> x;
@@ -174,6 +231,11 @@ struct rfl::Metadata<test_processed_t::MetaStructDefaultOnlyDto> {
 
 namespace test_processed_t {
 
+struct FlatWithMetaSub {
+  rfl::Flatten<MetaRenamedDto> sub;
+  int tail;
+};
+
 // 1. ptr_named_tuple_t parity across plain, cv-qualified, empty, pointer,
 // immobile, wrapper, and fallback types.
 static_assert(ptr_matches_v<Empty>);
@@ -221,6 +283,53 @@ static_assert(processed_matches_v<WithImmobileAndMoveOnly, rfl::NoExtraFields>);
 static_assert(processed_matches_v<WithWrappers, rfl::NoExtraFields>);
 static_assert(processed_matches_v<Annotated, rfl::NoExtraFields>);
 static_assert(processed_matches_v<Flattened, rfl::NoExtraFields>);
+static_assert(processed_matches_v<Flattened, rfl::UnqualifiedSchemaNames>);
+static_assert(processed_matches_v<FlatMid>);
+static_assert(processed_matches_v<FlatMid, rfl::NoExtraFields,
+                                  rfl::EnumNamesOnly,
+                                  rfl::UnqualifiedSchemaNames>);
+static_assert(processed_matches_v<FlatTrail>);
+static_assert(processed_matches_v<FlatMulti>);
+static_assert(processed_matches_v<FlatMulti, rfl::NoExtraFields>);
+static_assert(processed_matches_v<FlatNestedOuter>);
+static_assert(processed_matches_v<FlatNestedOuter, rfl::EnumNamesOnly>);
+static_assert(processed_matches_v<FlatMid, rfl::SnakeCaseToCamelCase>);
+static_assert(processed_matches_v<FlatWithPtr>);
+// FlatWithNamedTuple is asserted !DirectFlattenMembers::ok below (reflect-cpp's
+// own to_ptr_named_tuple does not support flattening a NamedTuple directly).
+static_assert(processed_matches_v<FlatWithAnnotated>);
+static_assert(processed_matches_v<FlatWithEmpty>);
+static_assert(processed_matches_v<FlatWithConst>);
+static_assert(processed_matches_v<FlatWithMetaSub>);
+// Verify direct flatten fast path actually triggers on plain flattened structs
+// and falls back cleanly on unsupported shapes.
+static_assert(
+    rfl::internal::DirectFlattenMembers<
+        rfl::internal::member_type_list_t<FlatMid>>::ok);
+static_assert(
+    rfl::internal::DirectFlattenMembers<
+        rfl::internal::member_type_list_t<FlatMulti>>::ok);
+static_assert(
+    rfl::internal::DirectFlattenMembers<
+        rfl::internal::member_type_list_t<FlatNestedOuter>>::ok);
+static_assert(
+    !rfl::internal::DirectFlattenMembers<
+        rfl::internal::member_type_list_t<FlatWithPtr>>::ok);
+static_assert(
+    !rfl::internal::DirectFlattenMembers<
+        rfl::internal::member_type_list_t<FlatWithNamedTuple>>::ok);
+static_assert(
+    !rfl::internal::DirectFlattenMembers<
+        rfl::internal::member_type_list_t<FlatWithAnnotated>>::ok);
+static_assert(
+    !rfl::internal::DirectFlattenMembers<
+        rfl::internal::member_type_list_t<FlatWithEmpty>>::ok);
+static_assert(
+    !rfl::internal::DirectFlattenMembers<
+        rfl::internal::member_type_list_t<FlatWithConst>>::ok);
+static_assert(
+    !rfl::internal::DirectFlattenMembers<
+        rfl::internal::member_type_list_t<FlatWithMetaSub>>::ok);
 static_assert(processed_matches_v<NonAggregate, rfl::NoExtraFields>);
 static_assert(
     processed_matches_v<rfl::NamedTuple<rfl::Field<"a", int>>,

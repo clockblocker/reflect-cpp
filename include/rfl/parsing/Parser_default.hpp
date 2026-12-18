@@ -869,8 +869,8 @@ struct Parser {
   static schema::Type make_reference(
       std::map<std::string, schema::Type>* _definitions) {
     using Type = schema::Type;
-    const auto name = make_type_name<U>();
-    const auto& key = definition_key<U>(name);
+    const auto name = make_type_name<U, ProcessorsType>();
+    const auto& key = definition_key<U, ProcessorsType>(name);
 
     if (_definitions->find(key) == _definitions->end()) {
       (*_definitions)[key] =
@@ -907,10 +907,11 @@ struct Parser {
         internal::FieldDocLookup doc_lookup;
         std::span<const std::string_view> raw_names_span;
         if constexpr (kHasDirectDocs) {
+          internal::assert_valid_constexpr_catalog_docs<MetaType, DocPolicy>();
           doc_lookup = internal::make_field_doc_lookup<MetaType, DocPolicy>();
         }
         if constexpr (kHasDirectDocs || kHasFlattenDocs) {
-          if constexpr (!std::is_same_v<ProcessorsType, Processors<>> ||
+          if constexpr (!internal::all_marker_processors_v<ProcessorsType> ||
                         internal::metadata_has_field_renames_v<MetaType>) {
             using RawNT = internal::ptr_named_tuple_t<U>;
             if constexpr (RawNT::size() > 0 &&
@@ -933,7 +934,8 @@ struct Parser {
           }
         }
         constexpr std::size_t kFlattenOffset = []() consteval -> std::size_t {
-          if constexpr (!kHasFlattenDocs) {
+          if constexpr (!kHasFlattenDocs ||
+                        internal::all_marker_processors_v<ProcessorsType>) {
             return 0;
           } else {
             using RawNT = internal::ptr_named_tuple_t<U>;

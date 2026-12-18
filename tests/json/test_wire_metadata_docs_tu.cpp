@@ -758,4 +758,134 @@ TEST(json, wire_metadata_and_docs_precedence_fallback_mixed_and_rpc) {
       << doc_manifest;
 }
 
+struct InvalidRuntimeProviderCatalog {
+  template <class T>
+  static constexpr auto doc = rfl::no_doc;
+};
+
+template <>
+inline constexpr auto InvalidRuntimeProviderCatalog::doc<OutOfLineProseDto> =
+    rfl::doc_provider(&concise_invalid_out_of_line_docs);
+
+TEST(json, concise_checked_catalog_docs_and_lightweight_constexpr_lookup) {
+  using ConcisePolicy = rfl::CatalogDocsOnly<ConciseCatalog>;
+  using FnPolicy = rfl::CatalogDocsOnly<FnCatalog>;
+
+  // 1. Compile-time validation predicates pass on all concise & legacy
+  //    catalog entries (including flattened overrides and swap-renamed fields).
+  static_assert(rfl::validate_field_docs<SharedWireDto, ConcisePolicy>());
+  static_assert(rfl::field_docs_are_valid_v<SwapRenameDto, ConcisePolicy>);
+  static_assert(
+      rfl::field_docs_are_valid_v<FlattenedRequestDto, ConcisePolicy>);
+  static_assert(
+      rfl::field_docs_are_valid_v<FlattenedOverrideDto, ConcisePolicy>);
+  static_assert(rfl::field_docs_are_valid_v<ReusableSelectorDto, FnPolicy>);
+
+  // Fields-only StaticDoc reports has_field_docs_v == true and
+  // has_struct_doc_v == false under CatalogDocsOnly.
+  static_assert(rfl::has_field_docs_v<ReusableSelectorDto, ConcisePolicy>);
+  static_assert(!rfl::has_struct_doc_v<ReusableSelectorDto, ConcisePolicy>);
+  static_assert(rfl::has_struct_doc_v<FlattenedRequestDto, ConcisePolicy>);
+  static_assert(
+      rfl::constexpr_struct_description<FlattenedRequestDto, ConcisePolicy>() ==
+      "Concise request reusing ReusableSelectorDto via Flatten.");
+  static_assert(
+      rfl::constexpr_struct_description<ReusableSelectorDto, FnPolicy>() ==
+      "Function-template catalog selector.");
+
+  // 2. Lightweight public constexpr_field_doc (both NTTP Index and value index
+  //    overloads) resolves outer docs, wire-renamed fields, and Flatten<Sub>
+  //    inheritance + outer overrides purely in consteval without for_each_field.
+  constexpr auto kSwap0 = rfl::constexpr_field_doc<SwapRenameDto, ConcisePolicy,
+                                                   0>("b", "a");
+  constexpr auto kSwap1 = rfl::constexpr_field_doc<SwapRenameDto, ConcisePolicy,
+                                                   1>("a", "b");
+  static_assert(kSwap0.has_value() &&
+                kSwap0->description == "Concise doc for C++ member a (wire b).");
+  static_assert(kSwap1.has_value() &&
+                kSwap1->description == "Concise doc for C++ member b (wire a).");
+
+  constexpr auto kFlatReq0 =
+      rfl::constexpr_field_doc<FlattenedRequestDto, ConcisePolicy, 0>(
+          "input_name", "input_name");
+  constexpr auto kFlatReq1 =
+      rfl::constexpr_field_doc<FlattenedRequestDto, ConcisePolicy>(
+          1U, "input_uuid", "input_uuid");
+  constexpr auto kFlatReq2 =
+      rfl::constexpr_field_doc<FlattenedRequestDto, ConcisePolicy>(
+          2U, "enabled", "enabled");
+  static_assert(kFlatReq0.has_value() &&
+                kFlatReq0->description ==
+                    "Concise reusable selector input name.");
+  static_assert(kFlatReq1.has_value() &&
+                kFlatReq1->description ==
+                    "Concise reusable selector input UUID.");
+  static_assert(kFlatReq2.has_value() &&
+                kFlatReq2->description ==
+                    "Concise whether the target is enabled.");
+
+  constexpr auto kFlatOvr0 =
+      rfl::constexpr_field_doc<FlattenedOverrideDto, ConcisePolicy>(
+          0U, "input_name", "input_name");
+  constexpr auto kFlatOvr1 =
+      rfl::constexpr_field_doc<FlattenedOverrideDto, ConcisePolicy>(
+          1U, "input_uuid", "input_uuid");
+  constexpr auto kFlatOvr2 =
+      rfl::constexpr_field_doc<FlattenedOverrideDto, ConcisePolicy>(
+          2U, "level", "level");
+  static_assert(kFlatOvr0.has_value() &&
+                kFlatOvr0->description == "Concise overridden outer input name.");
+  static_assert(kFlatOvr1.has_value() &&
+                kFlatOvr1->description ==
+                    "Concise reusable selector input UUID.");
+  static_assert(kFlatOvr2.has_value() &&
+                kFlatOvr2->description == "Concise configured level.");
+
+  constexpr auto kFn0 =
+      rfl::constexpr_field_doc<ReusableSelectorDto, FnPolicy, 0>("input_name",
+                                                                 "input_name");
+  static_assert(kFn0.has_value() &&
+                kFn0->description == "Fn-catalog input name.");
+
+  // 3. Out-of-line DocProvider resolves from separate .cpp TU and supports
+  //    runtime field-name validation (catching typos in .cpp tables).
+  EXPECT_EQ((rfl::struct_doc<OutOfLineProseDto, ConcisePolicy>()),
+            "Concise out-of-line prose from .cpp.");
+  EXPECT_FALSE(
+      (rfl::find_invalid_field_doc<OutOfLineProseDto, ConcisePolicy>()
+           .has_value()));
+  const auto invalid =
+      rfl::find_invalid_field_doc<OutOfLineProseDto,
+                                  rfl::CatalogDocsOnly<
+                                      InvalidRuntimeProviderCatalog>>();
+  ASSERT_TRUE(invalid.has_value());
+  EXPECT_EQ(*invalid, "nonexistent_field");
+
+  const auto ool_schema =
+      rfl::json::to_schema<OutOfLineProseDto, ConcisePolicy>();
+  EXPECT_NE(ool_schema.find("Concise out-of-line prose from .cpp."),
+            std::string::npos)
+      << ool_schema;
+  EXPECT_NE(ool_schema.find("Concise out-of-line max items."),
+            std::string::npos)
+      << ool_schema;
+  EXPECT_NE(ool_schema.find("Use version instead."), std::string::npos)
+      << ool_schema;
+
+  // 4. Schema generation with ConciseCatalog + UnqualifiedSchemaNames.
+  const auto flat_schema =
+      rfl::json::to_schema<FlattenedOverrideDto, ConcisePolicy,
+                           rfl::UnqualifiedSchemaNames>();
+  EXPECT_NE(flat_schema.find(R"("FlattenedOverrideDto":{)"), std::string::npos)
+      << flat_schema;
+  EXPECT_NE(flat_schema.find("Concise overridden outer input name."),
+            std::string::npos)
+      << flat_schema;
+  EXPECT_NE(flat_schema.find("Concise reusable selector input UUID."),
+            std::string::npos)
+      << flat_schema;
+  EXPECT_NE(flat_schema.find("Concise configured level."), std::string::npos)
+      << flat_schema;
+}
+
 }  // namespace test_wire_meta_docs

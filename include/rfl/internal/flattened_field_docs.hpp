@@ -1,17 +1,39 @@
 #ifndef RFL_INTERNAL_FLATTENED_FIELD_DOCS_HPP_
 #define RFL_INTERNAL_FLATTENED_FIELD_DOCS_HPP_
 
+#include <array>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <type_traits>
 
 #include "../Documentation.hpp"
 #include "bind_to_tuple.hpp"
+#include "is_field.hpp"
 #include "is_flatten_field.hpp"
-#include "is_named_tuple.hpp"
+#ifndef REFLECTCPP_USE_CPP26_REFLECTION
+#include "cpp20/FieldNameCache.hpp"
+#else
+#include "cpp26/get_field_names.hpp"
+#endif
 
-namespace rfl::internal {
+namespace rfl {
+
+template <class... FieldTypes>
+class NamedTuple;
+
+namespace internal {
+
+template <class T>
+struct IsDocNamedTuple : std::false_type {};
+
+template <class... FieldTypes>
+struct IsDocNamedTuple<NamedTuple<FieldTypes...>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_doc_named_tuple_v =
+    IsDocNamedTuple<std::remove_cvref_t<T>>::value;
 
 template <class T>
 struct MemberListHasFlatten : std::false_type {};
@@ -22,12 +44,19 @@ struct MemberListHasFlatten<MemberTypeList<Ms...>>
                           ...)> {};
 
 template <class T>
+struct MemberListHasField : std::false_type {};
+
+template <class... Ms>
+struct MemberListHasField<MemberTypeList<Ms...>>
+    : std::bool_constant<(is_field<std::remove_cvref_t<Ms>>::value || ...)> {};
+
+template <class T>
 struct StructHasFlattenMember : std::false_type {};
 
 template <class T>
   requires(std::is_class_v<std::remove_cvref_t<T>> &&
            std::is_aggregate_v<std::remove_cvref_t<T>> &&
-           !is_named_tuple_v<std::remove_cvref_t<T>> &&
+           !is_doc_named_tuple_v<std::remove_cvref_t<T>> &&
            !requires { typename std::remove_cvref_t<T>::RflReadonlyTag; } &&
            !requires { typename std::remove_cvref_t<T>::RflMetadataTarget; })
 struct StructHasFlattenMember<T>
@@ -43,7 +72,8 @@ consteval std::size_t flattened_doc_member_count() noexcept;
 template <class T>
 consteval std::size_t flattened_doc_struct_count() noexcept {
   using U = std::remove_cvref_t<std::remove_pointer_t<T>>;
-  if constexpr (is_named_tuple_v<U> || requires { typename U::RflReadonlyTag; }) {
+  if constexpr (is_doc_named_tuple_v<U> ||
+                requires { typename U::RflReadonlyTag; }) {
     return U::size();
   } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U>) {
     return []<class... Ms>(MemberTypeList<Ms...>) consteval {
@@ -117,6 +147,9 @@ template <class U, class DocPolicy, std::size_t _idx>
 constexpr std::optional<FieldDoc> resolve_flattened_substruct_doc(
     const std::string_view _wire_name, const std::string_view _raw_name);
 
+template <class T, class Policy>
+constexpr void assert_valid_constexpr_catalog_docs() noexcept;
+
 template <class DocPolicy, std::size_t _idx, std::size_t _off>
 constexpr std::optional<FieldDoc> resolve_flattened_member_list_doc(
     MemberTypeList<>, const std::string_view, const std::string_view) noexcept {
@@ -136,6 +169,7 @@ constexpr std::optional<FieldDoc> resolve_flattened_member_list_doc(
           std::remove_pointer_t<typename CleanHead::Type>>;
       std::optional<FieldDoc> direct;
       if constexpr (has_any_doc_lookup_v<CleanSub, DocPolicy>) {
+        assert_valid_constexpr_catalog_docs<CleanSub, DocPolicy>();
         const auto lookup = make_field_doc_lookup<CleanSub, DocPolicy>();
         direct = resolve_field_doc_from_lookup(lookup, _wire_name, _raw_name);
       }
@@ -172,6 +206,400 @@ constexpr std::optional<FieldDoc> resolve_flattened_substruct_doc(
   }
 }
 
-}  // namespace rfl::internal
+template <class U, class DocPolicy>
+constexpr std::optional<FieldDoc> resolve_flattened_substruct_doc_at(
+    const std::size_t _idx, const std::string_view _wire_name,
+    const std::string_view _raw_name);
+
+template <class DocPolicy, std::size_t _off>
+constexpr std::optional<FieldDoc> resolve_flattened_member_list_doc_at(
+    MemberTypeList<>, const std::size_t, const std::string_view,
+    const std::string_view) noexcept {
+  return std::nullopt;
+}
+
+template <class DocPolicy, std::size_t _off, class Head, class... Tail>
+constexpr std::optional<FieldDoc> resolve_flattened_member_list_doc_at(
+    MemberTypeList<Head, Tail...>, const std::size_t _idx,
+    const std::string_view _wire_name, const std::string_view _raw_name) {
+  constexpr std::size_t kCount = flattened_doc_member_count<Head>();
+  if (_idx < _off + kCount) {
+    using CleanHead = std::remove_cvref_t<Head>;
+    if constexpr (is_flatten_field<CleanHead>::value) {
+      using CleanSub = std::remove_cvref_t<
+          std::remove_pointer_t<typename CleanHead::Type>>;
+      std::optional<FieldDoc> direct;
+      if constexpr (has_any_doc_lookup_v<CleanSub, DocPolicy>) {
+        assert_valid_constexpr_catalog_docs<CleanSub, DocPolicy>();
+        const auto lookup = make_field_doc_lookup<CleanSub, DocPolicy>();
+        direct = resolve_field_doc_from_lookup(lookup, _wire_name, _raw_name);
+      }
+      if constexpr (has_flattened_substruct_docs_v<CleanSub, DocPolicy>) {
+        if (!direct.has_value() || direct->description.empty() ||
+            direct->deprecation_message.empty()) {
+          const auto nested =
+              resolve_flattened_substruct_doc_at<CleanSub, DocPolicy>(
+                  _idx - _off, _wire_name, _raw_name);
+          return merge_field_doc_fallback(direct, nested);
+        }
+      }
+      return direct;
+    } else {
+      return std::nullopt;
+    }
+  }
+  return resolve_flattened_member_list_doc_at<DocPolicy, _off + kCount>(
+      MemberTypeList<Tail...>{}, _idx, _wire_name, _raw_name);
+}
+
+template <class U, class DocPolicy>
+constexpr std::optional<FieldDoc> resolve_flattened_substruct_doc_at(
+    const std::size_t _idx, const std::string_view _wire_name,
+    const std::string_view _raw_name) {
+  if constexpr (!has_flattened_substruct_docs_v<U, DocPolicy>) {
+    (void)_idx;
+    (void)_wire_name;
+    (void)_raw_name;
+    return std::nullopt;
+  } else {
+    return resolve_flattened_member_list_doc_at<DocPolicy, 0>(
+        member_type_list_t<std::remove_cvref_t<U>>{}, _idx, _wire_name,
+        _raw_name);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Compile-time & runtime FieldDoc name validation (typos & duplicates)
+// ---------------------------------------------------------------------------
+
+template <class NT>
+struct NamedTupleDocFieldNames;
+
+template <class... Fs>
+struct NamedTupleDocFieldNames<NamedTuple<Fs...>> {
+  static constexpr std::array<std::string_view, sizeof...(Fs)> value = {
+      Fs::name()...};
+};
+
+template <class T>
+consteval bool struct_can_extract_doc_field_names() noexcept;
+
+template <class M>
+consteval bool doc_member_can_extract_names() noexcept {
+  using CleanM = std::remove_cvref_t<M>;
+  if constexpr (is_field<CleanM>::value) {
+    return false;
+  } else if constexpr (is_flatten_field<CleanM>::value) {
+    using Sub = std::remove_cvref_t<typename CleanM::Type>;
+    if constexpr (std::is_pointer_v<Sub> || !std::is_class_v<Sub> ||
+                  !std::is_aggregate_v<Sub> || std::is_union_v<Sub> ||
+                  is_doc_named_tuple_v<Sub> ||
+                  requires { typename Sub::RflReadonlyTag; }) {
+      return false;
+    } else {
+      return struct_can_extract_doc_field_names<Sub>();
+    }
+  } else {
+    return true;
+  }
+}
+
+template <class T>
+consteval bool struct_can_extract_doc_field_names() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (!std::is_class_v<U> || !std::is_aggregate_v<U> ||
+                std::is_union_v<U> || is_doc_named_tuple_v<U> ||
+                requires { typename U::RflReadonlyTag; } ||
+                requires { typename U::RflMetadataTarget; }) {
+    return false;
+  } else {
+    return []<class... Ms>(MemberTypeList<Ms...>) consteval {
+      return (true && ... && doc_member_can_extract_names<Ms>());
+    }(member_type_list_t<U>{});
+  }
+}
+
+template <class T>
+struct DocCheckableFieldNames {
+  using Raw = metadata_fallback_target_t<std::remove_cvref_t<T>>;
+  static constexpr bool checkable =
+      is_doc_named_tuple_v<Raw> || struct_can_extract_doc_field_names<Raw>();
+
+  static consteval auto get() noexcept {
+    if constexpr (is_doc_named_tuple_v<Raw>) {
+      return NamedTupleDocFieldNames<Raw>::value;
+    } else if constexpr (struct_can_extract_doc_field_names<Raw>()) {
+#ifndef REFLECTCPP_USE_CPP26_REFLECTION
+      return cpp20::FieldNameCache<Raw>::views;
+#else
+      return cpp26::get_field_name_views<Raw>();
+#endif
+    } else {
+      return std::array<std::string_view, 0>{};
+    }
+  }
+};
+
+/// Validates `_docs` against the reflected fields of `T` (including flattened
+/// substruct fields and wire renames from `WireMetadata<T>` / `Metadata<T>`).
+/// Returns `std::nullopt` when all entries match distinct fields of `T`;
+/// otherwise returns the first invalid (empty, unknown, or duplicate) entry
+/// name. Rejects documenting the same wire-renamed field twice under both its
+/// C++ member name and its wire name while preserving swap-safe permutations.
+template <class T>
+constexpr std::optional<std::string_view> find_invalid_field_doc_for_type(
+    const std::span<const FieldDoc> _docs) noexcept {
+  if (_docs.empty()) {
+    return std::nullopt;
+  }
+  using Raw = std::remove_cvref_t<T>;
+  using Fallback = metadata_fallback_target_t<Raw>;
+  if constexpr (!DocCheckableFieldNames<Raw>::checkable) {
+    return std::nullopt;
+  } else {
+    constexpr auto kRawNames = DocCheckableFieldNames<Raw>::get();
+    constexpr std::size_t kN = kRawNames.size();
+    if constexpr (kN == 0) {
+      return _docs[0].name;
+    } else {
+      std::span<const FieldWireMeta> wire_meta{};
+      if constexpr (has_wire_metadata_v<Raw>) {
+        wire_meta = rfl::wire_metadata<Raw>();
+      }
+      std::span<const FieldMeta> legacy_meta{};
+      if constexpr (LegacyMetaFieldTraitSummary<Raw>::has_renames ||
+                    LegacyMetaFieldTraitSummary<Fallback>::has_renames) {
+        legacy_meta = get_constexpr_field_metadata_with_fallback<Raw>();
+      }
+
+      std::array<std::string_view, kN> wire_names{};
+      for (std::size_t i = 0; i < kN; ++i) {
+        const auto mapped =
+            lookup_wire_rename(kRawNames[i], wire_meta, legacy_meta);
+        wire_names[i] = mapped.empty() ? kRawNames[i] : mapped;
+      }
+
+      std::array<bool, kN> matched{};
+      for (const auto& entry : _docs) {
+        if (entry.name.empty()) {
+          return entry.name;
+        }
+        const auto mapped =
+            lookup_wire_rename(entry.name, wire_meta, legacy_meta);
+        std::size_t found = kN;
+        if (!mapped.empty()) {
+          for (std::size_t j = 0; j < kN; ++j) {
+            if (wire_names[j] == mapped && kRawNames[j] == entry.name) {
+              found = j;
+              break;
+            }
+          }
+          if (found == kN) {
+            for (std::size_t j = 0; j < kN; ++j) {
+              if (kRawNames[j] == entry.name) {
+                found = j;
+                break;
+              }
+            }
+          }
+        } else {
+          for (std::size_t j = 0; j < kN; ++j) {
+            if (wire_names[j] == entry.name) {
+              found = j;
+              break;
+            }
+          }
+          if (found == kN) {
+            for (std::size_t j = 0; j < kN; ++j) {
+              if (kRawNames[j] == entry.name) {
+                found = j;
+                break;
+              }
+            }
+          }
+        }
+        if (found == kN || matched[found]) {
+          return entry.name;
+        }
+        matched[found] = true;
+      }
+      return std::nullopt;
+    }
+  }
+}
+
+template <class T, class Policy>
+constexpr std::optional<std::string_view> find_invalid_catalog_doc_impl() {
+  using Raw = std::remove_cvref_t<T>;
+  using P = std::remove_cvref_t<Policy>;
+  static_assert(DocPolicyInfo<P>::valid, "Invalid documentation policy.");
+  if constexpr (!doc_policy_uses_catalog_v<P>) {
+    return std::nullopt;
+  } else {
+    using Cat = doc_policy_catalog_t<P>;
+    if constexpr (has_constexpr_catalog_field_docs_with_fallback_v<Raw, Cat>) {
+      return find_invalid_field_doc_for_type<Raw>(
+          get_constexpr_catalog_field_docs<Raw, Cat>());
+    } else if constexpr (has_catalog_field_docs_v<Raw, Cat>) {
+      return find_invalid_field_doc_for_type<Raw>(
+          get_catalog_field_docs<Raw, Cat>());
+    } else {
+      return std::nullopt;
+    }
+  }
+}
+
+template <class T, class Policy>
+consteval bool validate_constexpr_catalog_docs_v_fn() noexcept {
+  using Raw = std::remove_cvref_t<T>;
+  using P = std::remove_cvref_t<Policy>;
+  static_assert(DocPolicyInfo<P>::valid, "Invalid documentation policy.");
+  if constexpr (!doc_policy_uses_catalog_v<P>) {
+    return true;
+  } else {
+    using Cat = doc_policy_catalog_t<P>;
+    if constexpr (has_constexpr_catalog_field_docs_with_fallback_v<Raw, Cat>) {
+      return !find_invalid_field_doc_for_type<Raw>(
+                  get_constexpr_catalog_field_docs<Raw, Cat>())
+                  .has_value();
+    } else {
+      return true;
+    }
+  }
+}
+
+template <class T, class Policy>
+constexpr void assert_valid_constexpr_catalog_docs() noexcept {
+  static_assert(
+      validate_constexpr_catalog_docs_v_fn<T, Policy>(),
+      "Catalog field documentation for T contains an empty, unknown, or "
+      "duplicate field name (including documenting the same field under both "
+      "its C++ member name and its wire rename).");
+}
+
+// Non-constexpr trap invoked only on invalid `rfl::checked_doc<T>(...)`
+// declarations so compile-time errors work identically under `-fno-exceptions`.
+inline void rfl_invalid_or_duplicate_field_doc_name() noexcept {}
+
+}  // namespace internal
+
+/// Declaration-site compile-time-checked field documentation bundle. Fails to
+/// compile immediately if any `FieldDoc::name` is empty, does not match a
+/// reflected/flattened/wire-renamed field of `T`, or documents the same field
+/// more than once.
+template <class T, std::size_t _n>
+consteval StaticDoc<_n> checked_doc(const FieldDoc (&_fields)[_n]) noexcept {
+  const auto out = doc(_fields);
+  if (internal::find_invalid_field_doc_for_type<T>(out.field_span())
+          .has_value()) {
+    internal::rfl_invalid_or_duplicate_field_doc_name();
+  }
+  return out;
+}
+
+/// Declaration-site compile-time-checked struct + field documentation bundle.
+template <class T, std::size_t _n>
+consteval StaticDoc<_n> checked_doc(const std::string_view _description,
+                                    const FieldDoc (&_fields)[_n]) noexcept {
+  const auto out = doc(_description, _fields);
+  if (internal::find_invalid_field_doc_for_type<T>(out.field_span())
+          .has_value()) {
+    internal::rfl_invalid_or_duplicate_field_doc_name();
+  }
+  return out;
+}
+
+/// Compile-time check that all `constexpr` catalog `FieldDoc` entries for `T`
+/// under `Policy` match distinct reflected/flattened/wire-renamed fields of
+/// `T`. Returns `true` when valid (or when `Policy` has no `constexpr` catalog
+/// field docs for `T`).
+template <class T, class Policy>
+consteval bool validate_field_docs() noexcept {
+  return internal::validate_constexpr_catalog_docs_v_fn<T, Policy>();
+}
+
+/// Convenience variable template for `rfl::validate_field_docs<T, Policy>()`.
+template <class T, class Policy>
+inline constexpr bool field_docs_are_valid_v = validate_field_docs<T, Policy>();
+
+/// Returns the first invalid (empty, unknown, or duplicate) `FieldDoc::name`
+/// for `T` under `Policy`, or `std::nullopt` when all entries are valid. Works
+/// for both `constexpr` tables and out-of-line runtime `DocProvider` /
+/// `fields()` prose.
+template <class T, class Policy>
+constexpr std::optional<std::string_view> find_invalid_field_doc() {
+  return internal::find_invalid_catalog_doc_impl<T, Policy>();
+}
+
+/// Lightweight `constexpr`/`consteval` field-doc resolver for field `_index` of
+/// `T` under `Policy`. Checks `T`'s own catalog/wire-renamed docs first (with
+/// legacy `Metadata<T>` fallback under `CatalogDocs`), then falls back
+/// recursively through `rfl::Flatten<Sub>` substructs at `_index` without
+/// instantiating full `rfl::for_each_field` descriptors.
+template <class T, class Policy, std::size_t _index>
+constexpr std::optional<FieldDoc> constexpr_field_doc(
+    const std::string_view _wire_name,
+    const std::string_view _raw_name = {}) noexcept {
+  using Raw = std::remove_cvref_t<T>;
+  using P = std::remove_cvref_t<Policy>;
+  static_assert(internal::DocPolicyInfo<P>::valid,
+                "Invalid documentation policy.");
+  internal::assert_valid_constexpr_catalog_docs<Raw, P>();
+  if constexpr (internal::doc_policy_uses_catalog_v<P>) {
+    using Cat = internal::doc_policy_catalog_t<P>;
+    static_assert(
+        !internal::has_catalog_field_docs_v<Raw, Cat> ||
+            internal::has_constexpr_catalog_field_docs_with_fallback_v<Raw, Cat>,
+        "rfl::constexpr_field_doc requires catalog field docs to be usable in "
+        "a constant expression.");
+  }
+  const auto lookup = internal::make_field_doc_lookup<Raw, P>();
+  const auto direct = internal::resolve_field_doc_from_lookup(
+      lookup, _wire_name, _raw_name);
+  if constexpr (internal::has_flattened_substruct_docs_v<Raw, P>) {
+    if (!direct.has_value() || direct->description.empty() ||
+        direct->deprecation_message.empty()) {
+      const auto sub = internal::resolve_flattened_substruct_doc<Raw, P, _index>(
+          _wire_name, _raw_name);
+      return internal::merge_field_doc_fallback(direct, sub);
+    }
+  }
+  return direct;
+}
+
+/// Overload of `rfl::constexpr_field_doc` accepting a `constexpr`/runtime field
+/// index so callers can avoid per-index template instantiations.
+template <class T, class Policy>
+constexpr std::optional<FieldDoc> constexpr_field_doc(
+    const std::size_t _index, const std::string_view _wire_name,
+    const std::string_view _raw_name = {}) noexcept {
+  using Raw = std::remove_cvref_t<T>;
+  using P = std::remove_cvref_t<Policy>;
+  static_assert(internal::DocPolicyInfo<P>::valid,
+                "Invalid documentation policy.");
+  internal::assert_valid_constexpr_catalog_docs<Raw, P>();
+  if constexpr (internal::doc_policy_uses_catalog_v<P>) {
+    using Cat = internal::doc_policy_catalog_t<P>;
+    static_assert(
+        !internal::has_catalog_field_docs_v<Raw, Cat> ||
+            internal::has_constexpr_catalog_field_docs_with_fallback_v<Raw, Cat>,
+        "rfl::constexpr_field_doc requires catalog field docs to be usable in "
+        "a constant expression.");
+  }
+  const auto lookup = internal::make_field_doc_lookup<Raw, P>();
+  const auto direct = internal::resolve_field_doc_from_lookup(
+      lookup, _wire_name, _raw_name);
+  if constexpr (internal::has_flattened_substruct_docs_v<Raw, P>) {
+    if (!direct.has_value() || direct->description.empty() ||
+        direct->deprecation_message.empty()) {
+      const auto sub = internal::resolve_flattened_substruct_doc_at<Raw, P>(
+          _index, _wire_name, _raw_name);
+      return internal::merge_field_doc_fallback(direct, sub);
+    }
+  }
+  return direct;
+}
+
+}  // namespace rfl
 
 #endif  // RFL_INTERNAL_FLATTENED_FIELD_DOCS_HPP_

@@ -57,6 +57,7 @@ struct Parser<R, W, internal::ReadonlyNamedTuple<FieldTypes...>,
     }();
     const auto build_inline = [&]() {
       if constexpr (kRoHasDirectDocs) {
+        internal::assert_valid_constexpr_catalog_docs<RoType, DocPolicy>();
         const auto doc_lookup =
             internal::make_field_doc_lookup<RoType, DocPolicy>();
         auto s = InnerParser::Base::template to_schema_with_docs<void, void>(

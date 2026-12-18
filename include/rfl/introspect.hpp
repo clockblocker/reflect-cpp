@@ -1240,6 +1240,7 @@ constexpr void for_each_field(Fn&& _fn) {
       constexpr auto wire_meta = wire_metadata<Raw>();
       constexpr auto legacy_wire_meta =
           internal::get_constexpr_field_metadata_with_fallback<Raw>();
+      internal::assert_valid_constexpr_catalog_docs<Raw, DocPolicy>();
       const auto doc_lookup = internal::make_field_doc_lookup<Raw, DocPolicy>();
       constexpr bool kHasFlattenDocs =
           internal::has_flattened_substruct_docs_v<U, DocPolicy>;
