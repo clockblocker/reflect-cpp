@@ -296,6 +296,13 @@ struct DirectFlatSlots<rfl::internal::MemberTypeList<Fields...>>
     : DirectFlatSlotsImpl<rfl::internal::MemberTypeList<Fields...>,
                           std::index_sequence_for<Fields...>> {};
 
+/// Compact-mangled named wrapper around `DirectFlatSlots` keyed only by
+/// `CleanS` so destructors and unseen-slot cold helpers do not embed expanded
+/// `MemberTypeList<...>` types in `.strtab` / `.shstrtab`.
+template <class CleanS>
+struct DirectStructSlots
+    : DirectFlatSlots<flattened_field_type_list_t<CleanS>> {};
+
 template <std::size_t _i, class FieldList>
 RFL_ALWAYS_INLINE auto& get_slot(DirectFlatSlots<FieldList>& _s) noexcept {
   return _s.template get<_i>();
@@ -304,6 +311,17 @@ RFL_ALWAYS_INLINE auto& get_slot(DirectFlatSlots<FieldList>& _s) noexcept {
 template <std::size_t _i, class FieldList>
 RFL_ALWAYS_INLINE const auto& get_slot(
     const DirectFlatSlots<FieldList>& _s) noexcept {
+  return _s.template get<_i>();
+}
+
+template <std::size_t _i, class CleanS>
+RFL_ALWAYS_INLINE auto& get_slot(DirectStructSlots<CleanS>& _s) noexcept {
+  return _s.template get<_i>();
+}
+
+template <std::size_t _i, class CleanS>
+RFL_ALWAYS_INLINE const auto& get_slot(
+    const DirectStructSlots<CleanS>& _s) noexcept {
   return _s.template get<_i>();
 }
 
@@ -888,6 +906,69 @@ inline decltype(auto) dispatch_field_index(const int _idx, Fn&& _fn) {
         }
     }
   }
+}
+
+/// Compact-mangled unseen-field reset helper keyed solely by `CleanS` (no
+/// `ProcessorsType` or expanded `DirectFieldPtrs<MemberTypeList<...>>` in the
+/// symbol name). Caller pre-masks `_unseen` with `M::kResettableMask`.
+template <class CleanS>
+RFL_COLD inline void reset_unseen_fields_by_struct_cold(
+    CleanS& _target,
+    const FieldMask<rfl::internal::direct_flattened_field_count_v<CleanS>>
+        _unseen) noexcept {
+  using FlatList = flattened_field_type_list_t<CleanS>;
+  constexpr std::size_t kN =
+      rfl::internal::direct_flattened_field_count_v<CleanS>;
+  auto refs = tie_flattened_fields(_target);
+  [&]<class... Fs, std::size_t... _is>(rfl::internal::MemberTypeList<Fs...>,
+                                       std::index_sequence<_is...>) {
+    auto reset_one = [&]<class F, std::size_t _i>() {
+      if constexpr (field_is_resettable<F>()) {
+        if (_unseen.template test_c<_i>()) {
+          reset_unseen_field(get_slot<_i>(refs));
+        }
+      }
+    };
+    (reset_one.template operator()<Fs, _is>(), ...);
+  }(FlatList{}, std::make_index_sequence<kN>{});
+}
+
+/// Compact-mangled unseen-slot default-filler keyed solely by `CleanS` (no
+/// `ProcessorsType` or expanded `MemberTypeList<...>` in the symbol name).
+template <class CleanS>
+RFL_COLD inline bool fill_unseen_slots_by_struct_cold(
+    DirectStructSlots<CleanS>& _slots) {
+  using FlatList = flattened_field_type_list_t<CleanS>;
+  constexpr std::size_t kN =
+      rfl::internal::direct_flattened_field_count_v<CleanS>;
+  constexpr int kPosExtra = extra_fields_info<FlatList>::pos_;
+  bool init_ok = true;
+  [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+    auto fill_one = [&]<std::size_t _i>() {
+      if (!init_ok) return;
+      if constexpr (static_cast<int>(_i) != kPosExtra) {
+        auto& sl = get_slot<_i>(_slots);
+        if (!sl.has_value()) {
+          using FT = typename std::remove_cvref_t<decltype(sl)>::value_type;
+          if constexpr (std::is_default_constructible_v<FT>) {
+#if RFL_HAS_EXCEPTIONS
+            try {
+#endif
+              sl.emplace();
+#if RFL_HAS_EXCEPTIONS
+            } catch (...) {
+              init_ok = false;
+            }
+#endif
+          } else {
+            init_ok = false;
+          }
+        }
+      }
+    };
+    (fill_one.template operator()<_is>(), ...);
+  }(std::make_index_sequence<kN>{});
+  return init_ok;
 }
 
 template <class S, class ProcessorsType, class StorageT>

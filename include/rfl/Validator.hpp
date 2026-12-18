@@ -38,17 +38,22 @@ struct Validator {
   /// @return Result containing a Validator if validation succeeds, or an error
   /// if it fails
   static Result<Validator> from_value(const T& _value) noexcept {
-#if RFL_HAS_EXCEPTIONS
-    try {
-#endif
+    if constexpr (noexcept(ValidationType::validate(_value)) &&
+                  std::is_nothrow_move_constructible_v<T>) {
       return wrap_validated(ValidationType::validate(_value));
+    } else {
 #if RFL_HAS_EXCEPTIONS
-    } catch (const std::exception& e) {
-      return error(e.what());
-    } catch (...) {
-      return error("Unknown exception during validation.");
-    }
+      try {
 #endif
+        return wrap_validated(ValidationType::validate(_value));
+#if RFL_HAS_EXCEPTIONS
+      } catch (const std::exception& e) {
+        return error(e.what());
+      } catch (...) {
+        return error("Unknown exception during validation.");
+      }
+#endif
+    }
   }
 
   /// Exception-free validation from a value (move version).
@@ -56,17 +61,22 @@ struct Validator {
   /// @return Result containing a Validator if validation succeeds, or an error
   /// if it fails
   static Result<Validator> from_value(T&& _value) noexcept {
-#if RFL_HAS_EXCEPTIONS
-    try {
-#endif
+    if constexpr (noexcept(ValidationType::validate(std::move(_value))) &&
+                  std::is_nothrow_move_constructible_v<T>) {
       return wrap_validated(ValidationType::validate(std::move(_value)));
+    } else {
 #if RFL_HAS_EXCEPTIONS
-    } catch (const std::exception& e) {
-      return error(e.what());
-    } catch (...) {
-      return error("Unknown exception during validation.");
-    }
+      try {
 #endif
+        return wrap_validated(ValidationType::validate(std::move(_value)));
+#if RFL_HAS_EXCEPTIONS
+      } catch (const std::exception& e) {
+        return error(e.what());
+      } catch (...) {
+        return error("Unknown exception during validation.");
+      }
+#endif
+    }
   }
 
   /// Default constructor - validates a default-constructed T.
@@ -217,12 +227,17 @@ struct Validator {
   /// validated.
   struct AlreadyValidated {};
 
-  Validator(AlreadyValidated, T&& _value) : value_(std::move(_value)) {}
+  Validator(AlreadyValidated, T&& _value) noexcept(
+      std::is_nothrow_move_constructible_v<T>)
+      : value_(std::move(_value)) {}
 
   /// Wraps the result of a validation without throwing if it failed.
-  static Result<Validator> wrap_validated(Result<T>&& _res) {
-    return std::move(_res).transform(
-        [](T&& _v) { return Validator(AlreadyValidated{}, std::move(_v)); });
+  static Result<Validator> wrap_validated(Result<T>&& _res) noexcept(
+      std::is_nothrow_move_constructible_v<T>) {
+    if (_res) [[likely]] {
+      return Validator(AlreadyValidated{}, std::move(*_res));
+    }
+    return error(std::move(_res).error());
   }
 
  private:

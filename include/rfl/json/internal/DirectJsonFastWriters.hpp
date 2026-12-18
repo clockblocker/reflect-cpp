@@ -468,11 +468,10 @@ struct DirectJsonFastWriters {
     return acc;
   }
 
-  /// Single cold escape slow path per struct `S` (not indexed by field `_i`),
-  /// eliminating per-field weak-symbol duplication on wide structs.
-  template <class S>
-  RFL_COLD static char* write_flat_str_escape_slow(
-      DirectJsonBuf& _buf, const S& _s, char* p, const std::string& _str,
+  /// Non-templated cold escape slow path shared across ALL flat-string structs
+  /// (returns nullptr only when bound `_buf.out_str_` needs staging spill).
+  RFL_COLD RFL_NOINLINE static char* write_flat_str_escape_slow(
+      DirectJsonBuf& _buf, char* p, const std::string& _str,
       const std::size_t _clean, const std::size_t _rem_fixed,
       const std::size_t _dyn_rem, const std::size_t _saved_off) {
     _buf.ptr = p;
@@ -482,7 +481,6 @@ struct DirectJsonFastWriters {
     if (avail < rem_need) [[unlikely]] {
       if (_buf.out_str_) {
         _buf.ptr = _buf.data + _saved_off;
-        write_struct_flat_str_via_tmp(_buf, _s);
         return nullptr;
       }
       _buf.grow(rem_need);
@@ -490,9 +488,8 @@ struct DirectJsonFastWriters {
     return _buf.ptr;
   }
 
-  template <class S>
   RFL_ALWAYS_INLINE static char* write_flat_str_field_val(
-      DirectJsonBuf& _buf, const S& _s, char* p, const std::string& _str,
+      DirectJsonBuf& _buf, char* p, const std::string& _str,
       const std::size_t _rem_fixed, std::size_t& _dyn_rem,
       const std::size_t _saved_off) {
     *p++ = '"';
@@ -504,21 +501,20 @@ struct DirectJsonFastWriters {
       *p++ = '"';
       return p;
     }
-    return write_flat_str_escape_slow(_buf, _s, p, _str, clean, _rem_fixed,
+    return write_flat_str_escape_slow(_buf, p, _str, clean, _rem_fixed,
                                       _dyn_rem, _saved_off);
   }
 
-  template <class S, class V>
+  template <class V>
   RFL_ALWAYS_INLINE static char* emit_flat_str_leaf(
-      DirectJsonBuf& _buf, const S& _s, char* p, const V& _val,
-      const std::size_t _rem_fixed, std::size_t& _dyn_rem,
-      const std::size_t _saved_off) {
+      DirectJsonBuf& _buf, char* p, const V& _val, const std::size_t _rem_fixed,
+      std::size_t& _dyn_rem, const std::size_t _saved_off) {
     if constexpr (constexpr std::size_t kM =
                       direct_max_serialized_bytes<V, ProcessorsType>();
                   kM > 0) {
       return write_bounded_raw(p, _val, _buf.allow_inf_and_nan);
     } else if constexpr (std::is_same_v<V, std::string>) {
-      return write_flat_str_field_val(_buf, _s, p, _val, _rem_fixed, _dyn_rem,
+      return write_flat_str_field_val(_buf, p, _val, _rem_fixed, _dyn_rem,
                                       _saved_off);
     } else {
       constexpr std::string_view kSv =
@@ -554,10 +550,10 @@ struct DirectJsonFastWriters {
     }
   }
 
-  template <class S, class M, std::size_t _i, class RefsT>
+  template <class M, std::size_t _i, class RefsT>
   RFL_ALWAYS_INLINE static bool emit_flat_str_field(
-      DirectJsonBuf& _buf, const S& _s, const RefsT& _refs, char*& _p,
-      bool& _comma, const std::size_t _rem_fixed, std::size_t& _dyn_rem,
+      DirectJsonBuf& _buf, const RefsT& _refs, char*& _p, bool& _comma,
+      const std::size_t _rem_fixed, std::size_t& _dyn_rem,
       const std::size_t _saved_off) {
     using Names = typename M::Names;
     constexpr bool kFirstBakedOpen = M::kAlwaysEmitArr[0];
@@ -575,10 +571,10 @@ struct DirectJsonFastWriters {
           return true;
         }
         const auto& inner = flat_str_peel_ref(*core);
-        _p = emit_flat_str_leaf(_buf, _s, _p, inner, _rem_fixed, _dyn_rem,
+        _p = emit_flat_str_leaf(_buf, _p, inner, _rem_fixed, _dyn_rem,
                                 _saved_off);
       } else {
-        _p = emit_flat_str_leaf(_buf, _s, _p, core, _rem_fixed, _dyn_rem,
+        _p = emit_flat_str_leaf(_buf, _p, core, _rem_fixed, _dyn_rem,
                                 _saved_off);
       }
       return _p != nullptr;
@@ -586,7 +582,7 @@ struct DirectJsonFastWriters {
       if (core.has_value()) {
         _p = emit_flat_str_key<Names, _i, kFirstBakedOpen, kPrior>(_p, _comma);
         const auto& inner = flat_str_peel_ref(*core);
-        _p = emit_flat_str_leaf(_buf, _s, _p, inner, _rem_fixed, _dyn_rem,
+        _p = emit_flat_str_leaf(_buf, _p, inner, _rem_fixed, _dyn_rem,
                                 _saved_off);
         return _p != nullptr;
       }
@@ -596,14 +592,13 @@ struct DirectJsonFastWriters {
 
   template <class S, class M, class RefsT, std::size_t... _is>
   RFL_ALWAYS_INLINE static bool write_struct_flat_str_seq(
-      DirectJsonBuf& _buf, const S& _s, const RefsT& _refs, char*& _p,
-      bool& _comma, std::size_t& _dyn_rem, const std::size_t _saved_off,
+      DirectJsonBuf& _buf, const RefsT& _refs, char*& _p, bool& _comma,
+      std::size_t& _dyn_rem, const std::size_t _saved_off,
       std::index_sequence<_is...>) {
     using CleanS = std::remove_cvref_t<S>;
     constexpr auto kRemAfter = FlatStrRemFixed<CleanS>::kAfter;
-    return (emit_flat_str_field<S, M, _is>(_buf, _s, _refs, _p, _comma,
-                                           kRemAfter[_is], _dyn_rem,
-                                           _saved_off) &&
+    return (emit_flat_str_field<M, _is>(_buf, _refs, _p, _comma, kRemAfter[_is],
+                                        _dyn_rem, _saved_off) &&
             ...);
   }
 
@@ -642,10 +637,12 @@ struct DirectJsonFastWriters {
     }
 
     if (write_struct_flat_str_seq<S, M>(
-            _buf, _s, refs, p, comma, dyn_rem, saved_off,
+            _buf, refs, p, comma, dyn_rem, saved_off,
             std::make_index_sequence<kN>{})) [[likely]] {
       *p++ = '}';
       _buf.ptr = p;
+    } else {
+      write_struct_flat_str_via_tmp(_buf, _s);
     }
   }
 

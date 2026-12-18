@@ -6,9 +6,25 @@
 
 #include "Ref.hpp"
 #include "Result.hpp"
+#include "internal/cold.hpp"
+#include "internal/noinline.hpp"
 #include "parsing/schema/ValidationType.hpp"
 
 namespace rfl {
+
+namespace internal {
+
+RFL_COLD RFL_NOINLINE inline Error make_size_validation_error_cold(
+    const Error& _err) {
+  std::string msg;
+  const auto& what = _err.what();
+  msg.reserve(24U + what.size());
+  msg.append("Size validation failed: ", 24U);
+  msg.append(what);
+  return Error(std::move(msg));
+}
+
+}  // namespace internal
 
 /// Validates the size of a container or string using a validator V.
 /// The validator V is applied to the size() method of the container.
@@ -22,8 +38,8 @@ struct Size {
   template <class T>
   static rfl::Result<T> validate(T _t) {
     auto res = V::validate(_t.size());
-    if (!res) {
-      return error("Size validation failed: " + res.error().what());
+    if (!res) [[unlikely]] {
+      return error(internal::make_size_validation_error_cold(res.error()));
     }
     return std::move(_t);
   }

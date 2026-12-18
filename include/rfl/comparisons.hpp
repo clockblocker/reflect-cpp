@@ -8,6 +8,8 @@
 #include <type_traits>
 
 #include "Result.hpp"
+#include "internal/cold.hpp"
+#include "internal/noinline.hpp"
 #include "parsing/schema/ValidationType.hpp"
 
 namespace rfl {
@@ -15,7 +17,7 @@ namespace rfl {
 namespace internal {
 
 template <class T>
-std::string format_comparison_value(const T& _val) {
+void append_comparison_value(std::string& _out, const T& _val) {
   if constexpr (std::is_floating_point_v<T>) {
     char buf[64];
     const int n = [&]() {
@@ -25,29 +27,48 @@ std::string format_comparison_value(const T& _val) {
         return std::snprintf(buf, sizeof(buf), "%g", static_cast<double>(_val));
       }
     }();
-    if (n <= 0) {
-      return {};
+    if (n > 0) {
+      const auto len = static_cast<std::size_t>(n) < sizeof(buf)
+                           ? static_cast<std::size_t>(n)
+                           : sizeof(buf) - 1;
+      _out.append(buf, len);
     }
-    const auto len = static_cast<std::size_t>(n) < sizeof(buf)
-                         ? static_cast<std::size_t>(n)
-                         : sizeof(buf) - 1;
-    return std::string(buf, len);
   } else if constexpr (std::is_same_v<T, char>) {
-    return std::string(1, _val);
+    _out.push_back(_val);
   } else if constexpr (std::is_enum_v<T>) {
-    return std::to_string(static_cast<std::underlying_type_t<T>>(_val));
+    _out.append(std::to_string(static_cast<std::underlying_type_t<T>>(_val)));
   } else {
     // signed char / unsigned char (int8_t / uint8_t) intentionally format as
     // decimal integers via std::to_string rather than raw characters.
-    return std::to_string(_val);
+    _out.append(std::to_string(_val));
   }
 }
 
 template <class T>
-std::string comparison_error_message(const char* _prefix, const T& _threshold,
-                                     const T& _value) {
-  return std::string(_prefix) + format_comparison_value(_threshold) +
-         ", but got " + format_comparison_value(_value) + ".";
+std::string format_comparison_value(const T& _val) {
+  std::string out;
+  append_comparison_value(out, _val);
+  return out;
+}
+
+template <class T>
+RFL_COLD RFL_NOINLINE std::string comparison_error_message(const char* _prefix,
+                                                           const T& _threshold,
+                                                           const T& _value) {
+  std::string out;
+  out.reserve(80U);
+  out.append(_prefix);
+  append_comparison_value(out, _threshold);
+  out.append(", but got ", 10U);
+  append_comparison_value(out, _value);
+  out.push_back('.');
+  return out;
+}
+
+template <class T>
+RFL_COLD RFL_NOINLINE Result<T> comparison_error_result(
+    const char* _prefix, const T& _threshold, const T& _value) noexcept {
+  return error(comparison_error_message(_prefix, _threshold, _value));
 }
 
 template <class T, auto _threshold>
@@ -80,9 +101,9 @@ struct EqualTo {
   template <class T>
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value != threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be equal to ", threshold, _value));
+    if (_value != threshold) [[unlikely]] {
+      return internal::comparison_error_result(
+          "Value expected to be equal to ", threshold, _value);
     }
     return _value;
   }
@@ -116,9 +137,9 @@ struct Minimum {
   template <class T>
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value < threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be greater than or equal to ", threshold, _value));
+    if (_value < threshold) [[unlikely]] {
+      return internal::comparison_error_result(
+          "Value expected to be greater than or equal to ", threshold, _value);
     }
     return _value;
   }
@@ -152,9 +173,9 @@ struct ExclusiveMinimum {
   template <class T>
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value <= threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be greater than ", threshold, _value));
+    if (_value <= threshold) [[unlikely]] {
+      return internal::comparison_error_result(
+          "Value expected to be greater than ", threshold, _value);
     }
     return _value;
   }
@@ -188,9 +209,9 @@ struct Maximum {
   template <class T>
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value > threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be less than or equal to ", threshold, _value));
+    if (_value > threshold) [[unlikely]] {
+      return internal::comparison_error_result(
+          "Value expected to be less than or equal to ", threshold, _value);
     }
     return _value;
   }
@@ -223,9 +244,9 @@ struct ExclusiveMaximum {
   template <class T>
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value >= threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected to be less than ", threshold, _value));
+    if (_value >= threshold) [[unlikely]] {
+      return internal::comparison_error_result(
+          "Value expected to be less than ", threshold, _value);
     }
     return _value;
   }
@@ -258,9 +279,9 @@ struct NotEqualTo {
   template <class T>
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
-    if (_value == threshold) {
-      return error(internal::comparison_error_message(
-          "Value expected not to be equal to ", threshold, _value));
+    if (_value == threshold) [[unlikely]] {
+      return internal::comparison_error_result(
+          "Value expected not to be equal to ", threshold, _value);
     }
     return _value;
   }

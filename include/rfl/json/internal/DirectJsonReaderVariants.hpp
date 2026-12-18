@@ -283,7 +283,8 @@ struct DirectJsonReaderVariants {
                         !rfl::internal::has_default_val_v<CleanAlt>) {
             auto read_into = [&](CleanAlt& _alt) {
               return DirectReader::template read_struct_fields<true, CleanAlt>(
-                  field_p, _end, _alt, _depth + 1, ign, nullptr,
+                  field_p, _end, static_cast<void*>(std::addressof(_alt)),
+                  _depth + 1, ign, nullptr,
                   /*_fresh_default=*/true);
             };
             if constexpr (_in_place) {
@@ -304,7 +305,9 @@ struct DirectJsonReaderVariants {
             direct::ScopedDirectRawSlot<CleanAlt> alt_raw;
             res_end =
                 DirectReader::template read_struct_fields<false, CleanAlt>(
-                    field_p, _end, alt_raw.raw, _depth + 1, ign);
+                    field_p, _end,
+                    static_cast<void*>(std::addressof(alt_raw.raw)), _depth + 1,
+                    ign);
             if (res_end) assign_or_emplace(std::move(*alt_raw));
           }
         } else if constexpr (direct::is_direct_empty_struct_v<CleanAlt> &&

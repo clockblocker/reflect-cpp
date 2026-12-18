@@ -16,6 +16,7 @@
 #include "../always_inline.hpp"
 #include "../bind_to_tuple.hpp"
 #include "../tag_t.hpp"
+#include "KeyMatch.hpp"
 #include "StructMeta.hpp"
 #include "TypeTraits.hpp"
 
@@ -34,57 +35,6 @@ constexpr bool direct_names_contain(
 // ---------------------------------------------------------------------------
 // Compile-time & runtime key hashing, fast key equality & tag lookup
 // ---------------------------------------------------------------------------
-
-RFL_ALWAYS_INLINE constexpr std::uint32_t fnv1a_32(
-    const std::string_view _s) noexcept {
-  std::uint32_t h = 2166136261U;
-  for (const char c : _s) {
-    h ^= static_cast<std::uint8_t>(c);
-    h *= 16777619U;
-  }
-  return h;
-}
-
-/// O(1) 4-instruction word key hash (first 4B + last 4B + mid byte + length).
-/// Verified collision-free per struct at consteval time; falls back to
-/// `fnv1a_32` if any two keys in the same struct collide.
-RFL_ALWAYS_INLINE constexpr std::uint32_t word_key_hash(
-    const std::string_view _s) noexcept {
-  const std::size_t n = _s.size();
-  std::uint32_t h = static_cast<std::uint32_t>(n) * 0x9E3779B1U;
-  if (n >= 4) {
-    std::uint32_t w0 = 0;
-    std::uint32_t w1 = 0;
-    if (std::is_constant_evaluated() ||
-        std::endian::native != std::endian::little) {
-      w0 =
-          static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[0])) |
-          (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[1])) << 8) |
-          (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[2])) << 16) |
-          (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[3])) << 24);
-      w1 = static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n - 4])) |
-           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n - 3]))
-            << 8) |
-           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n - 2]))
-            << 16) |
-           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n - 1]))
-            << 24);
-    } else {
-      std::memcpy(&w0, _s.data(), 4);
-      std::memcpy(&w1, _s.data() + n - 4, 4);
-    }
-    h ^= w0 * 0x85EBCA77U;
-    h ^= w1 * 0xC2B2AE3DU;
-    h ^= static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n >> 1])) *
-         0x27D4EB2FU;
-  } else if (n > 0) {
-    h ^= static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[0])) *
-         0x85EBCA77U;
-    h ^= static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n - 1])) *
-         0xC2B2AE3DU;
-  }
-  return h ^ (h >> 16);
-}
 
 template <std::size_t _n>
 constexpr std::array<std::uint32_t, _n> compute_field_hashes(
@@ -190,10 +140,7 @@ struct StructKeyTable {
   // Power-of-2 open-addressed `.rodata` hash table (<= 25% load for <=64
   // fields, <= 50% for 65..128 fields; <= 512 B total per struct). Storing a
   // 1-byte high-hash tag skips the Names::names_[] load + memcmp on collisions.
-  struct HashSlot {
-    std::uint8_t idx = 0xFFU;
-    std::uint8_t tag = 0U;
-  };
+  using HashSlot = StructKeyHashSlot;
   static constexpr std::uint8_t kEmptySlot = 0xFFU;
   static constexpr bool kUseHashTable = (kN >= 5U);
   static constexpr auto kWordHashes = compute_word_field_hashes(Names::names_);
@@ -224,6 +171,15 @@ struct StructKeyTable {
     }
     return tbl;
   }();
+
+  static constexpr StructKeyMatchDesc kMatchDesc{
+      Names::names_.data(),
+      kUseHashTable ? kHashTable.data() : nullptr,
+      static_cast<std::uint16_t>(kN),
+      static_cast<std::uint16_t>(kUseHashTable ? kTableMask : 0U),
+      static_cast<std::int16_t>(kPosExtra),
+      kUseWordHash,
+  };
 
   RFL_ALWAYS_INLINE static int match_key(const std::string_view _ksv) noexcept {
     if constexpr (kUseHashTable) {

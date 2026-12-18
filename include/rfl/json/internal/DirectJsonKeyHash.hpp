@@ -106,22 +106,30 @@ struct DirectStructKeyLookup : direct::StructKeyTable<CleanS, CasePipeline> {
   static constexpr bool kUseCursorTable = kAllSimpleKeys &&
                                           (kKeyColonTotalBytes > 0U) &&
                                           (kKeyColonTotalBytes <= 65535U);
-  static constexpr auto kKeyColonOff = kMeta.off;
-  static constexpr auto kKeyColonLen = kMeta.len;
 
-  static constexpr auto kKeyColonBuf = []() consteval {
+  /// Single packed `.rodata` blob combining offsets, lengths, and `"key":`
+  /// bytes so each struct emits one COMDAT symbol instead of three.
+  struct PackedKeyColon {
+    std::array<std::uint16_t, kN> off{};
+    std::array<std::uint16_t, kN> len{};
     std::array<char, kUseCursorTable ? (kKeyColonTotalBytes + 8U) : 8U> buf{};
+  };
+
+  static constexpr PackedKeyColon kKeyColon = []() consteval {
+    PackedKeyColon out{};
+    out.off = kMeta.off;
+    out.len = kMeta.len;
     if constexpr (kUseCursorTable) {
       std::size_t pos = 0;
       for (std::size_t i = 0; i < kN; ++i) {
-        if (kKeyColonLen[i] == 0U) continue;
-        buf[pos++] = '"';
-        for (const char c : Names::names_[i]) buf[pos++] = c;
-        buf[pos++] = '"';
-        buf[pos++] = ':';
+        if (out.len[i] == 0U) continue;
+        out.buf[pos++] = '"';
+        for (const char c : Names::names_[i]) out.buf[pos++] = c;
+        out.buf[pos++] = '"';
+        out.buf[pos++] = ':';
       }
     }
-    return buf;
+    return out;
   }();
 };
 

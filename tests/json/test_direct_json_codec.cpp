@@ -2737,6 +2737,116 @@ TEST(json, native_dom_regressions) {
   }
 }
 
+namespace enum_canon_test {
+enum class Mode { Alpha = 1, Beta = 2 };
+
+struct PlainSub {
+  std::optional<rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>> name;
+  rfl::Omittable<rfl::json::Raw> payload;
+};
+
+struct PlainOuter {
+  rfl::Flatten<PlainSub> sub;
+  rfl::Validator<double, rfl::Minimum<0.0>, rfl::Maximum<1.0>> gain = 0.5;
+  rfl::Skip<std::shared_ptr<IncompleteImFont>> font;
+};
+
+struct EnumSub {
+  Mode mode = Mode::Alpha;
+};
+
+struct EnumOuter {
+  rfl::Flatten<EnumSub> sub;
+  int id = 0;
+};
+
+struct CyclicWithEnum {
+  std::vector<CyclicWithEnum> children;
+  Mode mode = Mode::Alpha;
+};
+
+struct Wide20 {
+  int f00 = 0, f01 = 0, f02 = 0, f03 = 0, f04 = 0;
+  int f05 = 0, f06 = 0, f07 = 0, f08 = 0, f09 = 0;
+  int f10 = 0, f11 = 0, f12 = 0, f13 = 0, f14 = 0;
+  int f15 = 0, f16 = 0, f17 = 0, f18 = 0, f19 = 0;
+};
+}  // namespace enum_canon_test
+
+TEST(json, direct_enum_processor_canonicalization_and_wide_struct) {
+  using namespace enum_canon_test;
+  using PlainNT = rfl::NamedTuple<rfl::Field<"a", int>,
+                                  rfl::Field<"b", std::string>>;
+  using EnumNT =
+      rfl::NamedTuple<rfl::Field<"a", int>, rfl::Field<"m", Mode>>;
+
+  // Enum-free DTOs collapse Processors<EnumNamesOnly> -> Processors<>.
+  static_assert(
+      std::is_same_v<rfl::json::internal::direct_json_reader_processors_t<
+                         PlainOuter, rfl::EnumNamesOnly>,
+                     rfl::Processors<>>);
+  static_assert(
+      std::is_same_v<rfl::json::internal::direct_json_reader_processors_t<
+                         PlainNT, rfl::EnumNamesOnly>,
+                     rfl::Processors<>>);
+  static_assert(
+      std::is_same_v<rfl::json::internal::direct_json_reader_processors_t<
+                         rfl::Object<int>, rfl::EnumNamesOnly>,
+                     rfl::Processors<>>);
+
+  // Enum-bearing DTOs preserve EnumNamesOnly across every wrapper/container.
+  static_assert(
+      std::is_same_v<rfl::json::internal::direct_json_reader_processors_t<
+                         EnumOuter, rfl::EnumNamesOnly>,
+                     rfl::Processors<rfl::EnumNamesOnly>>);
+  static_assert(
+      std::is_same_v<rfl::json::internal::direct_json_reader_processors_t<
+                         EnumNT, rfl::EnumNamesOnly>,
+                     rfl::Processors<rfl::EnumNamesOnly>>);
+  static_assert(
+      std::is_same_v<rfl::json::internal::direct_json_reader_processors_t<
+                         rfl::Object<Mode>, rfl::EnumNamesOnly>,
+                     rfl::Processors<rfl::EnumNamesOnly>>);
+  static_assert(
+      std::is_same_v<rfl::json::internal::direct_json_reader_processors_t<
+                         CyclicWithEnum, rfl::EnumNamesOnly>,
+                     rfl::Processors<rfl::EnumNamesOnly>>);
+
+  // Runtime check: EnumNamesOnly still rejects numeric enum values on
+  // flattened enum DTOs while accepting valid names and enum-free DTOs.
+  const auto ok_plain = rfl::json::read<PlainOuter, rfl::EnumNamesOnly>(
+      R"({"name":"mic","payload":{"k":1},"gain":0.75})");
+  ASSERT_TRUE(ok_plain.has_value());
+  EXPECT_EQ(ok_plain->sub.value().name->value(), "mic");
+  EXPECT_EQ(ok_plain->gain.value(), 0.75);
+
+  const auto bad_enum = rfl::json::read<EnumOuter, rfl::EnumNamesOnly>(
+      R"({"mode":"1","id":7})");
+  EXPECT_FALSE(bad_enum.has_value());
+  const auto ok_enum = rfl::json::read<EnumOuter, rfl::EnumNamesOnly>(
+      R"({"mode":"Beta","id":7})");
+  ASSERT_TRUE(ok_enum.has_value());
+  EXPECT_EQ(ok_enum->sub.value().mode, Mode::Beta);
+  EXPECT_EQ(ok_enum->id, 7);
+
+  // Wide >16 field struct exercises WideFieldDispatcher in-order,
+  // out-of-order, and diagnostic paths.
+  const std::string wide_json =
+      R"({"f19":19,"f00":0,"f18":18,"f01":1,"f17":17,"f02":2,"f16":16,"f03":3,"f15":15,"f04":4,"f14":14,"f05":5,"f13":13,"f06":6,"f12":12,"f07":7,"f11":11,"f08":8,"f10":10,"f09":9})";
+  const auto wide_ok = rfl::json::read<Wide20>(wide_json);
+  ASSERT_TRUE(wide_ok.has_value());
+  EXPECT_EQ(wide_ok->f00, 0);
+  EXPECT_EQ(wide_ok->f16, 16);
+  EXPECT_EQ(wide_ok->f19, 19);
+
+  const auto wide_bad = rfl::json::read<Wide20>(
+      R"({"f00":0,"f01":1,"f02":2,"f03":3,"f04":4,"f05":5,"f06":6,"f07":7,"f08":8,"f09":9,"f10":10,"f11":11,"f12":12,"f13":13,"f14":14,"f15":15,"f16":16,"f17":"oops","f18":18,"f19":19})");
+  const auto wide_dom = read_via_dom<Wide20>(
+      R"({"f00":0,"f01":1,"f02":2,"f03":3,"f04":4,"f05":5,"f06":6,"f07":7,"f08":8,"f09":9,"f10":10,"f11":11,"f12":12,"f13":13,"f14":14,"f15":15,"f16":16,"f17":"oops","f18":18,"f19":19})");
+  ASSERT_FALSE(wide_bad.has_value() || wide_dom.has_value());
+  EXPECT_EQ(wide_bad.error().what(), wide_dom.error().what());
+}
+
 #endif  // RFL_JSON_FLAGS_HPP_
 
 }  // namespace test_direct_json_codec

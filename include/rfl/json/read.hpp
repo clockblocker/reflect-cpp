@@ -66,14 +66,32 @@ inline constexpr bool use_direct_json_reader_v =
     is_direct_json_read_root_v<T, Processors<Ps...>> &&
     !DirectJsonLegacyHooks<>::template has_read_hook_v<T, Processors<Ps...>>;
 
+template <class T, class CanonPs, class NoEnumPs,
+          bool _has_enum_proc = !std::is_same_v<CanonPs, NoEnumPs>>
+struct direct_json_reader_base_processors {
+  using type = CanonPs;
+};
+
+template <class T, class CanonPs, class NoEnumPs>
+struct direct_json_reader_base_processors<T, CanonPs, NoEnumPs, true> {
+  using type =
+      std::conditional_t<json_type_may_contain_enum<T>(), CanonPs, NoEnumPs>;
+};
+
+template <class T, class... Ps>
+using direct_json_reader_base_processors_t =
+    typename direct_json_reader_base_processors<
+        T,
+        rfl::internal::direct::canonical_direct_reader_processors_t<
+            Processors<Ps...>>,
+        rfl::internal::direct::canonical_direct_reader_processors_no_enum_t<
+            Processors<Ps...>>>::type;
+
 template <class T, class... Ps>
 using direct_json_reader_processors_t = std::conditional_t<
     DirectJsonLegacyHooks<>::template has_read_hook_v<
-        T, rfl::internal::direct::canonical_direct_reader_processors_t<
-               Processors<Ps...>>>,
-    Processors<Ps...>,
-    rfl::internal::direct::canonical_direct_reader_processors_t<
-        Processors<Ps...>>>;
+        T, direct_json_reader_base_processors_t<T, Ps...>>,
+    Processors<Ps...>, direct_json_reader_base_processors_t<T, Ps...>>;
 
 template <class T, class... Ps>
 RFL_COLD Result<rfl::internal::wrap_in_rfl_array_t<T>> read_dom_fallback(
@@ -141,27 +159,20 @@ Result<T> read_direct_root(const std::string_view _sv,
       }
     }
     Builder::destroy_value_to_uninit(res);
-    using M = typename ReaderT::template StructMeta<T>;
-    static constexpr DirectReadErrorMeta kErrMeta{
-        DiagT::template diag_fn_for<T>(),
-        kFastErr ? M::Names::names_.data() : nullptr,
-        kFastErr ? M::kN : 0U,
-        ReaderT::kFailFast,
-        kFastErr ? ReaderT::kNoExtraFields : false,
-        kFastErr ? (M::kDefaultIfMissing || M::kHasDefaultVal) : false,
-    };
     const DirectFastErrNoExtra* no_extra_ptr = nullptr;
     if constexpr (kFastErr && ReaderT::kNoExtraFields) {
       no_extra_ptr = &fast_err;
     }
     if constexpr (_with_flags) {
-      finish_direct_read_error_flags_into_cold(
-          Builder::raw_storage(res), kErrMeta, _sv, _raw_json, _flag, start_p,
-          p, missing_mask, no_extra_ptr);
+      finish_direct_read_error_struct_flags_into_cold(
+          Builder::raw_storage(res), DiagT::template struct_diag_desc<T>(),
+          ReaderT::kFailFast, kFastErr, _sv, _raw_json, _flag, start_p, p,
+          missing_mask, no_extra_ptr);
     } else {
-      finish_direct_read_error_into_cold(Builder::raw_storage(res), kErrMeta,
-                                         _sv, start_p, p, missing_mask,
-                                         no_extra_ptr);
+      finish_direct_read_error_struct_into_cold(
+          Builder::raw_storage(res), DiagT::template struct_diag_desc<T>(),
+          ReaderT::kFailFast, kFastErr, _sv, start_p, p, missing_mask,
+          no_extra_ptr);
     }
     Builder::mark_error(res);
     return res;

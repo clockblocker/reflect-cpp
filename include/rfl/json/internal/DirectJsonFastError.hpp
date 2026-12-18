@@ -18,6 +18,7 @@
 #include "../../internal/always_inline.hpp"
 #include "../../internal/bind_to_tuple.hpp"
 #include "../../internal/cold.hpp"
+#include "../../internal/direct/KeyMatch.hpp"
 #include "../../internal/has_reflector.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
@@ -27,6 +28,10 @@ namespace rfl::json::internal {
 // ---------------------------------------------------------------------------
 // Zero-DOM NoExtraFields / FailFast Error Collector
 // ---------------------------------------------------------------------------
+
+struct DirectFastErrBasic {
+  std::uint64_t missing_mask = 0;
+};
 
 struct DirectFastErrNoExtra {
   static constexpr std::size_t kInlineViewsCap = 16U;
@@ -81,7 +86,7 @@ inline constexpr std::uint8_t kDirectSlowNoExtraFields = 1U << 0;
 inline constexpr std::uint8_t kDirectSlowFailFast = 1U << 1;
 
 struct DirectStructSlowDesc {
-  int (*match_key)(std::string_view) noexcept;
+  rfl::internal::direct::StructKeyMatchDesc key_match;
   DirectReadExtraFn read_extra;
   std::uint8_t flags;
 };

@@ -82,6 +82,89 @@ template <class T, class ProcessorsType>
 inline constexpr bool is_direct_json_write_root_v =
     is_direct_json_root_base_v<true, T, ProcessorsType>;
 
+// Conservative cycle-safe trait: returns false only when `T` and all types
+// reachable from `T` through direct-codec containers/wrappers/structs cannot
+// contain a C++ enum. Used to strip enum-only processors (`EnumNamesOnly`,
+// `UnderlyingEnums`, `TransformEnumNames`) so enum-free DTOs collapse onto
+// `Processors<>` instead of duplicating codec/diagnostic instantiations.
+template <class T, int _depth = 0, class... Visited>
+consteval bool json_type_may_contain_enum() noexcept;
+
+template <int _depth, class List, class... Visited>
+struct JsonListMayContainEnum {
+  static constexpr bool value = true;
+};
+
+template <int _depth, class... Ts, class... Visited>
+struct JsonListMayContainEnum<_depth, rfl::internal::MemberTypeList<Ts...>,
+                              Visited...> {
+  static constexpr bool value =
+      (false || ... || json_type_may_contain_enum<Ts, _depth, Visited...>());
+};
+
+template <class T, int _depth, class... Visited>
+consteval bool json_type_may_contain_enum() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (_depth >= 8) {
+    return true;
+  } else if constexpr ((std::is_same_v<U, Visited> || ...)) {
+    return false;
+  } else if constexpr (std::is_enum_v<U>) {
+    return true;
+  } else if constexpr (!requires { sizeof(U); }) {
+    return true;
+  } else if constexpr (direct::is_skip_v<U>) {
+    if constexpr (U::skip_deserialization_) {
+      return false;
+    } else {
+      return json_type_may_contain_enum<typename U::Type, _depth + 1,
+                                        Visited..., U>();
+    }
+  } else if constexpr (is_json_raw_v<U> || rfl::internal::is_basic_type_v<U> ||
+                       direct::is_bytestring_v<U> ||
+                       direct::is_vectorstring_v<U> ||
+                       direct::is_filepath_v<U> ||
+                       rfl::internal::is_literal_v<U> ||
+                       direct::is_direct_empty_struct_v<U>) {
+    return false;
+  } else if constexpr (std::is_same_v<U, Generic> ||
+                       direct::has_effective_read_reflector_v<U>) {
+    return true;
+  } else if constexpr (direct::is_optional_v<U> || direct::is_omittable_v<U> ||
+                       direct::is_present_v<U> || direct::is_unique_ptr_v<U> ||
+                       direct::is_shared_ptr_v<U> || direct::is_box_v<U> ||
+                       direct::is_ref_v<U> || direct::is_wrapper_v<U> ||
+                       rfl::internal::is_field_v<U> ||
+                       direct::is_commented_v<U> ||
+                       rfl::internal::is_validator_v<U> ||
+                       rfl::internal::is_extra_fields_v<U> ||
+                       direct::direct_std_vector_any<U>::value ||
+                       direct::is_direct_seq_container_v<U> ||
+                       direct::is_direct_set_container_v<U> ||
+                       direct::is_direct_str_map_v<U> || direct::is_array_v<U> ||
+                       direct::is_rfl_array_v<U>) {
+    return json_type_may_contain_enum<direct::single_child_t<U>, _depth + 1,
+                                      Visited..., U>();
+  } else if constexpr (rfl::internal::has_reflection_type_v<U>) {
+    return true;
+  } else if constexpr (direct::is_pair_v<U> || direct::is_tuple_v<U> ||
+                       direct::is_rfl_tuple_v<U> || direct::is_variant_v<U> ||
+                       direct::is_rfl_variant_v<U> ||
+                       direct::is_tagged_union_v<U>) {
+    return JsonListMayContainEnum<_depth + 1, direct::type_pack_t<U>,
+                                  Visited..., U>::value;
+  } else if constexpr (rfl::internal::is_named_tuple_spec<U>::value) {
+    return JsonListMayContainEnum<_depth + 1,
+                                  direct::type_pack_t<typename U::Values>,
+                                  Visited..., U>::value;
+  } else if constexpr (direct::is_direct_plain_struct_base_v<U, Processors<>>) {
+    using FlatList = direct::flattened_field_type_list_t<U>;
+    return JsonListMayContainEnum<_depth + 1, FlatList, Visited..., U>::value;
+  } else {
+    return true;
+  }
+}
+
 }  // namespace rfl::json::internal
 
 #endif

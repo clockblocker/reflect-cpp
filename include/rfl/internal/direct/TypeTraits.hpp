@@ -159,6 +159,19 @@ struct is_direct_reader_relevant_processor
     : std::bool_constant<!is_one_of_v<P, VariantsAsOneOf, IntegerBounds> &&
                          !IsDirectDocPolicyMarker<P>> {};
 
+template <class P>
+struct is_direct_enum_processor
+    : std::bool_constant<is_one_of_v<P, EnumNamesOnly, UnderlyingEnums>> {};
+
+template <EnumNameTransform _transform>
+struct is_direct_enum_processor<TransformEnumNames<_transform>>
+    : std::true_type {};
+
+template <class P>
+struct is_direct_reader_relevant_no_enum_processor
+    : std::bool_constant<is_direct_reader_relevant_processor<P>::value &&
+                         !is_direct_enum_processor<P>::value> {};
+
 template <template <class> class Pred, class Acc, class... Rest>
 struct filter_direct_processors;
 
@@ -193,6 +206,11 @@ template <class ProcessorsType>
 using canonical_direct_reader_processors_t =
     typename filter_direct_processor_pack<is_direct_reader_relevant_processor,
                                           ProcessorsType>::type;
+
+template <class ProcessorsType>
+using canonical_direct_reader_processors_no_enum_t =
+    typename filter_direct_processor_pack<
+        is_direct_reader_relevant_no_enum_processor, ProcessorsType>::type;
 
 // ---------------------------------------------------------------------------
 // Literal metadata & compact field bitmask
@@ -837,7 +855,8 @@ consteval auto single_child_probe() noexcept {
   if constexpr (is_optional_v<U> || is_atomic_v<U> ||
                 parsing::is_vector_like_v<U> ||
                 direct_std_vector_any<U>::value ||
-                is_direct_seq_container_v<U>) {
+                is_direct_seq_container_v<U> ||
+                is_direct_set_container_v<U>) {
     return std::type_identity<typename U::value_type>{};
   } else if constexpr (is_unique_ptr_v<U> || is_shared_ptr_v<U> ||
                        is_span_v<U>) {
@@ -863,7 +882,11 @@ consteval auto single_child_probe() noexcept {
     return std::type_identity<typename U::StdArrayType>{};
   } else if constexpr (is_c_array_v<U>) {
     return std::type_identity<std::remove_extent_t<U>>{};
-  } else if constexpr (parsing::is_string_map_v<U>) {
+  } else if constexpr (direct_rfl_object<U>::value) {
+    return std::type_identity<typename direct_rfl_object<U>::val_type>{};
+  } else if constexpr (direct_std_map_str_any<U>::value ||
+                       direct_std_unordered_map_str<U>::value ||
+                       parsing::is_string_map_v<U>) {
     return std::type_identity<typename U::mapped_type>{};
   } else if constexpr (std::is_pointer_v<U>) {
     return std::type_identity<std::remove_pointer_t<U>>{};

@@ -14,6 +14,7 @@ Copyright (c) 2023-2026 Code17 GmbH
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -109,6 +110,97 @@ RFL_COLD Error diag_root_cold(const std::string_view _json_str,
   }
   return Error("Could not parse document.");
 }
+
+namespace {
+
+RFL_COLD Error diag_root_struct_impl(const std::string_view _json_str,
+                                     const ReadFlag _flag,
+                                     const bool _fail_fast,
+                                     const DirectDiagStructDesc& _desc) {
+  std::string err_msg;
+  std::string pre_storage;
+  std::string_view sv = _json_str;
+  if (_flag & (allow_bom | allow_comments | allow_trailing_commas)) {
+    if (!preprocess_json_read_flags(_json_str, _flag, pre_storage, sv,
+                                    err_msg)) {
+      return Error(std::move(err_msg));
+    }
+  }
+  const ReadFlag inf_flag = _flag & allow_inf_and_nan;
+  if (!validate_json_syntax_cold(sv, err_msg, inf_flag)) {
+    return Error(std::move(err_msg));
+  }
+  DirectAllowInfNanGuard inf_guard(inf_flag != 0U);
+  const char* const end = sv.data() + sv.size();
+  const char* const p = skip_ws_fast(sv.data(), end);
+  DirectDiagCtx ctx{_fail_fast};
+  std::optional<Error> err;
+  (void)diag_struct_cold(p, end, _desc, nullptr, ctx, 0, err);
+  if (err.has_value()) {
+    return std::move(*err);
+  }
+  return Error("Could not parse document.");
+}
+
+RFL_COLD Error finish_direct_read_error_common_cold(
+    const DirectDiagFn _diag_fn, const DirectDiagStructDesc* const _struct_desc,
+    const std::string_view* const _names, const std::size_t _n_fields,
+    const bool _fail_fast, const bool _no_extra_fields,
+    const bool _has_default, const std::string_view _sv,
+    const std::string_view _raw_json, const ReadFlag _flag,
+    const char* const _start_p, const char* const _end_p,
+    const std::uint64_t _missing_mask,
+    const DirectFastErrNoExtra* const _no_extra_err) {
+  auto run_diag = [&]() -> Error {
+    if (_struct_desc != nullptr) {
+      return diag_root_struct_impl(_raw_json, _flag, _fail_fast, *_struct_desc);
+    }
+    return diag_root_cold(_raw_json, _flag, _fail_fast, _diag_fn);
+  };
+  auto& tls = direct_reader_tls();
+  const char* const end = _sv.data() + _sv.size();
+  if (!_end_p) {
+    if (auto& def_err = tls.definitive_error; def_err.has_value()) {
+      const char* const s = skip_json_value_cold(_start_p, end, 0);
+      if (s && skip_ws_fast(s, end) == end) {
+        Error res = std::move(*def_err);
+        def_err.reset();
+        return res;
+      }
+      def_err.reset();
+    } else if (tls.depth_exceeded) {
+      const char* const s = skip_json_value_cold(_start_p, end, 0);
+      if (s && skip_ws_fast(s, end) == end) {
+        return Error("JSON nesting depth exceeds maximum supported depth.");
+      }
+    }
+    return run_diag();
+  }
+  if (_end_p != end) {
+    return run_diag();
+  }
+  if (_flag != 0U && _no_extra_fields && _fail_fast) {
+    std::string syn_err;
+    if (!validate_json_syntax_cold(_sv, syn_err, _flag & allow_inf_and_nan)) {
+      return Error(std::move(syn_err));
+    }
+  }
+  if (_no_extra_fields && _no_extra_err && _no_extra_err->has_unused_key) {
+    if (_fail_fast && !_has_default && !_no_extra_err->using_vec) {
+      return Error::make_lazy_unused_field(_no_extra_err->inline_views[0]);
+    }
+    return finalize_no_extra_error_cold(*_no_extra_err, _names, _n_fields,
+                                        _has_default);
+  }
+  if (_missing_mask != 0ULL) {
+    const std::uint64_t mask =
+        _fail_fast ? (_missing_mask & (~_missing_mask + 1ULL)) : _missing_mask;
+    return Error::make_lazy_missing_fields(_names, _n_fields, mask);
+  }
+  return run_diag();
+}
+
+}  // namespace
 
 RFL_COLD void DirectFastErrNoExtra::destroy_extra_keys_cold(
     std::vector<std::string>* const _p) noexcept {
@@ -237,48 +329,10 @@ RFL_COLD Error finish_direct_read_error_flags_cold(
     const char* const _start_p, const char* const _end_p,
     const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
-  auto& tls = direct_reader_tls();
-  const char* const end = _sv.data() + _sv.size();
-  if (!_end_p) {
-    if (auto& def_err = tls.definitive_error; def_err.has_value()) {
-      const char* const s = skip_json_value_cold(_start_p, end, 0);
-      if (s && skip_ws_fast(s, end) == end) {
-        Error res = std::move(*def_err);
-        def_err.reset();
-        return res;
-      }
-      def_err.reset();
-    } else if (tls.depth_exceeded) {
-      const char* const s = skip_json_value_cold(_start_p, end, 0);
-      if (s && skip_ws_fast(s, end) == end) {
-        return Error("JSON nesting depth exceeds maximum supported depth.");
-      }
-    }
-    return diag_root_cold(_raw_json, _flag, _meta.fail_fast, _meta.diag_fn);
-  }
-  if (_end_p != end) {
-    return diag_root_cold(_raw_json, _flag, _meta.fail_fast, _meta.diag_fn);
-  }
-  if (_flag != 0U && _meta.no_extra_fields && _meta.fail_fast) {
-    std::string syn_err;
-    if (!validate_json_syntax_cold(_sv, syn_err, _flag & allow_inf_and_nan)) {
-      return Error(std::move(syn_err));
-    }
-  }
-  if (_meta.no_extra_fields && _no_extra_err && _no_extra_err->has_unused_key) {
-    if (_meta.fail_fast && !_meta.has_default && !_no_extra_err->using_vec) {
-      return Error::make_lazy_unused_field(_no_extra_err->inline_views[0]);
-    }
-    return finalize_no_extra_error_cold(*_no_extra_err, _meta.names,
-                                        _meta.n_fields, _meta.has_default);
-  }
-  if (_missing_mask != 0ULL) {
-    const std::uint64_t mask =
-        _meta.fail_fast ? (_missing_mask & (~_missing_mask + 1ULL))
-                        : _missing_mask;
-    return Error::make_lazy_missing_fields(_meta.names, _meta.n_fields, mask);
-  }
-  return diag_root_cold(_raw_json, _flag, _meta.fail_fast, _meta.diag_fn);
+  return finish_direct_read_error_common_cold(
+      _meta.diag_fn, nullptr, _meta.names, _meta.n_fields, _meta.fail_fast,
+      _meta.no_extra_fields, _meta.has_default, _sv, _raw_json, _flag, _start_p,
+      _end_p, _missing_mask, _no_extra_err);
 }
 
 RFL_COLD Error finish_direct_read_error_cold(
@@ -286,9 +340,10 @@ RFL_COLD Error finish_direct_read_error_cold(
     const char* const _start_p, const char* const _end_p,
     const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
-  return finish_direct_read_error_flags_cold(_meta, _sv, _sv, 0U, _start_p,
-                                             _end_p, _missing_mask,
-                                             _no_extra_err);
+  return finish_direct_read_error_common_cold(
+      _meta.diag_fn, nullptr, _meta.names, _meta.n_fields, _meta.fail_fast,
+      _meta.no_extra_fields, _meta.has_default, _sv, _sv, 0U, _start_p, _end_p,
+      _missing_mask, _no_extra_err);
 }
 
 RFL_COLD void finish_direct_read_error_flags_into_cold(
@@ -297,9 +352,10 @@ RFL_COLD void finish_direct_read_error_flags_into_cold(
     const ReadFlag _flag, const char* const _start_p, const char* const _end_p,
     const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
-  ::new (_err_storage) Error(finish_direct_read_error_flags_cold(
-      _meta, _sv, _raw_json, _flag, _start_p, _end_p, _missing_mask,
-      _no_extra_err));
+  ::new (_err_storage) Error(finish_direct_read_error_common_cold(
+      _meta.diag_fn, nullptr, _meta.names, _meta.n_fields, _meta.fail_fast,
+      _meta.no_extra_fields, _meta.has_default, _sv, _raw_json, _flag, _start_p,
+      _end_p, _missing_mask, _no_extra_err));
 }
 
 RFL_COLD void finish_direct_read_error_into_cold(
@@ -307,8 +363,103 @@ RFL_COLD void finish_direct_read_error_into_cold(
     const std::string_view _sv, const char* const _start_p,
     const char* const _end_p, const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
-  ::new (_err_storage) Error(finish_direct_read_error_flags_cold(
-      _meta, _sv, _sv, 0U, _start_p, _end_p, _missing_mask, _no_extra_err));
+  ::new (_err_storage) Error(finish_direct_read_error_common_cold(
+      _meta.diag_fn, nullptr, _meta.names, _meta.n_fields, _meta.fail_fast,
+      _meta.no_extra_fields, _meta.has_default, _sv, _sv, 0U, _start_p, _end_p,
+      _missing_mask, _no_extra_err));
+}
+
+RFL_COLD void finish_direct_read_error_struct_flags_into_cold(
+    void* const _err_storage, const DirectDiagStructDesc& _desc,
+    const bool _fail_fast, const bool _can_fast_err, const std::string_view _sv,
+    const std::string_view _raw_json, const ReadFlag _flag,
+    const char* const _start_p, const char* const _end_p,
+    const std::uint64_t _missing_mask,
+    const DirectFastErrNoExtra* const _no_extra_err) {
+  ::new (_err_storage) Error(finish_direct_read_error_common_cold(
+      nullptr, &_desc, _can_fast_err ? _desc.names : nullptr,
+      _can_fast_err ? _desc.n : 0U, _fail_fast,
+      _can_fast_err ? _desc.no_extra_fields : false,
+      _can_fast_err ? (_desc.default_if_missing || _desc.has_default_val)
+                    : false,
+      _sv, _raw_json, _flag, _start_p, _end_p, _missing_mask, _no_extra_err));
+}
+
+RFL_COLD void finish_direct_read_error_struct_into_cold(
+    void* const _err_storage, const DirectDiagStructDesc& _desc,
+    const bool _fail_fast, const bool _can_fast_err, const std::string_view _sv,
+    const char* const _start_p, const char* const _end_p,
+    const std::uint64_t _missing_mask,
+    const DirectFastErrNoExtra* const _no_extra_err) {
+  ::new (_err_storage) Error(finish_direct_read_error_common_cold(
+      nullptr, &_desc, _can_fast_err ? _desc.names : nullptr,
+      _can_fast_err ? _desc.n : 0U, _fail_fast,
+      _can_fast_err ? _desc.no_extra_fields : false,
+      _can_fast_err ? (_desc.default_if_missing || _desc.has_default_val)
+                    : false,
+      _sv, _sv, 0U, _start_p, _end_p, _missing_mask, _no_extra_err));
+}
+
+RFL_COLD const char* diag_skip_val_cold(const char* _p, const char* _end,
+                                        DirectDiagCtx&, const int _depth,
+                                        std::optional<Error>&) {
+  return skip_json_value_cold(_p, _end, _depth);
+}
+
+RFL_COLD const char* diag_i8_cold(const char* _p, const char* _end,
+                                  DirectDiagCtx& _ctx, const int _depth,
+                                  std::optional<Error>& _err_out) {
+  return diag_signed_cold(_p, _end, (std::numeric_limits<std::int8_t>::min)(),
+                          (std::numeric_limits<std::int8_t>::max)(), _ctx,
+                          _depth, _err_out);
+}
+RFL_COLD const char* diag_i16_cold(const char* _p, const char* _end,
+                                   DirectDiagCtx& _ctx, const int _depth,
+                                   std::optional<Error>& _err_out) {
+  return diag_signed_cold(_p, _end, (std::numeric_limits<std::int16_t>::min)(),
+                          (std::numeric_limits<std::int16_t>::max)(), _ctx,
+                          _depth, _err_out);
+}
+RFL_COLD const char* diag_i32_cold(const char* _p, const char* _end,
+                                   DirectDiagCtx& _ctx, const int _depth,
+                                   std::optional<Error>& _err_out) {
+  return diag_signed_cold(_p, _end, (std::numeric_limits<std::int32_t>::min)(),
+                          (std::numeric_limits<std::int32_t>::max)(), _ctx,
+                          _depth, _err_out);
+}
+RFL_COLD const char* diag_i64_cold(const char* _p, const char* _end,
+                                   DirectDiagCtx& _ctx, const int _depth,
+                                   std::optional<Error>& _err_out) {
+  return diag_signed_cold(_p, _end, (std::numeric_limits<std::int64_t>::min)(),
+                          (std::numeric_limits<std::int64_t>::max)(), _ctx,
+                          _depth, _err_out);
+}
+RFL_COLD const char* diag_u8_cold(const char* _p, const char* _end,
+                                  DirectDiagCtx& _ctx, const int _depth,
+                                  std::optional<Error>& _err_out) {
+  return diag_unsigned_cold(_p, _end, (std::numeric_limits<std::uint8_t>::max)(),
+                            _ctx, _depth, _err_out);
+}
+RFL_COLD const char* diag_u16_cold(const char* _p, const char* _end,
+                                   DirectDiagCtx& _ctx, const int _depth,
+                                   std::optional<Error>& _err_out) {
+  return diag_unsigned_cold(_p, _end,
+                            (std::numeric_limits<std::uint16_t>::max)(), _ctx,
+                            _depth, _err_out);
+}
+RFL_COLD const char* diag_u32_cold(const char* _p, const char* _end,
+                                   DirectDiagCtx& _ctx, const int _depth,
+                                   std::optional<Error>& _err_out) {
+  return diag_unsigned_cold(_p, _end,
+                            (std::numeric_limits<std::uint32_t>::max)(), _ctx,
+                            _depth, _err_out);
+}
+RFL_COLD const char* diag_u64_cold(const char* _p, const char* _end,
+                                   DirectDiagCtx& _ctx, const int _depth,
+                                   std::optional<Error>& _err_out) {
+  return diag_unsigned_cold(_p, _end,
+                            (std::numeric_limits<std::uint64_t>::max)(), _ctx,
+                            _depth, _err_out);
 }
 
 namespace {
@@ -326,7 +477,7 @@ RFL_COLD const char* read_escaped_key_and_dispatch_cold(
   if (p >= _end || *p != ':') [[unlikely]]
     return nullptr;
   p = skip_ws_fast(p + 1, _end);
-  const int idx = _desc.match_key(esc_key);
+  const int idx = rfl::internal::direct::match_struct_key(_desc.key_match, esc_key);
   _idx_out = idx;
   if (idx >= 0 &&
       !bit_is_set(_args.seen_lo, _args.seen_hi, static_cast<std::size_t>(idx))) {
@@ -377,7 +528,7 @@ DirectNextFieldResult resolve_struct_key_slow(const DirectStructSlowDesc& _desc,
       if (p >= _end || *p != ':') [[unlikely]]
         return {nullptr, -2};
       p = skip_ws_fast(p + 1, _end);
-      const int idx = _desc.match_key(ksv);
+      const int idx = rfl::internal::direct::match_struct_key(_desc.key_match, ksv);
       if (idx >= 0 && !bit_is_set(_args.seen_lo, _args.seen_hi,
                                   static_cast<std::size_t>(idx))) {
         return {p, idx};
@@ -570,6 +721,22 @@ RFL_COLD const char* diag_nullable_cold(const char* _p, const char* _end,
   }
   return _inner_fn(_p, _end, _ctx, _depth + 1, _err_out);
 }
+
+#define RFL_DEFINE_DIAG_OPT_FN(NAME, INNER)                                \
+  RFL_COLD const char* NAME(const char* _p, const char* _end,              \
+                            DirectDiagCtx& _ctx, const int _depth,         \
+                            std::optional<Error>& _err_out) {              \
+    return diag_nullable_cold(_p, _end, &(INNER), _ctx, _depth, _err_out); \
+  }
+RFL_DEFINE_DIAG_OPT_FN(diag_opt_raw_cold, diag_raw_cold)
+RFL_DEFINE_DIAG_OPT_FN(diag_opt_string_cold, diag_string_cold)
+RFL_DEFINE_DIAG_OPT_FN(diag_opt_bool_cold, diag_bool_cold)
+RFL_DEFINE_DIAG_OPT_FN(diag_opt_double_cold, diag_double_cold)
+RFL_DEFINE_DIAG_OPT_FN(diag_opt_i32_cold, diag_i32_cold)
+RFL_DEFINE_DIAG_OPT_FN(diag_opt_i64_cold, diag_i64_cold)
+RFL_DEFINE_DIAG_OPT_FN(diag_opt_u32_cold, diag_u32_cold)
+RFL_DEFINE_DIAG_OPT_FN(diag_opt_u64_cold, diag_u64_cold)
+#undef RFL_DEFINE_DIAG_OPT_FN
 
 RFL_COLD const char* diag_seq_cold(const char* _p, const char* _end,
                                    const DirectDiagFn _elem_fn,
@@ -814,7 +981,8 @@ RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
       if (p >= _end || *p != ':') return nullptr;
       p = skip_ws_fast(p + 1, _end);
 
-      const int idx = _desc.match_key ? _desc.match_key(key) : -1;
+      const int idx =
+          rfl::internal::direct::match_struct_key(_desc.key_match, key);
       if (idx >= 0 &&
           !bit_is_set(seen_lo, seen_hi, static_cast<std::size_t>(idx))) {
         const auto uidx = static_cast<std::size_t>(idx);
