@@ -129,4 +129,14 @@ const rfl::Result<Person> parsed =
   map keys, no `bin`/`ext`, bounded nesting depth) in a single decode pass.
 - `rfl::msgpack::native::scan_frame(...)` provides zero-recursion incremental
   frame boundary scanning for binary streams.
+- For dual-encoding servers that must fan out opaque dynamic payloads across
+  JSON and MessagePack without widening 64-bit integers through `rfl::Generic`,
+  opt in to `<rfl/msgpack/transcode.hpp>` (`rfl::msgpack::native::from_json_raw`
+  and `rfl::msgpack::native::to_json_raw`, preserving `int64_t` and `uint64_t`
+  losslessly while keeping `<rfl/msgpack/native.hpp>` and `<rfl/msgpack/Raw.hpp>`
+  completely decoupled from JSON). `to_json_raw` always enforces valid RFC 8259
+  UTF-8 and rejects non-finite floats, `bin`, `ext`, and non-string keys; when
+  `allow_msgpackr_undefined` is explicitly opted in, `undefined` map values are
+  omitted and root/array `undefined` becomes `null`.
+
 

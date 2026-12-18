@@ -11,6 +11,7 @@
 #include <rfl.hpp>
 #include <rfl/msgpack/Raw.hpp>
 #include <rfl/msgpack/native.hpp>
+#include <rfl/msgpack/transcode.hpp>
 #include <rfl/rpc.hpp>
 #include <rfl/rpc/effect.hpp>
 #include <rfl/rpc/effect_msgpack.hpp>
@@ -450,6 +451,122 @@ TEST(MsgPackNativeTest, RejectsMalformedDepthAndOversizedLengths) {
   EXPECT_EQ(mp::scan_frame(deep, shallow).status,
             mp::FrameScanResult::Status::Malformed);
   EXPECT_FALSE(rfl::msgpack::Raw::from_bytes(deep, shallow).has_value());
+}
+
+TEST(MsgPackNativeTest, OptInOpaqueRawTranscodePreserves64BitIntegersLosslessly) {
+  // Nested opaque payload containing BOTH UINT64_MAX and INT64_MIN plus
+  // UTF-8, escaped characters, floats, bools, null, and arrays.
+  const auto src_json = rfl::json::Raw::from_string(
+      R"({"nested":{"maxU64":18446744073709551615,"minI64":-9223372036854775808,"mid":70,"flt":-12.5,"ok":true,"nil":null,"txt":"λ\"猫\n","arr":[18446744073709551615,-9223372036854775808]}})");
+  ASSERT_TRUE(src_json.has_value()) << src_json.error().what();
+
+  // JSON Raw -> MsgPack Raw -> JSON Raw (lossless 64-bit round-trip)
+  const auto mp_raw = mp::from_json_raw(*src_json);
+  ASSERT_TRUE(mp_raw.has_value()) << mp_raw.error().what();
+  EXPECT_TRUE(mp_raw->is_map());
+
+  struct NestedCheck {
+    std::uint64_t maxU64 = 0;
+    std::int64_t minI64 = 0;
+    int mid = 0;
+    double flt = 0.0;
+    bool ok = false;
+    std::optional<int> nil = 1;
+    std::string txt{};
+    rfl::msgpack::Raw arr{};
+  };
+  struct OuterCheck {
+    NestedCheck nested{};
+  };
+  const auto typed = mp::read<OuterCheck>(mp_raw->bytes());
+  ASSERT_TRUE(typed.has_value()) << typed.error().what();
+  EXPECT_EQ(typed->nested.maxU64, std::numeric_limits<std::uint64_t>::max());
+  EXPECT_EQ(typed->nested.minI64, std::numeric_limits<std::int64_t>::min());
+  EXPECT_EQ(typed->nested.mid, 70);
+  EXPECT_DOUBLE_EQ(typed->nested.flt, -12.5);
+  EXPECT_TRUE(typed->nested.ok);
+  EXPECT_FALSE(typed->nested.nil.has_value());
+  EXPECT_EQ(typed->nested.txt, "λ\"猫\n");
+
+  const auto back_json = mp::to_json_raw(*mp_raw);
+  ASSERT_TRUE(back_json.has_value()) << back_json.error().what();
+  EXPECT_EQ(back_json->str(), src_json->str());
+
+  // Record-mode from_json_raw + explicit depth limit rejection
+  const auto rec_mp =
+      mp::from_json_raw(*src_json, mp::WriteOptions{.msgpackr_records = true});
+  ASSERT_TRUE(rec_mp.has_value()) << rec_mp.error().what();
+  EXPECT_TRUE(rec_mp->is_record_encoded());
+  // Default to_json_raw enforces ReadOptions::json_compatible() (rejects records).
+  EXPECT_FALSE(mp::to_json_raw(*rec_mp).has_value());
+  // Explicit allow_msgpackr_records allows decoding into JSON cleanly.
+  mp::ReadOptions allow_rec = mp::ReadOptions::json_compatible();
+  allow_rec.allow_msgpackr_records = true;
+  const auto rec_back_json = mp::to_json_raw(*rec_mp, allow_rec);
+  ASSERT_TRUE(rec_back_json.has_value()) << rec_back_json.error().what();
+  EXPECT_EQ(rec_back_json->str(), src_json->str());
+
+  // Depth limit in from_json_raw
+  const auto deep_json = rfl::json::Raw::from_string("[[[[[1]]]]]");
+  ASSERT_TRUE(deep_json.has_value());
+  EXPECT_FALSE(mp::from_json_raw(*deep_json, {}, /*_max_depth=*/3).has_value());
+  EXPECT_TRUE(mp::from_json_raw(*deep_json, {}, /*_max_depth=*/6).has_value());
+
+  // to_json_raw rejects bin, ext, invalid UTF-8, non-finite float, non-string keys
+  const auto bin_raw = rfl::msgpack::Raw::from_trusted_bytes(
+      bytes_of({0xc4, 0x01, 0xaa}));
+  EXPECT_FALSE(mp::to_json_raw(bin_raw).has_value());
+  EXPECT_FALSE(mp::to_json_raw(bin_raw, mp::ReadOptions{}).has_value());
+
+  const auto nan_raw = rfl::msgpack::Raw::from_trusted_bytes(
+      bytes_of({0xcb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}));
+  EXPECT_FALSE(mp::to_json_raw(nan_raw).has_value());
+  EXPECT_FALSE(mp::to_json_raw(nan_raw, mp::ReadOptions{}).has_value());
+
+  const auto bad_utf8_raw = rfl::msgpack::Raw::from_trusted_bytes(
+      bytes_of({0xa2, 0xff, 0xfe}));
+  EXPECT_FALSE(mp::to_json_raw(bad_utf8_raw).has_value());
+  EXPECT_FALSE(mp::to_json_raw(bad_utf8_raw, mp::ReadOptions{}).has_value());
+
+  const auto bad_utf8_key_raw = rfl::msgpack::Raw::from_trusted_bytes(
+      bytes_of({0x81, 0xa2, 0xff, 0xfe, 0x01}));
+  EXPECT_FALSE(mp::to_json_raw(bad_utf8_key_raw).has_value());
+  EXPECT_FALSE(mp::to_json_raw(bad_utf8_key_raw, mp::ReadOptions{}).has_value());
+
+  // msgpackr undefined (0xd4 0x00 0x00): rejected under default json_compatible,
+  // omitted in maps / null in arrays when allow_msgpackr_undefined is opted in.
+  const auto undef_map_raw = rfl::msgpack::Raw::from_trusted_bytes(
+      bytes_of({0x82, 0xa1, 'a', 0x01, 0xa1, 'b', 0xd4, 0x00, 0x00}));
+  EXPECT_FALSE(mp::to_json_raw(undef_map_raw).has_value());
+  mp::ReadOptions allow_undef = mp::ReadOptions::json_compatible();
+  allow_undef.allow_msgpackr_undefined = true;
+  const auto undef_map_json = mp::to_json_raw(undef_map_raw, allow_undef);
+  ASSERT_TRUE(undef_map_json.has_value()) << undef_map_json.error().what();
+  EXPECT_EQ(undef_map_json->str(), R"({"a":1})");
+
+  const auto undef_arr_raw = rfl::msgpack::Raw::from_trusted_bytes(
+      bytes_of({0x92, 0x01, 0xd4, 0x00, 0x00}));
+  EXPECT_FALSE(mp::to_json_raw(undef_arr_raw).has_value());
+  const auto undef_arr_json = mp::to_json_raw(undef_arr_raw, allow_undef);
+  ASSERT_TRUE(undef_arr_json.has_value()) << undef_arr_json.error().what();
+  EXPECT_EQ(undef_arr_json->str(), R"([1,null])");
+
+  const auto int_key_raw = rfl::msgpack::Raw::from_trusted_bytes(
+      bytes_of({0x81, 0x01, 0x02}));
+  EXPECT_FALSE(mp::to_json_raw(int_key_raw).has_value());
+  EXPECT_FALSE(mp::to_json_raw(int_key_raw, mp::ReadOptions{}).has_value());
+
+  // Non-string map key paired with msgpackr undefined (0x81 0x01 0xd4 0x00 0x00)
+  // must still be rejected even under relaxed ReadOptions{} or allow_undef.
+  const auto int_key_undef_raw = rfl::msgpack::Raw::from_trusted_bytes(
+      bytes_of({0x81, 0x01, 0xd4, 0x00, 0x00}));
+  EXPECT_FALSE(mp::to_json_raw(int_key_undef_raw).has_value());
+  EXPECT_FALSE(
+      mp::to_json_raw(int_key_undef_raw, mp::ReadOptions{}).has_value());
+  EXPECT_FALSE(mp::to_json_raw(int_key_undef_raw, allow_undef).has_value());
+  mp::ReadOptions relaxed_undef{};
+  relaxed_undef.allow_msgpackr_undefined = true;
+  EXPECT_FALSE(mp::to_json_raw(int_key_undef_raw, relaxed_undef).has_value());
 }
 
 TEST(RpcReplaceableFormatTest, SharedRouterWorksForBothJsonAndMsgPack) {
