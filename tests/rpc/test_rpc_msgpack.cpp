@@ -2117,9 +2117,12 @@ TEST(MsgPackDirectTableTest, EnumCanonicalizationAndSlotsDirectResult) {
   // Enum-containing struct MUST keep EnumNamesOnly (reject numeric string)
   const auto bad_enum_num =
       mp::write(std::map<std::string, std::string>{{"name", "x"}, {"mode", "0"}});
-  EXPECT_FALSE(
-      (mp::read<EnumValidatedDto, rfl::EnumNamesOnly>(bad_enum_num))
-          .has_value());
+  const auto bad_enum_res =
+      mp::read<EnumValidatedDto, rfl::EnumNamesOnly>(bad_enum_num);
+  ASSERT_FALSE(bad_enum_res.has_value());
+  EXPECT_NE(bad_enum_res.error().what().find(
+                "Invalid enum value: '0'. Must be one of [Fast, Accurate]."),
+            std::string::npos);
   const auto good_enum = mp::write(
       std::map<std::string, std::string>{{"name", "x"}, {"mode", "Accurate"}});
   const auto enum_dec =
@@ -2134,6 +2137,328 @@ TEST(MsgPackDirectTableTest, EnumCanonicalizationAndSlotsDirectResult) {
   ASSERT_TRUE(def_dec.has_value()) << def_dec.error().what();
   EXPECT_EQ(def_dec->count.value(), 42);
   EXPECT_EQ(def_dec->label, "hi");
+}
+
+// ---------------------------------------------------------------------------
+// Pass 5: Bundled Relative-Offset Plans, ResultBuilderAccess Error Cleanup &
+// Zero-Copy In-Place Optional/Omittable/Present Decoding
+// ---------------------------------------------------------------------------
+
+struct MoveCountedDirect {
+  static inline int move_ctors = 0;
+  static inline int live_count = 0;
+
+  rfl::msgpack::Raw raw = rfl::msgpack::Raw();
+
+  MoveCountedDirect() noexcept { ++live_count; }
+  explicit MoveCountedDirect(rfl::msgpack::Raw _r) noexcept
+      : raw(std::move(_r)) {
+    ++live_count;
+  }
+  MoveCountedDirect(const MoveCountedDirect& _o) : raw(_o.raw) { ++live_count; }
+  MoveCountedDirect(MoveCountedDirect&& _o) noexcept : raw(std::move(_o.raw)) {
+    ++move_ctors;
+    ++live_count;
+  }
+  MoveCountedDirect& operator=(const MoveCountedDirect&) = default;
+  MoveCountedDirect& operator=(MoveCountedDirect&&) noexcept = default;
+  ~MoveCountedDirect() noexcept { --live_count; }
+};
+
+struct Pass5WrappedId {
+  std::string value{};
+};
+
+}  // namespace test_rpc_msgpack
+
+namespace rfl::msgpack::native {
+
+template <>
+struct DirectCodec<test_rpc_msgpack::MoveCountedDirect> {
+  static constexpr bool enabled = true;
+  static constexpr bool may_contain_enum = false;
+
+  static rfl::Result<test_rpc_msgpack::MoveCountedDirect> from_raw(
+      rfl::msgpack::Raw&& _raw) noexcept {
+    if (!_raw.bytes().empty() && (_raw.bytes()[0] == std::byte{0xc2} ||
+                                  _raw.bytes()[0] == std::byte{0xc3})) {
+      return rfl::error("MoveCountedDirect rejects bool");
+    }
+    return test_rpc_msgpack::MoveCountedDirect(std::move(_raw));
+  }
+
+  static void write(const test_rpc_msgpack::MoveCountedDirect& _v,
+                    DirectWriter& _out) {
+    _out.write_raw(_v.raw);
+  }
+};
+
+}  // namespace rfl::msgpack::native
+
+namespace rfl {
+
+template <>
+struct Reflector<test_rpc_msgpack::Pass5WrappedId> {
+  using ReflType = std::string;
+  static test_rpc_msgpack::Pass5WrappedId to(std::string _s) {
+    return test_rpc_msgpack::Pass5WrappedId{std::move(_s)};
+  }
+  static const std::string& from(const test_rpc_msgpack::Pass5WrappedId& _v) {
+    return _v.value;
+  }
+};
+
+}  // namespace rfl
+
+namespace test_rpc_msgpack {
+
+TEST(MsgPackDirectTableTest, Pass5InPlaceRootFailureCleanupAndNestedInPlace) {
+  struct NestedInPlaceLeaf {
+    std::string text{};
+    int code = 0;
+  };
+  struct TrackedInPlaceRoot {
+    NestedInPlaceLeaf leaf{};
+    std::optional<MoveCountedDirect> tracked = std::nullopt;
+    int count = 0;
+    std::string label{};
+  };
+  static_assert(mp::internal::use_direct_root_struct_in_place<
+                TrackedInPlaceRoot, rfl::Processors<>>());
+
+  const auto num_raw = rfl::msgpack::Raw::from_trusted_bytes(mp::write(55));
+  MoveCountedDirect::live_count = 0;
+  {
+    const auto good_wire = mp::write(TrackedInPlaceRoot{
+        .leaf = NestedInPlaceLeaf{.text = "ok", .code = 3},
+        .tracked = MoveCountedDirect(num_raw),
+        .count = 7,
+        .label = "root",
+    });
+    const auto ok_res = mp::read<TrackedInPlaceRoot>(good_wire);
+    ASSERT_TRUE(ok_res.has_value()) << ok_res.error().what();
+    EXPECT_EQ(MoveCountedDirect::live_count, 1);
+    EXPECT_EQ(ok_res->leaf.text, "ok");
+    EXPECT_EQ(ok_res->leaf.code, 3);
+    ASSERT_TRUE(ok_res->tracked.has_value());
+    EXPECT_EQ(ok_res->tracked->raw, num_raw);
+    EXPECT_EQ(ok_res->count, 7);
+
+    // Pre-parsed DOM node success
+    mp::internal::MsgPackDoc doc;
+    ASSERT_FALSE(mp::internal::parse_doc(good_wire, mp::ReadOptions{}, doc, true)
+                     .has_value());
+    const auto node_ok =
+        mp::read<TrackedInPlaceRoot>(mp::Reader::InputVarType{&doc, doc.root});
+    ASSERT_TRUE(node_ok.has_value()) << node_ok.error().what();
+    EXPECT_EQ(MoveCountedDirect::live_count, 2);
+  }
+  EXPECT_EQ(MoveCountedDirect::live_count, 0);
+
+  // Failure paths MUST destroy partially-populated T (including `tracked`)
+  // BEFORE returning Error (live_count == 0 even while holding Error Result).
+  {
+    const auto empty_res =
+        mp::read<TrackedInPlaceRoot>(std::span<const std::byte>{});
+    ASSERT_FALSE(empty_res.has_value());
+    EXPECT_EQ(MoveCountedDirect::live_count, 0);
+
+    // Populate `tracked` and `leaf` before failing on missing `label`
+    rfl::Generic::Object partial_obj;
+    rfl::Generic::Object leaf_obj;
+    leaf_obj["text"] = std::string("partial");
+    leaf_obj["code"] = std::int64_t{9};
+    partial_obj["leaf"] = rfl::Generic(leaf_obj);
+    partial_obj["tracked"] = std::int64_t{55};
+    partial_obj["count"] = std::int64_t{1};
+    const auto missing_wire = mp::write(rfl::Generic(partial_obj));
+    const auto missing_res = mp::read<TrackedInPlaceRoot>(missing_wire);
+    ASSERT_FALSE(missing_res.has_value());
+    EXPECT_EQ(MoveCountedDirect::live_count, 0);
+    EXPECT_NE(missing_res.error().what().find("label"), std::string::npos);
+
+    auto trailing_wire = mp::write(TrackedInPlaceRoot{
+        .leaf = NestedInPlaceLeaf{.text = "t", .code = 1},
+        .tracked = MoveCountedDirect(num_raw),
+        .count = 2,
+        .label = "z",
+    });
+    trailing_wire.push_back(std::byte{0x01});
+    const auto trailing_res = mp::read<TrackedInPlaceRoot>(trailing_wire);
+    ASSERT_FALSE(trailing_res.has_value());
+    EXPECT_EQ(MoveCountedDirect::live_count, 0);
+
+    // Pre-parsed DOM node failure after populating `tracked`
+    mp::internal::MsgPackDoc bad_doc;
+    ASSERT_FALSE(
+        mp::internal::parse_doc(missing_wire, mp::ReadOptions{}, bad_doc, true)
+            .has_value());
+    const auto node_err = mp::read<TrackedInPlaceRoot>(
+        mp::Reader::InputVarType{&bad_doc, bad_doc.root});
+    ASSERT_FALSE(node_err.has_value());
+    EXPECT_EQ(MoveCountedDirect::live_count, 0);
+  }
+  EXPECT_EQ(MoveCountedDirect::live_count, 0);
+}
+
+TEST(MsgPackDirectTableTest, Pass5ZeroCopyOptionalOmittablePresentAndReflector) {
+  using NonEmptyStr = rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+
+  static_assert(!mp::internal::mp_type_may_contain_enum<Pass5WrappedId>());
+  static_assert(
+      std::is_same_v<mp::internal::direct_mp_reader_processors_t<
+                         Pass5WrappedId, rfl::EnumNamesOnly>,
+                     rfl::Processors<>>);
+
+  // In-place parent struct with optional/omittable DirectCodec & Validator &
+  // 3-state Omittable<std::optional<int>>
+  struct InPlaceOptDto {
+    std::optional<MoveCountedDirect> opt_raw = std::nullopt;
+    rfl::Omittable<MoveCountedDirect> omit_raw{};
+    rfl::Present<std::optional<MoveCountedDirect>> pres_raw{};
+    std::optional<NonEmptyStr> opt_name = std::nullopt;
+    rfl::Omittable<NonEmptyStr> omit_name{};
+    rfl::Omittable<std::optional<int>> tri_state{};
+  };
+  static_assert(mp::internal::use_direct_root_struct_in_place<
+                InPlaceOptDto, rfl::Processors<>>());
+
+  // Slots-mode parent struct (non-default-constructible NonEmptyStr field)
+  struct SlotsOptDto {
+    NonEmptyStr required_key;
+    std::optional<MoveCountedDirect> opt_raw = std::nullopt;
+    rfl::Omittable<MoveCountedDirect> omit_raw{};
+    rfl::Present<std::optional<MoveCountedDirect>> pres_raw{};
+    rfl::Present<rfl::Omittable<MoveCountedDirect>> pres_omit{};
+    rfl::Omittable<std::optional<int>> tri_state{};
+  };
+  static_assert(
+      mp::internal::use_direct_root_struct_slots<SlotsOptDto,
+                                                 rfl::Processors<>>());
+
+  const auto num_raw = rfl::msgpack::Raw::from_trusted_bytes(mp::write(123));
+
+  MoveCountedDirect::live_count = 0;
+  int per_field_moves = 0;
+  {
+    const auto single_wire = mp::write(123);
+    mp::internal::MpReadCtx ctx{};
+    ctx.start = single_wire.data();
+    ctx.p = single_wire.data();
+    ctx.end = single_wire.data() + single_wire.size();
+    std::optional<MoveCountedDirect> direct_slot;
+    MoveCountedDirect::move_ctors = 0;
+    ASSERT_TRUE(mp::internal::read_direct_codec_opt(ctx, direct_slot));
+    per_field_moves = MoveCountedDirect::move_ctors;
+  }
+  EXPECT_EQ(MoveCountedDirect::live_count, 0);
+
+  {
+    InPlaceOptDto src{
+        .opt_raw = MoveCountedDirect(num_raw),
+        .omit_raw = MoveCountedDirect(num_raw),
+        .pres_raw = MoveCountedDirect(num_raw),
+        .opt_name = NonEmptyStr::from_value("alpha").value(),
+        .omit_name = NonEmptyStr::from_value("beta").value(),
+        .tri_state = std::optional<int>(std::nullopt),
+    };
+    const auto wire = mp::write(src);
+
+    MoveCountedDirect::move_ctors = 0;
+    const auto dec = mp::read<InPlaceOptDto>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    // All 3 wrapper fields (optional, Omittable, Present<optional>) decode
+    // straight into their target optional with ZERO intermediate optional move!
+    EXPECT_EQ(MoveCountedDirect::move_ctors, 3 * per_field_moves);
+    ASSERT_TRUE(dec->opt_raw.has_value());
+    EXPECT_EQ(dec->opt_raw->raw, num_raw);
+    ASSERT_TRUE(dec->omit_raw.has_value());
+    EXPECT_EQ(dec->omit_raw->raw, num_raw);
+    ASSERT_TRUE(dec->pres_raw.value().has_value());
+    EXPECT_EQ(dec->pres_raw.value()->raw, num_raw);
+    ASSERT_TRUE(dec->opt_name.has_value());
+    EXPECT_EQ(dec->opt_name->value(), "alpha");
+    ASSERT_TRUE(dec->omit_name.has_value());
+    EXPECT_EQ(dec->omit_name->value(), "beta");
+    // Explicit null preserved in 3-state Omittable<std::optional<int>>
+    ASSERT_TRUE(dec->tri_state.has_value());
+    EXPECT_FALSE(dec->tri_state->has_value());
+
+    // Failed DirectCodec inside optional/omittable/present cleans up cleanly
+    const auto bad_wire = mp::write(std::map<std::string, bool>{
+        {"opt_raw", true}, {"omit_raw", false}, {"pres_raw", true}});
+    EXPECT_FALSE(mp::read<InPlaceOptDto>(bad_wire).has_value());
+  }
+  EXPECT_EQ(MoveCountedDirect::live_count, 0);
+
+  // Reflector enum-free round-trip under EnumNamesOnly
+  {
+    struct ReflDto {
+      Pass5WrappedId wrapped{};
+    };
+    const auto wire = mp::write(ReflDto{.wrapped = Pass5WrappedId{"id-1"}});
+    const auto dec = mp::read<ReflDto, rfl::EnumNamesOnly>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->wrapped.value, "id-1");
+  }
+
+  // Slots-mode parent: verify optional/omittable/present nil, value, omitted,
+  // zero temp-optional moves, and failure rollback
+  {
+    SlotsOptDto src{
+        .required_key = NonEmptyStr::from_value("k").value(),
+        .opt_raw = MoveCountedDirect(num_raw),
+        .omit_raw = MoveCountedDirect(num_raw),
+        .pres_raw = std::nullopt,
+        .pres_omit = MoveCountedDirect(num_raw),
+        .tri_state = std::optional<int>(std::nullopt),
+    };
+    const auto wire = mp::write(src);
+    MoveCountedDirect::move_ctors = 0;
+    const auto dec = mp::read<SlotsOptDto>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    // 3 non-null fields × (per_field_moves + 1 move in slot reconstruction) —
+    // ZERO extra move from intermediate std::optional temporaries!
+    EXPECT_EQ(MoveCountedDirect::move_ctors, 3 * (per_field_moves + 1));
+    EXPECT_EQ(dec->required_key.value(), "k");
+    ASSERT_TRUE(dec->opt_raw.has_value());
+    EXPECT_EQ(dec->opt_raw->raw, num_raw);
+    ASSERT_TRUE(dec->omit_raw.has_value());
+    EXPECT_EQ(dec->omit_raw->raw, num_raw);
+    EXPECT_FALSE(dec->pres_raw.value().has_value());
+    ASSERT_TRUE(dec->pres_omit.value().has_value());
+    EXPECT_EQ(dec->pres_omit.value()->raw, num_raw);
+    ASSERT_TRUE(dec->tri_state.has_value());
+    EXPECT_FALSE(dec->tri_state->has_value());
+
+    // Error rollback on slots-mode DirectCodec inside Present<optional>
+    rfl::Generic::Object bad_obj;
+    bad_obj["required_key"] = std::string("k");
+    bad_obj["pres_raw"] = true;  // rejected by MoveCountedDirect::from_raw
+    bad_obj["pres_omit"] = std::int64_t{1};
+    const auto bad_wire = mp::write(rfl::Generic(bad_obj));
+    EXPECT_FALSE(mp::read<SlotsOptDto>(bad_wire).has_value());
+  }
+  EXPECT_EQ(MoveCountedDirect::live_count, 0);
+
+  // BundledPlanWithExtra on struct (standard maps + msgpackr records)
+  struct ExtraStruct {
+    int id = 0;
+    rfl::ExtraFields<std::string> extra{};
+  };
+  ExtraStruct es{.id = 9, .extra = {}};
+  es.extra["k1"] = "v1";
+  es.extra["k2"] = "v2";
+  for (const bool use_records : {false, true}) {
+    const auto wire =
+        mp::write(es, mp::WriteOptions{.msgpackr_records = use_records});
+    const auto dec = mp::read<ExtraStruct>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->id, 9);
+    EXPECT_EQ(dec->extra.size(), 2U);
+    EXPECT_EQ(dec->extra.at("k1"), "v1");
+    EXPECT_EQ(dec->extra.at("k2"), "v2");
+  }
 }
 
 }  // namespace test_rpc_msgpack

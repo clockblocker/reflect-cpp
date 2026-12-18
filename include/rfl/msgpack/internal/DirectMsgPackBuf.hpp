@@ -289,19 +289,39 @@ struct MpTaggedPrefix {
   std::uint32_t val_size = 0;
 };
 
-struct MpWritePlan {
-  const std::byte* keys_blob = nullptr;
-  std::uint32_t all_keys_size = 0;
-  std::uint32_t max_fixed_bytes = 0;
-  std::uint16_t num_fields = 0;
-  std::uint16_t fixed_emit_count = 0;
-  std::int16_t pos_extra = -1;
-  bool all_fixed_emit = false;
-  const MpWriteFieldDesc* fields = nullptr;
+struct MpWriteExtraOps {
   MpExtraCountFn extra_count_fn = nullptr;
   MpExtraWriteFn extra_pairs_fn = nullptr;
   MpExtraWriteFn extra_keys_fn = nullptr;
   MpExtraWriteFn extra_vals_fn = nullptr;
+};
+
+struct MpWritePlan {
+  std::uint32_t fields_offset = 0;
+  std::uint32_t keys_offset = 0;
+  std::uint32_t all_keys_size = 0;
+  std::uint32_t max_fixed_bytes = 0;
+  std::uint32_t extra_offset = 0;
+  std::uint16_t num_fields = 0;
+  std::uint16_t fixed_emit_count = 0;
+  std::int16_t pos_extra = -1;
+  bool all_fixed_emit = false;
+
+  RFL_ALWAYS_INLINE const MpWriteFieldDesc* fields_ptr() const noexcept {
+    return reinterpret_cast<const MpWriteFieldDesc*>(
+        reinterpret_cast<const std::byte*>(this) + fields_offset);
+  }
+
+  RFL_ALWAYS_INLINE const std::byte* keys_ptr() const noexcept {
+    return reinterpret_cast<const std::byte*>(this) + keys_offset;
+  }
+
+  RFL_ALWAYS_INLINE const MpWriteExtraOps* extra_ops_ptr() const noexcept {
+    return extra_offset != 0U
+               ? reinterpret_cast<const MpWriteExtraOps*>(
+                     reinterpret_cast<const std::byte*>(this) + extra_offset)
+               : nullptr;
+  }
 };
 
 RFL_API void mp_write_struct_table(DirectMsgPackBuf& _buf,
@@ -384,24 +404,74 @@ struct MpReadFieldDesc {
   MpReadCustomFn read_fn = nullptr;
 };
 
+inline constexpr std::uint8_t kMpReadPlanUseWordHash = 0x01U;
+inline constexpr std::uint8_t kMpReadPlanAllNamesAscii = 0x02U;
+inline constexpr std::uint8_t kMpReadPlanNoExtraFields = 0x04U;
+inline constexpr std::uint8_t kMpReadPlanFailFast = 0x08U;
+inline constexpr std::uint8_t kMpReadPlanHasDefaultOrDim = 0x10U;
+inline constexpr std::uint8_t kMpReadPlanSlotsMode = 0x20U;
+
 struct MpReadPlan {
   const std::string_view* names = nullptr;
   const void* hash_table = nullptr;
-  std::uint32_t hash_mask = 0;
-  std::uint16_t num_fields = 0;
-  std::int16_t pos_extra = -1;
   std::uint64_t required_mask[2] = {0ULL, 0ULL};
   std::uint64_t resettable_mask[2] = {0ULL, 0ULL};
   std::uint64_t skip_deser_mask[2] = {0ULL, 0ULL};
-  bool use_word_hash = false;
-  bool all_names_ascii = false;
-  bool no_extra_fields = false;
-  bool fail_fast = false;
-  bool has_default_or_dim = false;
-  bool slots_mode = false;
-  const MpReadFieldDesc* fields = nullptr;
   MpExtraReadFn extra_read_fn = nullptr;
   MpResetUnseenFn reset_unseen_fn = nullptr;
+  std::uint32_t fields_offset = 0;
+  std::uint32_t names_offset = 0;
+  std::uint32_t hash_offset = 0;
+  std::uint32_t hash_mask = 0;
+  std::uint16_t num_fields = 0;
+  std::int16_t pos_extra = -1;
+  std::uint8_t flags = 0;
+
+  RFL_ALWAYS_INLINE const MpReadFieldDesc* fields_ptr() const noexcept {
+    return reinterpret_cast<const MpReadFieldDesc*>(
+        reinterpret_cast<const std::byte*>(this) + fields_offset);
+  }
+
+  RFL_ALWAYS_INLINE const std::string_view* names_ptr() const noexcept {
+    return names != nullptr
+               ? names
+               : reinterpret_cast<const std::string_view*>(
+                     reinterpret_cast<const std::byte*>(this) + names_offset);
+  }
+
+  RFL_ALWAYS_INLINE const void* hash_table_ptr() const noexcept {
+    return hash_table != nullptr
+               ? hash_table
+               : (hash_offset != 0U
+                      ? static_cast<const void*>(
+                            reinterpret_cast<const std::byte*>(this) +
+                            hash_offset)
+                      : nullptr);
+  }
+
+  RFL_ALWAYS_INLINE bool use_word_hash() const noexcept {
+    return (flags & kMpReadPlanUseWordHash) != 0U;
+  }
+
+  RFL_ALWAYS_INLINE bool all_names_ascii() const noexcept {
+    return (flags & kMpReadPlanAllNamesAscii) != 0U;
+  }
+
+  RFL_ALWAYS_INLINE bool no_extra_fields() const noexcept {
+    return (flags & kMpReadPlanNoExtraFields) != 0U;
+  }
+
+  RFL_ALWAYS_INLINE bool fail_fast() const noexcept {
+    return (flags & kMpReadPlanFailFast) != 0U;
+  }
+
+  RFL_ALWAYS_INLINE bool has_default_or_dim() const noexcept {
+    return (flags & kMpReadPlanHasDefaultOrDim) != 0U;
+  }
+
+  RFL_ALWAYS_INLINE bool slots_mode() const noexcept {
+    return (flags & kMpReadPlanSlotsMode) != 0U;
+  }
 };
 
 // Type-erased root read entrypoints (single out-of-line framing + msgpackr
@@ -427,17 +497,26 @@ RFL_API std::optional<Error> mp_read_root_node_struct_in_place(
     void* const* _ptrs) noexcept;
 
 /// Root in-place entrypoint matching `ResultBuilderAccess`: on failure,
-/// destroys the pre-constructed `T` at `_raw_out` via `_destroy_fn` (when
-/// non-null) and placement-constructs `Error` directly into `_raw_out`,
-/// eliminating per-DTO `std::optional<Error>` and `Result::operator=(Error)`.
-RFL_API bool mp_read_root_struct_in_place_into_err(
+/// placement-constructs `Error` into caller-supplied `_err_buf` and returns
+/// `false` so the caller reuses `Result<T>::destroy()` via
+/// `ResultBuilderAccess::destroy_value_to_uninit` +
+/// `mp_move_and_destroy_err_into` with zero per-DTO destructor thunks.
+RFL_API bool mp_read_root_struct_in_place_into_buf(
     std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void* const* _ptrs, void* _raw_out,
-    MpResetOptFn _destroy_fn) noexcept;
+    const MpReadPlan* _plan, void* const* _ptrs, void* _err_buf) noexcept;
 
-RFL_API bool mp_read_root_node_struct_in_place_into_err(
+RFL_API bool mp_read_root_node_struct_in_place_into_buf(
     const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlan* _plan,
-    void* const* _ptrs, void* _raw_out, MpResetOptFn _destroy_fn) noexcept;
+    void* const* _ptrs, void* _err_buf) noexcept;
+
+RFL_API RFL_COLD void mp_move_and_destroy_err_into(void* _dst,
+                                                   void* _err_buf) noexcept;
+
+RFL_API RFL_COLD Error mp_null_ptr_error() noexcept;
+
+RFL_API RFL_COLD void mp_set_enum_names_only_err(
+    MpReadCtx& _ctx, std::string_view _sv, const std::string_view* _names,
+    std::size_t _n) noexcept;
 
 /// Root slots-mode entrypoint constructing `T` directly into `_raw_out` on
 /// success (`true`) or placement-constructing `Error` into `_raw_out` on

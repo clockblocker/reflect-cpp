@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../Processors.hpp"
+#include "../internal/always_inline.hpp"
 #include "../internal/direct/TypeTraits.hpp"
 #include "../parsing/Parent.hpp"
 #include "../parsing/Parser.hpp"
@@ -56,8 +57,9 @@ consteval MpWriteCustomFn select_write_root_fn() noexcept {
 
 /// Appends the native MessagePack encoding of `_obj` directly into `_out`.
 template <class... Ps>
-void write_into(const auto& _obj, std::vector<std::byte>& _out,
-                const WriteOptions& _opts = {}) {
+RFL_ALWAYS_INLINE void write_into(const auto& _obj,
+                                  std::vector<std::byte>& _out,
+                                  const WriteOptions& _opts = {}) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   internal::mp_write_root_into_vec(std::addressof(_obj),
                                    internal::select_write_root_fn<T, Ps...>(),
@@ -67,8 +69,8 @@ void write_into(const auto& _obj, std::vector<std::byte>& _out,
 /// Appends the native MessagePack encoding of `_obj` directly into a
 /// `std::string` without an intermediate `std::vector<std::byte>` copy.
 template <class... Ps>
-void write_into(const auto& _obj, std::string& _out,
-                const WriteOptions& _opts = {}) {
+RFL_ALWAYS_INLINE void write_into(const auto& _obj, std::string& _out,
+                                  const WriteOptions& _opts = {}) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   internal::mp_write_root_into_str(std::addressof(_obj),
                                    internal::select_write_root_fn<T, Ps...>(),
@@ -78,7 +80,8 @@ void write_into(const auto& _obj, std::string& _out,
 /// Serializes `_obj` directly to MessagePack bytes in a `std::vector<std::byte>`
 /// with zero external dependencies and no JSON round-trip.
 template <class... Ps>
-std::vector<std::byte> write(const auto& _obj, const WriteOptions& _opts = {}) {
+RFL_ALWAYS_INLINE std::vector<std::byte> write(
+    const auto& _obj, const WriteOptions& _opts = {}) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   return internal::mp_write_root_vec(std::addressof(_obj),
                                      internal::select_write_root_fn<T, Ps...>(),
@@ -88,7 +91,8 @@ std::vector<std::byte> write(const auto& _obj, const WriteOptions& _opts = {}) {
 /// Serializes `_obj` directly to MessagePack bytes in a `std::string` with zero
 /// external dependencies and no intermediate vector allocation.
 template <class... Ps>
-std::string write_string(const auto& _obj, const WriteOptions& _opts = {}) {
+RFL_ALWAYS_INLINE std::string write_string(const auto& _obj,
+                                           const WriteOptions& _opts = {}) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   return internal::mp_write_root_str(std::addressof(_obj),
                                      internal::select_write_root_fn<T, Ps...>(),

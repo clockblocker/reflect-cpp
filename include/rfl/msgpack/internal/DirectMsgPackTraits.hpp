@@ -167,7 +167,12 @@ consteval bool mp_type_may_contain_enum() noexcept {
     return direct_codec_may_contain_enum_v<U>;
   } else if constexpr (direct::has_effective_read_reflector_v<U> ||
                        direct::has_effective_write_reflector_v<U>) {
-    return true;
+    if constexpr (requires { typename Reflector<U>::ReflType; }) {
+      return mp_type_may_contain_enum<typename Reflector<U>::ReflType,
+                                      _depth + 1, Visited..., U>();
+    } else {
+      return true;
+    }
   } else if constexpr (direct::is_optional_v<U> || direct::is_omittable_v<U> ||
                        direct::is_present_v<U> || direct::is_unique_ptr_v<U> ||
                        direct::is_shared_ptr_v<U> || direct::is_box_v<U> ||

@@ -703,8 +703,9 @@ RFL_COLD RFL_NOINLINE void mp_write_struct_records(
     DirectMsgPackBuf& _buf, const MpWritePlan* _plan, const void* const* _ptrs,
     const MpTaggedPrefix* _prefix) {
   const std::size_t n = _plan->num_fields;
-  const MpWriteFieldDesc* const fields = _plan->fields;
-  const std::byte* const keys_blob = _plan->keys_blob;
+  const MpWriteFieldDesc* const fields = _plan->fields_ptr();
+  const std::byte* const keys_blob = _plan->keys_ptr();
+  const MpWriteExtraOps* const extra_ops = _plan->extra_ops_ptr();
   const std::size_t prefix_count = _prefix ? 1U : 0U;
 
   if (_plan->all_fixed_emit) {
@@ -738,8 +739,8 @@ RFL_COLD RFL_NOINLINE void mp_write_struct_records(
     }
   }
   const int pos_extra = _plan->pos_extra;
-  if (pos_extra >= 0 && _plan->extra_count_fn) {
-    emit_count += _plan->extra_count_fn(_ptrs[pos_extra]);
+  if (pos_extra >= 0 && extra_ops && extra_ops->extra_count_fn) {
+    emit_count += extra_ops->extra_count_fn(_ptrs[pos_extra]);
   }
 
   _buf.write_record_prefix(emit_count);
@@ -755,8 +756,8 @@ RFL_COLD RFL_NOINLINE void mp_write_struct_records(
       _buf.append_bytes(keys_blob + fields[i].key_offset, fields[i].key_size);
     }
   }
-  if (pos_extra >= 0 && _plan->extra_keys_fn) {
-    _plan->extra_keys_fn(_buf, _ptrs[pos_extra]);
+  if (pos_extra >= 0 && extra_ops && extra_ops->extra_keys_fn) {
+    extra_ops->extra_keys_fn(_buf, _ptrs[pos_extra]);
   }
   if (_prefix) {
     _buf.append_bytes(_prefix->val_bytes, _prefix->val_size);
@@ -770,8 +771,8 @@ RFL_COLD RFL_NOINLINE void mp_write_struct_records(
       mp_write_field_value_records(_buf, fields[i], _ptrs[i]);
     }
   }
-  if (pos_extra >= 0 && _plan->extra_vals_fn) {
-    _plan->extra_vals_fn(_buf, _ptrs[pos_extra]);
+  if (pos_extra >= 0 && extra_ops && extra_ops->extra_vals_fn) {
+    extra_ops->extra_vals_fn(_buf, _ptrs[pos_extra]);
   }
 }
 
@@ -1308,8 +1309,9 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
   }
 
   const std::size_t n = _plan->num_fields;
-  const MpWriteFieldDesc* const fields = _plan->fields;
-  const std::byte* const keys_blob = _plan->keys_blob;
+  const MpWriteFieldDesc* const fields = _plan->fields_ptr();
+  const std::byte* const keys_blob = _plan->keys_ptr();
+  const MpWriteExtraOps* const extra_ops = _plan->extra_ops_ptr();
   const std::size_t prefix_count = _prefix ? 1U : 0U;
   const bool all_fixed = _plan->all_fixed_emit;
   const int pos_extra = _plan->pos_extra;
@@ -1328,8 +1330,8 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
         ++emit_count;
       }
     }
-    if (pos_extra >= 0 && _plan->extra_count_fn) {
-      emit_count += _plan->extra_count_fn(_ptrs[pos_extra]);
+    if (pos_extra >= 0 && extra_ops && extra_ops->extra_count_fn) {
+      emit_count += extra_ops->extra_count_fn(_ptrs[pos_extra]);
     }
   }
 
@@ -1717,8 +1719,8 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
   }
 
   _buf.ptr = p;
-  if (!all_fixed && pos_extra >= 0 && _plan->extra_pairs_fn) {
-    _plan->extra_pairs_fn(_buf, _ptrs[pos_extra]);
+  if (!all_fixed && pos_extra >= 0 && extra_ops && extra_ops->extra_pairs_fn) {
+    extra_ops->extra_pairs_fn(_buf, _ptrs[pos_extra]);
   }
 }
 
