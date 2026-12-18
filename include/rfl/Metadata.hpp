@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace rfl {
 
@@ -105,6 +106,27 @@ struct metadata_target<T> {
 
 template <class T>
 using metadata_target_t = typename metadata_target<T>::type;
+
+template <class T>
+struct readonly_unwrap {
+  using type = std::remove_cvref_t<T>;
+};
+
+template <class T>
+  requires requires {
+    typename std::remove_cvref_t<T>::RflReadonlyTag;
+    typename std::remove_cvref_t<T>::NamedTupleType;
+  }
+struct readonly_unwrap<T> {
+  using type = typename std::remove_cvref_t<T>::NamedTupleType;
+};
+
+template <class T>
+using readonly_unwrap_t =
+    typename readonly_unwrap<std::remove_cvref_t<T>>::type;
+
+template <class T>
+using metadata_fallback_target_t = readonly_unwrap_t<metadata_target_t<T>>;
 
 template <class T>
 inline constexpr std::size_t metadata_field_offset_v =
@@ -217,31 +239,38 @@ constexpr bool has_struct_description_v =
 template <class T>
 std::string get_struct_description() {
   using U = std::remove_cvref_t<T>;
-  auto to_sv = [](const auto& _d) -> std::string_view {
-    if constexpr (std::is_pointer_v<std::remove_cvref_t<decltype(_d)>>) {
-      return _d ? std::string_view(_d) : std::string_view{};
+  auto to_owned = [](auto&& _d) -> std::string {
+    using S = std::remove_cvref_t<decltype(_d)>;
+    if constexpr (std::is_same_v<S, std::string>) {
+      return std::forward<decltype(_d)>(_d);
+    } else if constexpr (std::is_pointer_v<S>) {
+      return _d ? std::string(_d) : std::string{};
     } else {
-      return std::string_view(_d);
+      return std::string(std::string_view(_d));
     }
   };
   if constexpr (HasStructDescriptionFn<U>) {
-    return std::string(to_sv(Metadata<U>::description()));
+    return to_owned(Metadata<U>::description());
   } else if constexpr (HasStructDescriptionVar<U>) {
-    return std::string(to_sv(Metadata<U>::description));
+    return to_owned(Metadata<U>::description);
   } else {
     return {};
   }
 }
 
-inline std::optional<FieldMeta> find_field_metadata(
+inline constexpr std::optional<FieldMeta> find_field_metadata(
     const std::span<const FieldMeta> _meta, const std::string_view _wire_name,
     const std::string_view _raw_name = {}) noexcept {
   for (const auto& entry : _meta) {
-    if (entry.name == _wire_name) {
+    if (!entry.rename.empty()) {
+      if (entry.rename == _wire_name) {
+        return entry;
+      }
+    } else if (entry.name == _wire_name) {
       return entry;
     }
   }
-  if (!_raw_name.empty() && _raw_name != _wire_name) {
+  if (!_raw_name.empty()) {
     for (const auto& entry : _meta) {
       if (entry.name == _raw_name) {
         return entry;
@@ -498,6 +527,112 @@ inline constexpr bool meta_any_field_default_or_skip_read_v<MetaTraits> =
     MetaTraits::kFlags.any_skip_read;
 
 }  // namespace internal
+
+/// True when `T` (or its unwrapped `rfl::Readonly<T>` / tagged-union target)
+/// specializes `rfl::Metadata` with `fields`.
+template <class T>
+inline constexpr bool has_field_metadata_v =
+    internal::has_field_metadata_v<std::remove_cvref_t<T>> ||
+    internal::has_field_metadata_v<internal::metadata_fallback_target_t<T>>;
+
+/// True when `T` (or its unwrapped `rfl::Readonly<T>` / tagged-union target)
+/// provides `rfl::Metadata<...>::fields` with a guaranteed borrowed lifetime
+/// (static member or function returning a borrowed span/lvalue reference).
+template <class T>
+inline constexpr bool has_borrowed_field_metadata_v =
+    internal::HasFieldMetaVar<std::remove_cvref_t<T>> ||
+    internal::HasFieldMetaFn<std::remove_cvref_t<T>> ||
+    internal::HasFieldMetaVar<internal::metadata_fallback_target_t<T>> ||
+    internal::HasFieldMetaFn<internal::metadata_fallback_target_t<T>>;
+
+/// Returns a non-dangling view of out-of-band `rfl::FieldMeta` entries for `T`.
+///
+/// Rejects `rfl::Metadata<T>::fields()` functions that return owning
+/// containers by value at compile time so the returned span can never dangle.
+/// Unwraps `rfl::Readonly<T>` and tagged-union wrappers automatically when no
+/// specialization is defined directly on `T`.
+template <class T>
+inline std::span<const FieldMeta> field_metadata() {
+  using Raw = std::remove_cvref_t<T>;
+  using Fallback = internal::metadata_fallback_target_t<Raw>;
+  static_assert(
+      !internal::HasAnyFieldMetaFn<Raw> || internal::HasFieldMetaFn<Raw>,
+      "rfl::Metadata<T>::fields() must return a borrowed contiguous range "
+      "(for example, std::span<const rfl::FieldMeta> or const auto&) so the "
+      "returned view does not dangle.");
+  static_assert(
+      std::is_same_v<Raw, Fallback> ||
+          !internal::HasAnyFieldMetaFn<Fallback> ||
+          internal::HasFieldMetaFn<Fallback>,
+      "rfl::Metadata<T>::fields() must return a borrowed contiguous range "
+      "(for example, std::span<const rfl::FieldMeta> or const auto&) so the "
+      "returned view does not dangle.");
+  if constexpr (internal::HasFieldMetaFn<Raw>) {
+    auto&& r = Metadata<Raw>::fields();
+    return internal::to_field_meta_span(r);
+  } else if constexpr (internal::HasFieldMetaVar<Raw>) {
+    return internal::to_field_meta_span(Metadata<Raw>::fields);
+  } else if constexpr (!std::is_same_v<Raw, Fallback> &&
+                       internal::HasFieldMetaFn<Fallback>) {
+    auto&& r = Metadata<Fallback>::fields();
+    return internal::to_field_meta_span(r);
+  } else if constexpr (!std::is_same_v<Raw, Fallback> &&
+                       internal::HasFieldMetaVar<Fallback>) {
+    return internal::to_field_meta_span(Metadata<Fallback>::fields);
+  } else {
+    return {};
+  }
+}
+
+/// True when `T` (or its unwrapped `rfl::Readonly<T>` / tagged-union target)
+/// specializes `rfl::Metadata` with `description`.
+template <class T>
+inline constexpr bool has_struct_description_v =
+    internal::has_struct_description_v<std::remove_cvref_t<T>> ||
+    internal::has_struct_description_v<internal::metadata_fallback_target_t<T>>;
+
+/// Returns an owned copy of the out-of-band struct description for `T` (empty
+/// if none or null). Safe for static literals, nullable C-strings, and
+/// by-value `std::string description()` providers.
+template <class T>
+inline std::string struct_description() {
+  using Raw = std::remove_cvref_t<T>;
+  using Fallback = internal::metadata_fallback_target_t<Raw>;
+  if constexpr (internal::has_struct_description_v<Raw>) {
+    return internal::get_struct_description<Raw>();
+  } else if constexpr (!std::is_same_v<Raw, Fallback> &&
+                       internal::has_struct_description_v<Fallback>) {
+    return internal::get_struct_description<Fallback>();
+  } else {
+    return {};
+  }
+}
+
+/// True when `rfl::Metadata<T>::default_if_missing` (or its unwrapped
+/// `rfl::Readonly<T>` / tagged-union target) is `true`.
+template <class T>
+inline constexpr bool struct_default_if_missing_v = []() consteval {
+  using Raw = std::remove_cvref_t<T>;
+  using Fallback = internal::metadata_fallback_target_t<Raw>;
+  if constexpr (internal::HasStructDefaultIfMissing<Raw>) {
+    return Metadata<Raw>::default_if_missing;
+  } else if constexpr (!std::is_same_v<Raw, Fallback> &&
+                       internal::HasStructDefaultIfMissing<Fallback>) {
+    return Metadata<Fallback>::default_if_missing;
+  } else {
+    return false;
+  }
+}();
+
+/// Looks up a field metadata entry by processed wire name (honoring
+/// `FieldMeta::rename`) with optional fallback to the pre-processor member
+/// name `_raw_name`.
+inline constexpr std::optional<FieldMeta> find_field_metadata(
+    const std::span<const FieldMeta> _meta, const std::string_view _wire_name,
+    const std::string_view _raw_name = {}) noexcept {
+  return internal::find_field_metadata(_meta, _wire_name, _raw_name);
+}
+
 }  // namespace rfl
 
 #endif

@@ -440,3 +440,27 @@ struct rfl::Metadata<BackendEntry> {
 - **`rfl::Flatten`:** `rfl::Metadata<Inner>` attaches to `Inner`'s own schema definition (`$defs/Inner`) and serialization. When `Inner` is flattened into `Outer` via `rfl::Flatten<Inner>`, flattened fields are looked up on `rfl::Metadata<Outer>`, not on `rfl::Metadata<Inner>`.
 - **Enums:** `rfl::Metadata<MyEnum>` is ignored for enums. Use [`rfl::EnumNames`](../enums/) for wire names and [`rfl::config::enum_descriptions`](../enum_descriptions/) for enum descriptions.
 - **`rfl::TaggedUnion`:** Specializing `rfl::Metadata<Alternative>` on a tagged-union alternative struct is picked up automatically (while keeping the tagged-union discriminator field required).
+
+## Public metadata and field introspection
+
+For custom schema exporters, protocol catalogs, or documentation generators, `reflect-cpp` exposes lifetime-safe public queries and typed field traversal without relying on `rfl::internal` or re-parsing JSON Schema:
+
+- **Metadata & schema-name getters** (`<rfl/Metadata.hpp>`, `<rfl/SchemaName.hpp>`):
+  - `rfl::field_metadata<T>()` returns a borrowed `std::span<const rfl::FieldMeta>` (statically rejecting owning by-value `fields()` providers so the view cannot dangle).
+  - `rfl::struct_description<T>()` and `rfl::schema_name<T>()` return owned `std::string` values (safe for both static string literals, nullable C-strings, and by-value `std::string` provider functions).
+  - `rfl::struct_default_if_missing_v<T>` and `rfl::find_field_metadata(entries, wire_name, raw_name)` query struct defaults and field entries while honoring `FieldMeta::rename`.
+  - All getters unwrap `rfl::Readonly<T>` automatically when no specialization is defined directly on the readonly wrapper.
+- **Typed field traversal** (`<rfl/introspect.hpp>`):
+  - `rfl::for_each_field<T, Ps...>(visitor)` walks every reflected field of a struct, `rfl::NamedTuple`, `rfl::Readonly<T>`, or `rfl::Nothing` after applying processors `Ps...` and `rfl::Metadata<T>` wire traits.
+  - Each invocation receives a `rfl::FieldDescriptor` (which inherits from the non-templated `rfl::FieldInfo` runtime view so formatters can take `const rfl::FieldInfo&` without per-field template instantiations) exposing processed wire `name`, pre-processor `raw_name`, `index`, `presence` (`rfl::FieldPresence::{Required, Optional, Omittable, DefaultVal}`), `nullable`, `skip_read`, `skip_write`, effective `description` and `deprecation_message`, matched `metadata`, unwrapped `ValueType`, `ValidatedType`, and validator `Constraints` (plus `for_each_constraint(...)`).
+
+```cpp
+#include <rfl/introspect.hpp>
+#include <rfl/SnakeCaseToCamelCase.hpp>
+
+rfl::for_each_field<MyRequest, rfl::SnakeCaseToCamelCase>([](const auto& fd) {
+  using ValueT = typename std::remove_cvref_t<decltype(fd)>::ValueType;
+  // fd.name (processed wire name), fd.raw_name, fd.presence, fd.nullable,
+  // fd.description, fd.deprecation_message, fd.metadata, fd.for_each_constraint(...)
+});
+```
