@@ -33,10 +33,9 @@ struct DirectFastErrBasic {
   std::uint64_t missing_mask = 0;
 };
 
-struct DirectFastErrNoExtra {
+struct DirectFastErrNoExtra : DirectFastErrBasic {
   static constexpr std::size_t kInlineViewsCap = 16U;
-  std::uint64_t missing_mask = 0;
-  std::string_view inline_views[kInlineViewsCap]{};
+  std::string_view inline_views[kInlineViewsCap];
   // Lazily heap-allocated ONLY on escaped keys or >16 unknown keys;
   // always nullptr on the happy path and on <=16 unescaped unknown keys.
   std::vector<std::string>* extra_keys = nullptr;

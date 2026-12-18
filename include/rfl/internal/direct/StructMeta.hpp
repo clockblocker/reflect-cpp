@@ -37,7 +37,9 @@
 #include "../is_literal.hpp"
 #include "../is_validator.hpp"
 #include "../no_optionals_v.hpp"
+#include "../noinline.hpp"
 #include "../nth_element_t.hpp"
+#include "KeyMatch.hpp"
 #include "TypeTraits.hpp"
 
 namespace rfl::internal::direct {
@@ -273,6 +275,19 @@ template <class... Fields, std::size_t... _is>
 struct DirectFlatSlotsImpl<rfl::internal::MemberTypeList<Fields...>,
                            std::index_sequence<_is...>>
     : DirectSlotLeaf<_is, std::remove_cvref_t<Fields>>... {
+  static constexpr bool kTrivialDtor =
+      (std::is_trivially_destructible_v<
+           std::optional<std::remove_cvref_t<Fields>>> &&
+       ...);
+
+  DirectFlatSlotsImpl() = default;
+  DirectFlatSlotsImpl(const DirectFlatSlotsImpl&) = delete;
+  DirectFlatSlotsImpl& operator=(const DirectFlatSlotsImpl&) = delete;
+  ~DirectFlatSlotsImpl()
+    requires(kTrivialDtor || sizeof...(Fields) <= 1U)
+  = default;
+  RFL_NOINLINE ~DirectFlatSlotsImpl() noexcept {}
+
   template <std::size_t _i>
   using value_t =
       std::remove_cvref_t<rfl::internal::nth_element_t<_i, Fields...>>;
@@ -297,7 +312,7 @@ struct DirectFlatSlots<rfl::internal::MemberTypeList<Fields...>>
                           std::index_sequence_for<Fields...>> {};
 
 /// Compact-mangled named wrapper around `DirectFlatSlots` keyed only by
-/// `CleanS` so destructors and unseen-slot cold helpers do not embed expanded
+/// `CleanS` so unseen-slot cold helpers do not embed expanded
 /// `MemberTypeList<...>` types in `.strtab` / `.shstrtab`.
 template <class CleanS>
 struct DirectStructSlots
@@ -588,9 +603,10 @@ inline constexpr bool single_member_accepts_emplace_helper_v<
 /// decoding directly into caller storage (e.g. `Result<T>`), avoiding an
 /// intermediate `std::optional<T>` and move construction.
 template <class T>
-struct DirectRawSlot {
-  void* ptr = nullptr;
-  bool constructed = false;
+struct DirectRawSlot : DirectRawSlotBase {
+  DirectRawSlot() noexcept = default;
+  DirectRawSlot(void* _ptr, const bool _constructed = false) noexcept
+      : DirectRawSlotBase{_ptr, _constructed} {}
 
   RFL_ALWAYS_INLINE void emplace() {
     ::new (ptr) T();
@@ -611,6 +627,35 @@ struct DirectRawSlot {
     if (constructed) {
       (**this).~T();
       constructed = false;
+    }
+  }
+};
+
+/// Strict-aliasing-safe typed view over a `DirectRawSlotBase&` passed through
+/// type-erased out-of-line drivers.
+template <class T>
+struct DirectRawSlotRef {
+  DirectRawSlotBase& base;
+
+  RFL_ALWAYS_INLINE void emplace() {
+    ::new (base.ptr) T();
+    base.constructed = true;
+  }
+
+  template <class Arg>
+  RFL_ALWAYS_INLINE void emplace(Arg&& _arg) {
+    ::new (base.ptr) T(std::forward<Arg>(_arg));
+    base.constructed = true;
+  }
+
+  RFL_ALWAYS_INLINE T& operator*() noexcept {
+    return *std::launder(static_cast<T*>(base.ptr));
+  }
+
+  RFL_ALWAYS_INLINE void reset() noexcept {
+    if (base.constructed) {
+      (**this).~T();
+      base.constructed = false;
     }
   }
 };
@@ -638,6 +683,10 @@ RFL_ALWAYS_INLINE void emplace_reconstructed_from_slots(Target& _target,
                                DirectRawSlot<CleanS>>) {
     ::new (_target.ptr) CleanS(reconstruct_from_slots<CleanS, 0>(_slots));
     _target.constructed = true;
+  } else if constexpr (std::is_same_v<std::remove_cvref_t<Target>,
+                                      DirectRawSlotRef<CleanS>>) {
+    ::new (_target.base.ptr) CleanS(reconstruct_from_slots<CleanS, 0>(_slots));
+    _target.base.constructed = true;
   } else {
     using ExpectedSlots = DirectFlatSlots<flattened_field_type_list_t<CleanS>>;
     using Helper = EmplaceReconstructedFromSlots<CleanS>;

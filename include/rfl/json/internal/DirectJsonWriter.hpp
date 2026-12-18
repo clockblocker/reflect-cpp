@@ -163,8 +163,8 @@ struct DirectJsonWriter {
 
   template <class S>
   RFL_NOINLINE static void write_struct_outlined(DirectJsonBuf& _buf,
-                                                 const S& _s) {
-    write_struct_fields_impl<false>(_buf, _s);
+                                                 const void* const _s) {
+    write_struct_fields_impl<false>(_buf, *static_cast<const S*>(_s));
   }
 
   template <rfl::internal::StringLiteral _disc, class Alt>
@@ -514,14 +514,14 @@ struct DirectJsonWriter {
           DirectJsonFastWriters<ProcessorsType>::write_struct_flat_str(_buf,
                                                                        _v);
         } else {
-          DirectJsonFastWriters<ProcessorsType>::write_struct_flat_str_outlined(
-              _buf, _v);
+          DirectJsonFastWriters<ProcessorsType>::
+              template write_struct_flat_str_outlined<U>(_buf, &_v);
         }
       } else if constexpr (rfl::internal::direct_flattened_field_count_v<U> <=
                            3) {
         write_struct_fields_impl<false>(_buf, _v);
       } else {
-        write_struct_outlined(_buf, _v);
+        write_struct_outlined<U>(_buf, &_v);
       }
     } else if constexpr (direct::is_direct_empty_struct_v<U>) {
       _buf.ensure(2);
@@ -554,9 +554,33 @@ struct DirectJsonWriter {
 
   template <class T>
   static std::string write_str(const T& _obj) {
-    DirectJsonBuf buf;
-    write_val(buf, _obj);
-    return buf.to_string();
+    using U = std::remove_cvref_t<T>;
+    if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> &&
+                  !rfl::internal::has_reflection_type_v<U> &&
+                  !direct::has_effective_write_reflector_v<U> &&
+                  direct_max_serialized_bytes<U, ProcessorsType>() == 0) {
+      if constexpr (direct_struct_flat_str_fixed_v<U, ProcessorsType>() > 0 &&
+                    rfl::internal::direct_flattened_field_count_v<U> > 4) {
+        return write_direct_to_string_driver(
+            &DirectJsonFastWriters<ProcessorsType>::
+                template write_struct_flat_str_outlined<U>,
+            &_obj);
+      } else if constexpr (direct_struct_flat_str_fixed_v<U,
+                                                          ProcessorsType>() ==
+                               0 &&
+                           rfl::internal::direct_flattened_field_count_v<U> >
+                               3) {
+        return write_direct_to_string_driver(&write_struct_outlined<U>, &_obj);
+      } else {
+        DirectJsonBuf buf;
+        write_val(buf, _obj);
+        return buf.to_string();
+      }
+    } else {
+      DirectJsonBuf buf;
+      write_val(buf, _obj);
+      return buf.to_string();
+    }
   }
 
   template <class T>

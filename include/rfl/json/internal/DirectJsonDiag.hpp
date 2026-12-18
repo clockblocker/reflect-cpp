@@ -101,7 +101,22 @@ struct DirectDiagTaggedUnionDesc {
   std::string_view default_tag;
 };
 
+struct DirectFastErrBasic;
 struct DirectFastErrNoExtra;
+
+using DirectStructReadFieldsFn = const char* (*)(
+    const char* _p, const char* _end, void* _target_raw, int _depth,
+    const std::string_view* _ignore_key, DirectFastErrBasic* _fast_err_out,
+    bool _fresh_default);
+
+struct DirectRootStructDriverDesc {
+  DirectStructReadFieldsFn read_fields_fn;
+  const DirectDiagStructDesc* diag_desc;
+  bool fail_fast;
+  bool can_fast_err;
+  bool no_extra_fields;
+  bool inplace;
+};
 
 struct DirectReadErrorMeta {
   DirectDiagFn diag_fn;
@@ -155,6 +170,25 @@ RFL_API RFL_COLD void finish_direct_read_error_struct_flags_into_cold(
     bool _can_fast_err, std::string_view _sv, std::string_view _raw_json,
     ReadFlag _flag, const char* _start_p, const char* _end_p,
     std::uint64_t _missing_mask, const DirectFastErrNoExtra* _no_extra_err);
+
+/// Unified non-templated root struct reader driver. Executes
+/// `VariantProbeSuspendGuard`, `DirectRootStateGuard`, leading/trailing
+/// whitespace skip, opening `{` check, `read_fields_fn` invocation, and error
+/// finalization out-of-line so each monomorphized `read_direct_root<T>`
+/// compiles to a tiny wrapper without per-type destroyer thunks.
+/// Returns `true` on success (`_target` holds the parsed struct), or `false`
+/// after placement-constructing `Error` in `_err_storage`.
+RFL_API bool read_direct_root_struct_driver(
+    const DirectRootStructDriverDesc& _desc, void* _target,
+    std::string_view _sv, void* _err_storage);
+
+RFL_API bool read_direct_root_struct_flags_driver(
+    const DirectRootStructDriverDesc& _desc, void* _target,
+    std::string_view _sv, std::string_view _raw_json, ReadFlag _flag,
+    void* _err_storage);
+
+RFL_API RFL_COLD void move_and_destroy_error_into_cold(
+    void* _dst_storage, void* _src_storage) noexcept;
 
 RFL_API RFL_COLD const char* diag_skip_val_cold(const char* _p,
                                                 const char* _end,
@@ -436,7 +470,7 @@ struct DirectJsonDiag {
   struct StructDiagHolder;
 
   template <class S>
-  RFL_ALWAYS_INLINE static const DirectDiagStructDesc&
+  RFL_ALWAYS_INLINE static constexpr const DirectDiagStructDesc&
   struct_diag_desc() noexcept {
     return StructDiagHolder<std::remove_cvref_t<S>>::kBundle.desc;
   }

@@ -647,9 +647,9 @@ struct DirectJsonFastWriters {
   }
 
   template <class S>
-  RFL_NOINLINE static void write_struct_flat_str_outlined(DirectJsonBuf& _buf,
-                                                          const S& _s) {
-    write_struct_flat_str(_buf, _s);
+  RFL_NOINLINE static void write_struct_flat_str_outlined(
+      DirectJsonBuf& _buf, const void* const _s) {
+    write_struct_flat_str(_buf, *static_cast<const S*>(_s));
   }
 
   template <class E>
@@ -737,7 +737,7 @@ struct DirectJsonFastWriters {
     for (std::size_t i = 0; i < _n; ++i) {
       if (i > 0) _buf.put(',');
       if constexpr (kN > 4) {
-        write_struct_flat_str_outlined(_buf, _data[i]);
+        write_struct_flat_str_outlined<std::remove_cvref_t<E>>(_buf, &_data[i]);
       } else {
         write_struct_flat_str(_buf, _data[i]);
       }

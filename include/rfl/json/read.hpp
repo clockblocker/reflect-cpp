@@ -106,77 +106,111 @@ RFL_COLD Result<rfl::internal::wrap_in_rfl_array_t<T>> read_dom_fallback(
   return Parser<T, Processors<Ps...>>::read(r, InputVarType(doc.root));
 }
 
+template <class T, class ReaderProcessors>
+struct DirectRootStructDescHolder {
+  using ReaderT = DirectJsonReader<ReaderProcessors>;
+  using DiagT = DirectJsonDiag<ReaderProcessors>;
+  static constexpr bool kInplace =
+      rfl::internal::direct::is_default_init_safe<T>();
+  static constinit const DirectRootStructDriverDesc kDesc;
+};
+
+template <class T, class ReaderProcessors>
+inline constinit const DirectRootStructDriverDesc
+    DirectRootStructDescHolder<T, ReaderProcessors>::kDesc{
+        &ReaderT::template read_struct_fields<kInplace, T>,
+        &DiagT::template struct_diag_desc<T>(),
+        ReaderT::kFailFast,
+        ReaderT::template kCanFastErr<T>,
+        ReaderT::kNoExtraFields,
+        kInplace,
+    };
+
+#ifndef REFLECTCPP_USE_STD_EXPECTED
+template <class T, class ReaderProcessors, bool _with_flags>
+RFL_ALWAYS_INLINE Result<T> read_direct_root_struct(
+    const std::string_view _sv, const std::string_view _raw_json,
+    const ReadFlag _flag) {
+  using Builder = rfl::internal::cpp20::ResultBuilderAccess;
+  Result<T> res = Builder::make_uninit<T>();
+  alignas(Error) unsigned char err_buf[sizeof(Error)];
+  constexpr bool kInplace = rfl::internal::direct::is_default_init_safe<T>();
+  bool ok = false;
+  if constexpr (kInplace) {
+    if constexpr (std::is_trivially_default_constructible_v<T>) {
+      ::new (Builder::raw_storage(res)) T();
+      Builder::mark_value(res);
+    } else {
+      const char* p0 = _sv.data();
+      const char* const end = p0 + _sv.size();
+      while (p0 < end &&
+             (*p0 == ' ' || *p0 == '\t' || *p0 == '\n' || *p0 == '\r')) {
+        ++p0;
+      }
+      if (p0 < end && *p0 == '{') [[likely]] {
+        ::new (Builder::raw_storage(res)) T();
+        Builder::mark_value(res);
+      }
+    }
+    if constexpr (_with_flags) {
+      ok = read_direct_root_struct_flags_driver(
+          DirectRootStructDescHolder<T, ReaderProcessors>::kDesc,
+          Builder::raw_storage(res), _sv, _raw_json, _flag, err_buf);
+    } else {
+      ok = read_direct_root_struct_driver(
+          DirectRootStructDescHolder<T, ReaderProcessors>::kDesc,
+          Builder::raw_storage(res), _sv, err_buf);
+    }
+  } else {
+    rfl::internal::direct::DirectRawSlotBase raw_slot{
+        Builder::raw_storage(res), false};
+    struct RawSlotAdoptGuard {
+      Result<T>& res_ref;
+      const rfl::internal::direct::DirectRawSlotBase& slot_ref;
+      ~RawSlotAdoptGuard() noexcept {
+        if (slot_ref.constructed) {
+          Builder::mark_value(res_ref);
+        }
+      }
+    } adopt_guard{res, raw_slot};
+    if constexpr (_with_flags) {
+      ok = read_direct_root_struct_flags_driver(
+          DirectRootStructDescHolder<T, ReaderProcessors>::kDesc,
+          static_cast<void*>(&raw_slot), _sv, _raw_json, _flag, err_buf);
+    } else {
+      ok = read_direct_root_struct_driver(
+          DirectRootStructDescHolder<T, ReaderProcessors>::kDesc,
+          static_cast<void*>(&raw_slot), _sv, err_buf);
+    }
+  }
+  if (ok) [[likely]] {
+    return res;
+  }
+  Builder::destroy_value_to_uninit(res);
+  move_and_destroy_error_into_cold(Builder::raw_storage(res), err_buf);
+  Builder::mark_error(res);
+  return res;
+}
+#endif
+
 template <class T, class ReaderProcessors, bool _with_flags = false>
 Result<T> read_direct_root(const std::string_view _sv,
                            const std::string_view _raw_json = {},
                            const ReadFlag _flag = 0) {
   using ReaderT = DirectJsonReader<ReaderProcessors>;
   using DiagT = DirectJsonDiag<ReaderProcessors>;
+#ifndef REFLECTCPP_USE_STD_EXPECTED
+  using Builder = rfl::internal::cpp20::ResultBuilderAccess;
+  if constexpr (is_direct_struct_v<T, ReaderProcessors>) {
+    return read_direct_root_struct<T, ReaderProcessors, _with_flags>(
+        _sv, _raw_json, _flag);
+  }
+  const parsing::VariantProbeSuspendGuard suspend_probe;
   DirectRootStateGuard root_guard(!_with_flags);
   const char* const end = _sv.data() + _sv.size();
   const char* const start_p = skip_ws_fast(_sv.data(), end);
-#ifndef REFLECTCPP_USE_STD_EXPECTED
-  using Builder = rfl::internal::cpp20::ResultBuilderAccess;
   Result<T> res = Builder::make_uninit<T>();
-  if constexpr (is_direct_struct_v<T, ReaderProcessors>) {
-    constexpr bool kFastErr = ReaderT::template kCanFastErr<T>;
-    std::conditional_t<kFastErr, typename ReaderT::DirectFastErr, int>
-        fast_err{};
-    typename ReaderT::DirectFastErr* fast_err_ptr = nullptr;
-    if constexpr (kFastErr) {
-      fast_err_ptr = &fast_err;
-    }
-    const char* p = nullptr;
-    if (start_p < end && *start_p == '{') [[likely]] {
-      if constexpr (rfl::internal::direct::is_default_init_safe<T>()) {
-        ::new (Builder::raw_storage(res)) T();
-        Builder::mark_value(res);
-        p = ReaderT::template read_struct<true, T>(start_p, end, *res, 0,
-                                                   nullptr, fast_err_ptr,
-                                                   /*_fresh_default=*/true);
-      } else {
-        rfl::internal::direct::DirectRawSlot<T> raw_slot{
-            Builder::raw_storage(res), false};
-        p = ReaderT::template read_struct<false, T>(start_p, end, raw_slot, 0,
-                                                    nullptr, fast_err_ptr);
-        if (raw_slot.constructed) {
-          Builder::mark_value(res);
-        }
-      }
-    }
-    std::uint64_t missing_mask = 0ULL;
-    bool has_unused = false;
-    if constexpr (kFastErr) {
-      missing_mask = fast_err.missing_mask;
-      if constexpr (ReaderT::kNoExtraFields) {
-        has_unused = fast_err.has_unused_key;
-      }
-    }
-    if (p) [[likely]] {
-      p = skip_ws_fast(p, end);
-      if (p == end && !has_unused && missing_mask == 0ULL) [[likely]] {
-        return res;
-      }
-    }
-    Builder::destroy_value_to_uninit(res);
-    const DirectFastErrNoExtra* no_extra_ptr = nullptr;
-    if constexpr (kFastErr && ReaderT::kNoExtraFields) {
-      no_extra_ptr = &fast_err;
-    }
-    if constexpr (_with_flags) {
-      finish_direct_read_error_struct_flags_into_cold(
-          Builder::raw_storage(res), DiagT::template struct_diag_desc<T>(),
-          ReaderT::kFailFast, kFastErr, _sv, _raw_json, _flag, start_p, p,
-          missing_mask, no_extra_ptr);
-    } else {
-      finish_direct_read_error_struct_into_cold(
-          Builder::raw_storage(res), DiagT::template struct_diag_desc<T>(),
-          ReaderT::kFailFast, kFastErr, _sv, start_p, p, missing_mask,
-          no_extra_ptr);
-    }
-    Builder::mark_error(res);
-    return res;
-  } else if constexpr (rfl::internal::direct::is_default_init_safe<T>()) {
+  if constexpr (rfl::internal::direct::is_default_init_safe<T>()) {
     ::new (Builder::raw_storage(res)) T();
     Builder::mark_value(res);
     const char* p = ReaderT::read_val_fresh(start_p, end, *res, 0);
@@ -236,6 +270,10 @@ Result<T> read_direct_root(const std::string_view _sv,
     return res;
   }
 #else
+  const parsing::VariantProbeSuspendGuard suspend_probe;
+  DirectRootStateGuard root_guard(!_with_flags);
+  const char* const end = _sv.data() + _sv.size();
+  const char* const start_p = skip_ws_fast(_sv.data(), end);
   std::optional<T> out;
   if constexpr (ReaderT::template kCanFastErr<T>) {
     typename ReaderT::DirectFastErr fast_err{};
@@ -342,8 +380,8 @@ RFL_COLD Result<T> read_direct_with_flags(const std::string_view _json_str,
 template <class T, class... Ps>
 Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
     const std::string_view _json_str) {
-  const parsing::VariantProbeSuspendGuard suspend_probe;
   if constexpr (internal::use_direct_generic_reader_v<T, Ps...>) {
+    const parsing::VariantProbeSuspendGuard suspend_probe;
     Generic out;
     if (internal::try_read_generic_direct(_json_str, out)) [[likely]] {
       return Result<Generic>(std::move(out));
@@ -352,8 +390,15 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
   } else if constexpr (internal::use_direct_json_reader_v<T, Ps...>) {
     using ReaderProcessors =
         internal::direct_json_reader_processors_t<T, Ps...>;
+#ifndef REFLECTCPP_USE_STD_EXPECTED
+    if constexpr (internal::is_direct_struct_v<T, ReaderProcessors>) {
+      return internal::read_direct_root_struct<T, ReaderProcessors, false>(
+          _json_str, _json_str, 0);
+    }
+#endif
     return internal::read_direct_root<T, ReaderProcessors, false>(_json_str);
   } else {
+    const parsing::VariantProbeSuspendGuard suspend_probe;
     return internal::read_dom_fallback<T, Ps...>(_json_str, 0);
   }
 }

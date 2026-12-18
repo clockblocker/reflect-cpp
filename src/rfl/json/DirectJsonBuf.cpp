@@ -494,6 +494,13 @@ std::string DirectJsonBuf::to_string_large() const {
   return out;
 }
 
+std::string write_direct_to_string_driver(DirectJsonWriteFn const _fn,
+                                          const void* const _obj) {
+  DirectJsonBuf buf;
+  _fn(buf, _obj);
+  return buf.to_string();
+}
+
 void DirectJsonBuf::to_string_into_large(std::string& _out) const {
   _out.clear();
   append_chunked_no_4k_alias(_out, data, size());

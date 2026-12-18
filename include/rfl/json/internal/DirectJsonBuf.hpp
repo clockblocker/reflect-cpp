@@ -246,6 +246,14 @@ struct DirectJsonBuf {
                                    WriteFlag _flag) const;
 };
 
+using DirectJsonWriteFn = void (*)(DirectJsonBuf&, const void*);
+
+/// Out-of-line stack-buffer + string-finalization driver for outlined direct
+/// JSON writers, avoiding per-DTO 4 KiB buffer setup, `to_string()`, and
+/// exception-unwind landing pads at every `write_str<T>` call site.
+RFL_API std::string write_direct_to_string_driver(DirectJsonWriteFn _fn,
+                                                  const void* _obj);
+
 }  // namespace rfl::json::internal
 
 #endif

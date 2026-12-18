@@ -25,6 +25,7 @@
 #include <rfl/IntegerBounds.hpp>
 #include <rfl/Literal.hpp>
 #include <rfl/NoExtraFields.hpp>
+#include <rfl/Omittable.hpp>
 #include <rfl/Positional.hpp>
 #include <rfl/Rename.hpp>
 #include <rfl/Result.hpp>
@@ -2845,6 +2846,99 @@ TEST(json, direct_enum_processor_canonicalization_and_wide_struct) {
       R"({"f00":0,"f01":1,"f02":2,"f03":3,"f04":4,"f05":5,"f06":6,"f07":7,"f08":8,"f09":9,"f10":10,"f11":11,"f12":12,"f13":13,"f14":14,"f15":15,"f16":16,"f17":"oops","f18":18,"f19":19})");
   ASSERT_FALSE(wide_bad.has_value() || wide_dom.has_value());
   EXPECT_EQ(wide_bad.error().what(), wide_dom.error().what());
+}
+
+namespace root_driver_test {
+using NonEmptyStr = rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+
+struct NonDefaultSlotsDto {
+  std::optional<NonEmptyStr> opt_a;
+  std::optional<NonEmptyStr> opt_b;
+  rfl::Omittable<NonEmptyStr> omit_c;
+  NonEmptyStr req_d;
+};
+
+struct NonDefaultWithThrowDto {
+  std::optional<NonEmptyStr> opt_a;
+  NonEmptyStr req_b;
+  StatefulThrowRefl boom;
+};
+
+struct OutlinedFiveFieldDto {
+  std::string f1;
+  std::string f2;
+  std::string f3;
+  std::string f4;
+  std::string f5;
+};
+}  // namespace root_driver_test
+
+TEST(json, direct_root_driver_and_nondefault_optional_slots) {
+  using namespace root_driver_test;
+
+  // Omitted optional fields, explicit null, Omittable<Validator>, and heap
+  // strings (>15 chars) exercising read_optional_nondefault_slot +
+  // DirectFlatSlotsImpl::~DirectFlatSlotsImpl + RawSlotAdoptGuard.
+  const std::string long_a(48, 'a');
+  const std::string long_d(48, 'd');
+  const std::string valid_js =
+      R"({"opt_b":null,"omit_c":")" + long_a + R"(","req_d":")" + long_d +
+      R"("})";
+  const auto ok = rfl::json::read<NonDefaultSlotsDto>(valid_js);
+  ASSERT_TRUE(ok.has_value()) << ok.error().what();
+  EXPECT_FALSE(ok->opt_a.has_value());
+  EXPECT_FALSE(ok->opt_b.has_value());
+  ASSERT_TRUE(ok->omit_c.has_value());
+  EXPECT_EQ(ok->omit_c->value(), long_a);
+  EXPECT_EQ(ok->req_d.value(), long_d);
+
+  // Explicit null for Omittable<NonEmptyStr> must still be rejected.
+  const auto bad_omit_null = rfl::json::read<NonDefaultSlotsDto>(
+      R"({"omit_c":null,"req_d":"hello_world_long_string"})");
+  EXPECT_FALSE(bad_omit_null.has_value());
+
+  // Trailing garbage after a valid non-default-constructible root struct must
+  // destroy the already-constructed object cleanly (ASan leak check) and match
+  // DOM error behavior.
+  const std::string trailing_js = valid_js + " GARBAGE";
+  const auto trailing = rfl::json::read<NonDefaultSlotsDto>(trailing_js);
+  EXPECT_FALSE(trailing.has_value());
+  const auto trailing_ne =
+      rfl::json::read<NonDefaultSlotsDto, rfl::NoExtraFields>(trailing_js);
+  EXPECT_FALSE(trailing_ne.has_value());
+
+  // NoExtraFields rejects extra keys while preserving clean teardown of
+  // already-populated heap-allocated optional slots.
+  const auto extra = rfl::json::read<NonDefaultSlotsDto, rfl::NoExtraFields>(
+      R"({"opt_a":")" + long_a + R"(","unknown_extra":1,"req_d":")" + long_d +
+      R"("})");
+  ASSERT_FALSE(extra.has_value());
+  EXPECT_NE(extra.error().what().find("unknown_extra"), std::string::npos);
+
+  // Flagged root struct driver (`allow_comments`).
+  const auto commented = rfl::json::read<NonDefaultSlotsDto>(
+      "/* lead */ " + valid_js + " // tail\n", rfl::json::allow_comments);
+  ASSERT_TRUE(commented.has_value()) << commented.error().what();
+  EXPECT_EQ(commented->req_d.value(), long_d);
+
+  // Throwing field mid-parse after populating heap slots unwinds
+  // DirectFlatSlotsImpl without leaking.
+  StatefulThrowRefl::calls = 0;
+  const auto threw = rfl::json::read<NonDefaultWithThrowDto>(
+      R"({"opt_a":")" + long_a + R"(","req_b":")" + long_d +
+      R"(","boom":42})");
+  EXPECT_FALSE(threw.has_value());
+  EXPECT_EQ(StatefulThrowRefl::calls, 1);
+
+  // Outlined >4-field flat-str writer driver roundtrip.
+  const OutlinedFiveFieldDto five{"one_111111111111111111", "two", "three",
+                                  "four", "five_55555555555555555"};
+  const std::string five_js = rfl::json::write(five);
+  EXPECT_EQ(five_js, write_via_dom(five));
+  const auto five_rt = rfl::json::read<OutlinedFiveFieldDto>(five_js);
+  ASSERT_TRUE(five_rt.has_value()) << five_rt.error().what();
+  EXPECT_EQ(five_rt->f1, five.f1);
+  EXPECT_EQ(five_rt->f5, five.f5);
 }
 
 #endif  // RFL_JSON_FLAGS_HPP_

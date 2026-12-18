@@ -802,8 +802,9 @@ struct ResultBuilderAccess {
   RFL_ALWAYS_INLINE static void destroy_value_to_uninit(
       Result<T>& _r) noexcept {
     if (_r.state_ == Result<T>::kStateValue) {
-      if constexpr (std::is_destructible_v<std::remove_cv_t<T> >) {
-        _r.get_t().~T();
+      if constexpr (std::is_destructible_v<std::remove_cv_t<T> > &&
+                    !std::is_trivially_destructible_v<std::remove_cv_t<T> >) {
+        _r.destroy();
       }
       _r.state_ = Result<T>::kStateUninit;
     }

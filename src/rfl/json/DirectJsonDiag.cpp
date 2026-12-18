@@ -28,6 +28,7 @@ Copyright (c) 2023-2026 Code17 GmbH
 #include "rfl/json/internal/DirectJsonPrimitives.hpp"
 #include "rfl/parsing/cold_errors.hpp"
 #include "rfl/parsing/to_single_error_message.hpp"
+#include "rfl/parsing/variant_probe_state.hpp"
 #include "rfl/parsing/wrap_error.hpp"
 
 namespace rfl::json::internal {
@@ -398,6 +399,111 @@ RFL_COLD void finish_direct_read_error_struct_into_cold(
       _can_fast_err ? (_desc.default_if_missing || _desc.has_default_val)
                     : false,
       _sv, _sv, 0U, _start_p, _end_p, _missing_mask, _no_extra_err));
+}
+
+namespace {
+
+template <bool _with_flags>
+inline bool read_direct_root_struct_driver_impl(
+    const DirectRootStructDriverDesc& _desc, void* const _target,
+    const std::string_view _sv, const std::string_view _raw_json,
+    const ReadFlag _flag, void* const _err_storage) {
+  const parsing::VariantProbeSuspendGuard suspend_probe;
+  DirectRootStateGuard root_guard(!_with_flags);
+  const char* const end = _sv.data() + _sv.size();
+  const char* const start_p = skip_ws_fast(_sv.data(), end);
+
+  const char* p = nullptr;
+  std::uint64_t missing_mask = 0ULL;
+  bool has_unused = false;
+
+  if (!_desc.no_extra_fields) {
+    DirectFastErrBasic fast_err{};
+    DirectFastErrBasic* const fast_err_ptr =
+        _desc.can_fast_err ? &fast_err : nullptr;
+    if (start_p < end && *start_p == '{') [[likely]] {
+      const char* const body_p = skip_ws_fast(start_p + 1, end);
+      p = _desc.read_fields_fn(body_p, end, _target, 1, nullptr, fast_err_ptr,
+                               _desc.inplace);
+    }
+    if (_desc.can_fast_err) {
+      missing_mask = fast_err.missing_mask;
+    }
+    if (p) [[likely]] {
+      p = skip_ws_fast(p, end);
+      if (p == end && missing_mask == 0ULL) [[likely]] {
+        return true;
+      }
+    }
+    if constexpr (_with_flags) {
+      finish_direct_read_error_struct_flags_into_cold(
+          _err_storage, *_desc.diag_desc, _desc.fail_fast, _desc.can_fast_err,
+          _sv, _raw_json, _flag, start_p, p, missing_mask, nullptr);
+    } else {
+      finish_direct_read_error_struct_into_cold(
+          _err_storage, *_desc.diag_desc, _desc.fail_fast, _desc.can_fast_err,
+          _sv, start_p, p, missing_mask, nullptr);
+    }
+    return false;
+  }
+
+  DirectFastErrNoExtra fast_err{};
+  DirectFastErrBasic* const fast_err_ptr =
+      _desc.can_fast_err ? static_cast<DirectFastErrBasic*>(&fast_err)
+                         : nullptr;
+  if (start_p < end && *start_p == '{') [[likely]] {
+    const char* const body_p = skip_ws_fast(start_p + 1, end);
+    p = _desc.read_fields_fn(body_p, end, _target, 1, nullptr, fast_err_ptr,
+                             _desc.inplace);
+  }
+  if (_desc.can_fast_err) {
+    missing_mask = fast_err.missing_mask;
+    has_unused = fast_err.has_unused_key;
+  }
+  if (p) [[likely]] {
+    p = skip_ws_fast(p, end);
+    if (p == end && !has_unused && missing_mask == 0ULL) [[likely]] {
+      return true;
+    }
+  }
+  const DirectFastErrNoExtra* const no_extra_ptr =
+      _desc.can_fast_err ? &fast_err : nullptr;
+  if constexpr (_with_flags) {
+    finish_direct_read_error_struct_flags_into_cold(
+        _err_storage, *_desc.diag_desc, _desc.fail_fast, _desc.can_fast_err,
+        _sv, _raw_json, _flag, start_p, p, missing_mask, no_extra_ptr);
+  } else {
+    finish_direct_read_error_struct_into_cold(
+        _err_storage, *_desc.diag_desc, _desc.fail_fast, _desc.can_fast_err,
+        _sv, start_p, p, missing_mask, no_extra_ptr);
+  }
+  return false;
+}
+
+}  // namespace
+
+bool read_direct_root_struct_driver(const DirectRootStructDriverDesc& _desc,
+                                    void* const _target,
+                                    const std::string_view _sv,
+                                    void* const _err_storage) {
+  return read_direct_root_struct_driver_impl<false>(_desc, _target, _sv, _sv,
+                                                    0U, _err_storage);
+}
+
+bool read_direct_root_struct_flags_driver(
+    const DirectRootStructDriverDesc& _desc, void* const _target,
+    const std::string_view _sv, const std::string_view _raw_json,
+    const ReadFlag _flag, void* const _err_storage) {
+  return read_direct_root_struct_driver_impl<true>(_desc, _target, _sv,
+                                                   _raw_json, _flag,
+                                                   _err_storage);
+}
+
+RFL_COLD void move_and_destroy_error_into_cold(
+    void* const _dst_storage, void* const _src_storage) noexcept {
+  Error* const src = std::launder(static_cast<Error*>(_src_storage));
+  ::new (_dst_storage) Error(std::move(*src));
+  src->~Error();
 }
 
 RFL_COLD const char* diag_skip_val_cold(const char* _p, const char* _end,

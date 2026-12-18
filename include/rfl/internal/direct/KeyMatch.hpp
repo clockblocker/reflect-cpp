@@ -68,6 +68,13 @@ struct StructKeyHashSlot {
   std::uint8_t tag = 0U;
 };
 
+/// Non-templated base for raw placement-construction slots shared across
+/// out-of-line root drivers and `DirectRawSlot<T>` without strict-aliasing UB.
+struct DirectRawSlotBase {
+  void* ptr = nullptr;
+  bool constructed = false;
+};
+
 /// Non-templated descriptor allowing a single shared key matcher to serve all
 /// structs across slow/cold paths without emitting per-struct `match_key_fn`
 /// COMDAT functions.

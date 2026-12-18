@@ -94,6 +94,60 @@ RFL_ALWAYS_INLINE bool fast_key_eq(const char* const _a, const char* const _b,
   return std::memcmp(_a, _b, _len) == 0;
 }
 
+/// Tightened key-colon comparator specialized on compile-time `[kMinLen,
+/// kMaxLen]` bounds so structs whose `"key":` entries all fall within `8..16`
+/// or `4..8` bytes emit a single branch-free overlapping word compare with zero
+/// `memcmp` fallback or dead size branches.
+template <std::size_t _kMinLen, std::size_t _kMaxLen>
+RFL_ALWAYS_INLINE bool fast_key_colon_eq(const char* const _a,
+                                         const char* const _b,
+                                         const std::size_t _len) noexcept {
+  if constexpr (_kMinLen >= 8U && _kMaxLen <= 16U) {
+    std::uint64_t a0, b0, a1, b1;
+    std::memcpy(&a0, _a, 8);
+    std::memcpy(&b0, _b, 8);
+    std::memcpy(&a1, _a + _len - 8U, 8);
+    std::memcpy(&b1, _b + _len - 8U, 8);
+    return ((a0 ^ b0) | (a1 ^ b1)) == 0ULL;
+  } else if constexpr (_kMinLen >= 4U && _kMaxLen <= 8U) {
+    std::uint32_t a0, b0, a1, b1;
+    std::memcpy(&a0, _a, 4);
+    std::memcpy(&b0, _b, 4);
+    std::memcpy(&a1, _a + _len - 4U, 4);
+    std::memcpy(&b1, _b + _len - 4U, 4);
+    return ((a0 ^ b0) | (a1 ^ b1)) == 0U;
+  } else if constexpr (_kMinLen >= 4U && _kMaxLen <= 16U) {
+    if (_len >= 8U) {
+      std::uint64_t a0, b0, a1, b1;
+      std::memcpy(&a0, _a, 8);
+      std::memcpy(&b0, _b, 8);
+      std::memcpy(&a1, _a + _len - 8U, 8);
+      std::memcpy(&b1, _b + _len - 8U, 8);
+      return ((a0 ^ b0) | (a1 ^ b1)) == 0ULL;
+    }
+    std::uint32_t a0, b0, a1, b1;
+    std::memcpy(&a0, _a, 4);
+    std::memcpy(&b0, _b, 4);
+    std::memcpy(&a1, _a + _len - 4U, 4);
+    std::memcpy(&b1, _b + _len - 4U, 4);
+    return ((a0 ^ b0) | (a1 ^ b1)) == 0U;
+  } else if constexpr (_kMinLen > 16U) {
+    return std::memcmp(_a, _b, _len) == 0;
+  } else if constexpr (_kMinLen >= 8U) {
+    if (_len <= 16U) [[likely]] {
+      std::uint64_t a0, b0, a1, b1;
+      std::memcpy(&a0, _a, 8);
+      std::memcpy(&b0, _b, 8);
+      std::memcpy(&a1, _a + _len - 8U, 8);
+      std::memcpy(&b1, _b + _len - 8U, 8);
+      return ((a0 ^ b0) | (a1 ^ b1)) == 0ULL;
+    }
+    return std::memcmp(_a, _b, _len) == 0;
+  } else {
+    return fast_key_eq<_kMaxLen>(_a, _b, _len);
+  }
+}
+
 template <class CleanAlt, rfl::internal::StringLiteral _disc,
           bool _kUseDirectNames>
 inline constexpr bool tagged_union_owns_disc_v = []() consteval {
