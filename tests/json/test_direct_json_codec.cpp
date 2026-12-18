@@ -3001,6 +3001,275 @@ TEST(json, direct_root_driver_and_nondefault_optional_slots) {
   }
 }
 
+namespace table_reader_test {
+
+using NonEmptyStr = rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+
+struct AllInplacePrimitivesDto {
+  bool b = false;
+  std::int8_t i8 = 0;
+  std::int16_t i16 = 0;
+  std::int32_t i32 = 0;
+  std::int64_t i64 = 0;
+  std::uint8_t u8 = 0;
+  std::uint16_t u16 = 0;
+  std::uint32_t u32 = 0;
+  std::uint64_t u64 = 0;
+  long long aliased_ll = 0;
+  unsigned long long aliased_ull = 0;
+  float f32 = 0.0f;
+  double f64 = 0.0;
+  std::string s;
+  rfl::Description<"wrapped str", std::string> desc_s;
+  rfl::Rename<"renamed_twenty_byte_key_ok", std::optional<std::string>>
+      long_opt_s;
+  std::optional<bool> opt_b;
+  std::optional<std::int32_t> opt_i32;
+  std::optional<double> opt_f64;
+  rfl::Omittable<std::int64_t> omit_i64;
+  rfl::Omittable<std::string> omit_s;
+  rfl::Omittable<rfl::json::Raw> omit_raw;
+  std::optional<rfl::json::Raw> opt_raw;
+  std::string
+      super_long_key_exceeding_thirty_two_bytes_for_memcmp_fallback_path;
+};
+
+struct SlotPrimitivesDto {
+  NonEmptyStr tag;
+  bool b;
+  std::int8_t i8;
+  std::int16_t i16;
+  std::int32_t i32;
+  std::int64_t i64;
+  std::uint8_t u8;
+  std::uint16_t u16;
+  std::uint32_t u32;
+  std::uint64_t u64;
+  float f32;
+  double f64;
+  std::string s;
+  rfl::json::Raw raw;
+  std::optional<bool> opt_b;
+  std::optional<std::int64_t> opt_i64;
+  std::optional<std::string> opt_s;
+  std::optional<rfl::json::Raw> opt_raw;
+};
+
+struct AllRequiredSlotDto {
+  NonEmptyStr name;
+  std::int32_t count;
+  bool active;
+  rfl::json::Raw payload;
+};
+
+struct NonSimpleKeyDto {
+  rfl::Rename<"a\"b", std::int32_t> quoted_key = 0;
+  std::optional<std::string> note;
+  bool active = true;
+};
+
+struct LeafResumeDto {
+  std::int64_t a = 0;
+  std::int64_t b = 0;
+  std::string c;
+  bool d = false;
+};
+
+struct OptDoubleOnlyDto {
+  std::optional<double> v;
+  std::optional<std::int64_t> n;
+  bool flag = false;
+};
+
+}  // namespace table_reader_test
+
+TEST(json, direct_table_driven_struct_reader) {
+  using namespace table_reader_test;
+
+  // 1. In-place primitives, aliased long long/ull, wrappers, optional,
+  // Omittable (including Omittable<Raw> accepting null vs Omittable<string>
+  // rejecting null), 17..32B and >32B keys.
+  {
+    const std::string js =
+        R"({"b":true,"i8":-128,"i16":-32768,"i32":-2147483648,"i64":-9223372036854775808,)"
+        R"("u8":255,"u16":65535,"u32":4294967295,"u64":18446744073709551615,)"
+        R"("aliased_ll":-1234567890123,"aliased_ull":9876543210987,)"
+        R"("f32":1.5,"f64":-2.25,"s":"hello","desc_s":"peeled",)"
+        R"("renamed_twenty_byte_key_ok":"longkey_val","opt_b":null,"opt_i32":42,)"
+        R"("opt_f64":3.5,"omit_i64":99,"omit_s":"present_str","omit_raw":null,)"
+        R"("opt_raw":{"k":[1,2]},"super_long_key_exceeding_thirty_two_bytes_for_memcmp_fallback_path":"tail"})";
+    const auto r = rfl::json::read<AllInplacePrimitivesDto>(js);
+    ASSERT_TRUE(r.has_value()) << r.error().what();
+    EXPECT_TRUE(r->b);
+    EXPECT_EQ(r->i8, -128);
+    EXPECT_EQ(r->i16, -32768);
+    EXPECT_EQ(r->i32, -2147483647 - 1);
+    EXPECT_EQ(r->i64, std::numeric_limits<std::int64_t>::min());
+    EXPECT_EQ(r->u8, 255U);
+    EXPECT_EQ(r->u16, 65535U);
+    EXPECT_EQ(r->u32, 4294967295U);
+    EXPECT_EQ(r->u64, std::numeric_limits<std::uint64_t>::max());
+    EXPECT_EQ(r->aliased_ll, -1234567890123LL);
+    EXPECT_EQ(r->aliased_ull, 9876543210987ULL);
+    EXPECT_FLOAT_EQ(r->f32, 1.5f);
+    EXPECT_DOUBLE_EQ(r->f64, -2.25);
+    EXPECT_EQ(r->s, "hello");
+    EXPECT_EQ(r->desc_s.value(), "peeled");
+    ASSERT_TRUE(r->long_opt_s.value().has_value());
+    EXPECT_EQ(*r->long_opt_s.value(), "longkey_val");
+    EXPECT_FALSE(r->opt_b.has_value());
+    ASSERT_TRUE(r->opt_i32.has_value());
+    EXPECT_EQ(*r->opt_i32, 42);
+    ASSERT_TRUE(r->opt_f64.has_value());
+    EXPECT_DOUBLE_EQ(*r->opt_f64, 3.5);
+    ASSERT_TRUE(r->omit_i64.has_value());
+    EXPECT_EQ(*r->omit_i64, 99);
+    ASSERT_TRUE(r->omit_s.has_value());
+    EXPECT_EQ(*r->omit_s, "present_str");
+    ASSERT_TRUE(r->omit_raw.has_value());
+    EXPECT_EQ(r->omit_raw->str(), "null");
+    ASSERT_TRUE(r->opt_raw.has_value());
+    EXPECT_EQ(r->opt_raw->str(), R"({"k":[1,2]})");
+    EXPECT_EQ(
+        r->super_long_key_exceeding_thirty_two_bytes_for_memcmp_fallback_path,
+        "tail");
+
+    // Omittable<std::string> must reject explicit null.
+    const std::string bad_omit =
+        R"({"b":true,"i8":0,"i16":0,"i32":0,"i64":0,"u8":0,"u16":0,"u32":0,"u64":0,)"
+        R"("aliased_ll":0,"aliased_ull":0,"f32":0,"f64":0,"s":"a","desc_s":"b",)"
+        R"("omit_s":null,"super_long_key_exceeding_thirty_two_bytes_for_memcmp_fallback_path":"c"})";
+    EXPECT_FALSE(rfl::json::read<AllInplacePrimitivesDto>(bad_omit).has_value());
+
+    // Out-of-range integer checks on in-place table path.
+    const std::string bad_i8 =
+        R"({"b":true,"i8":128,"i16":0,"i32":0,"i64":0,"u8":0,"u16":0,"u32":0,"u64":0,)"
+        R"("aliased_ll":0,"aliased_ull":0,"f32":0,"f64":0,"s":"a","desc_s":"b",)"
+        R"("super_long_key_exceeding_thirty_two_bytes_for_memcmp_fallback_path":"c"})";
+    EXPECT_FALSE(rfl::json::read<AllInplacePrimitivesDto>(bad_i8).has_value());
+    const std::string bad_u8 =
+        R"({"b":true,"i8":0,"i16":0,"i32":0,"i64":0,"u8":256,"u16":0,"u32":0,"u64":0,)"
+        R"("aliased_ll":0,"aliased_ull":0,"f32":0,"f64":0,"s":"a","desc_s":"b",)"
+        R"("super_long_key_exceeding_thirty_two_bytes_for_memcmp_fallback_path":"c"})";
+    EXPECT_FALSE(rfl::json::read<AllInplacePrimitivesDto>(bad_u8).has_value());
+    const std::string bad_u32 =
+        R"({"b":true,"i8":0,"i16":0,"i32":0,"i64":0,"u8":0,"u16":0,"u32":-1,"u64":0,)"
+        R"("aliased_ll":0,"aliased_ull":0,"f32":0,"f64":0,"s":"a","desc_s":"b",)"
+        R"("super_long_key_exceeding_thirty_two_bytes_for_memcmp_fallback_path":"c"})";
+    EXPECT_FALSE(rfl::json::read<AllInplacePrimitivesDto>(bad_u32).has_value());
+  }
+
+  // 2. Slot-mode (`_inplace == false`) primitives + SlotOpt (present, null,
+  // omitted) + Raw + optional<Raw> + out-of-range rejection.
+  {
+    const std::string js =
+        R"({"tag":"ok","b":false,"i8":127,"i16":32767,"i32":2147483647,"i64":42,)"
+        R"("u8":7,"u16":8,"u32":9,"u64":10,"f32":0.25,"f64":9.75,"s":"slot_str",)"
+        R"("raw":[1,true,null],"opt_b":null,"opt_i64":-77,"opt_raw":null})";
+    const auto r = rfl::json::read<SlotPrimitivesDto>(js);
+    ASSERT_TRUE(r.has_value()) << r.error().what();
+    EXPECT_EQ(r->tag.value(), "ok");
+    EXPECT_FALSE(r->b);
+    EXPECT_EQ(r->i8, 127);
+    EXPECT_EQ(r->i16, 32767);
+    EXPECT_EQ(r->i32, 2147483647);
+    EXPECT_EQ(r->i64, 42);
+    EXPECT_EQ(r->u8, 7U);
+    EXPECT_EQ(r->u16, 8U);
+    EXPECT_EQ(r->u32, 9U);
+    EXPECT_EQ(r->u64, 10U);
+    EXPECT_FLOAT_EQ(r->f32, 0.25f);
+    EXPECT_DOUBLE_EQ(r->f64, 9.75);
+    EXPECT_EQ(r->s, "slot_str");
+    EXPECT_EQ(r->raw.str(), "[1,true,null]");
+    EXPECT_FALSE(r->opt_b.has_value());
+    ASSERT_TRUE(r->opt_i64.has_value());
+    EXPECT_EQ(*r->opt_i64, -77);
+    EXPECT_FALSE(r->opt_s.has_value());
+    EXPECT_FALSE(r->opt_raw.has_value());
+
+    // Required SlotBool / SlotString must reject explicit null.
+    const std::string bad_null_req =
+        R"({"tag":"ok","b":null,"i8":1,"i16":1,"i32":1,"i64":1,)"
+        R"("u8":1,"u16":1,"u32":1,"u64":1,"f32":1,"f64":1,"s":"x","raw":1})";
+    EXPECT_FALSE(rfl::json::read<SlotPrimitivesDto>(bad_null_req).has_value());
+
+    // All-required non-inplace struct (zero unseen-slot fill helper needed).
+    const auto ar = rfl::json::read<AllRequiredSlotDto>(
+        R"({"name":"alpha","count":-5,"active":true,"payload":{"x":1}})");
+    ASSERT_TRUE(ar.has_value()) << ar.error().what();
+    EXPECT_EQ(ar->name.value(), "alpha");
+    EXPECT_EQ(ar->count, -5);
+    EXPECT_TRUE(ar->active);
+    EXPECT_EQ(ar->payload.str(), R"({"x":1})");
+    EXPECT_FALSE(
+        rfl::json::read<AllRequiredSlotDto>(R"({"name":"alpha","count":-5})")
+            .has_value());
+  }
+
+  // 3. Non-simple key (`use_cursor == false`) + NoExtraFields + FailFast.
+  {
+    const auto r = rfl::json::read<NonSimpleKeyDto>(
+        R"({"a\"b":123,"note":"escaped_key_ok","active":false})");
+    ASSERT_TRUE(r.has_value()) << r.error().what();
+    EXPECT_EQ(r->quoted_key.value(), 123);
+    ASSERT_TRUE(r->note.has_value());
+    EXPECT_EQ(*r->note, "escaped_key_ok");
+    EXPECT_FALSE(r->active);
+
+    const auto ne = rfl::json::read<NonSimpleKeyDto, rfl::NoExtraFields,
+                                    rfl::FailFast>(
+        R"({"a\"b":123,"active":true,"extra":9})");
+    ASSERT_FALSE(ne.has_value());
+    EXPECT_NE(ne.error().what().find("extra"), std::string::npos);
+  }
+
+  // 4. kLeafStraightLine fall-through resume (out-of-order, empty {}, extra
+  // key, and missing required field with NoExtraFields).
+  {
+    const auto ooo = rfl::json::read<LeafResumeDto>(
+        R"({"d":true,"c":"rev","b":2,"a":1})");
+    ASSERT_TRUE(ooo.has_value()) << ooo.error().what();
+    EXPECT_EQ(ooo->a, 1);
+    EXPECT_EQ(ooo->b, 2);
+    EXPECT_EQ(ooo->c, "rev");
+    EXPECT_TRUE(ooo->d);
+
+    const auto with_extra = rfl::json::read<LeafResumeDto>(
+        R"({"a":1,"b":2,"c":"ok","d":false,"ignored":[1,2]})");
+    ASSERT_TRUE(with_extra.has_value()) << with_extra.error().what();
+    EXPECT_EQ(with_extra->c, "ok");
+
+    const auto reject_extra =
+        rfl::json::read<LeafResumeDto, rfl::NoExtraFields>(
+            R"({"a":1,"b":2,"c":"ok","d":false,"extra":9})");
+    ASSERT_FALSE(reject_extra.has_value());
+    EXPECT_NE(reject_extra.error().what().find("extra"), std::string::npos);
+
+    const auto empty_err = rfl::json::read<LeafResumeDto>("{}");
+    ASSERT_FALSE(empty_err.has_value());
+    EXPECT_EQ(empty_err.error().what(),
+              read_via_dom<LeafResumeDto>("{}").error().what());
+  }
+
+  // 5. allow_inf_and_nan lowercase `nan` on std::optional<double> must not be
+  // rejected by the `'n'` null fast check.
+  {
+    const auto r_nan = rfl::json::read<OptDoubleOnlyDto>(
+        R"({"v":nan,"flag":true})", rfl::json::allow_inf_and_nan);
+    ASSERT_TRUE(r_nan.has_value()) << r_nan.error().what();
+    ASSERT_TRUE(r_nan->v.has_value());
+    EXPECT_TRUE(std::isnan(*r_nan->v));
+    EXPECT_TRUE(r_nan->flag);
+
+    const auto r_null = rfl::json::read<OptDoubleOnlyDto>(
+        R"({"v":null,"flag":false})", rfl::json::allow_inf_and_nan);
+    ASSERT_TRUE(r_null.has_value()) << r_null.error().what();
+    EXPECT_FALSE(r_null->v.has_value());
+    EXPECT_FALSE(r_null->flag);
+  }
+}
+
 #endif  // RFL_JSON_FLAGS_HPP_
 
 }  // namespace test_direct_json_codec

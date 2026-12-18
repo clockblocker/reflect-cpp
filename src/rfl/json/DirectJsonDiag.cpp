@@ -15,6 +15,7 @@ Copyright (c) 2023-2026 Code17 GmbH
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,6 +24,7 @@ Copyright (c) 2023-2026 Code17 GmbH
 #include <vector>
 
 #include "rfl/internal/base64.hpp"
+#include "rfl/json/Raw.hpp"
 #include "rfl/json/internal/DirectGeneric.hpp"
 #include "rfl/json/internal/DirectJsonFastError.hpp"
 #include "rfl/json/internal/DirectJsonPrimitives.hpp"
@@ -689,6 +691,457 @@ RFL_COLD void wrap_definitive_field_error_if_set_cold(
   if (direct_reader_tls().definitive_error.has_value()) [[unlikely]] {
     wrap_definitive_field_error(_field_name);
   }
+}
+
+RFL_API const char* read_raw_json_fast(const char* _p, const char* _end,
+                                       int _depth, std::string& _out);
+
+namespace {
+
+RFL_ALWAYS_INLINE bool fast_key_colon_eq_rt(const char* const _a,
+                                            const char* const _b,
+                                            const std::size_t _len) noexcept {
+  if (_len <= 16U) [[likely]] {
+    if (_len >= 8U) [[likely]] {
+      std::uint64_t a0, b0, a1, b1;
+      std::memcpy(&a0, _a, 8);
+      std::memcpy(&b0, _b, 8);
+      std::memcpy(&a1, _a + _len - 8U, 8);
+      std::memcpy(&b1, _b + _len - 8U, 8);
+      return ((a0 ^ b0) | (a1 ^ b1)) == 0ULL;
+    }
+    if (_len >= 4U) [[likely]] {
+      std::uint32_t a0, b0, a1, b1;
+      std::memcpy(&a0, _a, 4);
+      std::memcpy(&b0, _b, 4);
+      std::memcpy(&a1, _a + _len - 4U, 4);
+      std::memcpy(&b1, _b + _len - 4U, 4);
+      return ((a0 ^ b0) | (a1 ^ b1)) == 0U;
+    }
+    return std::memcmp(_a, _b, _len) == 0;
+  }
+  if (_len <= 32U) [[likely]] {
+    std::uint64_t a0, b0, a1, b1, a2, b2, a3, b3;
+    std::memcpy(&a0, _a, 8);
+    std::memcpy(&b0, _b, 8);
+    std::memcpy(&a1, _a + 8, 8);
+    std::memcpy(&b1, _b + 8, 8);
+    std::memcpy(&a2, _a + _len - 16U, 8);
+    std::memcpy(&b2, _b + _len - 16U, 8);
+    std::memcpy(&a3, _a + _len - 8U, 8);
+    std::memcpy(&b3, _b + _len - 8U, 8);
+    return (((a0 ^ b0) | (a1 ^ b1)) | ((a2 ^ b2) | (a3 ^ b3))) == 0ULL;
+  }
+  return std::memcmp(_a, _b, _len) == 0;
+}
+
+template <class T>
+RFL_ALWAYS_INLINE void store_prim_mode(void* const _ptr,
+                                       const std::uint8_t _mode,
+                                       const T _val) noexcept {
+  if (_mode == 0U) {
+    std::memcpy(_ptr, &_val, sizeof(T));
+  } else if (_mode != 3U) {
+    static_cast<std::optional<T>*>(_ptr)->emplace(_val);
+  } else {
+    static_cast<std::optional<std::optional<T>>*>(_ptr)->emplace(_val);
+  }
+}
+
+template <class T>
+RFL_ALWAYS_INLINE void store_null_opt_typed(void* const _ptr,
+                                            const std::uint8_t _mode) noexcept {
+  if (_mode == 1U) {
+    static_cast<std::optional<T>*>(_ptr)->reset();
+  } else {
+    static_cast<std::optional<std::optional<T>>*>(_ptr)->emplace(std::nullopt);
+  }
+}
+
+void store_null_opt_by_base(void* const _ptr, const std::uint8_t _mode,
+                            const std::uint8_t _base) noexcept {
+  switch (_base) {
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseBool):
+      store_null_opt_typed<bool>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseI8):
+      store_null_opt_typed<std::int8_t>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseI16):
+      store_null_opt_typed<std::int16_t>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseI32):
+      store_null_opt_typed<std::int32_t>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseI64):
+      store_null_opt_typed<std::int64_t>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseU8):
+      store_null_opt_typed<std::uint8_t>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseU16):
+      store_null_opt_typed<std::uint16_t>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseU32):
+      store_null_opt_typed<std::uint32_t>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseU64):
+      store_null_opt_typed<std::uint64_t>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseF32):
+      store_null_opt_typed<float>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseF64):
+      store_null_opt_typed<double>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseString):
+      store_null_opt_typed<std::string>(_ptr, _mode);
+      return;
+    case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseRaw):
+      store_null_opt_typed<rfl::json::Raw>(_ptr, _mode);
+      return;
+    default:
+      return;
+  }
+}
+
+}  // namespace
+
+DirectJsonTableReadResult read_json_struct_table(
+    const char* p, const char* const _end, const void* const _plan_bundle,
+    void* const* const _field_ptrs, const int _depth,
+    const std::string_view* const _ignore_key,
+    DirectFastErrBasic* const _fast_err_out,
+    const DirectJsonTableResume* const _resume) {
+  std::uint64_t seen = 0ULL;
+  std::size_t next_idx = 0U;
+  bool finished_obj = false;
+  if (_resume) [[unlikely]] {
+    seen = _resume->seen;
+    next_idx = _resume->next_idx;
+    finished_obj = _resume->finished_obj;
+    if (!finished_obj && p >= _end) [[unlikely]] {
+      return {nullptr, seen, false};
+    }
+  } else {
+    if (p >= _end) [[unlikely]] {
+      return {nullptr, 0ULL, false};
+    }
+    if (*p == '}') {
+      ++p;
+      finished_obj = true;
+    }
+  }
+
+  const auto* const bundle_bytes =
+      static_cast<const unsigned char*>(_plan_bundle);
+  const auto& plan =
+      *reinterpret_cast<const DirectJsonReadStructPlan*>(bundle_bytes);
+  const std::size_t n = plan.n_fields;
+  const auto* const fields = reinterpret_cast<const DirectJsonReadFieldDesc*>(
+      bundle_bytes + sizeof(DirectJsonReadStructPlan));
+  const char* const key_blob = reinterpret_cast<const char*>(
+      bundle_bytes + sizeof(DirectJsonReadStructPlan) +
+      n * sizeof(DirectJsonReadFieldDesc));
+  const std::uint8_t flags = plan.flags;
+  const bool use_cursor = (flags & kDirectPlanUseCursor) != 0U;
+  const bool has_opt = (flags & kDirectPlanHasOptional) != 0U;
+  const bool no_extra = (flags & kDirectPlanNoExtraFields) != 0U;
+  const std::uint64_t req_mask = plan.required_mask;
+
+  if (!finished_obj) {
+    bool ignored_key_seen = false;
+    for (;;) {
+      int idx = -1;
+      if (use_cursor) [[likely]] {
+        while (next_idx < n && fields[next_idx].key_len == 0U) {
+          ++next_idx;
+        }
+        if (next_idx < n) [[likely]] {
+          const std::size_t cand = next_idx;
+          const DirectJsonReadFieldDesc& cf = fields[cand];
+          const std::size_t klen = cf.key_len;
+          if (static_cast<std::size_t>(_end - p) >= klen &&
+              ((seen >> cand) & 1ULL) == 0ULL &&
+              fast_key_colon_eq_rt(p, key_blob + cf.key_off, klen))
+              [[likely]] {
+            idx = static_cast<int>(cand);
+            p += klen;
+            if (p < _end && static_cast<unsigned char>(*p) <= 0x20U)
+                [[unlikely]] {
+              p = skip_ws_slow(p, _end);
+            }
+            next_idx = cand + 1U;
+          } else if (has_opt) {
+            const std::size_t skip_cand = cand + 1U;
+            if (skip_cand < n) {
+              const DirectJsonReadFieldDesc& sf = fields[skip_cand];
+              const std::size_t sklen = sf.key_len;
+              if (sklen != 0U && ((seen >> skip_cand) & 1ULL) == 0ULL &&
+                  ((req_mask >> cand) & 1ULL) == 0ULL &&
+                  static_cast<std::size_t>(_end - p) >= sklen &&
+                  fast_key_colon_eq_rt(p, key_blob + sf.key_off, sklen)) {
+                idx = static_cast<int>(skip_cand);
+                p += sklen;
+                if (p < _end && static_cast<unsigned char>(*p) <= 0x20U)
+                    [[unlikely]] {
+                  p = skip_ws_slow(p, _end);
+                }
+                next_idx = skip_cand + 1U;
+              }
+            }
+          }
+        }
+      }
+
+      if (idx < 0) [[unlikely]] {
+        DirectStructSlowArgs slow_args{
+            nullptr,
+            seen,
+            0ULL,
+            _ignore_key,
+            no_extra ? static_cast<DirectFastErrNoExtra*>(_fast_err_out)
+                     : nullptr,
+            _depth,
+            ignored_key_seen,
+        };
+        const auto res =
+            resolve_struct_key_slow(plan.slow_desc, p, _end, slow_args);
+        ignored_key_seen = slow_args.ignored_key_seen;
+        p = res.p;
+        if (res.idx < 0) {
+          if (res.idx == -1) break;
+          if (res.idx == -3) return {p, seen, true};
+          return {nullptr, seen, false};
+        }
+        idx = res.idx;
+        if (use_cursor) {
+          next_idx = static_cast<std::size_t>(idx) + 1U;
+        }
+      }
+
+      const auto uidx = static_cast<std::size_t>(idx);
+      seen |= (std::uint64_t{1} << uidx);
+      const DirectJsonReadFieldDesc& desc = fields[uidx];
+      const auto raw_kind = static_cast<std::uint8_t>(desc.kind);
+      void* const fptr = _field_ptrs[uidx];
+
+      if (raw_kind == static_cast<std::uint8_t>(DirectJsonFieldKind::Custom)) {
+        p = desc.custom_fn(p, _end, fptr, _depth);
+      } else if (raw_kind ==
+                 static_cast<std::uint8_t>(DirectJsonFieldKind::Skip)) {
+        p = skip_json_value_fast(p, _end, _depth);
+      } else {
+        const std::uint8_t mode = raw_kind >> 4;
+        const std::uint8_t base = raw_kind & 0x0FU;
+        if ((mode & 1U) != 0U && p < _end && *p == 'n' &&
+            static_cast<std::size_t>(_end - p) >= 4U &&
+            std::memcmp(p, "null", 4U) == 0) [[unlikely]] {
+          store_null_opt_by_base(fptr, mode, base);
+          p += 4;
+        } else {
+          switch (base) {
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseString): {
+              std::string* dst = nullptr;
+              if (mode == 0U) [[likely]] {
+                dst = static_cast<std::string*>(fptr);
+              } else if (mode != 3U) {
+                dst = std::addressof(
+                    static_cast<std::optional<std::string>*>(fptr)->emplace());
+              } else {
+                dst = std::addressof(
+                    *static_cast<std::optional<std::optional<std::string>>*>(
+                         fptr)
+                         ->emplace(std::in_place));
+              }
+              p = scan_string_into_fast(p, _end, *dst);
+              if (!p) [[unlikely]] {
+                if (mode == 1U || mode == 2U) {
+                  static_cast<std::optional<std::string>*>(fptr)->reset();
+                } else if (mode == 3U) {
+                  static_cast<std::optional<std::optional<std::string>>*>(fptr)
+                      ->reset();
+                }
+              }
+              break;
+            }
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseBool): {
+              bool bv = false;
+              p = scan_bool_fast(p, _end, bv);
+              if (p) [[likely]] {
+                store_prim_mode<bool>(fptr, mode, bv);
+              }
+              break;
+            }
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseI8):
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseI16):
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseI32):
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseI64): {
+              std::int64_t iv = 0;
+              p = read_int_direct_inline(p, _end, iv);
+              if (p) [[likely]] {
+                if (base == static_cast<std::uint8_t>(
+                                DirectJsonFieldKind::BaseI64)) [[likely]] {
+                  store_prim_mode<std::int64_t>(fptr, mode, iv);
+                } else if (base == static_cast<std::uint8_t>(
+                                       DirectJsonFieldKind::BaseI32)) {
+                  if (iv < std::numeric_limits<std::int32_t>::min() ||
+                      iv > std::numeric_limits<std::int32_t>::max())
+                      [[unlikely]] {
+                    p = nullptr;
+                  } else {
+                    store_prim_mode<std::int32_t>(
+                        fptr, mode, static_cast<std::int32_t>(iv));
+                  }
+                } else if (base == static_cast<std::uint8_t>(
+                                       DirectJsonFieldKind::BaseI16)) {
+                  if (iv < std::numeric_limits<std::int16_t>::min() ||
+                      iv > std::numeric_limits<std::int16_t>::max())
+                      [[unlikely]] {
+                    p = nullptr;
+                  } else {
+                    store_prim_mode<std::int16_t>(
+                        fptr, mode, static_cast<std::int16_t>(iv));
+                  }
+                } else {
+                  if (iv < std::numeric_limits<std::int8_t>::min() ||
+                      iv > std::numeric_limits<std::int8_t>::max())
+                      [[unlikely]] {
+                    p = nullptr;
+                  } else {
+                    store_prim_mode<std::int8_t>(fptr, mode,
+                                                 static_cast<std::int8_t>(iv));
+                  }
+                }
+              }
+              break;
+            }
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseU8):
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseU16):
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseU32):
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseU64): {
+              std::uint64_t uv = 0;
+              p = read_int_direct_inline(p, _end, uv);
+              if (p) [[likely]] {
+                if (base == static_cast<std::uint8_t>(
+                                DirectJsonFieldKind::BaseU64)) [[likely]] {
+                  store_prim_mode<std::uint64_t>(fptr, mode, uv);
+                } else if (base == static_cast<std::uint8_t>(
+                                       DirectJsonFieldKind::BaseU32)) {
+                  if (uv > std::numeric_limits<std::uint32_t>::max())
+                      [[unlikely]] {
+                    p = nullptr;
+                  } else {
+                    store_prim_mode<std::uint32_t>(
+                        fptr, mode, static_cast<std::uint32_t>(uv));
+                  }
+                } else if (base == static_cast<std::uint8_t>(
+                                       DirectJsonFieldKind::BaseU16)) {
+                  if (uv > std::numeric_limits<std::uint16_t>::max())
+                      [[unlikely]] {
+                    p = nullptr;
+                  } else {
+                    store_prim_mode<std::uint16_t>(
+                        fptr, mode, static_cast<std::uint16_t>(uv));
+                  }
+                } else {
+                  if (uv > std::numeric_limits<std::uint8_t>::max())
+                      [[unlikely]] {
+                    p = nullptr;
+                  } else {
+                    store_prim_mode<std::uint8_t>(
+                        fptr, mode, static_cast<std::uint8_t>(uv));
+                  }
+                }
+              }
+              break;
+            }
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseF64):
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseF32): {
+              double dv = 0.0;
+              p = scan_f64_hot(p, _end, dv);
+              if (p) [[likely]] {
+                if (base == static_cast<std::uint8_t>(
+                                DirectJsonFieldKind::BaseF64)) [[likely]] {
+                  store_prim_mode<double>(fptr, mode, dv);
+                } else {
+                  store_prim_mode<float>(fptr, mode, static_cast<float>(dv));
+                }
+              }
+              break;
+            }
+            case static_cast<std::uint8_t>(DirectJsonFieldKind::BaseRaw): {
+              std::string raw_out;
+              p = read_raw_json_fast(p, _end, _depth, raw_out);
+              if (p) [[likely]] {
+                rfl::json::Raw raw_val =
+                    rfl::json::Raw::from_trusted_string(std::move(raw_out));
+                if (mode == 0U) {
+                  *static_cast<rfl::json::Raw*>(fptr) = std::move(raw_val);
+                } else if (mode != 3U) {
+                  static_cast<std::optional<rfl::json::Raw>*>(fptr)->emplace(
+                      std::move(raw_val));
+                } else {
+                  static_cast<std::optional<std::optional<rfl::json::Raw>>*>(
+                      fptr)
+                      ->emplace(std::move(raw_val));
+                }
+              }
+              break;
+            }
+            default:
+              p = nullptr;
+              break;
+          }
+        }
+      }
+
+      if (!p) [[unlikely]] {
+        wrap_definitive_field_error_if_set_cold(
+            plan.slow_desc.key_match.names[uidx]);
+        return {nullptr, seen, false};
+      }
+
+      if (p < _end && *p == ',') [[likely]] {
+        p = skip_ws_fast(p + 1, _end);
+        continue;
+      }
+      if (p < _end && *p == '}') {
+        ++p;
+        break;
+      }
+      p = skip_ws_fast(p, _end);
+      if (p < _end && *p == ',') [[likely]] {
+        p = skip_ws_fast(p + 1, _end);
+        continue;
+      }
+      if (p < _end && *p == '}') {
+        ++p;
+        break;
+      }
+      return {nullptr, seen, false};
+    }
+  }
+
+  const std::uint64_t missing = req_mask & ~seen;
+  if (no_extra) {
+    if (_fast_err_out &&
+        static_cast<DirectFastErrNoExtra*>(_fast_err_out)->has_unused_key)
+        [[unlikely]] {
+      if (missing != 0ULL) {
+        _fast_err_out->missing_mask = missing;
+      }
+      return {p, seen, true};
+    }
+  }
+  if (missing != 0ULL) [[unlikely]] {
+    if (_fast_err_out) {
+      _fast_err_out->missing_mask = missing;
+      return {p, seen, true};
+    }
+    return {nullptr, seen, false};
+  }
+  return {p, seen, false};
 }
 
 RFL_COLD const char* diag_bool_cold(const char* _p, const char* _end,

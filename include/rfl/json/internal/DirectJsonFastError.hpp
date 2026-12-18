@@ -117,6 +117,115 @@ RFL_API RFL_COLD void wrap_definitive_field_error_if_set_cold(
     std::string_view _field_name);
 
 // ---------------------------------------------------------------------------
+// Table-Driven Direct JSON Struct Reader Descriptor & Driver (DirectJsonDiag.cpp)
+// ---------------------------------------------------------------------------
+
+/// Low 4 bits encode base primitive kind (0..12); bits 4..5 encode target
+/// storage mode:
+///   0x00 = InPlace (`T*`, integral writes via memcpy for alias safety)
+///   0x10 = Opt     (`std::optional<T>*`, accepts `null` -> reset)
+///   0x20 = Slot    (`std::optional<T>*`, rejects `null`; used for
+///                   non-inplace required fields and in-place `Omittable<T>`)
+///   0x30 = SlotOpt (`std::optional<std::optional<T>>*`, accepts `null` ->
+///                   emplace(nullopt))
+/// Special sentinel values:
+///   0xFE = Custom (`desc.custom_fn(p, _end, field_ptr, _depth)`)
+///   0xFF = Skip   (`kMetaSkipReadMask`: `skip_json_value_fast`)
+enum class DirectJsonFieldKind : std::uint8_t {
+  BaseBool = 0,
+  BaseI8 = 1,
+  BaseI16 = 2,
+  BaseI32 = 3,
+  BaseI64 = 4,
+  BaseU8 = 5,
+  BaseU16 = 6,
+  BaseU32 = 7,
+  BaseU64 = 8,
+  BaseF32 = 9,
+  BaseF64 = 10,
+  BaseString = 11,
+  BaseRaw = 12,
+
+  ModeInPlace = 0x00U,
+  ModeOpt = 0x10U,
+  ModeSlot = 0x20U,
+  ModeSlotOpt = 0x30U,
+
+  Custom = 0xFEU,
+  Skip = 0xFFU,
+};
+
+constexpr DirectJsonFieldKind make_json_field_kind(
+    const DirectJsonFieldKind _mode, const DirectJsonFieldKind _base) noexcept {
+  return static_cast<DirectJsonFieldKind>(static_cast<std::uint8_t>(_mode) |
+                                          static_cast<std::uint8_t>(_base));
+}
+
+using DirectJsonFieldReadFn = const char* (*)(const char* _p, const char* _end,
+                                              void* _field_ptr, int _depth);
+
+struct DirectJsonReadFieldDesc {
+  DirectJsonFieldReadFn custom_fn;
+  std::uint16_t key_off;
+  std::uint16_t key_len;
+  DirectJsonFieldKind kind;
+  std::uint8_t pad[3]{};
+};
+
+inline constexpr std::uint8_t kDirectPlanUseCursor = 1U << 0;
+inline constexpr std::uint8_t kDirectPlanHasOptional = 1U << 1;
+inline constexpr std::uint8_t kDirectPlanNoExtraFields = 1U << 2;
+inline constexpr std::uint8_t kDirectPlanFailFast = 1U << 3;
+
+struct DirectJsonReadStructPlan {
+  DirectStructSlowDesc slow_desc;
+  std::uint64_t required_mask;
+  std::uint16_t n_fields;
+  std::uint8_t flags;
+  std::uint8_t pad[5]{};
+};
+
+static_assert(sizeof(DirectJsonReadStructPlan) %
+                  alignof(DirectJsonReadFieldDesc) ==
+              0U);
+
+/// Single packed standard-layout COMDAT bundle holding the plan header,
+/// per-field descriptors, and `"key":` byte blob contiguously so each struct
+/// emits only ONE `.data.rel.ro` COMDAT section with zero internal relocations.
+template <std::size_t _kN, std::size_t _kBlobBytes>
+struct DirectJsonReadPlanStorage {
+  DirectJsonReadStructPlan plan;
+  DirectJsonReadFieldDesc fields[_kN];
+  char key_blob[_kBlobBytes];
+};
+
+using DirectJsonReadPlanStorageSample = DirectJsonReadPlanStorage<1U, 8U>;
+static_assert(offsetof(DirectJsonReadPlanStorageSample, plan) == 0U);
+static_assert(offsetof(DirectJsonReadPlanStorageSample, fields) ==
+              sizeof(DirectJsonReadStructPlan));
+static_assert(offsetof(DirectJsonReadPlanStorageSample, key_blob) ==
+              sizeof(DirectJsonReadStructPlan) +
+                  sizeof(DirectJsonReadFieldDesc));
+
+struct DirectJsonTableResume {
+  std::uint64_t seen;
+  std::size_t next_idx;
+  bool finished_obj;
+};
+
+struct DirectJsonTableReadResult {
+  const char* p;
+  std::uint64_t seen_mask;
+  bool deferred_err;
+};
+
+RFL_API DirectJsonTableReadResult read_json_struct_table(
+    const char* _p, const char* _end, const void* _plan_bundle,
+    void* const* _field_ptrs, int _depth, const std::string_view* _ignore_key,
+    DirectFastErrBasic* _fast_err_out,
+    const DirectJsonTableResume* _resume = nullptr);
+
+// ---------------------------------------------------------------------------
 // GeoJSON Coordinate-Pair Vector Fast Loop
 // ---------------------------------------------------------------------------
 
