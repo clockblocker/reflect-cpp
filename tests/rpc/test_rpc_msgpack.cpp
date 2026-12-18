@@ -355,6 +355,10 @@ TEST(MsgPackNativeTest, JsonCompatiblePresetRejectsNonJsonValuesRecursively) {
                                   0xff, 0xfe});
   EXPECT_TRUE(mp::read<KnownOnly>(bad_utf8).has_value());
   EXPECT_FALSE(mp::read<KnownOnly>(bad_utf8, strict).has_value());
+  const auto bad_utf8_raw = rfl::msgpack::Raw::from_bytes(bad_utf8);
+  ASSERT_TRUE(bad_utf8_raw.has_value());
+  EXPECT_TRUE(bad_utf8_raw->to_generic().has_value());
+  EXPECT_FALSE(bad_utf8_raw->to_generic(strict).has_value());
 
   // Map with unknown field holding NaN float64
   const auto bad_nan = bytes_of({0x82, 0xa2, 'o', 'k', 0x01, 0xa1, 'f', 0xcb,
@@ -421,6 +425,16 @@ TEST(MsgPackNativeTest, RejectsMalformedDepthAndOversizedLengths) {
 
   // Trailing bytes
   EXPECT_FALSE(mp::read<int>(bytes_of({0x01, 0x02})).has_value());
+
+  // Negative integer to unsigned type matches JSON out-of-range error wording.
+  const auto neg_to_u32 = mp::read<std::uint32_t>(mp::write(-1));
+  ASSERT_FALSE(neg_to_u32.has_value());
+  EXPECT_NE(neg_to_u32.error().what().find("out of range"), std::string::npos);
+
+  const auto u64_to_i32 =
+      mp::read<std::int32_t>(mp::write(std::numeric_limits<std::uint64_t>::max()));
+  ASSERT_FALSE(u64_to_i32.has_value());
+  EXPECT_NE(u64_to_i32.error().what().find("out of range"), std::string::npos);
 
   // Oversized array32 length (0xffffffff) in 5 bytes must NOT OOM
   const auto huge_arr = bytes_of({0xdd, 0xff, 0xff, 0xff, 0xff});

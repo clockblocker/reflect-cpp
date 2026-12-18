@@ -156,10 +156,10 @@ class Raw {
     return Raw(std::move(out), false);
   }
 
-  Result<Generic> to_generic() const noexcept {
+  Result<Generic> to_generic(
+      const native::ReadOptions& _opts = {}) const noexcept {
     native::internal::MsgPackDoc doc;
-    if (auto err = native::internal::parse_doc(bytes_, native::ReadOptions{},
-                                               doc, true)) {
+    if (auto err = native::internal::parse_doc(bytes_, _opts, doc, true)) {
       return error(std::move(*err));
     }
     return native::internal::node_to_generic(doc, doc.root);

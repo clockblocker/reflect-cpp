@@ -1865,17 +1865,17 @@ struct Reader {
         if (k == internal::NodeKind::Uint) {
           if (n.data.u_val >
               static_cast<std::uint64_t>(std::numeric_limits<U>::max())) {
-            return error("Integer value out of range for unsigned type.");
+            return error("Integer is out of range for the target type.");
           }
           return static_cast<U>(n.data.u_val);
         }
         if (k == internal::NodeKind::Int) {
           if (n.data.i_val < 0) {
-            return error("Negative integer cannot be cast to unsigned type.");
+            return error("Integer is out of range for the target type.");
           }
           const auto uv = static_cast<std::uint64_t>(n.data.i_val);
           if (uv > static_cast<std::uint64_t>(std::numeric_limits<U>::max())) {
-            return error("Integer value out of range for unsigned type.");
+            return error("Integer is out of range for the target type.");
           }
           return static_cast<U>(uv);
         }
@@ -1887,14 +1887,14 @@ struct Reader {
                   static_cast<std::int64_t>(std::numeric_limits<U>::min()) ||
               n.data.i_val >
                   static_cast<std::int64_t>(std::numeric_limits<U>::max())) {
-            return error("Integer value out of range for signed type.");
+            return error("Integer is out of range for the target type.");
           }
           return static_cast<U>(n.data.i_val);
         }
         if (k == internal::NodeKind::Uint) {
           if (n.data.u_val >
               static_cast<std::uint64_t>(std::numeric_limits<U>::max())) {
-            return error("Integer value out of range for signed type.");
+            return error("Integer is out of range for the target type.");
           }
           return static_cast<U>(n.data.u_val);
         }
