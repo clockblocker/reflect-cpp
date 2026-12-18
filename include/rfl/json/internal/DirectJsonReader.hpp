@@ -1726,7 +1726,7 @@ struct DirectJsonReader {
             return nullptr;
           }
         }
-        _target.emplace(direct::reconstruct_from_slots<CleanS, 0>(storage));
+        direct::emplace_reconstructed_from_slots<CleanS>(_target, storage);
       }
       return p;
     }

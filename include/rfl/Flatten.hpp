@@ -6,7 +6,17 @@
 #include <type_traits>
 #include <utility>
 
+#include "internal/always_inline.hpp"
+
 namespace rfl {
+
+namespace internal {
+
+struct flatten_in_place_invoke_t {
+  explicit flatten_in_place_invoke_t() = default;
+};
+
+}  // namespace internal
 
 /// Used to embed another struct into the generated output.
 /// When serializing, the fields of the embedded struct are flattened into the parent.
@@ -20,19 +30,29 @@ struct Flatten {
 
   /// Constructs a Flatten from a const reference to the underlying type.
   /// @param _value The value to wrap
-  Flatten(const Type& _value) : value_(_value) {}
+  RFL_ALWAYS_INLINE Flatten(const Type& _value) : value_(_value) {}
 
   /// Constructs a Flatten from an rvalue reference to the underlying type.
   /// @param _value The value to wrap (will be moved)
-  Flatten(Type&& _value) noexcept : value_(std::forward<Type>(_value)) {}
+  RFL_ALWAYS_INLINE Flatten(Type&& _value) noexcept
+      : value_(std::forward<Type>(_value)) {}
 
   /// Copy constructor.
   /// @param _f The Flatten to copy from
-  Flatten(const Flatten& _f) = default;
+  RFL_ALWAYS_INLINE Flatten(const Flatten& _f) = default;
 
   /// Move constructor.
   /// @param _f The Flatten to move from
-  Flatten(Flatten&& _f) noexcept = default;
+  RFL_ALWAYS_INLINE Flatten(Flatten&& _f) noexcept = default;
+
+  /// Constructs a `Flatten` directly in-place from a factory returning a
+  /// prvalue `Type` (enabling C++17 guaranteed copy elision without adding a
+  /// multi-argument public constructor that would affect `rfl::num_fields`).
+  template <class Fn>
+  RFL_ALWAYS_INLINE static Flatten emplace_from(Fn&& _fn) {
+    return Flatten(internal::flatten_in_place_invoke_t{},
+                   std::forward<Fn>(_fn));
+  }
 
   /// Constructs from another Flatten with a different but compatible type.
   /// @tparam U The type of the other Flatten
@@ -180,6 +200,12 @@ struct Flatten {
 
   /// The underlying value.
   Type value_;
+
+ private:
+  template <class Fn>
+  RFL_ALWAYS_INLINE explicit Flatten(internal::flatten_in_place_invoke_t,
+                                     Fn&& _fn)
+      : value_(std::forward<Fn>(_fn)()) {}
 };
 
 }  // namespace rfl

@@ -494,13 +494,23 @@ inline constexpr bool is_direct_struct_base_v = []() consteval {
 template <class S, std::size_t _offset, class SlotsT>
 RFL_ALWAYS_INLINE S reconstruct_from_slots(SlotsT& _slots);
 
+template <class Sub, std::size_t _offset, class SlotsT>
+struct ReconstructSubFromSlots {
+  SlotsT& slots_;
+
+  RFL_ALWAYS_INLINE Sub operator()() const {
+    return reconstruct_from_slots<Sub, _offset>(slots_);
+  }
+};
+
 template <class FieldT, std::size_t _offset, class SlotsT>
 RFL_ALWAYS_INLINE std::remove_cvref_t<FieldT> reconstruct_one_member(
     SlotsT& _slots) {
   using U = std::remove_cvref_t<FieldT>;
   if constexpr (rfl::internal::is_flatten_field<U>::value) {
     using Sub = std::remove_cvref_t<typename U::Type>;
-    return U{reconstruct_from_slots<Sub, _offset>(_slots)};
+    return U::emplace_from(
+        ReconstructSubFromSlots<Sub, _offset, SlotsT>{_slots});
   } else {
     return std::move(*get_slot<_offset>(_slots));
   }
@@ -519,19 +529,56 @@ compute_member_slot_offsets(
   return out;
 }
 
+template <class S, std::size_t _offset, class SlotsT, class... Ms,
+          std::size_t... _is>
+RFL_ALWAYS_INLINE S reconstruct_from_slots_impl(
+    SlotsT& _slots, rfl::internal::MemberTypeList<Ms...>,
+    std::index_sequence<_is...>) {
+  constexpr auto kOffsets =
+      compute_member_slot_offsets(rfl::internal::MemberTypeList<Ms...>{});
+  return S{reconstruct_one_member<Ms, _offset + kOffsets[_is]>(_slots)...};
+}
+
 template <class S, std::size_t _offset, class SlotsT>
 RFL_ALWAYS_INLINE S reconstruct_from_slots(SlotsT& _slots) {
   using Members = rfl::internal::member_type_list_t<std::remove_cvref_t<S>>;
-  return
-      [&]<class... Ms, std::size_t... _is>(rfl::internal::MemberTypeList<Ms...>,
-                                           std::index_sequence<_is...>)
-          -> S {
-        constexpr auto kOffsets =
-            compute_member_slot_offsets(rfl::internal::MemberTypeList<Ms...>{});
-        return S{
-            reconstruct_one_member<Ms, _offset + kOffsets[_is]>(_slots)...};
-      }(Members{},
-          std::make_index_sequence<rfl::num_fields<std::remove_cvref_t<S>>>{});
+  return reconstruct_from_slots_impl<S, _offset>(
+      _slots, Members{},
+      std::make_index_sequence<rfl::num_fields<std::remove_cvref_t<S>>>{});
+}
+
+template <class S>
+struct EmplaceReconstructedFromSlots {
+  using SlotsT = DirectFlatSlots<flattened_field_type_list_t<S>>;
+  SlotsT& slots_;
+
+  RFL_ALWAYS_INLINE operator S() const {
+    return reconstruct_from_slots<S, 0>(slots_);
+  }
+};
+
+template <class Helper, class MemberList>
+inline constexpr bool single_member_accepts_emplace_helper_v = false;
+
+template <class Helper, class OnlyMember>
+inline constexpr bool single_member_accepts_emplace_helper_v<
+    Helper, rfl::internal::MemberTypeList<OnlyMember>> =
+    std::is_constructible_v<std::remove_cvref_t<OnlyMember>, Helper>;
+
+template <class S, class Target, class SlotsT>
+RFL_ALWAYS_INLINE void emplace_reconstructed_from_slots(Target& _target,
+                                                        SlotsT& _slots) {
+  using CleanS = std::remove_cvref_t<S>;
+  using ExpectedSlots = DirectFlatSlots<flattened_field_type_list_t<CleanS>>;
+  using Helper = EmplaceReconstructedFromSlots<CleanS>;
+  using Members = rfl::internal::member_type_list_t<CleanS>;
+  if constexpr (std::is_same_v<std::remove_cvref_t<SlotsT>, ExpectedSlots> &&
+                !single_member_accepts_emplace_helper_v<Helper, Members> &&
+                requires { _target.emplace(Helper{_slots}); }) {
+    _target.emplace(Helper{_slots});
+  } else {
+    _target.emplace(reconstruct_from_slots<CleanS, 0>(_slots));
+  }
 }
 
 template <std::size_t _kN>
