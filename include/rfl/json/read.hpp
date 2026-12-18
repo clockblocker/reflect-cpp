@@ -48,12 +48,20 @@ inline constexpr bool use_direct_generic_reader_v =
                                                        Processors<Ps...>> &&
     !rfl::internal::has_read_reflector<Generic>;
 
+template <class T, class ProcessorsType>
+consteval bool fail_fast_blocks_direct_reader() noexcept {
+  if constexpr (rfl::internal::fail_fast_v<ProcessorsType>) {
+    return rfl::internal::direct::fail_fast_has_user_reflection<T>();
+  } else {
+    return false;
+  }
+}
+
 template <class T, class... Ps>
 inline constexpr bool use_direct_json_reader_v =
     std::is_same_v<T, std::remove_cvref_t<T>> &&
     !rfl::internal::allow_raw_ptrs_v<Processors<Ps...>> &&
-    !(rfl::internal::fail_fast_v<Processors<Ps...>> &&
-      rfl::internal::direct::fail_fast_has_user_reflection<T>()) &&
+    !fail_fast_blocks_direct_reader<T, Processors<Ps...>>() &&
     is_direct_json_read_root_v<T, Processors<Ps...>> &&
     !DirectJsonLegacyHooks<>::template has_read_hook_v<T, Processors<Ps...>>;
 
@@ -79,6 +87,87 @@ RFL_COLD Result<rfl::internal::wrap_in_rfl_array_t<T>> read_dom_fallback(
   return Parser<T, Processors<Ps...>>::read(r, InputVarType(doc.root));
 }
 
+template <class T, class ReaderProcessors, bool _with_flags = false>
+Result<T> read_direct_root(const std::string_view _sv,
+                           const std::string_view _raw_json = {},
+                           const ReadFlag _flag = 0) {
+  using ReaderT = DirectJsonReader<ReaderProcessors>;
+  using DiagT = DirectJsonDiag<ReaderProcessors>;
+  DirectRootStateGuard root_guard(!_with_flags);
+  const char* const end = _sv.data() + _sv.size();
+  const char* const start_p = skip_ws_fast(_sv.data(), end);
+  std::optional<T> out;
+  if constexpr (ReaderT::template kCanFastErr<T>) {
+    typename ReaderT::DirectFastErr fast_err{};
+    const char* p = nullptr;
+    if (start_p < end && *start_p == '{') [[likely]] {
+      if constexpr (rfl::internal::direct::is_default_init_safe<T>()) {
+        out.emplace();
+        p = ReaderT::template read_struct<true, T>(start_p, end, *out, 0,
+                                                   nullptr, &fast_err,
+                                                   /*_fresh_default=*/true);
+      } else {
+        p = ReaderT::template read_struct<false, T>(start_p, end, out, 0,
+                                                    nullptr, &fast_err);
+      }
+    }
+    if (p) [[likely]] {
+      p = skip_ws_fast(p, end);
+      bool has_unused = false;
+      if constexpr (ReaderT::kNoExtraFields) {
+        has_unused = fast_err.has_unused_key;
+      }
+      if (p == end && !has_unused && fast_err.missing_mask == 0ULL) [[likely]] {
+        return Result<T>(std::move(*out));
+      }
+    }
+    using M = typename ReaderT::template StructMeta<T>;
+    static constexpr DirectReadErrorMeta kErrMeta{
+        DiagT::template diag_fn_for<T>(),
+        M::Names::names_.data(),
+        M::kN,
+        ReaderT::kFailFast,
+        ReaderT::kNoExtraFields,
+        M::kDefaultIfMissing || M::kHasDefaultVal,
+    };
+    const DirectFastErrNoExtra* no_extra_ptr = nullptr;
+    if constexpr (ReaderT::kNoExtraFields) {
+      no_extra_ptr = &fast_err;
+    }
+    if constexpr (_with_flags) {
+      return error(finish_direct_read_error_flags_cold(
+          kErrMeta, _sv, _raw_json, _flag, start_p, p, fast_err.missing_mask,
+          no_extra_ptr));
+    } else {
+      return error(finish_direct_read_error_cold(
+          kErrMeta, _sv, start_p, p, fast_err.missing_mask, no_extra_ptr));
+    }
+  } else {
+    const char* p = ReaderT::read_val_opt(start_p, end, out, 0);
+    if (p) [[likely]] {
+      p = skip_ws_fast(p, end);
+      if (p == end) [[likely]] {
+        return Result<T>(std::move(*out));
+      }
+    }
+    static constexpr DirectReadErrorMeta kErrMeta{
+        DiagT::template diag_fn_for<T>(),
+        nullptr,
+        0U,
+        ReaderT::kFailFast,
+        false,
+        false,
+    };
+    if constexpr (_with_flags) {
+      return error(finish_direct_read_error_flags_cold(
+          kErrMeta, _sv, _raw_json, _flag, start_p, p, 0ULL, nullptr));
+    } else {
+      return error(finish_direct_read_error_cold(kErrMeta, _sv, start_p, p,
+                                                 0ULL, nullptr));
+    }
+  }
+}
+
 template <class T, class ReaderProcessors>
 RFL_COLD Result<T> read_direct_with_flags(const std::string_view _json_str,
                                           const ReadFlag _flag) {
@@ -92,25 +181,7 @@ RFL_COLD Result<T> read_direct_with_flags(const std::string_view _json_str,
     }
   }
   DirectAllowInfNanGuard inf_guard((_flag & allow_inf_and_nan) != 0U);
-  std::optional<T> out;
-  std::optional<Error> fast_err;
-  if (DirectJsonReader<ReaderProcessors>::template try_read_str<T, false>(
-          sv, out, fast_err)) [[likely]] {
-    if (fast_err.has_value()) [[unlikely]] {
-      if constexpr (rfl::internal::no_extra_fields_v<ReaderProcessors> &&
-                    rfl::internal::fail_fast_v<ReaderProcessors>) {
-        std::string syn_err;
-        if (!validate_json_syntax_cold(sv, syn_err,
-                                       _flag & allow_inf_and_nan)) {
-          return error(std::move(syn_err));
-        }
-      }
-      return error(std::move(*fast_err));
-    }
-    return Result<T>(std::move(*out));
-  }
-  return error(DirectJsonDiag<ReaderProcessors>::template diagnose_root<T>(
-      _json_str, _flag));
+  return read_direct_root<T, ReaderProcessors, true>(sv, _json_str, _flag);
 }
 
 }  // namespace internal
@@ -136,18 +207,7 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
   } else if constexpr (internal::use_direct_json_reader_v<T, Ps...>) {
     using ReaderProcessors =
         internal::direct_json_reader_processors_t<T, Ps...>;
-    std::optional<T> out;
-    std::optional<Error> fast_err;
-    if (internal::DirectJsonReader<ReaderProcessors>::template try_read_str<T>(
-            _json_str, out, fast_err)) [[likely]] {
-      if (fast_err.has_value()) [[unlikely]] {
-        return error(std::move(*fast_err));
-      }
-      return Result<T>(std::move(*out));
-    }
-    return error(
-        internal::DirectJsonDiag<ReaderProcessors>::template diagnose_root<T>(
-            _json_str, 0));
+    return internal::read_direct_root<T, ReaderProcessors, false>(_json_str);
   } else {
     return internal::read_dom_fallback<T, Ps...>(_json_str, 0);
   }

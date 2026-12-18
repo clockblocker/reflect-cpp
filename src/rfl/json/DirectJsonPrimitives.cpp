@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include <limits>
+#include <new>
 #include <vector>
 
 #include "rfl/json/internal/JsonDom.hpp"
@@ -617,6 +618,24 @@ RFL_COLD void wrap_definitive_field_error(
   } catch (...) {
   }
 #endif
+}
+
+RFL_COLD void save_definitive_error_cold(DirectReaderTls& _tls,
+                                         void* const _buf) noexcept {
+  new (_buf) rfl::internal::Error(std::move(*_tls.definitive_error));
+  _tls.definitive_error.reset();
+}
+
+RFL_COLD void restore_definitive_error_cold(DirectReaderTls& _tls,
+                                            void* const _buf,
+                                            const bool _has_prev) noexcept {
+  if (_has_prev) {
+    auto* const prev = reinterpret_cast<rfl::internal::Error*>(_buf);
+    _tls.definitive_error.emplace(std::move(*prev));
+    prev->~Error();
+  } else {
+    _tls.definitive_error.reset();
+  }
 }
 
 bool& direct_reader_allow_inf_nan_flag() noexcept {

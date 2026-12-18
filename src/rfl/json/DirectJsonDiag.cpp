@@ -10,6 +10,7 @@ Copyright (c) 2023-2026 Code17 GmbH
 #include "rfl/json/internal/DirectJsonDiag.hpp"
 #undef RFL_JSON_DIAG_IMPL_ONLY
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -22,6 +23,7 @@ Copyright (c) 2023-2026 Code17 GmbH
 
 #include "rfl/internal/base64.hpp"
 #include "rfl/json/internal/DirectGeneric.hpp"
+#include "rfl/json/internal/DirectJsonFastError.hpp"
 #include "rfl/json/internal/DirectJsonPrimitives.hpp"
 #include "rfl/parsing/cold_errors.hpp"
 #include "rfl/parsing/to_single_error_message.hpp"
@@ -106,6 +108,187 @@ RFL_COLD Error diag_root_cold(const std::string_view _json_str,
     return std::move(*err);
   }
   return Error("Could not parse document.");
+}
+
+RFL_COLD void DirectFastErrNoExtra::destroy_extra_keys_cold(
+    std::vector<std::string>* const _p) noexcept {
+  delete _p;
+}
+
+RFL_COLD void DirectFastErrNoExtra::ensure_extra_keys() {
+  if (!extra_keys) {
+    extra_keys = new std::vector<std::string>();
+    extra_keys->reserve(static_cast<std::size_t>(view_count) + 4U);
+    for (std::size_t i = 0; i < view_count; ++i) {
+      extra_keys->emplace_back(inline_views[i]);
+    }
+    using_vec = true;
+  }
+  has_unused_key = true;
+}
+
+RFL_COLD void DirectFastErrNoExtra::spill_unused_view_cold(
+    const std::string_view _sv) {
+  ensure_extra_keys();
+  extra_keys->emplace_back(_sv);
+}
+
+RFL_COLD void DirectFastErrNoExtra::record_unused_owned_cold(
+    std::string&& _key) {
+  ensure_extra_keys();
+  extra_keys->push_back(std::move(_key));
+}
+
+RFL_COLD Error finalize_no_extra_error_cold(
+    const DirectFastErrNoExtra& _fe, const std::string_view* const _names,
+    const std::size_t _n, const bool _with_default) {
+  const std::size_t key_cnt = _fe.using_vec
+                                  ? _fe.extra_keys->size()
+                                  : static_cast<std::size_t>(_fe.view_count);
+  const std::size_t miss_cnt =
+      static_cast<std::size_t>(std::popcount(_fe.missing_mask));
+  const std::size_t total = key_cnt + miss_cnt;
+  if (total == 1U && key_cnt == 1U) {
+    const std::string_view key = _fe.using_vec
+                                     ? std::string_view((*_fe.extra_keys)[0])
+                                     : _fe.inline_views[0];
+    if (_with_default) {
+      return parsing::make_unused_field_with_default_error(key);
+    }
+    return Error::make_lazy_unused_field(key);
+  }
+
+  constexpr std::size_t kErrLimit = 10U;
+  std::string what;
+  what.reserve(24U + (total < kErrLimit ? total : kErrLimit) *
+                         (_with_default ? 128U : 48U));
+  what.append("Found ");
+  what.append(std::to_string(total));
+  what.append(" errors:");
+
+  std::vector<rfl::internal::ErrorDetail> details;
+  details.reserve(total);
+
+  std::size_t err_idx = 0U;
+  auto append_one = [&](const std::string_view _seg, const std::string_view _p1,
+                        const std::string_view _p2) {
+    std::string msg;
+    msg.reserve(_p1.size() + _seg.size() + _p2.size());
+    msg.append(_p1);
+    msg.append(_seg);
+    msg.append(_p2);
+    if (err_idx < kErrLimit) {
+      what.push_back('\n');
+      what.append(std::to_string(err_idx + 1U));
+      what.append(") ");
+      if (msg.find('\n') == std::string::npos) [[likely]] {
+        what.append(msg);
+      } else {
+        for (const char ch : msg) {
+          if (ch == '\n')
+            what.append("\n    ");
+          else
+            what.push_back(ch);
+        }
+      }
+    }
+    ++err_idx;
+    rfl::internal::ErrorDetail det;
+    det.path.emplace_back(std::string(_seg));
+    det.message = std::move(msg);
+    details.push_back(std::move(det));
+  };
+
+  constexpr std::string_view kUnusedPrefix = "Value named '";
+  const std::string_view unused_suffix =
+      _with_default
+          ? std::string_view(
+                "' not used. Remove the rfl::NoExtraFields processor or add "
+                "rfl::ExtraFields to avoid this error message.")
+          : std::string_view("' not used.");
+  if (_fe.using_vec) {
+    for (const auto& k : *_fe.extra_keys) {
+      append_one(k, kUnusedPrefix, unused_suffix);
+    }
+  } else {
+    for (std::size_t i = 0; i < key_cnt; ++i) {
+      append_one(_fe.inline_views[i], kUnusedPrefix, unused_suffix);
+    }
+  }
+
+  std::uint64_t m = _fe.missing_mask;
+  while (m != 0ULL) {
+    const auto i = static_cast<std::size_t>(std::countr_zero(m));
+    m &= (m - 1ULL);
+    if (i < _n) append_one(_names[i], "Field named '", "' not found.");
+  }
+
+  if (total > kErrLimit) {
+    what.append(
+        "\n...\nMore than 10 errors occurred, but I am only showing "
+        "the first 10.");
+  }
+  return Error(std::move(what), std::move(details));
+}
+
+RFL_COLD Error finish_direct_read_error_flags_cold(
+    const DirectReadErrorMeta& _meta, const std::string_view _sv,
+    const std::string_view _raw_json, const ReadFlag _flag,
+    const char* const _start_p, const char* const _end_p,
+    const std::uint64_t _missing_mask,
+    const DirectFastErrNoExtra* const _no_extra_err) {
+  auto& tls = direct_reader_tls();
+  const char* const end = _sv.data() + _sv.size();
+  if (!_end_p) {
+    if (auto& def_err = tls.definitive_error; def_err.has_value()) {
+      const char* const s = skip_json_value_cold(_start_p, end, 0);
+      if (s && skip_ws_fast(s, end) == end) {
+        Error res = std::move(*def_err);
+        def_err.reset();
+        return res;
+      }
+      def_err.reset();
+    } else if (tls.depth_exceeded) {
+      const char* const s = skip_json_value_cold(_start_p, end, 0);
+      if (s && skip_ws_fast(s, end) == end) {
+        return Error("JSON nesting depth exceeds maximum supported depth.");
+      }
+    }
+    return diag_root_cold(_raw_json, _flag, _meta.fail_fast, _meta.diag_fn);
+  }
+  if (_end_p != end) {
+    return diag_root_cold(_raw_json, _flag, _meta.fail_fast, _meta.diag_fn);
+  }
+  if (_flag != 0U && _meta.no_extra_fields && _meta.fail_fast) {
+    std::string syn_err;
+    if (!validate_json_syntax_cold(_sv, syn_err, _flag & allow_inf_and_nan)) {
+      return Error(std::move(syn_err));
+    }
+  }
+  if (_meta.no_extra_fields && _no_extra_err && _no_extra_err->has_unused_key) {
+    if (_meta.fail_fast && !_meta.has_default && !_no_extra_err->using_vec) {
+      return Error::make_lazy_unused_field(_no_extra_err->inline_views[0]);
+    }
+    return finalize_no_extra_error_cold(*_no_extra_err, _meta.names,
+                                        _meta.n_fields, _meta.has_default);
+  }
+  if (_missing_mask != 0ULL) {
+    const std::uint64_t mask =
+        _meta.fail_fast ? (_missing_mask & (~_missing_mask + 1ULL))
+                        : _missing_mask;
+    return Error::make_lazy_missing_fields(_meta.names, _meta.n_fields, mask);
+  }
+  return diag_root_cold(_raw_json, _flag, _meta.fail_fast, _meta.diag_fn);
+}
+
+RFL_COLD Error finish_direct_read_error_cold(
+    const DirectReadErrorMeta& _meta, const std::string_view _sv,
+    const char* const _start_p, const char* const _end_p,
+    const std::uint64_t _missing_mask,
+    const DirectFastErrNoExtra* const _no_extra_err) {
+  return finish_direct_read_error_flags_cold(_meta, _sv, _sv, 0U, _start_p,
+                                             _end_p, _missing_mask,
+                                             _no_extra_err);
 }
 
 RFL_COLD const char* diag_bool_cold(const char* _p, const char* _end,

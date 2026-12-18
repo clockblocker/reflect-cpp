@@ -1851,8 +1851,36 @@ struct DirectJsonReader {
                                                             _depth);
   }
 
-  // --- Root Document Entry Point ---
+  // --- Root Document Fast-Error Eligibility ---
 
+  template <class T>
+  static constexpr bool kCanFastErr = []() consteval {
+    if constexpr (is_direct_struct_v<T, ProcessorsType>) {
+      using M = StructMeta<T>;
+      constexpr bool kUnseenNonReqNothrow =
+          []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+            std::size_t idx = 0;
+            bool ok = true;
+            ((ok = ok && (M::kRequiredMask.test(idx) ||
+                          rfl::internal::is_extra_fields_v<
+                              std::remove_cvref_t<Fs>> ||
+                          std::is_nothrow_default_constructible_v<
+                              std::remove_cvref_t<Fs>>),
+              ++idx),
+             ...);
+            return ok;
+          }(typename M::FlatList{});
+      constexpr bool kCanFastMissing =
+          !M::kDefaultIfMissing && (M::kN <= 64U) && M::kRequiredMask.any();
+      constexpr bool kCanFastUnused = kNoExtraFields && (M::kPosExtra < 0);
+      return kUnseenNonReqNothrow && (kCanFastMissing || kCanFastUnused);
+    } else {
+      return false;
+    }
+  }();
+
+  /// Low-level root parse probe (used by direct-codec unit tests; `rfl::json::read`
+  /// invokes `read_direct_root` directly to avoid `std::optional<Error>` plumbing).
   template <class T, bool _strict_inf_nan = true>
   static bool try_read_str(const std::string_view _json_str,
                            std::optional<T>& _out,
@@ -1861,89 +1889,39 @@ struct DirectJsonReader {
     const char* const end = _json_str.data() + _json_str.size();
     const char* const start_p = skip_ws_fast(_json_str.data(), end);
     const char* p = start_p;
-    auto finalize_early_err = [&]() -> bool {
-      if (auto& def_err = root_guard.tls.definitive_error; def_err.has_value())
-          [[unlikely]] {
-        const char* const s = skip_json_value_cold(start_p, end, 0);
-        if (s && skip_ws_fast(s, end) == end) {
-          _fast_err.emplace(std::move(*def_err));
-          def_err.reset();
-          return true;
-        }
-        def_err.reset();
-      } else if (root_guard.tls.depth_exceeded) [[unlikely]] {
-        const char* const s = skip_json_value_cold(start_p, end, 0);
-        if (s && skip_ws_fast(s, end) == end) {
-          _fast_err.emplace(
-              "JSON nesting depth exceeds maximum supported depth.");
-          return true;
-        }
-      }
-      return false;
-    };
-    constexpr bool kCanFastErr = []() consteval {
-      if constexpr (is_direct_struct_v<T, ProcessorsType>) {
-        using M = StructMeta<T>;
-        constexpr bool kUnseenNonReqNothrow =
-            []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
-              std::size_t idx = 0;
-              bool ok = true;
-              ((ok = ok && (M::kRequiredMask.test(idx) ||
-                            rfl::internal::is_extra_fields_v<
-                                std::remove_cvref_t<Fs>> ||
-                            std::is_nothrow_default_constructible_v<
-                                std::remove_cvref_t<Fs>>),
-                ++idx),
-               ...);
-              return ok;
-            }(typename M::FlatList{});
-        constexpr bool kCanFastMissing =
-            !M::kDefaultIfMissing && (M::kN <= 64U) && M::kRequiredMask.any();
-        constexpr bool kCanFastUnused = kNoExtraFields && (M::kPosExtra < 0);
-        return kUnseenNonReqNothrow && (kCanFastMissing || kCanFastUnused);
-      } else {
-        return false;
-      }
-    }();
-    if constexpr (kCanFastErr) {
-      if (p >= end || *p != '{') [[unlikely]] {
-        return false;
-      }
+    if constexpr (kCanFastErr<T>) {
+      if (p >= end || *p != '{') return false;
       DirectFastErr fast_err{};
       if constexpr (direct::is_default_init_safe<T>()) {
         _out.emplace();
-        p = read_struct<true, T>(p, end, *_out, 0, nullptr, &fast_err,
-                                 /*_fresh_default=*/true);
+        p = read_struct<true, T>(p, end, *_out, 0, nullptr, &fast_err, true);
       } else {
         p = read_struct<false, T>(p, end, _out, 0, nullptr, &fast_err);
       }
-      if (!p) [[unlikely]] {
+      if (!p) {
         if constexpr (direct::is_default_init_safe<T>()) _out.reset();
-        return finalize_early_err();
+        return false;
       }
       p = skip_ws_fast(p, end);
-      if (p != end) [[unlikely]] {
+      if (p != end) {
         _out.reset();
         return false;
       }
       if constexpr (kNoExtraFields) {
-        if (fast_err.has_unused_key) [[unlikely]] {
+        if (fast_err.has_unused_key) {
           _out.reset();
-          _fast_err.emplace(
-              finish_no_extra_fast_err < kFailFast,
+          _fast_err.emplace(finalize_no_extra_error_cold(
+              fast_err, StructMeta<T>::Names::names_.data(), StructMeta<T>::kN,
               StructMeta<T>::kDefaultIfMissing ||
-                  StructMeta<T>::kHasDefaultVal >
-                      (fast_err, StructMeta<T>::Names::names_.data(),
-                       StructMeta<T>::kN));
+                  StructMeta<T>::kHasDefaultVal));
           return true;
         }
       }
-      if (fast_err.missing_mask != 0ULL) [[unlikely]] {
+      if (fast_err.missing_mask != 0ULL) {
         _out.reset();
         const std::uint64_t mask =
-            kFailFast
-                ? (fast_err.missing_mask & (~fast_err.missing_mask + 1ULL))
-                : fast_err.missing_mask;
+            kFailFast ? (fast_err.missing_mask & (~fast_err.missing_mask + 1ULL))
+                      : fast_err.missing_mask;
         _fast_err.emplace(Error::make_lazy_missing_fields(
             StructMeta<T>::Names::names_.data(), StructMeta<T>::kN, mask));
         return true;
@@ -1951,10 +1929,9 @@ struct DirectJsonReader {
       return true;
     } else {
       p = read_val_opt(p, end, _out, 0);
-      if (!p) [[unlikely]]
-        return finalize_early_err();
+      if (!p) return false;
       p = skip_ws_fast(p, end);
-      if (p != end) [[unlikely]] {
+      if (p != end) {
         _out.reset();
         return false;
       }

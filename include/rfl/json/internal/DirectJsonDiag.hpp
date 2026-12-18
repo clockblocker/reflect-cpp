@@ -100,11 +100,37 @@ struct DirectDiagTaggedUnionDesc {
   std::string_view default_tag;
 };
 
+struct DirectFastErrNoExtra;
+
+struct DirectReadErrorMeta {
+  DirectDiagFn diag_fn;
+  const std::string_view* names;
+  std::size_t n_fields;
+  bool fail_fast;
+  bool no_extra_fields;
+  bool has_default;
+};
+
 // Out-of-line non-templated cold diagnostic walkers
 // (src/rfl/json/DirectJsonDiag.cpp)
 RFL_API RFL_COLD Error diag_root_cold(std::string_view _json_str,
                                       ReadFlag _flag, bool _fail_fast,
                                       DirectDiagFn _root_fn);
+
+/// Unified non-templated cold error finalizer for root `rfl::json::read<T>`.
+/// Handles definitive Reflector/from_reflection errors, nesting depth errors,
+/// trailing-byte diagnostics, fast NoExtraFields/missing-field errors, and
+/// full cold diagnostics without inlining `Error` machinery into every `read<T>`.
+RFL_API RFL_COLD Error finish_direct_read_error_cold(
+    const DirectReadErrorMeta& _meta, std::string_view _sv,
+    const char* _start_p, const char* _end_p, std::uint64_t _missing_mask,
+    const DirectFastErrNoExtra* _no_extra_err);
+
+RFL_API RFL_COLD Error finish_direct_read_error_flags_cold(
+    const DirectReadErrorMeta& _meta, std::string_view _sv,
+    std::string_view _raw_json, ReadFlag _flag, const char* _start_p,
+    const char* _end_p, std::uint64_t _missing_mask,
+    const DirectFastErrNoExtra* _no_extra_err);
 
 RFL_API RFL_COLD const char* diag_bool_cold(const char* _p, const char* _end,
                                             DirectDiagCtx& _ctx, int _depth,

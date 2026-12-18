@@ -13,12 +13,12 @@
 #include <utility>
 #include <vector>
 
+#include "../../common.hpp"
 #include "../../internal/Error.hpp"
 #include "../../internal/always_inline.hpp"
 #include "../../internal/bind_to_tuple.hpp"
 #include "../../internal/cold.hpp"
 #include "../../internal/has_reflector.hpp"
-#include "../../parsing/cold_errors.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
 
@@ -48,10 +48,8 @@ struct DirectFastErrNoExtra {
   DirectFastErrNoExtra(const DirectFastErrNoExtra&) = delete;
   DirectFastErrNoExtra& operator=(const DirectFastErrNoExtra&) = delete;
 
-  RFL_COLD static void destroy_extra_keys_cold(
-      std::vector<std::string>* const _p) noexcept {
-    delete _p;
-  }
+  RFL_API RFL_COLD static void destroy_extra_keys_cold(
+      std::vector<std::string>* _p) noexcept;
 
   RFL_ALWAYS_INLINE void record_unused_view(const std::string_view _sv) {
     if (!using_vec && view_count < kInlineViewsCap) [[likely]] {
@@ -62,133 +60,14 @@ struct DirectFastErrNoExtra {
     spill_unused_view_cold(_sv);
   }
 
-  RFL_COLD void ensure_extra_keys() {
-    if (!extra_keys) {
-      extra_keys = new std::vector<std::string>();
-      extra_keys->reserve(static_cast<std::size_t>(view_count) + 4U);
-      for (std::size_t i = 0; i < view_count; ++i) {
-        extra_keys->emplace_back(inline_views[i]);
-      }
-      using_vec = true;
-    }
-    has_unused_key = true;
-  }
-
-  RFL_COLD void spill_unused_view_cold(const std::string_view _sv) {
-    ensure_extra_keys();
-    extra_keys->emplace_back(_sv);
-  }
-
-  RFL_COLD void record_unused_owned_cold(std::string&& _key) {
-    ensure_extra_keys();
-    extra_keys->push_back(std::move(_key));
-  }
+  RFL_API RFL_COLD void ensure_extra_keys();
+  RFL_API RFL_COLD void spill_unused_view_cold(std::string_view _sv);
+  RFL_API RFL_COLD void record_unused_owned_cold(std::string&& _key);
 };
 
-template <bool _with_default>
-RFL_COLD Error finalize_no_extra_error_cold(
-    const DirectFastErrNoExtra& _fe, const std::string_view* const _names,
-    const std::size_t _n) {
-  const std::size_t key_cnt = _fe.using_vec
-                                  ? _fe.extra_keys->size()
-                                  : static_cast<std::size_t>(_fe.view_count);
-  const std::size_t miss_cnt =
-      static_cast<std::size_t>(std::popcount(_fe.missing_mask));
-  const std::size_t total = key_cnt + miss_cnt;
-  if (total == 1U && key_cnt == 1U) {
-    const std::string_view key = _fe.using_vec
-                                     ? std::string_view((*_fe.extra_keys)[0])
-                                     : _fe.inline_views[0];
-    if constexpr (_with_default) {
-      return parsing::make_unused_field_with_default_error(key);
-    } else {
-      return Error::make_lazy_unused_field(key);
-    }
-  }
-
-  constexpr std::size_t kErrLimit = 10U;
-  std::string what;
-  what.reserve(24U + (total < kErrLimit ? total : kErrLimit) *
-                         (_with_default ? 128U : 48U));
-  what.append("Found ");
-  what.append(std::to_string(total));
-  what.append(" errors:");
-
-  std::vector<rfl::internal::ErrorDetail> details;
-  details.reserve(total);
-
-  std::size_t err_idx = 0U;
-  auto append_one = [&](const std::string_view _seg, const std::string_view _p1,
-                        const std::string_view _p2) {
-    std::string msg;
-    msg.reserve(_p1.size() + _seg.size() + _p2.size());
-    msg.append(_p1);
-    msg.append(_seg);
-    msg.append(_p2);
-    if (err_idx < kErrLimit) {
-      what.push_back('\n');
-      what.append(std::to_string(err_idx + 1U));
-      what.append(") ");
-      if (msg.find('\n') == std::string::npos) [[likely]] {
-        what.append(msg);
-      } else {
-        for (const char ch : msg) {
-          if (ch == '\n')
-            what.append("\n    ");
-          else
-            what.push_back(ch);
-        }
-      }
-    }
-    ++err_idx;
-    rfl::internal::ErrorDetail det;
-    det.path.emplace_back(std::string(_seg));
-    det.message = std::move(msg);
-    details.push_back(std::move(det));
-  };
-
-  constexpr std::string_view kUnusedPrefix = "Value named '";
-  constexpr std::string_view kUnusedSuffix =
-      _with_default
-          ? "' not used. Remove the rfl::NoExtraFields processor or add "
-            "rfl::ExtraFields to avoid this error message."
-          : "' not used.";
-  if (_fe.using_vec) {
-    for (const auto& k : *_fe.extra_keys) {
-      append_one(k, kUnusedPrefix, kUnusedSuffix);
-    }
-  } else {
-    for (std::size_t i = 0; i < key_cnt; ++i) {
-      append_one(_fe.inline_views[i], kUnusedPrefix, kUnusedSuffix);
-    }
-  }
-
-  std::uint64_t m = _fe.missing_mask;
-  while (m != 0ULL) {
-    const auto i = static_cast<std::size_t>(std::countr_zero(m));
-    m &= (m - 1ULL);
-    if (i < _n) append_one(_names[i], "Field named '", "' not found.");
-  }
-
-  if (total > kErrLimit) {
-    what.append(
-        "\n...\nMore than 10 errors occurred, but I am only showing "
-        "the first 10.");
-  }
-  return Error(std::move(what), std::move(details));
-}
-
-template <bool _fail_fast, bool _with_default>
-RFL_ALWAYS_INLINE Error finish_no_extra_fast_err(
-    const DirectFastErrNoExtra& _fe, const std::string_view* const _names,
-    const std::size_t _n) {
-  if constexpr (_fail_fast && !_with_default) {
-    if (!_fe.using_vec) [[likely]] {
-      return Error::make_lazy_unused_field(_fe.inline_views[0]);
-    }
-  }
-  return finalize_no_extra_error_cold<_with_default>(_fe, _names, _n);
-}
+RFL_API RFL_COLD Error finalize_no_extra_error_cold(
+    const DirectFastErrNoExtra& _fe, const std::string_view* _names,
+    std::size_t _n, bool _with_default);
 
 // ---------------------------------------------------------------------------
 // GeoJSON Coordinate-Pair Vector Fast Loop
