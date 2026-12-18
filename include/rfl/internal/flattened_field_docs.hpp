@@ -340,6 +340,67 @@ struct DocCheckableFieldNames {
   }
 };
 
+// The name checks depend on the field count, not the DTO type.
+template <std::size_t kN>
+constexpr std::optional<std::string_view> find_invalid_field_doc_for_names(
+    const std::span<const FieldDoc> _docs,
+    const std::array<std::string_view, kN>& kRawNames,
+    const std::span<const FieldWireMeta> wire_meta,
+    const std::span<const FieldMeta> legacy_meta) noexcept {
+  std::array<std::string_view, kN> wire_names{};
+  for (std::size_t i = 0; i < kN; ++i) {
+    const auto mapped =
+        lookup_wire_rename(kRawNames[i], wire_meta, legacy_meta);
+    wire_names[i] = mapped.empty() ? kRawNames[i] : mapped;
+  }
+
+  std::array<bool, kN> matched{};
+  for (const auto& entry : _docs) {
+    if (entry.name.empty()) {
+      return entry.name;
+    }
+    const auto mapped =
+        lookup_wire_rename(entry.name, wire_meta, legacy_meta);
+    std::size_t found = kN;
+    if (!mapped.empty()) {
+      for (std::size_t j = 0; j < kN; ++j) {
+        if (wire_names[j] == mapped && kRawNames[j] == entry.name) {
+          found = j;
+          break;
+        }
+      }
+      if (found == kN) {
+        for (std::size_t j = 0; j < kN; ++j) {
+          if (kRawNames[j] == entry.name) {
+            found = j;
+            break;
+          }
+        }
+      }
+    } else {
+      for (std::size_t j = 0; j < kN; ++j) {
+        if (wire_names[j] == entry.name) {
+          found = j;
+          break;
+        }
+      }
+      if (found == kN) {
+        for (std::size_t j = 0; j < kN; ++j) {
+          if (kRawNames[j] == entry.name) {
+            found = j;
+            break;
+          }
+        }
+      }
+    }
+    if (found == kN || matched[found]) {
+      return entry.name;
+    }
+    matched[found] = true;
+  }
+  return std::nullopt;
+}
+
 /// Validates `_docs` against the reflected fields of `T` (including flattened
 /// substruct fields and wire renames from `WireMetadata<T>` / `Metadata<T>`).
 /// Returns `std::nullopt` when all entries match distinct fields of `T`;
@@ -372,58 +433,8 @@ constexpr std::optional<std::string_view> find_invalid_field_doc_for_type(
         legacy_meta = get_constexpr_field_metadata_with_fallback<Raw>();
       }
 
-      std::array<std::string_view, kN> wire_names{};
-      for (std::size_t i = 0; i < kN; ++i) {
-        const auto mapped =
-            lookup_wire_rename(kRawNames[i], wire_meta, legacy_meta);
-        wire_names[i] = mapped.empty() ? kRawNames[i] : mapped;
-      }
-
-      std::array<bool, kN> matched{};
-      for (const auto& entry : _docs) {
-        if (entry.name.empty()) {
-          return entry.name;
-        }
-        const auto mapped =
-            lookup_wire_rename(entry.name, wire_meta, legacy_meta);
-        std::size_t found = kN;
-        if (!mapped.empty()) {
-          for (std::size_t j = 0; j < kN; ++j) {
-            if (wire_names[j] == mapped && kRawNames[j] == entry.name) {
-              found = j;
-              break;
-            }
-          }
-          if (found == kN) {
-            for (std::size_t j = 0; j < kN; ++j) {
-              if (kRawNames[j] == entry.name) {
-                found = j;
-                break;
-              }
-            }
-          }
-        } else {
-          for (std::size_t j = 0; j < kN; ++j) {
-            if (wire_names[j] == entry.name) {
-              found = j;
-              break;
-            }
-          }
-          if (found == kN) {
-            for (std::size_t j = 0; j < kN; ++j) {
-              if (kRawNames[j] == entry.name) {
-                found = j;
-                break;
-              }
-            }
-          }
-        }
-        if (found == kN || matched[found]) {
-          return entry.name;
-        }
-        matched[found] = true;
-      }
-      return std::nullopt;
+      return find_invalid_field_doc_for_names(
+          _docs, kRawNames, wire_meta, legacy_meta);
     }
   }
 }
