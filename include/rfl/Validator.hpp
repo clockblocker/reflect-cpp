@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <exception>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -27,8 +28,10 @@ template <class T, class V, class... Vs>
 struct Validator {
  public:
   using ReflectionType = T;
+  using ValueType = T;
   using ValidationType =
       std::conditional_t<sizeof...(Vs) == 0, V, AllOf<V, Vs...>>;
+  using Constraints = std::tuple<V, Vs...>;
 
   /// Exception-free validation from a value.
   /// @param _value The value to validate

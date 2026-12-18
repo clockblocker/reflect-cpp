@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_SCHEMA_VALIDATIONTYPE_HPP_
 #define RFL_PARSING_SCHEMA_VALIDATIONTYPE_HPP_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,8 @@
 namespace rfl::parsing::schema {
 
 struct ValidationType {
+  using BoundValue = rfl::Variant<double, std::int64_t, std::uint64_t>;
+
   struct AllOf {
     std::vector<ValidationType> types_;
   };
@@ -19,27 +22,27 @@ struct ValidationType {
   };
 
   struct EqualTo {
-    rfl::Variant<double, int> value_;
+    BoundValue value_;
   };
 
   struct ExclusiveMaximum {
-    rfl::Variant<double, int> value_;
+    BoundValue value_;
   };
 
   struct ExclusiveMinimum {
-    rfl::Variant<double, int> value_;
+    BoundValue value_;
   };
 
   struct Maximum {
-    rfl::Variant<double, int> value_;
+    BoundValue value_;
   };
 
   struct Minimum {
-    rfl::Variant<double, int> value_;
+    BoundValue value_;
   };
 
   struct NotEqualTo {
-    rfl::Variant<double, int> value_;
+    BoundValue value_;
   };
 
   struct OneOf {

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -10,6 +11,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "Metadata.hpp"
 #include "NamedTuple.hpp"
@@ -63,6 +65,42 @@ struct Rename;
 template <internal::StringLiteral _name, class T>
 struct Short;
 
+// Forward declarations of built-in validator constraint types so
+// `<rfl/introspect.hpp>` extracts lossless bounds, size, composite, and regex
+// constraints without pulling heavy headers like `<rfl/thirdparty/ctre.hpp>`.
+template <auto _threshold>
+struct EqualTo;
+
+template <auto _threshold>
+struct NotEqualTo;
+
+template <auto _threshold>
+struct Minimum;
+
+template <auto _threshold>
+struct ExclusiveMinimum;
+
+template <auto _threshold>
+struct Maximum;
+
+template <auto _threshold>
+struct ExclusiveMaximum;
+
+template <class V>
+struct Size;
+
+template <class V>
+struct CodePoints;
+
+template <class C, class... Cs>
+struct AnyOf;
+
+template <class C, class... Cs>
+struct OneOf;
+
+template <internal::StringLiteral _regex, internal::StringLiteral _name>
+struct PatternValidator;
+
 namespace internal {
 
 template <class T, bool _skip_serialization, bool _skip_deserialization>
@@ -106,7 +144,424 @@ struct ConstraintTag {
   using type = C;
 };
 
+/// Lossless numeric validator threshold preserving full 64-bit signed, 64-bit
+/// unsigned, and IEEE-754 double values without narrowing to `int`.
+struct BoundValue {
+  enum class Kind {
+    SignedInt,
+    UnsignedInt,
+    Floating,
+  };
+
+  Kind kind = Kind::SignedInt;
+  std::int64_t signed_val = 0;
+  std::uint64_t unsigned_val = 0;
+  double floating_val = 0.0;
+
+  template <class V>
+  static constexpr BoundValue from(const V _v) noexcept {
+    using U = std::remove_cvref_t<V>;
+    if constexpr (std::is_floating_point_v<U>) {
+      return BoundValue{
+          .kind = Kind::Floating,
+          .signed_val = 0,
+          .unsigned_val = 0,
+          .floating_val = static_cast<double>(_v),
+      };
+    } else if constexpr (std::is_unsigned_v<U>) {
+      return BoundValue{
+          .kind = Kind::UnsignedInt,
+          .signed_val = static_cast<std::int64_t>(_v),
+          .unsigned_val = static_cast<std::uint64_t>(_v),
+          .floating_val = static_cast<double>(_v),
+      };
+    } else {
+      return BoundValue{
+          .kind = Kind::SignedInt,
+          .signed_val = static_cast<std::int64_t>(_v),
+          .unsigned_val = static_cast<std::uint64_t>(_v),
+          .floating_val = static_cast<double>(_v),
+      };
+    }
+  }
+
+  constexpr bool is_floating() const noexcept { return kind == Kind::Floating; }
+  constexpr bool is_signed() const noexcept { return kind == Kind::SignedInt; }
+  constexpr bool is_unsigned() const noexcept {
+    return kind == Kind::UnsignedInt;
+  }
+  constexpr bool is_integer() const noexcept { return kind != Kind::Floating; }
+
+  constexpr bool operator==(const BoundValue&) const noexcept = default;
+};
+
+/// Lossless comparison bounds collected from value, size, or code-point
+/// validators.
+struct NumericBounds {
+  std::optional<BoundValue> minimum{};
+  std::optional<BoundValue> exclusive_minimum{};
+  std::optional<BoundValue> maximum{};
+  std::optional<BoundValue> exclusive_maximum{};
+  std::optional<BoundValue> equal_to{};
+  std::optional<BoundValue> not_equal_to{};
+
+  constexpr bool empty() const noexcept {
+    return !minimum && !exclusive_minimum && !maximum && !exclusive_maximum &&
+           !equal_to && !not_equal_to;
+  }
+
+  constexpr bool operator==(const NumericBounds&) const noexcept = default;
+};
+
+/// Non-templated summary of lossless constraints extracted from a validator or
+/// field type (flattening top-level and nested `rfl::AllOf`, `rfl::Size`,
+/// `rfl::CodePoints`, and `rfl::PatternValidator`).
+struct FieldConstraints {
+  NumericBounds value{};
+  NumericBounds size{};
+  NumericBounds code_points{};
+  std::string_view pattern{};
+  std::string_view pattern_name{};
+  bool has_any_of = false;
+  bool has_one_of = false;
+  bool has_custom = false;
+
+  constexpr bool empty() const noexcept {
+    return value.empty() && size.empty() && code_points.empty() &&
+           pattern.empty() && !has_any_of && !has_one_of && !has_custom;
+  }
+
+  constexpr bool operator==(const FieldConstraints&) const noexcept = default;
+};
+
+/// Discriminator for lossless runtime constraint trees (`rfl::ConstraintNode`).
+enum class ConstraintKind {
+  EqualTo,
+  NotEqualTo,
+  Minimum,
+  ExclusiveMinimum,
+  Maximum,
+  ExclusiveMaximum,
+  Size,
+  CodePoints,
+  Pattern,
+  AllOf,
+  AnyOf,
+  OneOf,
+  Custom,
+};
+
+/// Lossless runtime tree node preserving arbitrary nested composite validator
+/// structures (`rfl::AllOf`, `rfl::AnyOf`, `rfl::OneOf`, `rfl::Size`,
+/// `rfl::CodePoints`, `rfl::PatternValidator`, and custom validators).
+struct ConstraintNode {
+  ConstraintKind kind = ConstraintKind::Custom;
+  std::optional<BoundValue> bound{};
+  std::string_view pattern{};
+  std::string_view pattern_name{};
+  std::vector<ConstraintNode> children{};
+};
+
 namespace internal {
+
+template <class C>
+struct ExtractNumericBound {
+  static constexpr void apply(NumericBounds&, bool& _has_any_of,
+                              bool& _has_one_of, bool& _has_custom) noexcept {
+    (void)_has_any_of;
+    (void)_has_one_of;
+    _has_custom = true;
+  }
+};
+
+template <auto _v>
+struct ExtractNumericBound<Minimum<_v>> {
+  static constexpr void apply(NumericBounds& _b, bool&, bool&, bool&) noexcept {
+    _b.minimum = BoundValue::from(_v);
+  }
+};
+
+template <auto _v>
+struct ExtractNumericBound<ExclusiveMinimum<_v>> {
+  static constexpr void apply(NumericBounds& _b, bool&, bool&, bool&) noexcept {
+    _b.exclusive_minimum = BoundValue::from(_v);
+  }
+};
+
+template <auto _v>
+struct ExtractNumericBound<Maximum<_v>> {
+  static constexpr void apply(NumericBounds& _b, bool&, bool&, bool&) noexcept {
+    _b.maximum = BoundValue::from(_v);
+  }
+};
+
+template <auto _v>
+struct ExtractNumericBound<ExclusiveMaximum<_v>> {
+  static constexpr void apply(NumericBounds& _b, bool&, bool&, bool&) noexcept {
+    _b.exclusive_maximum = BoundValue::from(_v);
+  }
+};
+
+template <auto _v>
+struct ExtractNumericBound<EqualTo<_v>> {
+  static constexpr void apply(NumericBounds& _b, bool&, bool&, bool&) noexcept {
+    _b.equal_to = BoundValue::from(_v);
+  }
+};
+
+template <auto _v>
+struct ExtractNumericBound<NotEqualTo<_v>> {
+  static constexpr void apply(NumericBounds& _b, bool&, bool&, bool&) noexcept {
+    _b.not_equal_to = BoundValue::from(_v);
+  }
+};
+
+template <class C, class... Cs>
+struct ExtractNumericBound<AllOf<C, Cs...>> {
+  static constexpr void apply(NumericBounds& _b, bool& _has_any_of,
+                              bool& _has_one_of, bool& _has_custom) noexcept {
+    ExtractNumericBound<C>::apply(_b, _has_any_of, _has_one_of, _has_custom);
+    (ExtractNumericBound<Cs>::apply(_b, _has_any_of, _has_one_of, _has_custom),
+     ...);
+  }
+};
+
+template <class C, class... Cs>
+struct ExtractNumericBound<AnyOf<C, Cs...>> {
+  static constexpr void apply(NumericBounds&, bool& _has_any_of, bool&,
+                              bool&) noexcept {
+    _has_any_of = true;
+  }
+};
+
+template <class C, class... Cs>
+struct ExtractNumericBound<OneOf<C, Cs...>> {
+  static constexpr void apply(NumericBounds&, bool&, bool& _has_one_of,
+                              bool&) noexcept {
+    _has_one_of = true;
+  }
+};
+
+template <class C>
+struct ExtractConstraint {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    _out.has_custom = true;
+  }
+};
+
+template <auto _v>
+struct ExtractConstraint<Minimum<_v>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    _out.value.minimum = BoundValue::from(_v);
+  }
+};
+
+template <auto _v>
+struct ExtractConstraint<ExclusiveMinimum<_v>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    _out.value.exclusive_minimum = BoundValue::from(_v);
+  }
+};
+
+template <auto _v>
+struct ExtractConstraint<Maximum<_v>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    _out.value.maximum = BoundValue::from(_v);
+  }
+};
+
+template <auto _v>
+struct ExtractConstraint<ExclusiveMaximum<_v>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    _out.value.exclusive_maximum = BoundValue::from(_v);
+  }
+};
+
+template <auto _v>
+struct ExtractConstraint<EqualTo<_v>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    _out.value.equal_to = BoundValue::from(_v);
+  }
+};
+
+template <auto _v>
+struct ExtractConstraint<NotEqualTo<_v>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    _out.value.not_equal_to = BoundValue::from(_v);
+  }
+};
+
+template <class Inner>
+struct ExtractConstraint<Size<Inner>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    ExtractNumericBound<Inner>::apply(_out.size, _out.has_any_of,
+                                      _out.has_one_of, _out.has_custom);
+  }
+};
+
+template <class Inner>
+struct ExtractConstraint<CodePoints<Inner>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    ExtractNumericBound<Inner>::apply(_out.code_points, _out.has_any_of,
+                                      _out.has_one_of, _out.has_custom);
+  }
+};
+
+template <StringLiteral _regex, StringLiteral _name>
+struct ExtractConstraint<PatternValidator<_regex, _name>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    _out.pattern = _regex.string_view();
+    _out.pattern_name = _name.string_view();
+  }
+};
+
+template <class C, class... Cs>
+struct ExtractConstraint<AllOf<C, Cs...>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    ExtractConstraint<C>::apply(_out);
+    (ExtractConstraint<Cs>::apply(_out), ...);
+  }
+};
+
+template <class C, class... Cs>
+struct ExtractConstraint<AnyOf<C, Cs...>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    _out.has_any_of = true;
+  }
+};
+
+template <class C, class... Cs>
+struct ExtractConstraint<OneOf<C, Cs...>> {
+  static constexpr void apply(FieldConstraints& _out) noexcept {
+    _out.has_one_of = true;
+  }
+};
+
+template <class Tuple>
+constexpr FieldConstraints extract_tuple_constraints() noexcept {
+  FieldConstraints out{};
+  if constexpr (std::tuple_size_v<Tuple> > 0) {
+    [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+      (ExtractConstraint<std::tuple_element_t<_is, Tuple>>::apply(out), ...);
+    }(std::make_index_sequence<std::tuple_size_v<Tuple>>{});
+  }
+  return out;
+}
+
+template <class C>
+struct DescribeConstraintNode {
+  static ConstraintNode build() {
+    return ConstraintNode{.kind = ConstraintKind::Custom};
+  }
+};
+
+template <auto _v>
+struct DescribeConstraintNode<Minimum<_v>> {
+  static ConstraintNode build() {
+    return ConstraintNode{.kind = ConstraintKind::Minimum,
+                          .bound = BoundValue::from(_v)};
+  }
+};
+
+template <auto _v>
+struct DescribeConstraintNode<ExclusiveMinimum<_v>> {
+  static ConstraintNode build() {
+    return ConstraintNode{.kind = ConstraintKind::ExclusiveMinimum,
+                          .bound = BoundValue::from(_v)};
+  }
+};
+
+template <auto _v>
+struct DescribeConstraintNode<Maximum<_v>> {
+  static ConstraintNode build() {
+    return ConstraintNode{.kind = ConstraintKind::Maximum,
+                          .bound = BoundValue::from(_v)};
+  }
+};
+
+template <auto _v>
+struct DescribeConstraintNode<ExclusiveMaximum<_v>> {
+  static ConstraintNode build() {
+    return ConstraintNode{.kind = ConstraintKind::ExclusiveMaximum,
+                          .bound = BoundValue::from(_v)};
+  }
+};
+
+template <auto _v>
+struct DescribeConstraintNode<EqualTo<_v>> {
+  static ConstraintNode build() {
+    return ConstraintNode{.kind = ConstraintKind::EqualTo,
+                          .bound = BoundValue::from(_v)};
+  }
+};
+
+template <auto _v>
+struct DescribeConstraintNode<NotEqualTo<_v>> {
+  static ConstraintNode build() {
+    return ConstraintNode{.kind = ConstraintKind::NotEqualTo,
+                          .bound = BoundValue::from(_v)};
+  }
+};
+
+template <class Inner>
+struct DescribeConstraintNode<Size<Inner>> {
+  static ConstraintNode build() {
+    ConstraintNode node{.kind = ConstraintKind::Size};
+    node.children.push_back(DescribeConstraintNode<Inner>::build());
+    return node;
+  }
+};
+
+template <class Inner>
+struct DescribeConstraintNode<CodePoints<Inner>> {
+  static ConstraintNode build() {
+    ConstraintNode node{.kind = ConstraintKind::CodePoints};
+    node.children.push_back(DescribeConstraintNode<Inner>::build());
+    return node;
+  }
+};
+
+template <StringLiteral _regex, StringLiteral _name>
+struct DescribeConstraintNode<PatternValidator<_regex, _name>> {
+  static ConstraintNode build() {
+    return ConstraintNode{.kind = ConstraintKind::Pattern,
+                          .pattern = _regex.string_view(),
+                          .pattern_name = _name.string_view()};
+  }
+};
+
+template <class C, class... Cs>
+struct DescribeConstraintNode<AllOf<C, Cs...>> {
+  static ConstraintNode build() {
+    ConstraintNode node{.kind = ConstraintKind::AllOf};
+    node.children.reserve(1 + sizeof...(Cs));
+    node.children.push_back(DescribeConstraintNode<C>::build());
+    (node.children.push_back(DescribeConstraintNode<Cs>::build()), ...);
+    return node;
+  }
+};
+
+template <class C, class... Cs>
+struct DescribeConstraintNode<AnyOf<C, Cs...>> {
+  static ConstraintNode build() {
+    ConstraintNode node{.kind = ConstraintKind::AnyOf};
+    node.children.reserve(1 + sizeof...(Cs));
+    node.children.push_back(DescribeConstraintNode<C>::build());
+    (node.children.push_back(DescribeConstraintNode<Cs>::build()), ...);
+    return node;
+  }
+};
+
+template <class C, class... Cs>
+struct DescribeConstraintNode<OneOf<C, Cs...>> {
+  static ConstraintNode build() {
+    ConstraintNode node{.kind = ConstraintKind::OneOf};
+    node.children.reserve(1 + sizeof...(Cs));
+    node.children.push_back(DescribeConstraintNode<C>::build());
+    (node.children.push_back(DescribeConstraintNode<Cs>::build()), ...);
+    return node;
+  }
+};
 
 template <class Tuple, std::size_t... _is, class Fn>
 constexpr void for_each_tuple_type_impl(std::index_sequence<_is...>, Fn&& _fn) {
@@ -454,6 +909,9 @@ struct FieldInfo {
   /// Matched out-of-band `rfl::FieldMeta` entry, if any.
   std::optional<FieldMeta> metadata{};
 
+  /// Lossless summary of validator constraints extracted from this field.
+  FieldConstraints constraints{};
+
   constexpr bool is_required() const noexcept {
     return presence == FieldPresence::Required;
   }
@@ -496,6 +954,58 @@ struct FieldDescriptor : FieldInfo {
   }
 };
 
+/// Extracts lossless flat `FieldConstraints` from either a wrapped field type
+/// (e.g. `std::optional<rfl::Validator<...>>`), a bare `rfl::Validator`, or a
+/// standalone constraint type (e.g. `rfl::Minimum<V>`, `rfl::Size<...>`,
+/// `rfl::AllOf<...>`).
+template <class T>
+constexpr FieldConstraints extract_constraints() noexcept {
+  using Raw = std::remove_cvref_t<T>;
+  using Info = FieldTypeInfo<Raw>;
+  if constexpr (Info::has_validator) {
+    return internal::extract_tuple_constraints<typename Info::Constraints>();
+  } else {
+    FieldConstraints out{};
+    internal::ExtractConstraint<Raw>::apply(out);
+    return out;
+  }
+}
+
+/// Builds a lossless runtime `rfl::ConstraintNode` tree from a wrapped field
+/// type, a `rfl::Validator`, or a standalone constraint type (preserving
+/// arbitrary nested `AllOf`, `AnyOf`, `OneOf`, `Size`, `CodePoints`, and
+/// `PatternValidator` branches). Returns `std::nullopt` for unvalidated plain
+/// field types.
+template <class T>
+inline std::optional<ConstraintNode> describe_constraints() {
+  using Raw = std::remove_cvref_t<T>;
+  using Info = FieldTypeInfo<Raw>;
+  if constexpr (Info::has_validator) {
+    using Cs = typename Info::Constraints;
+    constexpr std::size_t kN = std::tuple_size_v<Cs>;
+    if constexpr (kN == 1) {
+      return internal::DescribeConstraintNode<
+          std::tuple_element_t<0, Cs>>::build();
+    } else {
+      ConstraintNode root{.kind = ConstraintKind::AllOf};
+      root.children.reserve(kN);
+      [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+        (root.children.push_back(
+             internal::DescribeConstraintNode<
+                 std::tuple_element_t<_is, Cs>>::build()),
+         ...);
+      }(std::make_index_sequence<kN>{});
+      return root;
+    }
+  } else {
+    auto node = internal::DescribeConstraintNode<Raw>::build();
+    if (node.kind == ConstraintKind::Custom) {
+      return std::nullopt;
+    }
+    return node;
+  }
+}
+
 namespace internal {
 
 struct StaticFieldSpec {
@@ -510,6 +1020,7 @@ struct StaticFieldSpec {
   bool base_skip_write;
   std::string_view inline_description;
   std::string_view inline_deprecation_message;
+  FieldConstraints constraints;
 };
 
 inline FieldInfo make_field_info(const StaticFieldSpec& _spec,
@@ -555,6 +1066,7 @@ inline FieldInfo make_field_info(const StaticFieldSpec& _spec,
       .description = desc,
       .deprecation_message = depr,
       .metadata = m,
+      .constraints = _spec.constraints,
   };
 }
 
@@ -588,6 +1100,10 @@ void visit_fields_impl(const std::span<const FieldMeta> _meta,
         .base_skip_write = Info::skip_write,
         .inline_description = Info::inline_description,
         .inline_deprecation_message = Info::inline_deprecation_message,
+        .constraints =
+            Info::has_validator
+                ? extract_tuple_constraints<typename Info::Constraints>()
+                : FieldConstraints{},
     };
     const FieldDescriptor<Owner, RawT, _i> fd{make_field_info(
         spec, _meta, _struct_default_if_missing, kProcDefaultIfMissing,
