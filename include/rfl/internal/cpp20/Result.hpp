@@ -254,9 +254,54 @@ class Result {
     if (this == &_other) {
       return *this;
     }
-    destroy();
-    state_ = _other.state_;
-    copy_from_other(_other);
+    if (_other.state_ == kStateValue) {
+      if constexpr (std::is_copy_assignable_v<T>) {
+        if (state_ == kStateValue) {
+          get_t() = _other.get_t();
+          return *this;
+        }
+      }
+      if constexpr (std::is_nothrow_move_constructible_v<T>) {
+        T tmp(_other.get_t());
+        destroy();
+        new (&get_t()) T(std::move(tmp));
+        state_ = kStateValue;
+      } else if (state_ == kStateError) {
+        Error saved(std::move(get_err()));
+        destroy();
+#if RFL_HAS_EXCEPTIONS
+        try {
+#endif
+          new (&get_t()) T(_other.get_t());
+          state_ = kStateValue;
+#if RFL_HAS_EXCEPTIONS
+        } catch (...) {
+          new (&get_err()) Error(std::move(saved));
+          state_ = kStateError;
+          throw;
+        }
+#endif
+      } else {
+        destroy();
+#if RFL_HAS_EXCEPTIONS
+        try {
+#endif
+          new (&get_t()) T(_other.get_t());
+          state_ = kStateValue;
+#if RFL_HAS_EXCEPTIONS
+        } catch (...) {
+          new (&get_err()) Error();
+          state_ = kStateError;
+          throw;
+        }
+#endif
+      }
+    } else if (_other.state_ == kStateError) {
+      Error tmp(_other.get_err());
+      destroy();
+      new (&get_err()) Error(std::move(tmp));
+      state_ = kStateError;
+    }
     return *this;
   }
 
@@ -302,10 +347,11 @@ class Result {
   ///
   /// @param _err The Unexpected<Error> object to copy the error from.
   /// @return Reference to this Result<T>.
-  Result<T>& operator=(const Unexpected<Error>& _err) noexcept {
+  Result<T>& operator=(const Unexpected<Error>& _err) {
+    Error tmp(_err.error());
     destroy();
+    new (&get_err()) Error(std::move(tmp));
     state_ = kStateError;
-    new (&get_err()) Error(_err.error());
     return *this;
   }
 
