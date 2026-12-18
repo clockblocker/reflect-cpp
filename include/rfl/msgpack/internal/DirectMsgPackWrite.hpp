@@ -1,0 +1,837 @@
+#ifndef RFL_MSGPACK_INTERNAL_DIRECTMSGPACKWRITE_HPP_
+#define RFL_MSGPACK_INTERNAL_DIRECTMSGPACKWRITE_HPP_
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "../../Bytestring.hpp"
+#include "../../Generic.hpp"
+#include "../../Omittable.hpp"
+#include "../../Present.hpp"
+#include "../../Processors.hpp"
+#include "../../TaggedUnion.hpp"
+#include "../../Tuple.hpp"
+#include "../../Variant.hpp"
+#include "../../concepts.hpp"
+#include "../../enums.hpp"
+#include "../../internal/DirectFieldNames.hpp"
+#include "../../internal/cold.hpp"
+#include "../../internal/direct/KeyHash.hpp"
+#include "../../internal/direct/StructMeta.hpp"
+#include "../../internal/direct/TypeTraits.hpp"
+#include "../../internal/enum_name_transform_v.hpp"
+#include "../../internal/enums/is_flag_enum.hpp"
+#include "../../internal/enums/is_scoped_enum.hpp"
+#include "../../internal/has_reflection_method_v.hpp"
+#include "../../internal/has_reflection_type_v.hpp"
+#include "../../internal/has_reflector.hpp"
+#include "../../internal/has_tag_v.hpp"
+#include "../../internal/is_extra_fields.hpp"
+#include "../../internal/is_literal.hpp"
+#include "../../internal/is_validator.hpp"
+#include "../../internal/make_tag.hpp"
+#include "../../internal/no_optionals_v.hpp"
+#include "../../internal/noinline.hpp"
+#include "../../internal/underlying_enums_v.hpp"
+#include "../../parsing/Parent.hpp"
+#include "../../parsing/Parser_base.hpp"
+#include "../../parsing/TaggedUnionWrapper.hpp"
+#include "../../parsing/is_empty.hpp"
+#include "../../visit.hpp"
+#include "../Raw.hpp"
+#include "DirectMsgPackBuf.hpp"
+#include "NativeMsgPack.hpp"
+
+namespace rfl::msgpack::native::internal {
+
+namespace direct = rfl::internal::direct;
+
+// ---------------------------------------------------------------------------
+// Consteval MessagePack String Key Pre-Encoder
+// ---------------------------------------------------------------------------
+
+consteval std::size_t mp_encoded_str_size(const std::size_t _len) noexcept {
+  if (_len <= 31U) return 1U + _len;
+  if (_len <= 0xffU) return 2U + _len;
+  if (_len <= 0xffffU) return 3U + _len;
+  return 5U + _len;
+}
+
+constexpr void mp_encode_str_into(std::byte* _dst,
+                                  const std::string_view _sv) noexcept {
+  const std::size_t n = _sv.size();
+  std::size_t off = 0;
+  if (n <= 31U) {
+    _dst[0] = static_cast<std::byte>(0xa0U | n);
+    off = 1U;
+  } else if (n <= 0xffU) {
+    _dst[0] = std::byte{0xd9};
+    _dst[1] = static_cast<std::byte>(n);
+    off = 2U;
+  } else if (n <= 0xffffU) {
+    _dst[0] = std::byte{0xda};
+    _dst[1] = static_cast<std::byte>((n >> 8U) & 0xffU);
+    _dst[2] = static_cast<std::byte>(n & 0xffU);
+    off = 3U;
+  } else {
+    _dst[0] = std::byte{0xdb};
+    _dst[1] = static_cast<std::byte>((n >> 24U) & 0xffU);
+    _dst[2] = static_cast<std::byte>((n >> 16U) & 0xffU);
+    _dst[3] = static_cast<std::byte>((n >> 8U) & 0xffU);
+    _dst[4] = static_cast<std::byte>(n & 0xffU);
+    off = 5U;
+  }
+  for (std::size_t i = 0; i < n; ++i) {
+    _dst[off + i] = static_cast<std::byte>(static_cast<unsigned char>(_sv[i]));
+  }
+}
+
+template <std::size_t _kLen>
+struct PackedMpStr {
+  static constexpr std::size_t kSize = mp_encoded_str_size(_kLen);
+  std::array<std::byte, kSize> data{};
+};
+
+template <std::size_t _kLen>
+consteval PackedMpStr<_kLen> make_packed_mp_str(
+    const std::string_view _sv) noexcept {
+  PackedMpStr<_kLen> out{};
+  mp_encode_str_into(out.data.data(), _sv);
+  return out;
+}
+
+template <class T>
+consteval MpFieldKind mp_write_field_kind() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (rfl::internal::is_extra_fields_v<U>) {
+    return MpFieldKind::ExtraFields;
+  } else if constexpr (direct::has_effective_write_reflector_v<U>) {
+    return MpFieldKind::Custom;
+  } else if constexpr (std::is_same_v<U, bool>) {
+    return MpFieldKind::Bool;
+  } else if constexpr (std::is_integral_v<U>) {
+    if constexpr (std::is_unsigned_v<U>) {
+      if constexpr (sizeof(U) == 1U) return MpFieldKind::U8;
+      if constexpr (sizeof(U) == 2U) return MpFieldKind::U16;
+      if constexpr (sizeof(U) == 4U) return MpFieldKind::U32;
+      if constexpr (sizeof(U) == 8U) return MpFieldKind::U64;
+      return MpFieldKind::Custom;
+    } else {
+      if constexpr (sizeof(U) == 1U) return MpFieldKind::I8;
+      if constexpr (sizeof(U) == 2U) return MpFieldKind::I16;
+      if constexpr (sizeof(U) == 4U) return MpFieldKind::I32;
+      if constexpr (sizeof(U) == 8U) return MpFieldKind::I64;
+      return MpFieldKind::Custom;
+    }
+  } else if constexpr (std::is_same_v<U, float>) {
+    return MpFieldKind::F32;
+  } else if constexpr (std::is_same_v<U, double>) {
+    return MpFieldKind::F64;
+  } else if constexpr (std::is_same_v<U, std::string>) {
+    return MpFieldKind::String;
+  } else if constexpr (std::is_same_v<U, Bytestring>) {
+    return MpFieldKind::Bytestring;
+  } else if constexpr (std::is_same_v<U, rfl::msgpack::Raw>) {
+    return MpFieldKind::Raw;
+  } else if constexpr (std::is_same_v<U, Generic>) {
+    return MpFieldKind::Generic;
+  } else if constexpr (std::is_same_v<U, std::optional<bool>>) {
+    return MpFieldKind::OptBool;
+  } else if constexpr (std::is_same_v<U, std::optional<std::int8_t>>) {
+    return MpFieldKind::OptI8;
+  } else if constexpr (std::is_same_v<U, std::optional<std::int16_t>>) {
+    return MpFieldKind::OptI16;
+  } else if constexpr (std::is_same_v<U, std::optional<std::int32_t>>) {
+    return MpFieldKind::OptI32;
+  } else if constexpr (std::is_same_v<U, std::optional<std::int64_t>>) {
+    return MpFieldKind::OptI64;
+  } else if constexpr (std::is_same_v<U, std::optional<std::uint8_t>>) {
+    return MpFieldKind::OptU8;
+  } else if constexpr (std::is_same_v<U, std::optional<std::uint16_t>>) {
+    return MpFieldKind::OptU16;
+  } else if constexpr (std::is_same_v<U, std::optional<std::uint32_t>>) {
+    return MpFieldKind::OptU32;
+  } else if constexpr (std::is_same_v<U, std::optional<std::uint64_t>>) {
+    return MpFieldKind::OptU64;
+  } else if constexpr (std::is_same_v<U, std::optional<float>>) {
+    return MpFieldKind::OptF32;
+  } else if constexpr (std::is_same_v<U, std::optional<double>>) {
+    return MpFieldKind::OptF64;
+  } else if constexpr (std::is_same_v<U, std::optional<std::string>>) {
+    return MpFieldKind::OptString;
+  } else if constexpr (std::is_same_v<U, std::optional<rfl::msgpack::Raw>>) {
+    return MpFieldKind::OptRaw;
+  } else if constexpr (std::is_same_v<U, std::optional<Generic>>) {
+    return MpFieldKind::OptGeneric;
+  } else if constexpr (std::is_same_v<U, Omittable<bool>>) {
+    return MpFieldKind::OmitBool;
+  } else if constexpr (std::is_same_v<U, Omittable<std::int32_t>>) {
+    return MpFieldKind::OmitI32;
+  } else if constexpr (std::is_same_v<U, Omittable<std::int64_t>>) {
+    return MpFieldKind::OmitI64;
+  } else if constexpr (std::is_same_v<U, Omittable<std::uint32_t>>) {
+    return MpFieldKind::OmitU32;
+  } else if constexpr (std::is_same_v<U, Omittable<std::uint64_t>>) {
+    return MpFieldKind::OmitU64;
+  } else if constexpr (std::is_same_v<U, Omittable<double>>) {
+    return MpFieldKind::OmitF64;
+  } else if constexpr (std::is_same_v<U, Omittable<std::string>>) {
+    return MpFieldKind::OmitString;
+  } else if constexpr (std::is_same_v<U, Omittable<rfl::msgpack::Raw>>) {
+    return MpFieldKind::OmitRaw;
+  } else if constexpr (std::is_same_v<U, Present<std::optional<bool>>>) {
+    return MpFieldKind::PresOptBool;
+  } else if constexpr (std::is_same_v<U,
+                                      Present<std::optional<std::int64_t>>>) {
+    return MpFieldKind::PresOptI64;
+  } else if constexpr (std::is_same_v<U,
+                                      Present<std::optional<std::uint64_t>>>) {
+    return MpFieldKind::PresOptU64;
+  } else if constexpr (std::is_same_v<U, Present<std::optional<std::string>>>) {
+    return MpFieldKind::PresOptString;
+  } else if constexpr (std::is_same_v<U, std::vector<bool>>) {
+    return MpFieldKind::VecBool;
+  } else if constexpr (std::is_same_v<U, std::vector<std::int32_t>>) {
+    return MpFieldKind::VecI32;
+  } else if constexpr (std::is_same_v<U, std::vector<std::int64_t>>) {
+    return MpFieldKind::VecI64;
+  } else if constexpr (std::is_same_v<U, std::vector<std::uint32_t>>) {
+    return MpFieldKind::VecU32;
+  } else if constexpr (std::is_same_v<U, std::vector<std::uint64_t>>) {
+    return MpFieldKind::VecU64;
+  } else if constexpr (std::is_same_v<U, std::vector<float>>) {
+    return MpFieldKind::VecF32;
+  } else if constexpr (std::is_same_v<U, std::vector<double>>) {
+    return MpFieldKind::VecF64;
+  } else if constexpr (std::is_same_v<U, std::vector<std::string>>) {
+    return MpFieldKind::VecString;
+  } else if constexpr (std::is_same_v<U, std::vector<std::vector<double>>>) {
+    return MpFieldKind::VecVecF64;
+  } else {
+    return MpFieldKind::Custom;
+  }
+}
+
+consteval std::uint32_t mp_field_max_fixed_val_bytes(
+    const MpFieldKind _k) noexcept {
+  switch (_k) {
+    case MpFieldKind::SkipField:
+    case MpFieldKind::Bool:
+    case MpFieldKind::OptBool:
+    case MpFieldKind::OmitBool:
+    case MpFieldKind::PresOptBool:
+    case MpFieldKind::OptString:
+    case MpFieldKind::OmitString:
+    case MpFieldKind::PresOptString:
+    case MpFieldKind::OptRaw:
+    case MpFieldKind::OmitRaw:
+    case MpFieldKind::OptGeneric:
+      return 1U;
+    case MpFieldKind::I8:
+    case MpFieldKind::U8:
+    case MpFieldKind::OptI8:
+    case MpFieldKind::OptU8:
+      return 2U;
+    case MpFieldKind::I16:
+    case MpFieldKind::U16:
+    case MpFieldKind::OptI16:
+    case MpFieldKind::OptU16:
+      return 3U;
+    case MpFieldKind::I32:
+    case MpFieldKind::U32:
+    case MpFieldKind::F32:
+    case MpFieldKind::OptI32:
+    case MpFieldKind::OptU32:
+    case MpFieldKind::OptF32:
+    case MpFieldKind::OmitI32:
+    case MpFieldKind::OmitU32:
+      return 5U;
+    case MpFieldKind::I64:
+    case MpFieldKind::U64:
+    case MpFieldKind::F64:
+    case MpFieldKind::OptI64:
+    case MpFieldKind::OptU64:
+    case MpFieldKind::OptF64:
+    case MpFieldKind::OmitI64:
+    case MpFieldKind::OmitU64:
+    case MpFieldKind::OmitF64:
+    case MpFieldKind::PresOptI64:
+    case MpFieldKind::PresOptU64:
+      return 9U;
+    default:
+      return 0U;
+  }
+}
+
+template <class T>
+struct is_std_array_of_f32 : std::false_type {
+  static constexpr std::size_t size = 0U;
+};
+template <std::size_t _N>
+struct is_std_array_of_f32<std::array<float, _N>> : std::true_type {
+  static constexpr std::size_t size = _N;
+};
+
+template <class T>
+struct is_std_array_of_f64 : std::false_type {
+  static constexpr std::size_t size = 0U;
+};
+template <std::size_t _N>
+struct is_std_array_of_f64<std::array<double, _N>> : std::true_type {
+  static constexpr std::size_t size = _N;
+};
+
+// ---------------------------------------------------------------------------
+// Table-Driven Layer-A Direct MessagePack Writer
+// ---------------------------------------------------------------------------
+
+template <class ProcessorsType>
+struct DirectMsgPackWrite {
+  static constexpr bool kAllRequired =
+      rfl::internal::no_optionals_v<ProcessorsType>;
+
+  template <class T>
+  RFL_COLD static void write_fallback(DirectMsgPackBuf& _buf, const T& _v) {
+    using U = std::remove_cvref_t<T>;
+    using ParentType = parsing::Parent<Writer>;
+    NativeWriterState state{};
+    state.direct_buf = &_buf;
+    state.opts.msgpackr_records = _buf.msgpackr_records;
+    const Writer w(&state);
+    parsing::Parser<Reader, Writer, U, ProcessorsType>::write(
+        w, _v, typename ParentType::Root{});
+  }
+
+  template <class FieldT>
+  static void write_custom_field_fn(DirectMsgPackBuf& _buf, const void* _ptr) {
+    write_val(_buf, *static_cast<const FieldT*>(_ptr));
+  }
+
+  template <class FieldT>
+  static bool is_empty_custom_field_fn(const void* _ptr) {
+    return parsing::is_empty(*static_cast<const FieldT*>(_ptr));
+  }
+
+  template <class ExtraT>
+  static std::size_t extra_count_fn(const void* _ptr) {
+    return static_cast<const ExtraT*>(_ptr)->size();
+  }
+
+  template <class ExtraT>
+  static void extra_pairs_fn(DirectMsgPackBuf& _buf, const void* _ptr) {
+    for (const auto& [ek, ev] : *static_cast<const ExtraT*>(_ptr)) {
+      _buf.write_str(ek.data(), ek.size());
+      write_val(_buf, ev);
+    }
+  }
+
+  template <class ExtraT>
+  static void extra_keys_fn(DirectMsgPackBuf& _buf, const void* _ptr) {
+    for (const auto& [ek, _] : *static_cast<const ExtraT*>(_ptr)) {
+      _buf.write_str(ek.data(), ek.size());
+    }
+  }
+
+  template <class ExtraT>
+  static void extra_vals_fn(DirectMsgPackBuf& _buf, const void* _ptr) {
+    for (const auto& [_, ev] : *static_cast<const ExtraT*>(_ptr)) {
+      write_val(_buf, ev);
+    }
+  }
+
+  template <class CleanS>
+  struct PlanHolder {
+    using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
+    using Names = typename M::Names;
+    using FlatList = typename M::FlatList;
+    static constexpr std::size_t kN = M::kN;
+    static constexpr int kPosExtra = M::kPosExtra;
+
+    static constexpr auto kFieldInfo =
+        []<class... Fs, std::size_t... _is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<_is...>) consteval {
+          struct Entry {
+            std::uint32_t key_offset = 0;
+            std::uint16_t key_size = 0;
+            MpFieldKind kind = MpFieldKind::Custom;
+            std::uint8_t flags = 0;
+            bool skip_completely = false;
+          };
+          std::array<Entry, kN> arr{};
+          std::uint32_t blob_off = 0;
+          (([&]() {
+             using CleanF = std::remove_cvref_t<Fs>;
+             if constexpr (M::kMetaSkipWriteMask.template test_c<_is>()) {
+               arr[_is].kind = MpFieldKind::SkipField;
+               arr[_is].skip_completely = true;
+             } else if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
+               arr[_is].kind = MpFieldKind::ExtraFields;
+             } else {
+               constexpr bool kAlways = M::kAlwaysEmitArr[_is];
+               constexpr bool kIsSkipSer =
+                   direct::is_skip_serialization_v<CleanF>;
+               if constexpr (kIsSkipSer && !kAlways) {
+                 arr[_is].kind = MpFieldKind::SkipField;
+                 arr[_is].skip_completely = true;
+               } else {
+                 const std::size_t ksz =
+                     mp_encoded_str_size(Names::names_[_is].size());
+                 arr[_is].key_offset = blob_off;
+                 arr[_is].key_size = static_cast<std::uint16_t>(ksz);
+                 blob_off += static_cast<std::uint32_t>(ksz);
+                 if constexpr (kIsSkipSer) {
+                   arr[_is].kind = MpFieldKind::SkipField;
+                   arr[_is].flags = kMpWriteAlwaysEmit | kMpWriteNullInstead;
+                 } else {
+                   arr[_is].kind = mp_write_field_kind<CleanF>();
+                   arr[_is].flags = kAlways ? kMpWriteAlwaysEmit : 0U;
+                 }
+               }
+             }
+           }()),
+           ...);
+          struct Result {
+            std::array<Entry, kN> entries{};
+            std::uint32_t total_key_bytes = 0;
+            std::uint32_t max_fixed_bytes = 0;
+            std::uint16_t fixed_emit_count = 0;
+            bool all_fixed_emit = true;
+          };
+          Result r{};
+          r.entries = arr;
+          r.total_key_bytes = blob_off;
+          r.all_fixed_emit = (kPosExtra < 0);
+          std::uint16_t cnt = 0;
+          std::uint32_t max_fixed = 0;
+          for (std::size_t i = 0; i < kN; ++i) {
+            if (arr[i].skip_completely ||
+                arr[i].kind == MpFieldKind::ExtraFields) {
+              continue;
+            }
+            ++cnt;
+            max_fixed += static_cast<std::uint32_t>(arr[i].key_size) +
+                         mp_field_max_fixed_val_bytes(arr[i].kind);
+            if ((arr[i].flags & kMpWriteAlwaysEmit) == 0U) {
+              r.all_fixed_emit = false;
+            }
+          }
+          r.max_fixed_bytes = max_fixed;
+          r.fixed_emit_count = cnt;
+          return r;
+        }(FlatList{}, std::make_index_sequence<kN>{});
+
+    static constexpr std::size_t kBlobCap =
+        kFieldInfo.total_key_bytes > 0U ? kFieldInfo.total_key_bytes : 1U;
+
+    static constexpr std::array<std::byte, kBlobCap> kKeysBlob = []() consteval {
+      std::array<std::byte, kBlobCap> blob{};
+      for (std::size_t i = 0; i < kN; ++i) {
+        if (kFieldInfo.entries[i].key_size > 0U) {
+          mp_encode_str_into(blob.data() + kFieldInfo.entries[i].key_offset,
+                             Names::names_[i]);
+        }
+      }
+      return blob;
+    }();
+
+    static constexpr std::array<MpWriteFieldDesc, kN> kDescs =
+        []<class... Fs, std::size_t... _is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<_is...>) consteval {
+          std::array<MpWriteFieldDesc, kN> out{};
+          (([&]() {
+             using CleanF = std::remove_cvref_t<Fs>;
+             const auto& e = kFieldInfo.entries[_is];
+             MpWriteFieldDesc d{};
+             d.key_offset = e.key_offset;
+             d.key_size = e.key_size;
+             d.kind = e.kind;
+             d.flags = e.flags;
+             if constexpr (kFieldInfo.entries[_is].kind ==
+                           MpFieldKind::Custom) {
+               d.write_fn = &write_custom_field_fn<CleanF>;
+               if constexpr ((kFieldInfo.entries[_is].flags &
+                              kMpWriteAlwaysEmit) == 0U) {
+                 d.is_empty_fn = &is_empty_custom_field_fn<CleanF>;
+               }
+             }
+             out[_is] = d;
+           }()),
+           ...);
+          return out;
+        }(FlatList{}, std::make_index_sequence<kN>{});
+
+    static constexpr MpExtraCountFn kExtraCountFn = []() consteval {
+      if constexpr (kPosExtra >= 0) {
+        using ExtraT = std::remove_cvref_t<typename direct::DirectFieldPtrs<
+            FlatList, true>::template elem_t<static_cast<std::size_t>(
+            kPosExtra)>>;
+        return &extra_count_fn<ExtraT>;
+      } else {
+        return MpExtraCountFn{nullptr};
+      }
+    }();
+
+    static constexpr MpExtraWriteFn kExtraPairsFn = []() consteval {
+      if constexpr (kPosExtra >= 0) {
+        using ExtraT = std::remove_cvref_t<typename direct::DirectFieldPtrs<
+            FlatList, true>::template elem_t<static_cast<std::size_t>(
+            kPosExtra)>>;
+        return &extra_pairs_fn<ExtraT>;
+      } else {
+        return MpExtraWriteFn{nullptr};
+      }
+    }();
+
+    static constexpr MpExtraWriteFn kExtraKeysFn = []() consteval {
+      if constexpr (kPosExtra >= 0) {
+        using ExtraT = std::remove_cvref_t<typename direct::DirectFieldPtrs<
+            FlatList, true>::template elem_t<static_cast<std::size_t>(
+            kPosExtra)>>;
+        return &extra_keys_fn<ExtraT>;
+      } else {
+        return MpExtraWriteFn{nullptr};
+      }
+    }();
+
+    static constexpr MpExtraWriteFn kExtraValsFn = []() consteval {
+      if constexpr (kPosExtra >= 0) {
+        using ExtraT = std::remove_cvref_t<typename direct::DirectFieldPtrs<
+            FlatList, true>::template elem_t<static_cast<std::size_t>(
+            kPosExtra)>>;
+        return &extra_vals_fn<ExtraT>;
+      } else {
+        return MpExtraWriteFn{nullptr};
+      }
+    }();
+
+    static constexpr MpWritePlan kPlan{
+        kKeysBlob.data(),
+        kFieldInfo.total_key_bytes,
+        kFieldInfo.max_fixed_bytes,
+        static_cast<std::uint16_t>(kN),
+        kFieldInfo.fixed_emit_count,
+        static_cast<std::int16_t>(kPosExtra),
+        kFieldInfo.all_fixed_emit,
+        kDescs.data(),
+        kExtraCountFn,
+        kExtraPairsFn,
+        kExtraKeysFn,
+        kExtraValsFn,
+    };
+  };
+
+  template <class CleanS>
+  RFL_NOINLINE static void write_struct_outlined(
+      DirectMsgPackBuf& _buf, const CleanS& _s,
+      const MpTaggedPrefix* _prefix = nullptr) {
+    const auto refs = direct::tie_flattened_fields(_s);
+    mp_write_struct_table(_buf, &PlanHolder<CleanS>::kPlan, refs.ptrs, _prefix);
+  }
+
+  template <rfl::internal::StringLiteral _disc, class Alt>
+  static void write_tagged_union_alt(DirectMsgPackBuf& _buf, const Alt& _v) {
+    using CleanAlt = std::remove_cvref_t<Alt>;
+    constexpr bool kIsDirect =
+        direct::is_direct_struct_base_v<CleanAlt, ProcessorsType>;
+    constexpr bool kOwnsDisc =
+        direct::tagged_union_owns_disc_v<CleanAlt, _disc, kIsDirect>;
+    if constexpr (kOwnsDisc) {
+      write_val(_buf, _v);
+    } else if constexpr (!rfl::internal::has_reflection_type_v<CleanAlt> &&
+                         !rfl::internal::has_write_reflector<CleanAlt> &&
+                         (kIsDirect ||
+                          (direct::is_zero_field_aggregate_v<CleanAlt> &&
+                           !direct::is_builtin_before_reflector_v<CleanAlt>))) {
+      constexpr std::string_view kDisc = _disc.string_view();
+      static constexpr auto kTagHolder = []() consteval {
+        if constexpr (rfl::internal::has_tag_v<CleanAlt>) {
+          return CleanAlt::Tag::template name_of<0>();
+        } else {
+          return rfl::internal::remove_namespaces<
+              rfl::internal::get_type_name<CleanAlt>()>();
+        }
+      }();
+      constexpr std::string_view kTagName = []() consteval {
+        if constexpr (rfl::internal::has_tag_v<CleanAlt>) {
+          return decltype(kTagHolder)::name_view();
+        } else {
+          return kTagHolder.string_view();
+        }
+      }();
+      static constexpr auto kPackedDisc =
+          make_packed_mp_str<kDisc.size()>(kDisc);
+      static constexpr auto kPackedTag =
+          make_packed_mp_str<kTagName.size()>(kTagName);
+      static constexpr MpTaggedPrefix kPrefix{
+          kPackedDisc.data.data(),
+          static_cast<std::uint32_t>(kPackedDisc.kSize),
+          kPackedTag.data.data(),
+          static_cast<std::uint32_t>(kPackedTag.kSize),
+      };
+      if constexpr (kIsDirect) {
+        write_struct_outlined(_buf, _v, &kPrefix);
+      } else {
+        mp_write_tagged_empty(_buf, &kPrefix);
+      }
+    } else {
+      using ParentType = parsing::Parent<Writer>;
+      NativeWriterState state{};
+      state.direct_buf = &_buf;
+      state.opts.msgpackr_records = _buf.msgpackr_records;
+      const Writer w(&state);
+      const auto root = typename ParentType::Root{};
+      const auto tag = rfl::internal::make_tag<_disc, CleanAlt>(_v);
+      using TagType = std::remove_cvref_t<decltype(tag)>;
+      if constexpr (rfl::internal::has_fields<CleanAlt>()) {
+        using WrapperType =
+            parsing::TaggedUnionWrapperWithFields<CleanAlt, TagType, _disc>;
+        const WrapperType wrapped{.tag = tag, .fields = &_v};
+        parsing::Parser<Reader, Writer, WrapperType, ProcessorsType>::write(
+            w, wrapped, root);
+      } else {
+        using WrapperType =
+            parsing::TaggedUnionWrapperNoFields<CleanAlt, TagType, _disc>;
+        const WrapperType wrapped{.tag = tag, .fields = &_v};
+        parsing::Parser<Reader, Writer, WrapperType, ProcessorsType>::write(
+            w, wrapped, root);
+      }
+    }
+  }
+
+  template <class T>
+  static void write_val(DirectMsgPackBuf& _buf, const T& _v) {
+    using U = std::remove_cvref_t<T>;
+    if constexpr (std::is_same_v<U, rfl::msgpack::Raw>) {
+      _buf.write_raw_bytes(_v.bytes().data(), _v.bytes().size(),
+                           _v.is_record_encoded());
+    } else if constexpr (direct::has_effective_write_reflector_v<U>) {
+      if constexpr (requires { typename Reflector<U>::ReflType; }) {
+        using ReflT = std::remove_cvref_t<typename Reflector<U>::ReflType>;
+        const ReflT& reflected = Reflector<U>::from(_v);
+        write_val(_buf, reflected);
+      } else {
+        write_val(_buf, Reflector<U>::from(_v));
+      }
+    } else if constexpr (std::is_same_v<U, bool>) {
+      _buf.write_bool(_v);
+    } else if constexpr (std::is_same_v<U, float>) {
+      _buf.write_float32(_v);
+    } else if constexpr (std::is_floating_point_v<U>) {
+      _buf.write_float64(static_cast<double>(_v));
+    } else if constexpr (std::is_unsigned_v<U>) {
+      _buf.write_uint(static_cast<std::uint64_t>(_v));
+    } else if constexpr (std::is_integral_v<U>) {
+      _buf.write_int(static_cast<std::int64_t>(_v));
+    } else if constexpr (std::is_same_v<U, std::string> ||
+                         std::is_same_v<U, std::string_view>) {
+      _buf.write_str(_v.data(), _v.size());
+    } else if constexpr (direct::is_bytestring_v<U> ||
+                         direct::is_vectorstring_v<U>) {
+      _buf.write_bin(_v.data(), _v.size());
+    } else if constexpr (std::is_same_v<U, Generic>) {
+      _buf.write_generic(_v);
+    } else if constexpr (direct::is_optional_v<U> ||
+                         direct::is_omittable_v<U>) {
+      if (!_v.has_value())
+        _buf.write_nil();
+      else
+        write_val(_buf, *_v);
+    } else if constexpr (direct::is_unique_ptr_v<U> ||
+                         direct::is_shared_ptr_v<U>) {
+      if (!_v)
+        _buf.write_nil();
+      else
+        write_val(_buf, *_v);
+    } else if constexpr (direct::is_box_v<U> || direct::is_ref_v<U>) {
+      write_val(_buf, *_v);
+    } else if constexpr (direct::is_wrapper_v<U> || direct::is_present_v<U> ||
+                         rfl::internal::is_validator_v<U>) {
+      write_val(_buf, _v.value());
+    } else if constexpr (direct::is_skip_v<U>) {
+      if constexpr (U::skip_serialization_)
+        _buf.write_nil();
+      else
+        write_val(_buf, _v.value());
+    } else if constexpr (rfl::internal::is_literal_v<U> &&
+                         !rfl::internal::has_write_reflector<U>) {
+      if constexpr (direct::DirectLiteralStrings<U>::count_ == 0) {
+        _buf.write_str_fast("", 0U);
+      } else {
+        const auto idx = static_cast<std::size_t>(_v.value());
+        const auto sv = idx < direct::DirectLiteralStrings<U>::count_
+                            ? direct::DirectLiteralStrings<U>::names_[idx]
+                            : std::string_view{};
+        _buf.write_str_fast(sv.data(), sv.size());
+      }
+    } else if constexpr (direct::is_filepath_v<U>) {
+      const auto u8 = _v.u8string();
+      _buf.write_str(reinterpret_cast<const char*>(u8.data()), u8.size());
+    } else if constexpr (rfl::internal::enums::is_non_byte_enum<U>) {
+      if constexpr (rfl::internal::underlying_enums_v<ProcessorsType>) {
+        using RawT = std::underlying_type_t<U>;
+        if constexpr (std::is_same_v<RawT, bool>) {
+          _buf.write_bool(static_cast<bool>(_v));
+        } else if constexpr (std::is_unsigned_v<RawT>) {
+          _buf.write_uint(static_cast<std::uint64_t>(_v));
+        } else {
+          _buf.write_int(static_cast<std::int64_t>(_v));
+        }
+      } else if constexpr (!rfl::internal::enums::is_flag_enum<U> &&
+                           !rfl::internal::has_custom_enum_names_v<
+                               U, ProcessorsType>) {
+        if (const auto sv = direct::lookup_enum_single_wire_name<U>(_v);
+            sv.has_value()) [[likely]] {
+          _buf.write_str_fast(sv->data(), sv->size());
+        } else {
+          const auto s = rfl::internal::enum_to_string_with_transform<
+              U, rfl::internal::enum_name_transform_v<ProcessorsType>>(_v);
+          _buf.write_str(s.data(), s.size());
+        }
+      } else {
+        const auto s = rfl::internal::enum_to_string_with_transform<
+            U, rfl::internal::enum_name_transform_v<ProcessorsType>>(_v);
+        _buf.write_str(s.data(), s.size());
+      }
+    } else if constexpr (direct::direct_std_vector_any<U>::value) {
+      using E = typename direct::direct_std_vector_any<U>::elem_type;
+      if constexpr (std::is_same_v<E, double>) {
+        mp_write_vec_f64(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, float>) {
+        mp_write_vec_f32(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, std::int32_t>) {
+        mp_write_vec_i32(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, std::int64_t>) {
+        mp_write_vec_i64(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, std::uint32_t>) {
+        mp_write_vec_u32(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, std::uint64_t>) {
+        mp_write_vec_u64(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, std::string>) {
+        mp_write_vec_str(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, bool>) {
+        mp_write_vec_bool(_buf, _v);
+      } else if constexpr (is_std_array_of_f32<E>::value &&
+                           sizeof(E) ==
+                               is_std_array_of_f32<E>::size * sizeof(float) &&
+                           is_std_array_of_f32<E>::size > 0U) {
+        mp_write_vec_arr_f32(_buf, _v.empty() ? nullptr : _v[0].data(),
+                             _v.size(), is_std_array_of_f32<E>::size);
+      } else if constexpr (is_std_array_of_f64<E>::value &&
+                           sizeof(E) ==
+                               is_std_array_of_f64<E>::size * sizeof(double) &&
+                           is_std_array_of_f64<E>::size > 0U) {
+        mp_write_vec_arr_f64(_buf, _v.empty() ? nullptr : _v[0].data(),
+                             _v.size(), is_std_array_of_f64<E>::size);
+      } else {
+        const std::size_t n = _v.size();
+        _buf.write_array_header(n);
+        for (std::size_t i = 0; i < n; ++i) {
+          write_val(_buf, _v[i]);
+        }
+      }
+    } else if constexpr (direct::is_array_v<U>) {
+      using E = typename U::value_type;
+      if constexpr (std::is_same_v<E, double>) {
+        mp_write_vec_f64(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, float>) {
+        mp_write_vec_f32(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, std::int32_t>) {
+        mp_write_vec_i32(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, std::int64_t>) {
+        mp_write_vec_i64(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, std::uint32_t>) {
+        mp_write_vec_u32(_buf, _v.data(), _v.size());
+      } else if constexpr (std::is_same_v<E, std::uint64_t>) {
+        mp_write_vec_u64(_buf, _v.data(), _v.size());
+      } else {
+        _buf.write_array_header(_v.size());
+        for (const auto& elem : _v) {
+          write_val(_buf, elem);
+        }
+      }
+    } else if constexpr (direct::is_direct_seq_container_v<U> ||
+                         direct::is_direct_set_container_v<U>) {
+      _buf.write_array_header(_v.size());
+      for (const auto& elem : _v) {
+        write_val(_buf, elem);
+      }
+    } else if constexpr (direct::is_rfl_array_v<U>) {
+      write_val(_buf, _v.arr_);
+    } else if constexpr (direct::is_pair_v<U> || direct::is_tuple_v<U> ||
+                         direct::is_rfl_tuple_v<U>) {
+      constexpr std::size_t kSz = direct::tuple_size_any_v<U>;
+      _buf.write_array_header(kSz);
+      [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+        auto emit_one = [&]<std::size_t _i>() {
+          if constexpr (direct::is_rfl_tuple_v<U>) {
+            write_val(_buf, rfl::get<_i>(_v));
+          } else {
+            write_val(_buf, std::get<_i>(_v));
+          }
+        };
+        (emit_one.template operator()<_is>(), ...);
+      }(std::make_index_sequence<kSz>{});
+    } else if constexpr (direct::is_direct_str_map_v<U>) {
+      if (_buf.msgpackr_records) {
+        _buf.write_record_prefix(_v.size());
+        for (const auto& [k, _] : _v) {
+          _buf.write_str(k.data(), k.size());
+        }
+        for (const auto& [_, elem] : _v) {
+          write_val(_buf, elem);
+        }
+      } else {
+        _buf.write_map_header(_v.size());
+        for (const auto& [k, elem] : _v) {
+          _buf.write_str(k.data(), k.size());
+          write_val(_buf, elem);
+        }
+      }
+    } else if constexpr (direct::is_tagged_union_v<U>) {
+      rfl::visit(
+          [&](const auto& _alt) {
+            write_tagged_union_alt<direct::TaggedUnionInfo<U>::kDisc>(_buf,
+                                                                      _alt);
+          },
+          _v.variant());
+    } else if constexpr (direct::is_variant_v<U> ||
+                         direct::is_rfl_variant_v<U>) {
+      if constexpr (direct::all_fields_pack_v<U>) {
+        write_fallback(_buf, _v);
+      } else if constexpr (direct::is_rfl_variant_v<U>) {
+        rfl::visit([&](const auto& _alt) { write_val(_buf, _alt); }, _v);
+      } else {
+        std::visit([&](const auto& _alt) { write_val(_buf, _alt); }, _v);
+      }
+    } else if constexpr (rfl::internal::has_reflection_type_v<U>) {
+      using ReflT = std::remove_cvref_t<typename U::ReflectionType>;
+      if constexpr (rfl::internal::has_reflection_method_v<U>) {
+        const ReflT& reflected = _v.reflection();
+        write_val(_buf, reflected);
+      } else {
+        const auto& [r] = _v;
+        const ReflT& reflected = r;
+        write_val(_buf, reflected);
+      }
+    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType>) {
+      write_struct_outlined(_buf, _v, nullptr);
+    } else if constexpr (direct::is_direct_empty_struct_v<U>) {
+      mp_write_empty_struct(_buf);
+    } else {
+      write_fallback(_buf, _v);
+    }
+  }
+};
+
+}  // namespace rfl::msgpack::native::internal
+
+#endif

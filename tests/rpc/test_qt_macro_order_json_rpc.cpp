@@ -8,9 +8,11 @@
 #include <rfl/json.hpp>
 #include <rfl/rpc.hpp>
 #include <rfl/rpc/effect.hpp>
-#include <rfl/rpc/effect_msgpack.hpp>
 #include <rfl/rpc/jsonrpc.hpp>
+#ifdef REFLECTCPP_NATIVE_MSGPACK
+#include <rfl/rpc/effect_msgpack.hpp>
 #include <rfl/rpc/msgpack.hpp>
+#endif
 #include <string>
 #include <vector>
 
@@ -103,6 +105,7 @@ TEST(rpc, qt_macro_order_json_then_rpc_then_jsonrpc) {
   EXPECT_TRUE(done);
   EXPECT_GE(emitted.size(), 3u);
 
+#ifdef REFLECTCPP_NATIVE_MSGPACK
   // Exercise native MessagePack router + Effect MessagePack framing under Qt
   // keyword macros (`slots`, `emit`, `signals`).
   rfl::rpc::MsgPackRouter<> mp_router;
@@ -126,6 +129,7 @@ TEST(rpc, qt_macro_order_json_then_rpc_then_jsonrpc) {
   ASSERT_TRUE(mp_res.has_value());
   EXPECT_EQ(*mp_res, 1u);
   EXPECT_EQ(mp_out.size(), 3u);
+#endif
 }
 
 }  // namespace test_qt_macro_json_rpc

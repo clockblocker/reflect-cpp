@@ -5,9 +5,16 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <limits>
+#include <list>
 #include <map>
+#include <memory>
 #include <optional>
+#include <set>
+#include <tuple>
+#include <unordered_map>
+#include <variant>
 #include <rfl.hpp>
 #include <rfl/msgpack/Raw.hpp>
 #include <rfl/msgpack/native.hpp>
@@ -956,6 +963,721 @@ TEST(EffectMsgPackStreamTest, AsyncBatchMalformedAndOversizedGuards) {
                 .to_string()
                 .value(),
             "Pong");
+}
+
+// ---------------------------------------------------------------------------
+// Comprehensive Layer-A Direct Table Engine Coverage
+// ---------------------------------------------------------------------------
+
+struct CustomOpaqueLeaf {
+  std::variant<rfl::msgpack::Raw, rfl::Generic> payload =
+      rfl::msgpack::Raw{};
+};
+
+struct MetaDto {
+  int renamed_num = 0;
+  int def_num = 77;
+  std::string skipped_read = "keep_me";
+  std::string skipped_write = "secret";
+};
+
+struct ReflectedPoint {
+  int x = 0;
+  int y = 0;
+  bool operator==(const ReflectedPoint&) const = default;
+};
+
+struct ReflectionTypeBox {
+  using ReflectionType = std::string;
+  std::string inner{};
+  const std::string& reflection() const { return inner; }
+  static rfl::Result<ReflectionTypeBox> from_reflection(std::string _s) {
+    if (_s.empty()) return rfl::error("empty reflection");
+    return ReflectionTypeBox{std::move(_s)};
+  }
+};
+
+}  // namespace test_rpc_msgpack
+
+namespace rfl {
+
+template <>
+struct Metadata<test_rpc_msgpack::MetaDto> {
+  static constexpr std::array<rfl::FieldMeta, 4> fields = {{
+      {.name = "renamed_num", .rename = "renamedNum"},
+      {.name = "def_num", .default_if_missing = true},
+      {.name = "skipped_read", .skip_read = true},
+      {.name = "skipped_write", .skip_write = true},
+  }};
+};
+
+template <>
+struct Reflector<test_rpc_msgpack::ReflectedPoint> {
+  struct ReflType {
+    int px = 0;
+    int py = 0;
+  };
+  static ReflType from(const test_rpc_msgpack::ReflectedPoint& _p) {
+    return ReflType{.px = _p.x, .py = _p.y};
+  }
+  static test_rpc_msgpack::ReflectedPoint to(const ReflType& _r) {
+    return test_rpc_msgpack::ReflectedPoint{.x = _r.px, .y = _r.py};
+  }
+};
+
+}  // namespace rfl
+
+namespace rfl::parsing {
+
+template <class ProcessorsType>
+struct Parser<msgpack::native::Reader, msgpack::native::Writer,
+              test_rpc_msgpack::CustomOpaqueLeaf, ProcessorsType> {
+  using Leaf = test_rpc_msgpack::CustomOpaqueLeaf;
+  using InputVarType = typename msgpack::native::Reader::InputVarType;
+
+  static Result<Leaf> read(const msgpack::native::Reader& _r,
+                           const InputVarType& _var) noexcept {
+    auto res = Parser<msgpack::native::Reader, msgpack::native::Writer,
+                      msgpack::Raw, ProcessorsType>::read(_r, _var);
+    if (!res) return error(std::move(res).error());
+    return Leaf{std::move(*res)};
+  }
+
+  template <class P>
+  static void write(const msgpack::native::Writer& _w, const Leaf& _v,
+                    const P& _parent) {
+    if (const auto* r = std::get_if<msgpack::Raw>(&_v.payload)) {
+      Parser<msgpack::native::Reader, msgpack::native::Writer, msgpack::Raw,
+             ProcessorsType>::write(_w, *r, _parent);
+    } else {
+      Parser<msgpack::native::Reader, msgpack::native::Writer, Generic,
+             ProcessorsType>::write(_w, std::get<Generic>(_v.payload), _parent);
+    }
+  }
+
+  static schema::Type to_schema(std::map<std::string, schema::Type>*) {
+    return schema::Type{schema::Type::Any{}};
+  }
+};
+
+}  // namespace rfl::parsing
+
+namespace test_rpc_msgpack {
+
+TEST(MsgPackDirectTableTest, AllTypesContainersHeapSpillAndStringApis) {
+  struct Everything {
+    std::int8_t i8 = -12;
+    std::int16_t i16 = -3200;
+    std::int32_t i32 = -123456;
+    std::int64_t i64 = -9000000000000LL;
+    std::uint8_t u8 = 201;
+    std::uint16_t u16 = 60000;
+    std::uint32_t u32 = 3500000000U;
+    std::uint64_t u64 = 18000000000000000000ULL;
+    long long ll_alias = -7777777777LL;
+    float f32 = 1.5f;
+    double f64 = -42.125;
+    bool b = true;
+    std::string str = "hello λ";
+    rfl::Bytestring bytes{std::byte{0x01}, std::byte{0x02}, std::byte{0xff}};
+    rfl::Vectorstring vstr{'a', 'b', 'c'};
+    std::vector<std::uint8_t> u8_arr{10, 20, 30};
+    std::vector<bool> bvec{true, false, true, true};
+    std::vector<std::int32_t> i32vec{-1, 0, 100000};
+    std::vector<std::int64_t> i64vec{-5000000000LL, 70};
+    std::vector<std::uint32_t> u32vec{0U, 64U, 4000000000U};
+    std::vector<std::uint64_t> u64vec{1ULL, 1000000000000ULL};
+    std::vector<float> f32vec{0.25f, -3.5f};
+    std::vector<double> f64vec{0.0, 0.5, -1.25};
+    std::vector<std::string> svec{"one", "two", "three"};
+    std::vector<std::vector<double>> meters{{0.1, 0.2, 0.3}, {0.4, 0.5, 0.6}};
+    std::deque<int> deq{7, 8};
+    std::list<std::string> lst{"x", "y"};
+    std::set<int> st{1, 2, 3};
+    std::array<int, 3> arr{11, 22, 33};
+    std::tuple<int, std::string, double> tup{9, "tup", 2.5};
+    std::pair<std::string, int> pr{"pk", 42};
+    std::map<std::string, int> mp_map{{"a", 1}, {"b", 2}};
+    std::unordered_map<std::string, double> umap{{"pi", 3.14}};
+    rfl::Object<int> obj{};
+    std::optional<std::int32_t> opt_i32 = 55;
+    std::optional<std::string> opt_str_none = std::nullopt;
+    rfl::Omittable<int> omit_val = 88;
+    rfl::Omittable<int> omit_none = rfl::omitted;
+    rfl::Omittable<std::optional<int>> omit_nullable_nil = std::nullopt;
+    rfl::Present<std::optional<int>> present_null = std::nullopt;
+    rfl::Present<std::optional<int>> present_val = 19;
+    std::unique_ptr<int> uptr = std::make_unique<int>(101);
+    std::shared_ptr<std::string> sptr = std::make_shared<std::string>("sp");
+    rfl::Box<int> box = rfl::Box<int>::make(202);
+    rfl::Ref<std::string> ref = rfl::Ref<std::string>::make("rf");
+    std::bitset<12> bits{0b101011001010ULL};
+    rfl::Nothing nothing{};
+    std::string big_payload = std::string(6000, 'Z');  // > 4 KiB stack spill
+  };
+
+  Everything in{};
+  in.obj["k1"] = 10;
+  in.obj["k2"] = 20;
+
+  for (const bool use_records : {false, true}) {
+    const mp::WriteOptions wopts{.msgpackr_records = use_records};
+    const auto vec_bytes = mp::write(in, wopts);
+    const auto str_bytes = mp::write_string(in, wopts);
+    ASSERT_EQ(vec_bytes.size(), str_bytes.size());
+    EXPECT_EQ(std::memcmp(vec_bytes.data(), str_bytes.data(), vec_bytes.size()),
+              0);
+
+    std::string appended_str = "HDR";
+    mp::write_into(in, appended_str, wopts);
+    ASSERT_EQ(appended_str.size(), 3U + str_bytes.size());
+    EXPECT_EQ(appended_str.substr(0, 3), "HDR");
+    EXPECT_EQ(appended_str.substr(3), str_bytes);
+
+    // Ensure std::vector<uint8_t> encoded as an array (NOT MessagePack bin)
+    const auto u8_wire = mp::write(std::vector<std::uint8_t>{10, 20, 30});
+    ASSERT_EQ(u8_wire.size(), 4U);
+    EXPECT_EQ(std::to_integer<std::uint8_t>(u8_wire[0]), 0x93U);
+
+    const auto dec = mp::read<Everything, rfl::NoExtraFields>(str_bytes);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->i8, in.i8);
+    EXPECT_EQ(dec->i16, in.i16);
+    EXPECT_EQ(dec->i32, in.i32);
+    EXPECT_EQ(dec->i64, in.i64);
+    EXPECT_EQ(dec->u8, in.u8);
+    EXPECT_EQ(dec->u16, in.u16);
+    EXPECT_EQ(dec->u32, in.u32);
+    EXPECT_EQ(dec->u64, in.u64);
+    EXPECT_EQ(dec->ll_alias, in.ll_alias);
+    EXPECT_FLOAT_EQ(dec->f32, in.f32);
+    EXPECT_DOUBLE_EQ(dec->f64, in.f64);
+    EXPECT_EQ(dec->b, in.b);
+    EXPECT_EQ(dec->str, in.str);
+    EXPECT_EQ(dec->bytes, in.bytes);
+    EXPECT_EQ(dec->vstr, in.vstr);
+    EXPECT_EQ(dec->u8_arr, in.u8_arr);
+    EXPECT_EQ(dec->bvec, in.bvec);
+    EXPECT_EQ(dec->i32vec, in.i32vec);
+    EXPECT_EQ(dec->i64vec, in.i64vec);
+    EXPECT_EQ(dec->u32vec, in.u32vec);
+    EXPECT_EQ(dec->u64vec, in.u64vec);
+    EXPECT_EQ(dec->f32vec, in.f32vec);
+    EXPECT_EQ(dec->f64vec, in.f64vec);
+    EXPECT_EQ(dec->svec, in.svec);
+    EXPECT_EQ(dec->meters, in.meters);
+    EXPECT_EQ(dec->deq, in.deq);
+    EXPECT_EQ(dec->lst, in.lst);
+    EXPECT_EQ(dec->st, in.st);
+    EXPECT_EQ(dec->arr, in.arr);
+    EXPECT_EQ(dec->tup, in.tup);
+    EXPECT_EQ(dec->pr, in.pr);
+    EXPECT_EQ(dec->mp_map, in.mp_map);
+    EXPECT_EQ(dec->umap, in.umap);
+    EXPECT_EQ(dec->obj.at("k1"), 10);
+    EXPECT_EQ(dec->obj.at("k2"), 20);
+    EXPECT_EQ(dec->opt_i32, 55);
+    EXPECT_FALSE(dec->opt_str_none.has_value());
+    EXPECT_EQ(dec->omit_val.value(), 88);
+    EXPECT_FALSE(dec->omit_none.has_value());
+    ASSERT_TRUE(dec->omit_nullable_nil.has_value());
+    EXPECT_FALSE(dec->omit_nullable_nil.value().has_value());
+    EXPECT_FALSE(dec->present_null.value().has_value());
+    EXPECT_EQ(dec->present_val.value(), 19);
+    ASSERT_TRUE(dec->uptr != nullptr);
+    EXPECT_EQ(*dec->uptr, 101);
+    ASSERT_TRUE(dec->sptr != nullptr);
+    EXPECT_EQ(*dec->sptr, "sp");
+    EXPECT_EQ(*dec->box, 202);
+    EXPECT_EQ(*dec->ref, "rf");
+    EXPECT_EQ(dec->bits, in.bits);
+    EXPECT_EQ(dec->big_payload, in.big_payload);
+    // Omittable<int> must reject explicit nil (unlike std::optional<int>)
+    struct OmitStrict {
+      rfl::Omittable<int> x = rfl::omitted;
+    };
+    const auto explicit_nil = bytes_of({0x81, 0xa1, 'x', 0xc0});
+    EXPECT_FALSE(mp::read<OmitStrict>(explicit_nil).has_value());
+    const auto empty_map = bytes_of({0x80});
+    const auto omit_ok = mp::read<OmitStrict>(empty_map);
+    ASSERT_TRUE(omit_ok.has_value());
+    EXPECT_FALSE(omit_ok->x.has_value());
+  }
+}
+
+TEST(MsgPackDirectTableTest, MetadataFlattenExtraFieldsSlotsAndMultiErrors) {
+  // 1. Out-of-band rfl::Metadata (rename, default_if_missing, skip_read, skip_write)
+  {
+    MetaDto in{.renamed_num = 12,
+               .def_num = 99,
+               .skipped_read = "ignored",
+               .skipped_write = "do_not_emit"};
+    const auto wire = mp::write(in);
+    const auto gen = mp::read<rfl::Generic>(wire).value().to_object().value();
+    EXPECT_EQ(gen.at("renamedNum").to_int().value(), 12);
+    EXPECT_EQ(gen.at("def_num").to_int().value(), 99);
+    EXPECT_FALSE(gen.get("skipped_write").has_value());
+
+    // Decode with def_num omitted, skipped_read supplied, and skipped_write present
+    const auto partial_missing_sw =
+        bytes_of({0x82, 0xaa, 'r', 'e', 'n', 'a', 'm', 'e', 'd', 'N', 'u', 'm',
+                  0x05, 0xac, 's', 'k', 'i', 'p', 'p', 'e', 'd', '_', 'r', 'e',
+                  'a', 'd', 0xa3, 'b', 'a', 'd'});
+    EXPECT_FALSE((mp::read<MetaDto, rfl::NoExtraFields>(partial_missing_sw)
+                      .has_value()));
+
+    const auto partial = bytes_of(
+        {0x83, 0xaa, 'r', 'e', 'n', 'a', 'm', 'e', 'd', 'N', 'u', 'm', 0x05,
+         0xac, 's', 'k', 'i', 'p', 'p', 'e', 'd', '_', 'r', 'e', 'a', 'd', 0xa3,
+         'b', 'a', 'd', 0xad, 's', 'k', 'i', 'p', 'p', 'e', 'd', '_', 'w', 'r',
+         'i', 't', 'e', 0xa2, 'o', 'k'});
+    const auto dec = mp::read<MetaDto, rfl::NoExtraFields>(partial);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->renamed_num, 5);
+    EXPECT_EQ(dec->def_num, 77);
+    EXPECT_EQ(dec->skipped_read, "keep_me");
+    EXPECT_EQ(dec->skipped_write, "ok");
+  }
+
+  // 2. Flatten + non-default-constructible Validator + const field + ExtraFields
+  //    (exercises DirectFlatSlots slots_mode=true end-to-end!)
+  {
+    struct BasePart {
+      rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>> title;
+      long long raw_ll;
+    };
+    struct DerivedSlots {
+      rfl::Flatten<BasePart> base;
+      const int pinned;
+      std::optional<int> opt_num;
+      rfl::ExtraFields<rfl::Generic> extras;
+    };
+
+    rfl::ExtraFields<rfl::Generic> ex;
+    ex["dynA"] = std::int64_t{70};
+    ex["dynB"] = std::string("extra");
+    DerivedSlots in{.base = BasePart{.title = "ok", .raw_ll = -9999999999LL},
+                    .pinned = 42,
+                    .opt_num = std::nullopt,
+                    .extras = ex};
+    for (const bool use_records : {false, true}) {
+      const auto wire =
+          mp::write(in, mp::WriteOptions{.msgpackr_records = use_records});
+      const auto dec = mp::read<DerivedSlots>(wire);
+      ASSERT_TRUE(dec.has_value()) << dec.error().what();
+      EXPECT_EQ(dec->base.value().title.value(), "ok");
+      EXPECT_EQ(dec->base.value().raw_ll, -9999999999LL);
+      EXPECT_EQ(dec->pinned, 42);
+      EXPECT_FALSE(dec->opt_num.has_value());
+      EXPECT_EQ(dec->extras.at("dynA").to_int().value(), 70);
+      EXPECT_EQ(dec->extras.at("dynB").to_string().value(), "extra");
+    }
+  }
+
+  // 3. Unseen optional field with non-empty default initializer resets unless
+  //    DefaultIfMissing is active; wide struct (>=5 fields) exercises hash table
+  //    on out-of-order wire keys + multi-error reporting & FailFast.
+  {
+    struct WideDto {
+      int f0 = 0;
+      int f1 = 0;
+      int f2 = 0;
+      int f3 = 0;
+      int f4 = 0;
+      int f5 = 0;
+      std::optional<int> opt_with_init = 123;
+    };
+    // Supply keys out-of-order and omit opt_with_init
+    rfl::Generic::Object m;
+    m["f5"] = std::int64_t{5};
+    m["f2"] = std::int64_t{2};
+    m["f0"] = std::int64_t{0};
+    m["f4"] = std::int64_t{4};
+    m["f1"] = std::int64_t{1};
+    m["f3"] = std::int64_t{3};
+    const auto wire = mp::write(rfl::Generic(m));
+
+    const auto dec = mp::read<WideDto>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->f0, 0);
+    EXPECT_EQ(dec->f3, 3);
+    EXPECT_EQ(dec->f5, 5);
+    EXPECT_FALSE(dec->opt_with_init.has_value());
+
+    const auto dec_dim = mp::read<WideDto, rfl::DefaultIfMissing>(wire);
+    ASSERT_TRUE(dec_dim.has_value()) << dec_dim.error().what();
+    EXPECT_EQ(dec_dim->opt_with_init, 123);
+
+    // Multi-error: wrong type on f1, unused key "bogus", missing f4 & f5
+    rfl::Generic::Object bad;
+    bad["f0"] = std::int64_t{0};
+    bad["f1"] = std::string("oops");
+    bad["f2"] = std::int64_t{2};
+    bad["f3"] = std::int64_t{3};
+    bad["bogus"] = std::int64_t{99};
+    const auto bad_wire = mp::write(rfl::Generic(bad));
+
+    const auto multi = mp::read<WideDto, rfl::NoExtraFields>(bad_wire);
+    ASSERT_FALSE(multi.has_value());
+    EXPECT_GE(multi.error().details().size(), 4U);
+    EXPECT_NE(multi.error().what().find("f1"), std::string::npos);
+    EXPECT_NE(multi.error().what().find("bogus"), std::string::npos);
+    EXPECT_NE(multi.error().what().find("Field named 'f4' not found"),
+              std::string::npos);
+
+    const auto fast =
+        mp::read<WideDto, rfl::NoExtraFields, rfl::FailFast>(bad_wire);
+    ASSERT_FALSE(fast.has_value());
+    EXPECT_EQ(fast.error().details().size(), 1U);
+
+    // Duplicate keys on typed structs use first-wins semantics (matching
+    // ViewReader & DirectJsonReader) while still enforcing ReadOptions on the
+    // ignored duplicate value.
+    struct DupStruct {
+      std::string name{};
+    };
+    const auto dup_wire = bytes_of({
+        0x82, 0xa4, 'n', 'a', 'm', 'e', 0xa5, 'f', 'i', 'r', 's', 't',
+        0xa4, 'n', 'a', 'm', 'e', 0xa6, 's', 'e', 'c', 'o', 'n', 'd',
+    });
+    const auto dup_dec =
+        mp::read<DupStruct, rfl::NoExtraFields>(dup_wire,
+                                                mp::ReadOptions::json_compatible());
+    ASSERT_TRUE(dup_dec.has_value()) << dup_dec.error().what();
+    EXPECT_EQ(dup_dec->name, "first");
+
+    const auto dup_bad_utf8 = bytes_of({
+        0x82, 0xa4, 'n', 'a', 'm', 'e', 0xa5, 'f', 'i', 'r', 's', 't',
+        0xa4, 'n', 'a', 'm', 'e', 0xa2, 0xff, 0xfe,
+    });
+    EXPECT_FALSE(
+        mp::read<DupStruct>(dup_bad_utf8, mp::ReadOptions::json_compatible())
+            .has_value());
+  }
+}
+
+TEST(MsgPackDirectTableTest, EnumsLiteralsVariantsTaggedUnionsAndCustomLeaf) {
+  enum class Color { Red = 1, Green = 2, Blue = 3 };
+  struct AltA {
+    int a = 0;
+  };
+  struct AltEmpty {};
+  struct AltOwns {
+    rfl::Literal<"Owns"> kind{};
+    std::string label{};
+  };
+  using MyTU = rfl::TaggedUnion<"kind", AltA, AltEmpty, AltOwns>;
+
+  struct ComplexDto {
+    Color color = Color::Green;
+    rfl::Literal<"alpha", "beta"> lit = rfl::Literal<"alpha", "beta">::make<"beta">();
+    std::variant<int, std::string> std_var = std::string("hello");
+    rfl::Variant<int, std::string> rfl_var = 77;
+    MyTU tu = AltA{.a = 9};
+    ReflectedPoint pt{.x = 3, .y = 4};
+    ReflectionTypeBox rbox{.inner = "boxed"};
+    CustomOpaqueLeaf leaf{};
+  };
+
+  ComplexDto in{};
+  rfl::Generic::Object leaf_obj;
+  leaf_obj["nested"] = std::int64_t{65};
+  in.leaf.payload = rfl::Generic(leaf_obj);
+
+  for (const bool use_records : {false, true}) {
+    const auto wire = mp::write(
+        in, mp::WriteOptions{.msgpackr_records = use_records});
+    const auto dec =
+        mp::read<ComplexDto, rfl::EnumNamesOnly, rfl::NoExtraFields>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->color, Color::Green);
+    EXPECT_EQ(dec->lit.name(), "beta");
+    EXPECT_EQ(std::get<std::string>(dec->std_var), "hello");
+    EXPECT_EQ(rfl::get<int>(dec->rfl_var), 77);
+    ASSERT_TRUE(rfl::holds_alternative<AltA>(dec->tu.variant()));
+    EXPECT_EQ(rfl::get<AltA>(dec->tu.variant()).a, 9);
+    EXPECT_EQ(dec->pt, (ReflectedPoint{.x = 3, .y = 4}));
+    EXPECT_EQ(dec->rbox.inner, "boxed");
+    ASSERT_TRUE(std::holds_alternative<rfl::msgpack::Raw>(dec->leaf.payload));
+    EXPECT_EQ(std::get<rfl::msgpack::Raw>(dec->leaf.payload)
+                  .to_generic()
+                  .value()
+                  .to_object()
+                  .value()
+                  .at("nested")
+                  .to_int()
+                  .value(),
+              65);
+  }
+
+  // Empty TaggedUnion alt + Owns-discriminator alt + DefaultTag
+  {
+    const auto empty_wire = mp::write(MyTU(AltEmpty{}));
+    const auto empty_dec = mp::read<MyTU, rfl::NoExtraFields>(empty_wire);
+    ASSERT_TRUE(empty_dec.has_value()) << empty_dec.error().what();
+    EXPECT_TRUE(rfl::holds_alternative<AltEmpty>(empty_dec->variant()));
+
+    const auto owns_wire = mp::write(MyTU(AltOwns{.label = "hi"}));
+    const auto owns_dec = mp::read<MyTU, rfl::NoExtraFields>(owns_wire);
+    ASSERT_TRUE(owns_dec.has_value()) << owns_dec.error().what();
+    ASSERT_TRUE(rfl::holds_alternative<AltOwns>(owns_dec->variant()));
+    EXPECT_EQ(rfl::get<AltOwns>(owns_dec->variant()).label, "hi");
+
+    // Missing discriminator with DefaultTag<"kind", "AltEmpty">
+    const auto no_disc = bytes_of({0x80});
+    const auto def_dec =
+        mp::read<MyTU, rfl::DefaultTag<"kind", "AltEmpty">, rfl::NoExtraFields>(
+            no_disc);
+    ASSERT_TRUE(def_dec.has_value()) << def_dec.error().what();
+    EXPECT_TRUE(rfl::holds_alternative<AltEmpty>(def_dec->variant()));
+  }
+
+  // UnderlyingEnums + EnumNamesOnly rejection
+  {
+    const auto uwire = mp::write<rfl::UnderlyingEnums>(Color::Blue);
+    const auto udec = mp::read<Color, rfl::UnderlyingEnums>(uwire);
+    ASSERT_TRUE(udec.has_value());
+    EXPECT_EQ(*udec, Color::Blue);
+
+    const auto numeric_str = mp::write(std::string("2"));
+    EXPECT_TRUE(mp::read<Color>(numeric_str).has_value());
+    EXPECT_FALSE((mp::read<Color, rfl::EnumNamesOnly>(numeric_str).has_value()));
+  }
+}
+
+TEST(MsgPackDirectTableTest, RawSsoBoundariesAndMaterialization) {
+  // Default ctor -> 1-byte nil (0xc0) inline
+  rfl::msgpack::Raw r0;
+  EXPECT_TRUE(r0.is_nil());
+  EXPECT_EQ(r0.size(), 1U);
+  EXPECT_EQ(r0.bytes().size(), 1U);
+
+  // Empty span -> 1-byte nil (0xc0)
+  auto r_empty = rfl::msgpack::Raw::from_trusted_bytes(
+      std::span<const std::byte>{}, false);
+  EXPECT_TRUE(r_empty.is_nil());
+  EXPECT_EQ(r_empty.size(), 1U);
+
+  // 32-byte payload (exact SSO boundary: fixstr of 31 chars = 1 + 31 = 32 B)
+  const std::string s31(31, 'a');
+  const auto wire32 = mp::write(s31);
+  ASSERT_EQ(wire32.size(), 32U);
+  auto r32 = rfl::msgpack::Raw::from_trusted_bytes(
+      std::span<const std::byte>(wire32.data(), wire32.size()), false);
+  EXPECT_EQ(r32.size(), 32U);
+  EXPECT_EQ(r32.bytes().size(), 32U);
+
+  // 33-byte payload (str8 of 32 chars = 2 + 32 = 34 B -> heap)
+  const std::string s32(32, 'b');
+  const auto wire34 = mp::write(s32);
+  ASSERT_EQ(wire34.size(), 34U);
+  auto r34 = rfl::msgpack::Raw::from_trusted_bytes(
+      std::span<const std::byte>(wire34.data(), wire34.size()), false);
+  EXPECT_EQ(r34.size(), 34U);
+
+  // Copy & move across inline <-> heap transitions
+  rfl::msgpack::Raw copy_inline(r32);
+  EXPECT_EQ(copy_inline, r32);
+  rfl::msgpack::Raw copy_heap(r34);
+  EXPECT_EQ(copy_heap, r34);
+
+  copy_inline = r34;  // inline -> heap copy assign
+  EXPECT_EQ(copy_inline, r34);
+  copy_inline = r32;  // heap -> inline copy assign
+  EXPECT_EQ(copy_inline, r32);
+
+  rfl::msgpack::Raw moved_heap(std::move(copy_heap));
+  EXPECT_EQ(moved_heap, r34);
+  EXPECT_TRUE(copy_heap.is_nil());
+
+  copy_inline = std::move(moved_heap);  // inline -> heap move assign
+  EXPECT_EQ(copy_inline, r34);
+  EXPECT_TRUE(moved_heap.is_nil());
+
+  rfl::msgpack::Raw moved_inline(std::move(r32));
+  EXPECT_EQ(moved_inline.size(), 32U);
+  copy_inline = std::move(moved_inline);  // heap -> inline move assign
+  EXPECT_EQ(copy_inline.size(), 32U);
+
+  // assign_trusted_bytes inline <-> heap <-> empty
+  copy_inline.assign_trusted_bytes(wire34, false);
+  EXPECT_EQ(copy_inline, r34);
+  copy_inline.assign_trusted_bytes(wire32, false);
+  EXPECT_EQ(copy_inline.size(), 32U);
+  copy_inline.assign_trusted_bytes({}, false);
+  EXPECT_TRUE(copy_inline.is_nil());
+
+  // Race-free const .vec() returns an owning copy without mutating inline
+  // storage or invalidating previously borrowed bytes() spans.
+  const auto r_const = rfl::msgpack::Raw::from_trusted_bytes(
+      std::span<const std::byte>(wire32.data(), wire32.size()), false);
+  const auto borrowed_before = r_const.bytes();
+  const auto vec_copy = r_const.vec();
+  const auto borrowed_after = r_const.bytes();
+  EXPECT_EQ(vec_copy, wire32);
+  EXPECT_EQ(borrowed_before.data(), borrowed_after.data());
+  EXPECT_EQ(borrowed_after.size(), 32U);
+  EXPECT_EQ(std::memcmp(borrowed_before.data(), wire32.data(), 32U), 0);
+
+  // Self-assignment and nested-subspan aliasing into inline_buf_ and heap_.
+  // 1) Inline self-assign + inline overlapping nested subspan.
+  const std::string inner_inline = "nested_inline_value";
+  const auto outer_inline_wire = mp::write(std::vector<std::string>{inner_inline});
+  ASSERT_LE(outer_inline_wire.size(), rfl::msgpack::Raw::kInlineCap);
+  auto self_inline = rfl::msgpack::Raw::from_trusted_bytes(
+      std::span<const std::byte>(outer_inline_wire.data(),
+                                 outer_inline_wire.size()),
+      false);
+  self_inline.assign_trusted_bytes(self_inline.bytes(), false);
+  EXPECT_EQ(self_inline.vec(), outer_inline_wire);
+  // First byte is fixarray(1) (0x91); subspan(1) is the nested fixstr value.
+  const auto expected_inner_inline = mp::write(inner_inline);
+  self_inline.assign_trusted_bytes(self_inline.bytes().subspan(1U), false);
+  EXPECT_EQ(self_inline.vec(), expected_inner_inline);
+
+  // 2) Heap self-assign + heap overlapping nested subspan (> kInlineCap)
+  //    + heap -> inline shrinking nested subspan (<= kInlineCap).
+  const std::string inner_heap(40U, 'h');
+  const auto outer_heap_wire = mp::write(std::vector<std::string>{inner_heap});
+  ASSERT_GT(outer_heap_wire.size(), rfl::msgpack::Raw::kInlineCap);
+  auto self_heap = rfl::msgpack::Raw::from_trusted_bytes(outer_heap_wire, false);
+  self_heap.assign_trusted_bytes(self_heap.bytes(), false);
+  EXPECT_EQ(self_heap.vec(), outer_heap_wire);
+  const auto expected_inner_heap = mp::write(inner_heap);
+  ASSERT_GT(expected_inner_heap.size(), rfl::msgpack::Raw::kInlineCap);
+  self_heap.assign_trusted_bytes(self_heap.bytes().subspan(1U), false);
+  EXPECT_EQ(self_heap.vec(), expected_inner_heap);
+
+  // Heap -> inline nested subspan (outer > 32B, inner <= 32B).
+  const auto mixed_wire = mp::write(
+      std::vector<std::string>{std::string(36U, 'p'), std::string("tiny")});
+  ASSERT_GT(mixed_wire.size(), rfl::msgpack::Raw::kInlineCap);
+  const auto expected_tiny = mp::write(std::string("tiny"));
+  ASSERT_LE(expected_tiny.size(), rfl::msgpack::Raw::kInlineCap);
+  auto heap_to_inline = rfl::msgpack::Raw::from_trusted_bytes(mixed_wire, false);
+  heap_to_inline.assign_trusted_bytes(
+      heap_to_inline.bytes().subspan(mixed_wire.size() - expected_tiny.size()),
+      false);
+  EXPECT_EQ(heap_to_inline.vec(), expected_tiny);
+}
+
+TEST(MsgPackDirectTableTest, OmittableAndPresentFastTagsAndVecArrays) {
+  struct FastTagRecord {
+    rfl::Omittable<bool> ob;
+    rfl::Omittable<std::int32_t> oi32;
+    rfl::Omittable<std::int64_t> oi64;
+    rfl::Omittable<std::uint32_t> ou32;
+    rfl::Omittable<std::uint64_t> ou64;
+    rfl::Omittable<double> of64;
+    rfl::Omittable<std::string> ostr;
+    rfl::Omittable<rfl::msgpack::Raw> oraw;
+    rfl::Present<std::optional<bool>> pb;
+    rfl::Present<std::optional<std::int64_t>> pi64;
+    rfl::Present<std::optional<std::uint64_t>> pu64;
+    rfl::Present<std::optional<std::string>> pstr;
+    std::vector<std::array<float, 3>> levels;
+    std::vector<std::array<double, 2>> coords;
+  };
+
+  FastTagRecord full{
+      .ob = true,
+      .oi32 = -42,
+      .oi64 = -10000000000LL,
+      .ou32 = 77U,
+      .ou64 = 999999999999ULL,
+      .of64 = 3.25,
+      .ostr = std::string("hello"),
+      .oraw = rfl::msgpack::Raw::from_trusted_bytes(mp::write(12345)),
+      .pb = std::optional<bool>(false),
+      .pi64 = std::optional<std::int64_t>(-99),
+      .pu64 = std::optional<std::uint64_t>(std::nullopt),
+      .pstr = std::optional<std::string>("present_val"),
+      .levels = {{0.1f, 0.2f, 0.3f}, {0.4f, 0.5f, 0.6f}},
+      .coords = {{1.5, -2.5}},
+  };
+
+  for (const bool use_records : {false, true}) {
+    const mp::WriteOptions wopts{.msgpackr_records = use_records};
+    const auto wire = mp::write(full, wopts);
+    const auto wire_str = mp::write_string(full, wopts);
+    ASSERT_EQ(wire.size(), wire_str.size());
+    EXPECT_EQ(std::memcmp(wire.data(), wire_str.data(), wire.size()), 0);
+
+    const auto dec = mp::read<FastTagRecord>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->ob.value(), true);
+    EXPECT_EQ(dec->oi32.value(), -42);
+    EXPECT_EQ(dec->oi64.value(), -10000000000LL);
+    EXPECT_EQ(dec->ou32.value(), 77U);
+    EXPECT_EQ(dec->ou64.value(), 999999999999ULL);
+    EXPECT_DOUBLE_EQ(dec->of64.value(), 3.25);
+    EXPECT_EQ(dec->ostr.value(), "hello");
+    EXPECT_EQ(dec->oraw.value(), full.oraw.value());
+    EXPECT_EQ(dec->pb.value(), std::optional<bool>(false));
+    EXPECT_EQ(dec->pi64.value(), std::optional<std::int64_t>(-99));
+    EXPECT_FALSE(dec->pu64.value().has_value());
+    EXPECT_EQ(dec->pstr.value(), std::optional<std::string>("present_val"));
+    ASSERT_EQ(dec->levels.size(), 2U);
+    EXPECT_FLOAT_EQ(dec->levels[0][0], 0.1f);
+    EXPECT_FLOAT_EQ(dec->levels[1][2], 0.6f);
+    ASSERT_EQ(dec->coords.size(), 1U);
+    EXPECT_DOUBLE_EQ(dec->coords[0][1], -2.5);
+  }
+
+  // Omitted Omittables + null Presents round-trip
+  FastTagRecord sparse{
+      .pb = std::nullopt,
+      .pi64 = std::nullopt,
+      .pu64 = std::nullopt,
+      .pstr = std::nullopt,
+      .levels = {},
+      .coords = {},
+  };
+  {
+    std::string into_str;
+    mp::write_into(sparse, into_str);
+    const auto dec = mp::read<FastTagRecord>(into_str);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_FALSE(dec->ob.has_value());
+    EXPECT_FALSE(dec->oi32.has_value());
+    EXPECT_FALSE(dec->ostr.has_value());
+    EXPECT_FALSE(dec->oraw.has_value());
+    EXPECT_FALSE(dec->pb.value().has_value());
+    EXPECT_FALSE(dec->pstr.value().has_value());
+  }
+
+  // Strict Omittable<T> rejects explicit nil (`0xc0`) on non-Raw fields
+  {
+    struct SingleOmit {
+      rfl::Omittable<std::string> ostr;
+      rfl::Omittable<std::uint64_t> ou64;
+      rfl::Omittable<rfl::msgpack::Raw> oraw;
+    };
+    const auto bad_str = mp::write(
+        std::map<std::string, std::optional<int>>{{"ostr", std::nullopt}});
+    EXPECT_FALSE(mp::read<SingleOmit>(bad_str).has_value());
+
+    const auto bad_u64 = mp::write(
+        std::map<std::string, std::optional<int>>{{"ou64", std::nullopt}});
+    EXPECT_FALSE(mp::read<SingleOmit>(bad_u64).has_value());
+
+    // Omittable<Raw> accepts explicit nil as Raw(0xc0)
+    const auto ok_raw = mp::write(
+        std::map<std::string, std::optional<int>>{{"oraw", std::nullopt}});
+    const auto dec_raw = mp::read<SingleOmit>(ok_raw);
+    ASSERT_TRUE(dec_raw.has_value()) << dec_raw.error().what();
+    ASSERT_TRUE(dec_raw->oraw.has_value());
+    EXPECT_TRUE(dec_raw->oraw->is_nil());
+  }
+
+  // Missing Present<std::optional<T>> key is rejected
+  {
+    struct SinglePres {
+      rfl::Present<std::optional<std::string>> pstr;
+    };
+    const auto empty_map = bytes_of({0x80});
+    EXPECT_FALSE(mp::read<SinglePres>(empty_map).has_value());
+  }
 }
 
 }  // namespace test_rpc_msgpack

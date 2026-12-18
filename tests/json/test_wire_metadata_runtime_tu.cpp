@@ -17,7 +17,9 @@
 #include <rfl/from_generic.hpp>
 #include <rfl/introspect.hpp>
 #include <rfl/json.hpp>
+#ifdef REFLECTCPP_NATIVE_MSGPACK
 #include <rfl/msgpack/native.hpp>
+#endif
 #include <rfl/to_generic.hpp>
 #include <string>
 
@@ -98,6 +100,7 @@ bool exercise_all_codecs_and_projections() {
     return false;
   }
 
+#ifdef REFLECTCPP_NATIVE_MSGPACK
   // Native MessagePack (standard maps + msgpackr records).
   // `write_secret` has skip_write=true only, so `mp_std` omits `write_secret`;
   // reading `mp_std` strictly fails for missing `write_secret`, while reading
@@ -141,6 +144,7 @@ bool exercise_all_codecs_and_projections() {
       from_mp_rec->runtime_counter != 99) {
     return false;
   }
+#endif
 
   // Generic codec parity.
   const auto gen = rfl::to_generic(src);
@@ -158,9 +162,11 @@ bool exercise_all_codecs_and_projections() {
   if (sw_json != R"({"b":10,"a":20})") return false;
   const auto sw_back = rfl::json::read<SwapRenameDto>(sw_json);
   if (!sw_back || sw_back->a != 10 || sw_back->b != 20) return false;
+#ifdef REFLECTCPP_NATIVE_MSGPACK
   const auto sw_mp = rfl::msgpack::native::read<SwapRenameDto>(
       rfl::msgpack::native::write(sw));
   if (!sw_mp || sw_mp->a != 10 || sw_mp->b != 20) return false;
+#endif
 
   // 3. StructDefaultDto (struct-level default_if_missing + field rename) across
   //    JSON + MsgPack + Generic.
@@ -172,9 +178,11 @@ bool exercise_all_codecs_and_projections() {
   const auto def_j2 =
       rfl::json::read<StructDefaultDto>(R"({"presetLabel":"4k"})");
   if (!def_j2 || def_j2->width != 1920 || def_j2->label != "4k") return false;
+#ifdef REFLECTCPP_NATIVE_MSGPACK
   const auto empty_mp = rfl::msgpack::native::write(rfl::NamedTuple<>{});
   const auto def_mp = rfl::msgpack::native::read<StructDefaultDto>(empty_mp);
   if (!def_mp || def_mp->width != 1920 || def_mp->label != "hd") return false;
+#endif
 
   // 4. Projections: Partial, Required, Readonly, Pick, Omit, Extend honor
   //    WireMetadata renames.

@@ -12,7 +12,9 @@
 #include <rfl/WireMetadata.hpp>
 #include <rfl/introspect.hpp>
 #include <rfl/json.hpp>
+#ifdef REFLECTCPP_NATIVE_MSGPACK
 #include <rfl/msgpack/native.hpp>
+#endif
 #include <rfl/rpc.hpp>
 #include <string>
 #include <string_view>
@@ -559,6 +561,7 @@ TEST(json, wire_metadata_and_docs_precedence_fallback_mixed_and_rpc) {
   EXPECT_EQ(m_read->gamma, 3);  // defaulted via legacy Metadata fallback!
   EXPECT_EQ(m_read->delta, 9);
 
+#ifdef REFLECTCPP_NATIVE_MSGPACK
   // Same wire behavior under Native MessagePack!
   const auto m_mp = rfl::msgpack::native::write(m);
   EXPECT_FALSE(rfl::msgpack::native::read<MixedPrecedenceDto>(m_mp).has_value());
@@ -568,6 +571,7 @@ TEST(json, wire_metadata_and_docs_precedence_fallback_mixed_and_rpc) {
   ASSERT_TRUE(m_mp_back.has_value()) << m_mp_back.error().what();
   EXPECT_EQ(m_mp_back->alpha.value(), 11);
   EXPECT_EQ(m_mp_back->delta, 4);  // skipped on write -> default on read
+#endif
 
   // Policy: CatalogDocs<LocalCatalog> (Documentation > Metadata > Inline).
   EXPECT_EQ(

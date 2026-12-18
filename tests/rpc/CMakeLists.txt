@@ -1,6 +1,9 @@
 project(reflect-cpp-rpc-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
+if (NOT REFLECTCPP_NATIVE_MSGPACK)
+    list(FILTER SOURCES EXCLUDE REGEX "test_rpc_msgpack\\.cpp$")
+endif ()
 
 add_executable(
     reflect-cpp-rpc-tests

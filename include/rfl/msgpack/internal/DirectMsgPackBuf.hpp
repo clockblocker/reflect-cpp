@@ -1,0 +1,535 @@
+#ifndef RFL_MSGPACK_INTERNAL_DIRECTMSGPACKBUF_HPP_
+#define RFL_MSGPACK_INTERNAL_DIRECTMSGPACKBUF_HPP_
+
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "../../Bytestring.hpp"
+#include "../../Result.hpp"
+#include "../../common.hpp"
+#include "../../internal/always_inline.hpp"
+#include "../../internal/cold.hpp"
+
+namespace rfl {
+class Generic;
+}  // namespace rfl
+
+namespace rfl::msgpack {
+class Raw;
+}  // namespace rfl::msgpack
+
+namespace rfl::msgpack::native {
+
+/// Options controlling native zero-dependency MessagePack decoding.
+struct ReadOptions {
+  /// Maximum allowed container nesting depth (arrays, maps, records).
+  int max_depth = 128;
+
+  /// When true, decode `msgpackr` record extensions (`0xd4 0x72 <id>` /
+  /// `0xd5 0x72 <id> <hi>` and single-byte `0x40..0x7f` record references).
+  bool allow_msgpackr_records = true;
+
+  /// When true, decode `msgpackr` / `notepack` `undefined` (`fixext1(0, 0)` =
+  /// `0xd4 0x00 0x00`) as an omitted/empty value.
+  bool allow_msgpackr_undefined = true;
+
+  /// When true, validate all MessagePack strings (including map keys and
+  /// ignored/unknown fields) as strict RFC 3629 UTF-8.
+  bool validate_utf8 = false;
+
+  /// When true, reject IEEE 754 `NaN` and `+/-Infinity` in `float32`/`float64`
+  /// values anywhere in the document (including ignored/unknown fields).
+  bool reject_non_finite_floats = false;
+
+  /// When true, reject MessagePack `bin8`/`bin16`/`bin32` payloads anywhere in
+  /// the document.
+  bool reject_binary = false;
+
+  /// When true, reject MessagePack `ext`/`fixext` values anywhere in the
+  /// document (except `msgpackr` records/undefined when
+  /// `allow_msgpackr_records` is true).
+  bool reject_ext = false;
+
+  /// When true, require every key in every MessagePack map (including
+  /// ignored/unknown sub-objects) to be a string.
+  bool require_string_map_keys = false;
+
+  /// Preset enforcing the strict JSON-compatible MessagePack value subset
+  /// recursively across the entire document (standard maps, string keys, valid
+  /// UTF-8, finite floats, no `bin`/`ext`, no `msgpackr` extensions).
+  static constexpr ReadOptions json_compatible(
+      const int _max_depth = 128) noexcept {
+    ReadOptions opts{};
+    opts.max_depth = _max_depth;
+    opts.allow_msgpackr_records = false;
+    opts.allow_msgpackr_undefined = false;
+    opts.validate_utf8 = true;
+    opts.reject_non_finite_floats = true;
+    opts.reject_binary = true;
+    opts.reject_ext = true;
+    opts.require_string_map_keys = true;
+    return opts;
+  }
+};
+
+/// Options controlling native zero-dependency MessagePack encoding.
+struct WriteOptions {
+  /// When true, encode objects/maps recursively as self-contained `msgpackr`
+  /// record definitions (`0xd4 0x72 0x40` + key array + values) and encode
+  /// integers in `[64, 127]` using `uint8` (`0xcc <u8>`) so `msgpackr`
+  /// unpackers configured with `useRecords: true` (and `mapsAsObjects: false`)
+  /// decode objects as plain JavaScript objects rather than `Map` instances.
+  /// When false (default), emit standard compact RFC MessagePack maps/integers.
+  bool msgpackr_records = false;
+};
+
+/// Outcome of scanning a byte buffer for one complete MessagePack value frame.
+struct FrameScanResult {
+  enum class Status : std::uint8_t {
+    Complete,
+    Incomplete,
+    Malformed,
+  };
+
+  Status status = Status::Incomplete;
+  std::size_t frame_length = 0;
+  bool used_records = false;
+  std::string error_message{};
+};
+
+namespace internal {
+
+struct DirectMsgPackScratchSlot;
+struct MsgPackDoc;
+
+/// Contiguous 16 KiB stack-backed output buffer for zero-DOM native MessagePack
+/// serialization. Instantiated only inside out-of-line `mp_write_root_*`
+/// entrypoints (zero consumer stack frame cost); larger payloads spill into a
+/// re-entrancy-safe thread-local raw scratch buffer.
+struct DirectMsgPackBuf {
+  std::byte* ptr;
+  std::byte* end;
+  std::byte* data;
+  DirectMsgPackScratchSlot* tls_owner_ = nullptr;
+  bool on_heap = false;
+  bool msgpackr_records = false;
+  alignas(64) std::byte stack_[16384];
+
+  explicit DirectMsgPackBuf(const bool _msgpackr_records = false) noexcept
+      : ptr(stack_),
+        end(stack_ + sizeof(stack_)),
+        data(stack_),
+        msgpackr_records(_msgpackr_records) {}
+
+  ~DirectMsgPackBuf() noexcept {
+    if (on_heap) [[unlikely]] {
+      release_heap();
+    }
+  }
+
+  DirectMsgPackBuf(const DirectMsgPackBuf&) = delete;
+  DirectMsgPackBuf& operator=(const DirectMsgPackBuf&) = delete;
+
+  RFL_API RFL_COLD void grow(std::size_t _need);
+  RFL_API RFL_COLD void release_heap() noexcept;
+
+  RFL_ALWAYS_INLINE void ensure(const std::size_t _n) {
+    if (static_cast<std::size_t>(end - ptr) < _n) [[unlikely]] {
+      grow(_n);
+    }
+  }
+
+  RFL_ALWAYS_INLINE void put_u8(const std::uint8_t _v) {
+    ensure(1U);
+    *ptr++ = static_cast<std::byte>(_v);
+  }
+
+  RFL_ALWAYS_INLINE void append_bytes(const void* _src,
+                                      const std::size_t _len) {
+    if (_len == 0U) return;
+    ensure(_len);
+    std::memcpy(ptr, _src, _len);
+    ptr += _len;
+  }
+
+  /// Compact inline fast path for short fixstr (<= 31 B, e.g. enum wire names)
+  /// avoiding cross-TU call overhead while keeping consumer `.text` tiny.
+  RFL_ALWAYS_INLINE void write_str_fast(const char* _s,
+                                        const std::size_t _len) {
+    if (_len <= 31U && static_cast<std::size_t>(end - ptr) >= _len + 1U)
+        [[likely]] {
+      *ptr++ = static_cast<std::byte>(0xa0U | _len);
+      if (_len > 0U) {
+        std::memcpy(ptr, _s, _len);
+        ptr += _len;
+      }
+      return;
+    }
+    write_str(_s, _len);
+  }
+
+  RFL_ALWAYS_INLINE std::size_t size() const noexcept {
+    return static_cast<std::size_t>(ptr - data);
+  }
+
+  RFL_ALWAYS_INLINE std::span<const std::byte> span() const noexcept {
+    return std::span<const std::byte>(data, size());
+  }
+
+  RFL_API void write_nil();
+  RFL_API void write_bool(bool _v);
+  RFL_API void write_uint(std::uint64_t _v);
+  RFL_API void write_int(std::int64_t _v);
+  RFL_API void write_float32(float _v);
+  RFL_API void write_float64(double _v);
+  RFL_API void write_str(const char* _s, std::size_t _len);
+  RFL_API void write_bin(const void* _p, std::size_t _len);
+  RFL_API void write_array_header(std::size_t _n);
+  RFL_API void write_map_header(std::size_t _n);
+  RFL_API void write_record_prefix(std::size_t _field_count);
+  RFL_API void write_raw_bytes(const std::byte* _bytes, std::size_t _len,
+                               bool _is_record_encoded);
+  RFL_API void write_generic(const Generic& _g);
+  RFL_API void insert_zeros_at(std::size_t _pos, std::size_t _count);
+  RFL_API std::vector<std::byte> to_vector() const;
+  RFL_API void append_to_vector(std::vector<std::byte>& _out) const;
+  RFL_API std::string to_string() const;
+  RFL_API void append_to_string(std::string& _out) const;
+};
+
+// ---------------------------------------------------------------------------
+// Table-Driven Layer-A Direct MessagePack Runtime ABI
+// ---------------------------------------------------------------------------
+
+enum class MpFieldKind : std::uint8_t {
+  Custom = 0,
+  SkipField = 1,
+  ExtraFields = 2,
+  Bool,
+  I8,
+  I16,
+  I32,
+  I64,
+  U8,
+  U16,
+  U32,
+  U64,
+  F32,
+  F64,
+  String,
+  Bytestring,
+  Raw,
+  Generic,
+  OptBool,
+  OptI8,
+  OptI16,
+  OptI32,
+  OptI64,
+  OptU8,
+  OptU16,
+  OptU32,
+  OptU64,
+  OptF32,
+  OptF64,
+  OptString,
+  OptRaw,
+  OptGeneric,
+  OmitBool,
+  OmitI32,
+  OmitI64,
+  OmitU32,
+  OmitU64,
+  OmitF64,
+  OmitString,
+  OmitRaw,
+  PresOptBool,
+  PresOptI64,
+  PresOptU64,
+  PresOptString,
+  VecBool,
+  VecI32,
+  VecI64,
+  VecU32,
+  VecU64,
+  VecF32,
+  VecF64,
+  VecString,
+  VecVecF64,
+};
+
+inline constexpr std::uint8_t kMpWriteAlwaysEmit = 0x01U;
+inline constexpr std::uint8_t kMpWriteNullInstead = 0x02U;
+
+using MpWriteCustomFn = void (*)(DirectMsgPackBuf& _buf, const void* _ptr);
+using MpIsEmptyFn = bool (*)(const void* _ptr);
+using MpExtraCountFn = std::size_t (*)(const void* _extra_ptr);
+using MpExtraWriteFn = void (*)(DirectMsgPackBuf& _buf, const void* _extra_ptr);
+
+struct MpWriteFieldDesc {
+  std::uint32_t key_offset = 0;
+  std::uint16_t key_size = 0;
+  MpFieldKind kind = MpFieldKind::Custom;
+  std::uint8_t flags = 0;
+  MpWriteCustomFn write_fn = nullptr;
+  MpIsEmptyFn is_empty_fn = nullptr;
+};
+
+struct MpTaggedPrefix {
+  const std::byte* key_bytes = nullptr;
+  std::uint32_t key_size = 0;
+  const std::byte* val_bytes = nullptr;
+  std::uint32_t val_size = 0;
+};
+
+struct MpWritePlan {
+  const std::byte* keys_blob = nullptr;
+  std::uint32_t all_keys_size = 0;
+  std::uint32_t max_fixed_bytes = 0;
+  std::uint16_t num_fields = 0;
+  std::uint16_t fixed_emit_count = 0;
+  std::int16_t pos_extra = -1;
+  bool all_fixed_emit = false;
+  const MpWriteFieldDesc* fields = nullptr;
+  MpExtraCountFn extra_count_fn = nullptr;
+  MpExtraWriteFn extra_pairs_fn = nullptr;
+  MpExtraWriteFn extra_keys_fn = nullptr;
+  MpExtraWriteFn extra_vals_fn = nullptr;
+};
+
+RFL_API void mp_write_struct_table(DirectMsgPackBuf& _buf,
+                                   const MpWritePlan* _plan,
+                                   const void* const* _ptrs,
+                                   const MpTaggedPrefix* _prefix = nullptr);
+
+RFL_API void mp_write_tagged_empty(DirectMsgPackBuf& _buf,
+                                   const MpTaggedPrefix* _prefix);
+
+RFL_API void mp_write_empty_struct(DirectMsgPackBuf& _buf);
+
+// Type-erased root write entrypoints (single out-of-line DirectMsgPackBuf
+// lifecycle, zero per-DTO buffer boilerplate in consumer TUs).
+RFL_API std::vector<std::byte> mp_write_root_vec(const void* _obj,
+                                                 MpWriteCustomFn _fn,
+                                                 const WriteOptions& _opts);
+RFL_API void mp_write_root_into_vec(const void* _obj, MpWriteCustomFn _fn,
+                                    std::vector<std::byte>& _out,
+                                    const WriteOptions& _opts);
+RFL_API std::string mp_write_root_str(const void* _obj, MpWriteCustomFn _fn,
+                                      const WriteOptions& _opts);
+RFL_API void mp_write_root_into_str(const void* _obj, MpWriteCustomFn _fn,
+                                    std::string& _out,
+                                    const WriteOptions& _opts);
+
+// Out-of-line vector writers for root / non-struct calls as well
+RFL_API void mp_write_vec_f64(DirectMsgPackBuf& _buf, const double* _data,
+                              std::size_t _n);
+RFL_API void mp_write_vec_f32(DirectMsgPackBuf& _buf, const float* _data,
+                              std::size_t _n);
+RFL_API void mp_write_vec_i32(DirectMsgPackBuf& _buf, const std::int32_t* _data,
+                              std::size_t _n);
+RFL_API void mp_write_vec_i64(DirectMsgPackBuf& _buf, const std::int64_t* _data,
+                              std::size_t _n);
+RFL_API void mp_write_vec_u32(DirectMsgPackBuf& _buf,
+                              const std::uint32_t* _data, std::size_t _n);
+RFL_API void mp_write_vec_u64(DirectMsgPackBuf& _buf,
+                              const std::uint64_t* _data, std::size_t _n);
+RFL_API void mp_write_vec_str(DirectMsgPackBuf& _buf, const std::string* _data,
+                              std::size_t _n);
+RFL_API void mp_write_vec_bool(DirectMsgPackBuf& _buf,
+                               const std::vector<bool>& _v);
+RFL_API void mp_write_vec_arr_f32(DirectMsgPackBuf& _buf, const float* _data,
+                                  std::size_t _outer, std::size_t _inner);
+RFL_API void mp_write_vec_arr_f64(DirectMsgPackBuf& _buf, const double* _data,
+                                  std::size_t _outer, std::size_t _inner);
+
+// ---------------------------------------------------------------------------
+// Zero-DOM Streaming Reader Context & Table ABI
+// ---------------------------------------------------------------------------
+
+struct MpReadCtx {
+  const std::byte* p = nullptr;
+  const std::byte* end = nullptr;
+  const std::byte* start = nullptr;
+  ReadOptions opts{};
+  int depth = 0;
+  bool hit_msgpackr_record = false;
+  std::optional<Error> err{};
+};
+
+using MpReadCustomFn = bool (*)(MpReadCtx& _ctx, void* _ptr);
+using MpResetOptFn = void (*)(void* _ptr) noexcept;
+using MpExtraReadFn = bool (*)(MpReadCtx& _ctx, void* _extra_ptr,
+                               std::string_view _key);
+using MpResetUnseenFn = void (*)(void* const* _ptrs,
+                                 const std::uint64_t* _unseen_words);
+
+inline constexpr std::uint8_t kMpReadSkipDeser = 0x01U;
+
+struct MpReadFieldDesc {
+  MpFieldKind kind = MpFieldKind::Custom;
+  std::uint8_t flags = 0;
+  MpReadCustomFn read_fn = nullptr;
+};
+
+struct MpReadPlan {
+  const std::string_view* names = nullptr;
+  const void* hash_table = nullptr;
+  std::uint32_t hash_mask = 0;
+  std::uint16_t num_fields = 0;
+  std::int16_t pos_extra = -1;
+  std::uint64_t required_mask[2] = {0ULL, 0ULL};
+  std::uint64_t resettable_mask[2] = {0ULL, 0ULL};
+  std::uint64_t skip_deser_mask[2] = {0ULL, 0ULL};
+  bool use_word_hash = false;
+  bool all_names_ascii = false;
+  bool no_extra_fields = false;
+  bool fail_fast = false;
+  bool has_default_or_dim = false;
+  bool slots_mode = false;
+  const MpReadFieldDesc* fields = nullptr;
+  MpExtraReadFn extra_read_fn = nullptr;
+  MpResetUnseenFn reset_unseen_fn = nullptr;
+};
+
+// Type-erased root read entrypoints (single out-of-line framing + msgpackr
+// record normalization fallback, eliminating ~3.6 KB/DTO of template bloat).
+RFL_API std::optional<Error> mp_read_root(std::span<const std::byte> _bytes,
+                                          const ReadOptions& _opts,
+                                          void* _opt_out,
+                                          MpReadCustomFn _read_fn,
+                                          MpResetOptFn _reset_fn) noexcept;
+
+RFL_API std::optional<Error> mp_read_root_node(const MsgPackDoc* _doc,
+                                               std::uint32_t _idx,
+                                               void* _opt_out,
+                                               MpReadCustomFn _read_fn,
+                                               MpResetOptFn _reset_fn) noexcept;
+
+RFL_API std::optional<Error> mp_read_root_struct_in_place(
+    std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const MpReadPlan* _plan, void* const* _ptrs) noexcept;
+
+RFL_API std::optional<Error> mp_read_root_node_struct_in_place(
+    const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlan* _plan,
+    void* const* _ptrs) noexcept;
+
+// Core zero-DOM streaming reader primitives (RFL_API out-of-line)
+RFL_API bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
+                                  void* const* _ptrs,
+                                  const std::string_view* _ignored_key = nullptr);
+
+RFL_API bool mp_read_empty_struct(MpReadCtx& _ctx, bool _no_extra_fields,
+                                  bool _fail_fast,
+                                  const std::string_view* _ignored_key = nullptr);
+
+RFL_API bool mp_skip_value(MpReadCtx& _ctx);
+RFL_API bool mp_is_nil_or_undefined_consume(MpReadCtx& _ctx) noexcept;
+RFL_API bool mp_is_undefined_consume(MpReadCtx& _ctx) noexcept;
+RFL_API bool mp_read_bool(MpReadCtx& _ctx, bool& _out);
+RFL_API bool mp_read_i64(MpReadCtx& _ctx, std::int64_t& _out,
+                         std::int64_t _min_val, std::int64_t _max_val);
+RFL_API bool mp_read_u64(MpReadCtx& _ctx, std::uint64_t& _out,
+                         std::uint64_t _max_val);
+RFL_API bool mp_read_f64(MpReadCtx& _ctx, double& _out);
+RFL_API bool mp_read_str_view(MpReadCtx& _ctx, std::string_view& _out);
+RFL_API bool mp_read_string(MpReadCtx& _ctx, std::string& _out);
+RFL_API bool mp_read_bin_span(MpReadCtx& _ctx,
+                              std::span<const std::byte>& _out);
+RFL_API bool mp_read_raw(MpReadCtx& _ctx, Raw& _out);
+RFL_API bool mp_read_generic(MpReadCtx& _ctx, Generic& _out);
+RFL_API bool mp_read_array_header(MpReadCtx& _ctx, std::uint32_t& _count);
+RFL_API bool mp_read_map_header(MpReadCtx& _ctx, std::uint32_t& _count);
+RFL_API bool mp_read_map_key_str(MpReadCtx& _ctx, std::uint32_t _elem_idx,
+                                 std::string_view& _out_key);
+RFL_API bool mp_find_tagged_union_disc(MpReadCtx& _ctx, std::string_view _disc,
+                                       std::optional<std::string_view>& _out);
+
+RFL_API bool mp_read_vec_f64(MpReadCtx& _ctx, std::vector<double>& _out);
+RFL_API bool mp_read_vec_f32(MpReadCtx& _ctx, std::vector<float>& _out);
+RFL_API bool mp_read_vec_i32(MpReadCtx& _ctx, std::vector<std::int32_t>& _out);
+RFL_API bool mp_read_vec_i64(MpReadCtx& _ctx, std::vector<std::int64_t>& _out);
+RFL_API bool mp_read_vec_u32(MpReadCtx& _ctx, std::vector<std::uint32_t>& _out);
+RFL_API bool mp_read_vec_u64(MpReadCtx& _ctx, std::vector<std::uint64_t>& _out);
+RFL_API bool mp_read_vec_str(MpReadCtx& _ctx, std::vector<std::string>& _out);
+RFL_API bool mp_read_vec_bool(MpReadCtx& _ctx, std::vector<bool>& _out);
+RFL_API bool mp_read_vec_vec_f64(MpReadCtx& _ctx,
+                                 std::vector<std::vector<double>>& _out);
+
+// Tiny inline hot-path guards for custom validator/optional leaf thunks
+RFL_ALWAYS_INLINE bool mp_is_nil_fast(MpReadCtx& _ctx) noexcept {
+  if (_ctx.p < _ctx.end) [[likely]] {
+    const auto b = static_cast<std::uint8_t>(*_ctx.p);
+    if (b == 0xc0U) {
+      ++_ctx.p;
+      return true;
+    }
+    if (b == 0xd4U && _ctx.opts.allow_msgpackr_undefined) [[unlikely]] {
+      return mp_is_undefined_consume(_ctx);
+    }
+  }
+  return false;
+}
+
+RFL_ALWAYS_INLINE bool mp_read_f64_fast(MpReadCtx& _ctx, double& _out) {
+  if (static_cast<std::size_t>(_ctx.end - _ctx.p) >= 9U &&
+      static_cast<std::uint8_t>(*_ctx.p) == 0xcbU) [[likely]] {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, _ctx.p + 1, 8U);
+    if constexpr (std::endian::native == std::endian::little) {
+#if defined(__GNUC__) || defined(__clang__)
+      bits = __builtin_bswap64(bits);
+#else
+      return mp_read_f64(_ctx, _out);
+#endif
+    }
+    const double d = std::bit_cast<double>(bits);
+    if (!_ctx.opts.reject_non_finite_floats || std::isfinite(d)) [[likely]] {
+      _ctx.p += 9;
+      _out = d;
+      return true;
+    }
+  }
+  return mp_read_f64(_ctx, _out);
+}
+
+RFL_ALWAYS_INLINE bool mp_read_i64_fast(MpReadCtx& _ctx, std::int64_t& _out,
+                                        const std::int64_t _min_val,
+                                        const std::int64_t _max_val) {
+  if (_ctx.p < _ctx.end) [[likely]] {
+    const auto b = static_cast<std::uint8_t>(*_ctx.p);
+    if (b <= 0x7fU && static_cast<std::int64_t>(b) >= _min_val &&
+        static_cast<std::int64_t>(b) <= _max_val) [[likely]] {
+      ++_ctx.p;
+      _out = static_cast<std::int64_t>(b);
+      return true;
+    }
+  }
+  return mp_read_i64(_ctx, _out, _min_val, _max_val);
+}
+
+RFL_ALWAYS_INLINE bool mp_read_u64_fast(MpReadCtx& _ctx, std::uint64_t& _out,
+                                        const std::uint64_t _max_val) {
+  if (_ctx.p < _ctx.end) [[likely]] {
+    const auto b = static_cast<std::uint8_t>(*_ctx.p);
+    if (b <= 0x7fU && static_cast<std::uint64_t>(b) <= _max_val) [[likely]] {
+      ++_ctx.p;
+      _out = static_cast<std::uint64_t>(b);
+      return true;
+    }
+  }
+  return mp_read_u64(_ctx, _out, _max_val);
+}
+
+}  // namespace internal
+
+}  // namespace rfl::msgpack::native
+
+#endif

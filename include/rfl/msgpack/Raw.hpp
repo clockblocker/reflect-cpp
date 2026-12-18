@@ -1,8 +1,11 @@
 #ifndef RFL_MSGPACK_RAW_HPP_
 #define RFL_MSGPACK_RAW_HPP_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <functional>
 #include <map>
 #include <span>
 #include <string>
@@ -30,11 +33,78 @@ namespace rfl::msgpack {
 /// serialization and deserialization without converting through JSON text or
 /// intermediate C++ structures.
 ///
-/// Default construction yields a single MessagePack `nil` byte (`0xc0`),
-/// mirroring `rfl::json::Raw{}` holding `"null"`.
+/// Default construction yields a single inline MessagePack `nil` byte (`0xc0`)
+/// with zero heap allocation, mirroring `rfl::json::Raw{}` holding `"null"`.
+/// Payloads <= 32 bytes are stored inline (SSO) with zero heap allocation.
 class Raw {
  public:
-  Raw() = default;
+  static constexpr std::size_t kInlineCap = 32U;
+
+  Raw() noexcept : inline_len_(1U), is_inline_(true), record_encoded_(false) {
+    inline_buf_[0] = std::byte{0xc0};
+  }
+
+  Raw(const Raw& _other)
+      : heap_(_other.is_inline_ ? std::vector<std::byte>{} : _other.heap_),
+        inline_len_(_other.inline_len_),
+        is_inline_(_other.is_inline_),
+        record_encoded_(_other.record_encoded_) {
+    if (is_inline_) {
+      std::memcpy(inline_buf_, _other.inline_buf_, inline_len_);
+    }
+  }
+
+  Raw(Raw&& _other) noexcept
+      : heap_(_other.is_inline_ ? std::vector<std::byte>{}
+                                : std::move(_other.heap_)),
+        inline_len_(_other.inline_len_),
+        is_inline_(_other.is_inline_),
+        record_encoded_(_other.record_encoded_) {
+    if (is_inline_) {
+      std::memcpy(inline_buf_, _other.inline_buf_, inline_len_);
+    } else {
+      _other.is_inline_ = true;
+      _other.inline_len_ = 1U;
+      _other.inline_buf_[0] = std::byte{0xc0};
+      _other.record_encoded_ = false;
+    }
+  }
+
+  Raw& operator=(const Raw& _other) {
+    if (this == &_other) return *this;
+    if (_other.is_inline_) {
+      std::memcpy(inline_buf_, _other.inline_buf_, _other.inline_len_);
+      inline_len_ = _other.inline_len_;
+      is_inline_ = true;
+      if (!heap_.empty()) heap_.clear();
+    } else {
+      heap_ = _other.heap_;
+      inline_len_ = 0U;
+      is_inline_ = false;
+    }
+    record_encoded_ = _other.record_encoded_;
+    return *this;
+  }
+
+  Raw& operator=(Raw&& _other) noexcept {
+    if (this == &_other) return *this;
+    if (_other.is_inline_) {
+      std::memcpy(inline_buf_, _other.inline_buf_, _other.inline_len_);
+      inline_len_ = _other.inline_len_;
+      is_inline_ = true;
+      if (!heap_.empty()) heap_.clear();
+    } else {
+      heap_ = std::move(_other.heap_);
+      inline_len_ = 0U;
+      is_inline_ = false;
+      _other.is_inline_ = true;
+      _other.inline_len_ = 1U;
+      _other.inline_buf_[0] = std::byte{0xc0};
+      _other.record_encoded_ = false;
+    }
+    record_encoded_ = _other.record_encoded_;
+    return *this;
+  }
 
   /// Validates that `_bytes` contains a single well-formed MessagePack value
   /// with no trailing bytes. If the input uses `msgpackr` record extensions,
@@ -47,13 +117,13 @@ class Raw {
       return error(std::move(*err));
     }
     if (!doc.used_records) {
-      return Raw(std::vector<std::byte>(_bytes.begin(), _bytes.end()), false);
+      return from_trusted_bytes(_bytes, false);
     }
     std::vector<std::byte> normalized;
     normalized.reserve(_bytes.size());
     native::internal::write_node_to_buf(doc, doc.root, normalized,
                                         native::WriteOptions{});
-    return Raw(std::move(normalized), false);
+    return from_trusted_bytes(std::move(normalized), false);
   }
 
   static Result<Raw> from_bytes(const std::string_view _bytes,
@@ -67,7 +137,7 @@ class Raw {
   /// Constructs a `Raw` from pre-validated, self-contained MessagePack bytes
   /// without re-parsing. Empty input becomes MessagePack `nil` (`0xc0`).
   static Raw from_trusted_bytes(std::vector<std::byte> _bytes,
-                                const bool _record_encoded = false) {
+                                const bool _record_encoded = false) noexcept {
     if (_bytes.empty()) {
       return Raw();
     }
@@ -79,66 +149,126 @@ class Raw {
     if (_bytes.empty()) {
       return Raw();
     }
+    if (_bytes.size() <= kInlineCap) [[likely]] {
+      return Raw(_bytes.data(), _bytes.size(), _record_encoded);
+    }
     return Raw(std::vector<std::byte>(_bytes.begin(), _bytes.end()),
                _record_encoded);
   }
 
-  std::span<const std::byte> bytes() const noexcept { return bytes_; }
+  /// Overwrites this `Raw` in-place from pre-validated bytes without creating
+  /// an extra temporary allocation for non-aliasing inputs. Self-assignment
+  /// (`assign_trusted_bytes(raw.bytes())`) and nested subspans aliasing this
+  /// `Raw`'s inline or heap storage are handled safely.
+  void assign_trusted_bytes(const std::span<const std::byte> _bytes,
+                            const bool _record_encoded = false) {
+    if (_bytes.empty()) {
+      inline_buf_[0] = std::byte{0xc0};
+      inline_len_ = 1U;
+      is_inline_ = true;
+      record_encoded_ = false;
+      return;
+    }
+    if (_bytes.size() <= kInlineCap) [[likely]] {
+      std::memmove(inline_buf_, _bytes.data(), _bytes.size());
+      inline_len_ = static_cast<std::uint8_t>(_bytes.size());
+      is_inline_ = true;
+      record_encoded_ = _record_encoded;
+      return;
+    }
+    const auto* const src_begin = _bytes.data();
+    const auto* const src_end = src_begin + _bytes.size();
+    const auto* const heap_begin = heap_.data();
+    const auto* const heap_cap_end = heap_begin + heap_.capacity();
+    constexpr std::less<const std::byte*> ptr_lt{};
+    if (heap_begin != nullptr && ptr_lt(src_begin, heap_cap_end) &&
+        ptr_lt(heap_begin, src_end)) [[unlikely]] {
+      if (src_begin != heap_begin || _bytes.size() != heap_.size()) {
+        std::vector<std::byte> staged(src_begin, src_end);
+        heap_ = std::move(staged);
+      }
+    } else {
+      heap_.assign(src_begin, src_end);
+    }
+    inline_len_ = 0U;
+    is_inline_ = false;
+    record_encoded_ = _record_encoded;
+  }
 
-  const std::vector<std::byte>& vec() const noexcept { return bytes_; }
+  /// Returns a borrowed view of the stored MessagePack bytes without copying
+  /// or allocating. Stable across all `const` calls (including `vec()`).
+  std::span<const std::byte> bytes() const noexcept {
+    return is_inline_ ? std::span<const std::byte>(inline_buf_, inline_len_)
+                      : std::span<const std::byte>(heap_.data(), heap_.size());
+  }
 
-  std::size_t size() const noexcept { return bytes_.size(); }
+  /// Returns an owning copy of the stored MessagePack bytes. Race-free on
+  /// `const` instances; use `bytes()` for zero-copy borrowing.
+  std::vector<std::byte> vec() const {
+    const auto sp = bytes();
+    return std::vector<std::byte>(sp.begin(), sp.end());
+  }
+
+  std::size_t size() const noexcept {
+    return is_inline_ ? static_cast<std::size_t>(inline_len_) : heap_.size();
+  }
 
   bool is_nil() const noexcept {
-    return bytes_.size() == 1U &&
-           std::to_integer<std::uint8_t>(bytes_[0]) == 0xc0U;
+    const auto sp = bytes();
+    return sp.size() == 1U && std::to_integer<std::uint8_t>(sp[0]) == 0xc0U;
   }
 
   bool is_map() const noexcept {
-    if (bytes_.empty()) return false;
-    const auto b0 = std::to_integer<std::uint8_t>(bytes_[0]);
+    const auto sp = bytes();
+    if (sp.empty()) return false;
+    const auto b0 = std::to_integer<std::uint8_t>(sp[0]);
     if ((b0 & 0xf0U) == 0x80U || b0 == 0xdeU || b0 == 0xdfU) return true;
-    if ((b0 == 0xd4U || b0 == 0xd5U) && bytes_.size() >= 3U &&
-        std::to_integer<std::uint8_t>(bytes_[1]) == 0x72U) {
+    if ((b0 == 0xd4U || b0 == 0xd5U) && sp.size() >= 3U &&
+        std::to_integer<std::uint8_t>(sp[1]) == 0x72U) {
       return true;
     }
     return false;
   }
 
   bool is_empty_map() const noexcept {
-    if (bytes_.empty()) return false;
-    const auto b0 = std::to_integer<std::uint8_t>(bytes_[0]);
-    if (b0 == 0x80U && bytes_.size() == 1U) return true;
-    if (b0 == 0xdeU && bytes_.size() == 3U &&
-        std::to_integer<std::uint8_t>(bytes_[1]) == 0U &&
-        std::to_integer<std::uint8_t>(bytes_[2]) == 0U) {
+    const auto sp = bytes();
+    if (sp.empty()) return false;
+    const auto b0 = std::to_integer<std::uint8_t>(sp[0]);
+    if (b0 == 0x80U && sp.size() == 1U) return true;
+    if (b0 == 0xdeU && sp.size() == 3U &&
+        std::to_integer<std::uint8_t>(sp[1]) == 0U &&
+        std::to_integer<std::uint8_t>(sp[2]) == 0U) {
       return true;
     }
-    if (b0 == 0xdfU && bytes_.size() == 5U &&
-        std::to_integer<std::uint8_t>(bytes_[1]) == 0U &&
-        std::to_integer<std::uint8_t>(bytes_[2]) == 0U &&
-        std::to_integer<std::uint8_t>(bytes_[3]) == 0U &&
-        std::to_integer<std::uint8_t>(bytes_[4]) == 0U) {
+    if (b0 == 0xdfU && sp.size() == 5U &&
+        std::to_integer<std::uint8_t>(sp[1]) == 0U &&
+        std::to_integer<std::uint8_t>(sp[2]) == 0U &&
+        std::to_integer<std::uint8_t>(sp[3]) == 0U &&
+        std::to_integer<std::uint8_t>(sp[4]) == 0U) {
       return true;
     }
-    if (b0 == 0xd4U && bytes_.size() == 4U &&
-        std::to_integer<std::uint8_t>(bytes_[1]) == 0x72U &&
-        std::to_integer<std::uint8_t>(bytes_[3]) == 0x90U) {
+    if (b0 == 0xd4U && sp.size() == 4U &&
+        std::to_integer<std::uint8_t>(sp[1]) == 0x72U &&
+        std::to_integer<std::uint8_t>(sp[3]) == 0x90U) {
       return true;
     }
     return false;
   }
 
   bool is_array() const noexcept {
-    if (bytes_.empty()) return false;
-    const auto b0 = std::to_integer<std::uint8_t>(bytes_[0]);
+    const auto sp = bytes();
+    if (sp.empty()) return false;
+    const auto b0 = std::to_integer<std::uint8_t>(sp[0]);
     return (b0 & 0xf0U) == 0x90U || b0 == 0xdcU || b0 == 0xddU;
   }
 
   bool is_record_encoded() const noexcept { return record_encoded_; }
 
   bool operator==(const Raw& _other) const noexcept {
-    return bytes_ == _other.bytes_;
+    const auto a = bytes();
+    const auto b = _other.bytes();
+    return a.size() == b.size() &&
+           (a.empty() || std::memcmp(a.data(), b.data(), a.size()) == 0);
   }
 
   static Result<Raw> from_native_msgpack_obj(
@@ -147,19 +277,18 @@ class Raw {
     const auto& doc = *_var.doc;
     const auto& n = doc.node(_var.idx);
     if (!doc.used_records && n.kind != native::internal::NodeKind::Undefined) {
-      const auto slice = doc.raw_slice(n);
-      return Raw(std::vector<std::byte>(slice.begin(), slice.end()), false);
+      return from_trusted_bytes(doc.raw_slice(n), false);
     }
     std::vector<std::byte> out;
     native::internal::write_node_to_buf(doc, _var.idx, out,
                                         native::WriteOptions{});
-    return Raw(std::move(out), false);
+    return from_trusted_bytes(std::move(out), false);
   }
 
   Result<Generic> to_generic(
       const native::ReadOptions& _opts = {}) const noexcept {
     native::internal::MsgPackDoc doc;
-    if (auto err = native::internal::parse_doc(bytes_, _opts, doc, true)) {
+    if (auto err = native::internal::parse_doc(bytes(), _opts, doc, true)) {
       return error(std::move(*err));
     }
     return native::internal::node_to_generic(doc, doc.root);
@@ -169,14 +298,28 @@ class Raw {
       const Generic& _g, const native::WriteOptions& _opts = {}) noexcept {
     std::vector<std::byte> out;
     native::internal::write_generic_to_buf(_g, out, _opts);
-    return Raw(std::move(out), _opts.msgpackr_records);
+    return from_trusted_bytes(std::move(out), _opts.msgpackr_records);
   }
 
  private:
-  Raw(std::vector<std::byte> _bytes, const bool _record_encoded)
-      : bytes_(std::move(_bytes)), record_encoded_(_record_encoded) {}
+  Raw(std::vector<std::byte> _bytes, const bool _record_encoded) noexcept
+      : heap_(std::move(_bytes)),
+        inline_len_(0U),
+        is_inline_(false),
+        record_encoded_(_record_encoded) {}
 
-  std::vector<std::byte> bytes_{std::byte{0xc0}};
+  Raw(const std::byte* _ptr, const std::size_t _len,
+      const bool _record_encoded) noexcept
+      : inline_len_(static_cast<std::uint8_t>(_len)),
+        is_inline_(true),
+        record_encoded_(_record_encoded) {
+    std::memcpy(inline_buf_, _ptr, _len);
+  }
+
+  std::vector<std::byte> heap_{};
+  std::byte inline_buf_[kInlineCap]{};
+  std::uint8_t inline_len_ = 1U;
+  bool is_inline_ = true;
   bool record_encoded_ = false;
 };
 
@@ -217,6 +360,41 @@ struct Parser<msgpack::native::Reader, msgpack::native::Writer, msgpack::Raw,
                            _raw.is_record_encoded(), _parent.obj_);
     } else if constexpr (std::is_same_v<Type, typename ParentType::Root>) {
       _w.raw_as_root(_raw.bytes(), _raw.is_record_encoded());
+    } else {
+      static_assert(always_false_v<Type>, "Unsupported parent type.");
+    }
+  }
+
+  static schema::Type to_schema(std::map<std::string, schema::Type>*) {
+    return schema::Type{schema::Type::Any{}};
+  }
+};
+
+template <class ProcessorsType>
+  requires AreReaderAndWriter<msgpack::native::Reader, msgpack::native::Writer,
+                              Generic>
+struct Parser<msgpack::native::Reader, msgpack::native::Writer, Generic,
+              ProcessorsType> {
+ public:
+  using InputVarType = typename msgpack::native::Reader::InputVarType;
+  using ParentType = Parent<msgpack::native::Writer>;
+
+  static Result<Generic> read(const msgpack::native::Reader&,
+                              const InputVarType& _var) noexcept {
+    if (!_var.doc) return Generic{};
+    return msgpack::native::internal::node_to_generic(*_var.doc, _var.idx);
+  }
+
+  template <class P>
+  static void write(const msgpack::native::Writer& _w, const Generic& _g,
+                    const P& _parent) {
+    using Type = std::remove_cvref_t<P>;
+    if constexpr (std::is_same_v<Type, typename ParentType::Array>) {
+      _w.add_generic_to_array(_g, _parent.arr_);
+    } else if constexpr (std::is_same_v<Type, typename ParentType::Object>) {
+      _w.add_generic_to_object(_parent.name_, _g, _parent.obj_);
+    } else if constexpr (std::is_same_v<Type, typename ParentType::Root>) {
+      _w.generic_as_root(_g);
     } else {
       static_assert(always_false_v<Type>, "Unsupported parent type.");
     }

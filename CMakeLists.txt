@@ -25,6 +25,7 @@ option(REFLECTCPP_CEREAL "Enable Cereal support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_CSV "Enable CSV support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_FLEXBUFFERS "Enable flexbuffers support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_MSGPACK "Enable msgpack support" ${REFLECTCPP_ALL_FORMATS})
+option(REFLECTCPP_NATIVE_MSGPACK "Enable zero-dependency native MessagePack support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_PARQUET "Enable parquet support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_XML "Enable XML support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_TOML "Enable TOML support" ${REFLECTCPP_ALL_FORMATS})
@@ -596,6 +597,18 @@ if (REFLECTCPP_MSGPACK OR REFLECTCPP_CHECK_HEADERS)
         find_package(msgpack-c CONFIG REQUIRED NAMES msgpack msgpack-c msgpackc)
     endif()
     target_link_libraries(reflectcpp PUBLIC $<IF:$<TARGET_EXISTS:msgpack-c>,msgpack-c,$<IF:$<TARGET_EXISTS:msgpackc>,msgpackc,msgpack-c>>)
+endif ()
+
+if (REFLECTCPP_NATIVE_MSGPACK OR REFLECTCPP_CHECK_HEADERS)
+    list(APPEND REFLECT_CPP_SOURCES
+        src/reflectcpp_native_msgpack_write.cpp
+        src/reflectcpp_native_msgpack_read.cpp
+        src/reflectcpp_native_msgpack_dom.cpp
+        src/reflectcpp_native_msgpack_legacy.cpp
+        src/reflectcpp_native_msgpack_frame.cpp
+    )
+    target_compile_definitions(reflectcpp PUBLIC REFLECTCPP_NATIVE_MSGPACK)
+    target_compile_definitions(reflectcpp_headers INTERFACE REFLECTCPP_NATIVE_MSGPACK)
 endif ()
 
 if (REFLECTCPP_PARQUET OR REFLECTCPP_CHECK_HEADERS)

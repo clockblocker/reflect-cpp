@@ -1,0 +1,207 @@
+#ifndef RFL_MSGPACK_NATIVE_READ_HPP_
+#define RFL_MSGPACK_NATIVE_READ_HPP_
+
+#include <algorithm>
+#include <cstddef>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+#include "../Processors.hpp"
+#include "../Result.hpp"
+#include "../concepts.hpp"
+#include "../internal/allow_raw_ptrs_v.hpp"
+#include "../internal/cold.hpp"
+#include "../internal/direct/StructMeta.hpp"
+#include "../internal/direct/TypeTraits.hpp"
+#include "../internal/fail_fast_v.hpp"
+#include "../internal/noinline.hpp"
+#include "../internal/wrap_in_rfl_array_t.hpp"
+#include "../parsing/Parser.hpp"
+#include "Raw.hpp"
+#include "internal/DirectMsgPackBuf.hpp"
+#include "internal/DirectMsgPackRead.hpp"
+#include "internal/NativeMsgPack.hpp"
+
+namespace rfl::msgpack::native {
+
+namespace internal {
+
+template <class T, class ProcessorsType>
+consteval bool fail_fast_blocks_direct_mp_reader() noexcept {
+  if constexpr (rfl::internal::fail_fast_v<ProcessorsType>) {
+    return rfl::internal::direct::fail_fast_has_user_reflection<T>();
+  } else {
+    return false;
+  }
+}
+
+template <class T, class... Ps>
+inline constexpr bool use_direct_mp_reader_v =
+    std::is_same_v<T, std::remove_cvref_t<T>> &&
+    !rfl::internal::direct::is_c_array_v<T> &&
+    rfl::internal::direct::is_direct_processor_pack_v<Processors<Ps...>> &&
+    !rfl::internal::allow_raw_ptrs_v<Processors<Ps...>> &&
+    !fail_fast_blocks_direct_mp_reader<T, Processors<Ps...>>();
+
+template <class T, class ReaderPs>
+inline bool read_root_thunk(MpReadCtx& _ctx, void* _opt_out) {
+  return DirectMsgPackRead<ReaderPs>::read_val_opt(
+      _ctx, *static_cast<std::optional<T>*>(_opt_out));
+}
+
+template <class T>
+inline void reset_opt_thunk(void* _opt_out) noexcept {
+  static_cast<std::optional<T>*>(_opt_out)->reset();
+}
+
+template <class T, class ReaderPs>
+consteval bool use_direct_root_struct_in_place() noexcept {
+  using R = DirectMsgPackRead<ReaderPs>;
+  if constexpr (R::template kIsDirectStruct<T>) {
+    if constexpr (R::template kUseInPlaceStruct<T> &&
+                  std::is_nothrow_default_constructible_v<T>) {
+      using M = rfl::internal::direct::StructLayoutMeta<T, ReaderPs>;
+      return M::kPosExtra < 0 && !M::kHasDefaultVal && !M::kDefaultIfMissing;
+    } else {
+      return false;
+    }
+  } else {
+    return false;
+  }
+}
+
+template <class T, class ReaderPs>
+Result<T> read_direct_span(const std::span<const std::byte> _bytes,
+                           const ReadOptions& _opts) noexcept {
+  if constexpr (use_direct_root_struct_in_place<T, ReaderPs>()) {
+    Result<T> res(std::in_place);
+    const auto refs = rfl::internal::direct::tie_flattened_fields(*res);
+    if (auto err = mp_read_root_struct_in_place(
+            _bytes, _opts,
+            &DirectMsgPackRead<ReaderPs>::template ReadPlanHolder<T,
+                                                                  false>::kPlan,
+            refs.ptrs)) [[unlikely]] {
+      res = error(std::move(*err));
+    }
+    return res;
+  } else {
+    std::optional<T> out;
+    if (auto err = mp_read_root(_bytes, _opts, &out,
+                                &read_root_thunk<T, ReaderPs>,
+                                &reset_opt_thunk<T>)) [[unlikely]] {
+      return error(std::move(*err));
+    }
+    return Result<T>(std::move(*out));
+  }
+}
+
+template <class T, class ReaderPs>
+Result<T> read_direct_node(const Reader::InputVarType& _var) noexcept {
+  if constexpr (use_direct_root_struct_in_place<T, ReaderPs>()) {
+    Result<T> res(std::in_place);
+    const auto refs = rfl::internal::direct::tie_flattened_fields(*res);
+    if (auto err = mp_read_root_node_struct_in_place(
+            _var.doc, _var.idx,
+            &DirectMsgPackRead<ReaderPs>::template ReadPlanHolder<T,
+                                                                  false>::kPlan,
+            refs.ptrs)) [[unlikely]] {
+      res = error(std::move(*err));
+    }
+    return res;
+  } else {
+    std::optional<T> out;
+    if (auto err = mp_read_root_node(_var.doc, _var.idx, &out,
+                                     &read_root_thunk<T, ReaderPs>,
+                                     &reset_opt_thunk<T>)) [[unlikely]] {
+      return error(std::move(*err));
+    }
+    return Result<T>(std::move(*out));
+  }
+}
+
+}  // namespace internal
+
+/// Deserializes `T` directly from raw MessagePack bytes (zero-DOM streaming
+/// fast path, zero external dependencies). Rejects truncated input, trailing
+/// bytes, reserved `0xc1`, and excessive nesting depth.
+template <class T, class... Ps>
+Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
+    const std::span<const std::byte> _bytes,
+    const ReadOptions& _opts = {}) noexcept {
+  if constexpr (internal::use_direct_mp_reader_v<T, Ps...>) {
+    using CanonPs =
+        rfl::internal::direct::canonical_direct_reader_processors_t<
+            Processors<Ps...>>;
+    return internal::read_direct_span<T, CanonPs>(_bytes, _opts);
+  } else {
+    internal::MsgPackDoc doc;
+    if (auto err = internal::parse_doc(_bytes, _opts, doc, true)) {
+      return error(std::move(*err));
+    }
+    const Reader r{};
+    return parsing::Parser<Reader, Writer, T, Processors<Ps...>>::read(
+        r, Reader::InputVarType{&doc, doc.root});
+  }
+}
+
+/// Deserializes `T` from an already-parsed native MessagePack DOM node
+/// (e.g. `rfl::rpc::effect::msgpack` pre-parsed payload). Routes through the
+/// zero-DOM direct reader via raw slice (or stack-normalized bytes for
+/// `msgpackr` record streams) so callers avoid legacy `Parser` bloat.
+template <class T, class... Ps>
+Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
+    const Reader::InputVarType& _var) noexcept {
+  if constexpr (internal::use_direct_mp_reader_v<T, Ps...> &&
+                !std::is_same_v<std::remove_cvref_t<T>, Generic> &&
+                !Reader::template has_custom_constructor<
+                    std::remove_cvref_t<T>>) {
+    using CanonPs =
+        rfl::internal::direct::canonical_direct_reader_processors_t<
+            Processors<Ps...>>;
+    return internal::read_direct_node<T, CanonPs>(_var);
+  } else {
+    const Reader r{};
+    return parsing::Parser<Reader, Writer, T, Processors<Ps...>>::read(r, _var);
+  }
+}
+
+template <class T, class... Ps>
+Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
+    const std::string_view _bytes, const ReadOptions& _opts = {}) noexcept {
+  return read<T, Ps...>(
+      std::span<const std::byte>(
+          reinterpret_cast<const std::byte*>(_bytes.data()), _bytes.size()),
+      _opts);
+}
+
+template <class T, class... Ps>
+Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
+    const concepts::ByteLike auto* _bytes, const std::size_t _size,
+    const ReadOptions& _opts = {}) noexcept {
+  if (_bytes == nullptr && _size != 0U) {
+    return error("Null MessagePack buffer pointer.");
+  }
+  return read<T, Ps...>(
+      std::span<const std::byte>(reinterpret_cast<const std::byte*>(_bytes),
+                                 _size),
+      _opts);
+}
+
+template <class T, class... Ps, class Container>
+  requires(concepts::ContiguousByteContainer<std::remove_cvref_t<Container>> &&
+           !std::same_as<std::remove_cvref_t<Container>, std::string_view> &&
+           !std::same_as<std::remove_cvref_t<Container>,
+                         std::span<const std::byte>> &&
+           !std::same_as<std::remove_cvref_t<Container>,
+                         std::span<std::byte>>)
+Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
+    const Container& _bytes, const ReadOptions& _opts = {}) noexcept {
+  return read<T, Ps...>(_bytes.data(), _bytes.size(), _opts);
+}
+
+}  // namespace rfl::msgpack::native
+
+#endif
