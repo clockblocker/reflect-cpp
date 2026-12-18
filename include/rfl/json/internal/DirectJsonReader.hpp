@@ -1402,8 +1402,6 @@ struct DirectJsonReader {
                                      Base::kSkipDeserMask.any()>();
   };
 
-  struct EmptyKeyScratch {};
-
   struct DirectFastErrBasic {
     std::uint64_t missing_mask = 0;
   };
@@ -1411,41 +1409,46 @@ struct DirectJsonReader {
   using DirectFastErr = std::conditional_t<kNoExtraFields, DirectFastErrNoExtra,
                                            DirectFastErrBasic>;
 
-  RFL_COLD static const char* handle_escaped_key_cold(
-      const char* const _ksp, const char* const _end, const char* const _kstart,
-      int (*const _match_key)(std::string_view) noexcept,
-      const std::string_view* const _ignore_key, bool& _ignored_key_seen,
-      [[maybe_unused]] DirectFastErr* const _fast_err_out, const int _depth,
-      int& _idx_out, bool& _handled_out,
-      [[maybe_unused]] bool& _early_abort_out) {
-    std::string esc_key;
-    const char* p = scan_string_slow(_ksp, _end, _kstart, esc_key);
-    if (!p) [[unlikely]]
+  template <bool _inplace, class CleanS>
+  static const char* read_struct_extra_cb(const std::string_view _ksv,
+                                          const char* _p,
+                                          const char* const _end,
+                                          void* const _storage,
+                                          const int _depth) {
+    using M = StructMeta<CleanS>;
+    using StorageT = std::conditional_t<
+        _inplace, direct::DirectFieldPtrs<typename M::FlatList, false>,
+        direct::DirectFlatSlots<typename M::FlatList>>;
+    constexpr auto kPos = static_cast<std::size_t>(M::kPosExtra);
+    auto& storage = *static_cast<StorageT*>(_storage);
+    auto& extra = [&]() -> auto& {
+      if constexpr (_inplace)
+        return direct::get_slot<kPos>(storage);
+      else
+        return *direct::get_slot<kPos>(storage);
+    }();
+    using RawExtraV = typename std::remove_cvref_t<decltype(extra)>::Type;
+    using ExtraV = std::remove_cvref_t<RawExtraV>;
+    if constexpr (_inplace && direct::is_default_init_safe<RawExtraV>()) {
+      extra.insert(std::as_const(_ksv), ExtraV{});
+      return read_val(_p, _end, extra.back_value(), _depth);
+    } else {
+      std::optional<ExtraV> ev;
+      _p = read_val_opt(_p, _end, ev, _depth);
+      if (!_p) [[unlikely]]
+        return nullptr;
+      extra.insert(std::as_const(_ksv), std::move(*ev));
+      return _p;
+    }
+  }
+
+  template <bool _inplace, class CleanS>
+  static consteval DirectReadExtraFn struct_extra_cb_or_null() noexcept {
+    if constexpr (StructMeta<CleanS>::kPosExtra >= 0) {
+      return &read_struct_extra_cb<_inplace, CleanS>;
+    } else {
       return nullptr;
-    p = skip_ws_fast(p, _end);
-    if (p >= _end || *p != ':') [[unlikely]]
-      return nullptr;
-    p = skip_ws_fast(p + 1, _end);
-    _idx_out = _match_key(esc_key);
-    if (_idx_out >= 0) {
-      _handled_out = false;
-      return p;
     }
-    _handled_out = true;
-    if (_ignore_key && !_ignored_key_seen && esc_key == *_ignore_key) {
-      _ignored_key_seen = true;
-      return skip_json_value_fast(p, _end, _depth);
-    }
-    if constexpr (kNoExtraFields) {
-      if (!_fast_err_out) return nullptr;
-      _fast_err_out->record_unused_owned_cold(std::move(esc_key));
-      if constexpr (kFailFast) {
-        _early_abort_out = true;
-        return _end;
-      }
-      return skip_json_value_fast(p, _end, _depth);
-    }
-    return skip_json_value_fast(p, _end, _depth);
   }
 
   /// Unified struct field parser (handles both `_inplace == true` into `S&`
@@ -1530,31 +1533,31 @@ struct DirectJsonReader {
         direct::get_slot<static_cast<std::size_t>(M::kPosExtra)>(storage)
             .emplace();
       }
+
       if (!finished_obj) {
         using KL = typename M::KeyLookup;
-        constexpr bool kSimpleFastKeys =
-            M::kAllSimpleKeys && (M::kPosExtra < 0);
-        std::conditional_t<kSimpleFastKeys, EmptyKeyScratch, std::string>
-            key_scratch;
+        constexpr std::uint8_t kSlowFlags =
+            (kNoExtraFields ? kDirectSlowNoExtraFields : 0U) |
+            (kFailFast ? kDirectSlowFailFast : 0U);
+        static constexpr DirectStructSlowDesc kSlowDesc{
+            &KL::match_key_fn,
+            struct_extra_cb_or_null<_inplace, CleanS>(),
+            kSlowFlags,
+        };
         bool ignored_key_seen = false;
-
         for (;;) {
           int idx = -1;
-          std::string_view ksv;
-
-          // Zero-scan declaration-order cursor check (table-driven for 1..128
-          // fields with zero per-field parser duplication).
           if constexpr (KL::kUseCursorTable) {
             while (next_idx < kN && KL::kKeyColonLen[next_idx] == 0U) {
               ++next_idx;
             }
             if (next_idx < kN) {
               const std::size_t klen = KL::kKeyColonLen[next_idx];
-              const char* const kptr =
-                  KL::kKeyColonBuf.data() + KL::kKeyColonOff[next_idx];
               if (static_cast<std::size_t>(_end - p) >= klen &&
-                  direct::fast_key_eq<KL::kMaxKeyColonLen>(p, kptr, klen))
-                  [[likely]] {
+                  !seen.test(next_idx) &&
+                  direct::fast_key_eq<KL::kMaxKeyColonLen>(
+                      p, KL::kKeyColonBuf.data() + KL::kKeyColonOff[next_idx],
+                      klen)) [[likely]] {
                 idx = static_cast<int>(next_idx);
                 p = skip_ws_fast(p + klen, _end);
                 ++next_idx;
@@ -1562,7 +1565,7 @@ struct DirectJsonReader {
                 if (next_idx + 1U < kN && !M::kRequiredMask.test(next_idx)) {
                   const std::size_t n2 = next_idx + 1U;
                   const std::size_t klen2 = KL::kKeyColonLen[n2];
-                  if (klen2 != 0U &&
+                  if (klen2 != 0U && !seen.test(n2) &&
                       static_cast<std::size_t>(_end - p) >= klen2 &&
                       direct::fast_key_eq<KL::kMaxKeyColonLen>(
                           p, KL::kKeyColonBuf.data() + KL::kKeyColonOff[n2],
@@ -1576,144 +1579,60 @@ struct DirectJsonReader {
             }
           }
 
-          if (idx < 0) {
-            if (p >= _end || *p != '"') [[unlikely]]
-              return nullptr;
-            const char* const kstart = p + 1;
-            const char* const ksp = find_json_str_special(kstart, _end);
-            if (ksp >= _end) [[unlikely]]
-              return nullptr;
-
-            if (*ksp == '"') [[likely]] {
-              ksv = std::string_view(kstart,
-                                     static_cast<std::size_t>(ksp - kstart));
-              p = skip_ws_fast(ksp + 1, _end);
-              if (p >= _end || *p != ':') [[unlikely]]
-                return nullptr;
-              p = skip_ws_fast(p + 1, _end);
-              idx = KL::match_key(ksv);
-            } else if constexpr (kSimpleFastKeys) {
-              int esc_idx = -1;
-              bool handled_escaped = false;
-              bool ign_seen = ignored_key_seen;
-              bool early_abort = false;
-              p = handle_escaped_key_cold(
-                  ksp, _end, kstart, &KL::match_key_fn, _ignore_key, ign_seen,
-                  _fast_err_out, _depth, esc_idx, handled_escaped, early_abort);
-              ignored_key_seen = ign_seen;
-              if (!p) [[unlikely]] {
-                return nullptr;
-              }
-              if (early_abort) [[unlikely]] {
-                return p;
-              }
-              if (handled_escaped) {
-                p = skip_ws_fast(p, _end);
-                if (p < _end && *p == ',') [[likely]] {
-                  p = skip_ws_fast(p + 1, _end);
-                  continue;
-                }
-                if (p < _end && *p == '}') {
-                  ++p;
-                  break;
-                }
-                return nullptr;
-              }
-              idx = esc_idx;
-            } else {
-              p = scan_string_slow(ksp, _end, kstart, key_scratch);
-              if (!p) [[unlikely]]
-                return nullptr;
-              ksv = std::string_view(key_scratch);
-              p = skip_ws_fast(p, _end);
-              if (p >= _end || *p != ':') [[unlikely]]
-                return nullptr;
-              p = skip_ws_fast(p + 1, _end);
-              idx = KL::match_key(ksv);
+          if (idx < 0) [[unlikely]] {
+            std::uint64_t seen_hi = 0ULL;
+            if constexpr (MaskT::kWords > 1U) {
+              seen_hi = seen.w[1];
             }
+            DirectFastErrNoExtra* no_extra_out = nullptr;
+            if constexpr (kNoExtraFields) {
+              no_extra_out = _fast_err_out;
+            }
+            DirectStructSlowArgs slow_args{
+                M::kPosExtra >= 0 ? static_cast<void*>(&storage) : nullptr,
+                seen.w[0],
+                seen_hi,
+                _ignore_key,
+                no_extra_out,
+                _depth,
+                ignored_key_seen,
+            };
+            const auto res =
+                resolve_struct_key_slow(kSlowDesc, p, _end, slow_args);
+            ignored_key_seen = slow_args.ignored_key_seen;
+            p = res.p;
+            if (res.idx < 0) {
+              if (res.idx == -1) break;
+              if (res.idx == -3) return p;
+              return nullptr;
+            }
+            idx = res.idx;
             if constexpr (KL::kUseCursorTable) {
-              if (idx >= 0) next_idx = static_cast<std::size_t>(idx) + 1U;
+              next_idx = static_cast<std::size_t>(idx) + 1U;
             }
           }
 
-          if (idx >= 0 && !seen.test(static_cast<std::size_t>(idx))) {
-            const auto uidx = static_cast<std::size_t>(idx);
-            seen.set(uidx);
-            p = direct::dispatch_field_index<0U, kN>(
-                idx, [&]<std::size_t _k>() -> const char* {
-                  if constexpr (static_cast<int>(_k) != M::kPosExtra) {
-                    if constexpr (M::kMetaSkipReadMask.template test_c<_k>()) {
-                      return skip_json_value_fast(p, _end, _depth);
-                    } else if constexpr (_inplace) {
-                      return read_val(p, _end, direct::get_slot<_k>(storage),
-                                      _depth);
-                    } else {
-                      return read_val_opt(
-                          p, _end, direct::get_slot<_k>(storage), _depth);
-                    }
+          const auto uidx = static_cast<std::size_t>(idx);
+          seen.set(uidx);
+          p = direct::dispatch_field_index<0U, kN>(
+              idx, [&]<std::size_t _k>() -> const char* {
+                if constexpr (static_cast<int>(_k) != M::kPosExtra) {
+                  if constexpr (M::kMetaSkipReadMask.template test_c<_k>()) {
+                    return skip_json_value_fast(p, _end, _depth);
+                  } else if constexpr (_inplace) {
+                    return read_val(p, _end, direct::get_slot<_k>(storage),
+                                    _depth);
                   } else {
-                    return nullptr;
+                    return read_val_opt(p, _end, direct::get_slot<_k>(storage),
+                                        _depth);
                   }
-                });
-            if (!p) [[unlikely]] {
-              if (direct_reader_tls().definitive_error.has_value())
-                  [[unlikely]] {
-                wrap_definitive_field_error(M::Names::names_[uidx]);
-              }
-              return nullptr;
-            }
-          } else {
-            if (idx >= 0 && ksv.empty()) [[unlikely]] {
-              ksv = M::Names::names_[static_cast<std::size_t>(idx)];
-            }
-            if (_ignore_key && !ignored_key_seen && ksv == *_ignore_key) {
-              ignored_key_seen = true;
-              p = skip_json_value_fast(p, _end, _depth);
-              if (!p) [[unlikely]]
-                return nullptr;
-            } else if constexpr (M::kPosExtra >= 0) {
-              constexpr auto kPos = static_cast<std::size_t>(M::kPosExtra);
-              auto& extra = [&]() -> auto& {
-                if constexpr (_inplace)
-                  return direct::get_slot<kPos>(storage);
-                else
-                  return *direct::get_slot<kPos>(storage);
-              }();
-              using RawExtraV =
-                  typename std::remove_cvref_t<decltype(extra)>::Type;
-              using ExtraV = std::remove_cvref_t<RawExtraV>;
-              if constexpr (_inplace &&
-                            direct::is_default_init_safe<RawExtraV>()) {
-                extra.insert(std::as_const(ksv), ExtraV{});
-                p = read_val(p, _end, extra.back_value(), _depth);
-                if (!p) [[unlikely]]
-                  return nullptr;
-              } else {
-                std::optional<ExtraV> ev;
-                p = read_val_opt(p, _end, ev, _depth);
-                if (!p) [[unlikely]]
-                  return nullptr;
-                extra.insert(std::as_const(ksv), std::move(*ev));
-              }
-            } else if constexpr (kNoExtraFields) {
-              if (_fast_err_out) {
-                if constexpr (kSimpleFastKeys) {
-                  _fast_err_out->record_unused_view(ksv);
                 } else {
-                  _fast_err_out->record_unused_owned_cold(std::string(ksv));
-                }
-                if constexpr (kFailFast) return _end;
-                p = skip_json_value_fast(p, _end, _depth);
-                if (!p) [[unlikely]]
                   return nullptr;
-              } else {
-                return nullptr;
-              }
-            } else {
-              p = skip_json_value_fast(p, _end, _depth);
-              if (!p) [[unlikely]]
-                return nullptr;
-            }
+                }
+              });
+          if (!p) [[unlikely]] {
+            wrap_definitive_field_error_if_set_cold(M::Names::names_[uidx]);
+            return nullptr;
           }
 
           p = skip_ws_fast(p, _end);

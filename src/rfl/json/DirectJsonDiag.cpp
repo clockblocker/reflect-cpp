@@ -291,6 +291,129 @@ RFL_COLD Error finish_direct_read_error_cold(
                                              _no_extra_err);
 }
 
+namespace {
+
+RFL_COLD const char* read_escaped_key_and_dispatch_cold(
+    const DirectStructSlowDesc& _desc, const char* const _ksp,
+    const char* const _end, const char* const _kstart,
+    DirectStructSlowArgs& _args, int& _idx_out, bool& _handled_out,
+    bool& _early_abort_out) {
+  std::string esc_key;
+  const char* p = scan_string_slow(_ksp, _end, _kstart, esc_key);
+  if (!p) [[unlikely]]
+    return nullptr;
+  p = skip_ws_fast(p, _end);
+  if (p >= _end || *p != ':') [[unlikely]]
+    return nullptr;
+  p = skip_ws_fast(p + 1, _end);
+  const int idx = _desc.match_key(esc_key);
+  _idx_out = idx;
+  if (idx >= 0 &&
+      !bit_is_set(_args.seen_lo, _args.seen_hi, static_cast<std::size_t>(idx))) {
+    _handled_out = false;
+    return p;
+  }
+  _handled_out = true;
+  if (_args.ignore_key && !_args.ignored_key_seen &&
+      esc_key == *_args.ignore_key) {
+    _args.ignored_key_seen = true;
+    return skip_json_value_fast(p, _end, _args.depth);
+  }
+  if (_desc.read_extra) {
+    return _desc.read_extra(esc_key, p, _end, _args.storage, _args.depth);
+  }
+  if ((_desc.flags & kDirectSlowNoExtraFields) != 0U) {
+    if (!_args.no_extra_out) return nullptr;
+    _args.no_extra_out->record_unused_owned_cold(std::move(esc_key));
+    if ((_desc.flags & kDirectSlowFailFast) != 0U) {
+      _early_abort_out = true;
+      return _end;
+    }
+    return skip_json_value_fast(p, _end, _args.depth);
+  }
+  return skip_json_value_fast(p, _end, _args.depth);
+}
+
+}  // namespace
+
+DirectNextFieldResult resolve_struct_key_slow(const DirectStructSlowDesc& _desc,
+                                              const char* p,
+                                              const char* const _end,
+                                              DirectStructSlowArgs& _args) {
+  const bool no_extra = (_desc.flags & kDirectSlowNoExtraFields) != 0U;
+  const bool fail_fast = (_desc.flags & kDirectSlowFailFast) != 0U;
+  for (;;) {
+    if (p >= _end || *p != '"') [[unlikely]]
+      return {nullptr, -2};
+    const char* const kstart = p + 1;
+    const char* const ksp = find_json_str_special(kstart, _end);
+    if (ksp >= _end) [[unlikely]]
+      return {nullptr, -2};
+
+    if (*ksp == '"') [[likely]] {
+      const std::string_view ksv(kstart,
+                                 static_cast<std::size_t>(ksp - kstart));
+      p = skip_ws_fast(ksp + 1, _end);
+      if (p >= _end || *p != ':') [[unlikely]]
+        return {nullptr, -2};
+      p = skip_ws_fast(p + 1, _end);
+      const int idx = _desc.match_key(ksv);
+      if (idx >= 0 && !bit_is_set(_args.seen_lo, _args.seen_hi,
+                                  static_cast<std::size_t>(idx))) {
+        return {p, idx};
+      }
+      if (_args.ignore_key && !_args.ignored_key_seen &&
+          ksv == *_args.ignore_key) {
+        _args.ignored_key_seen = true;
+        p = skip_json_value_fast(p, _end, _args.depth);
+      } else if (_desc.read_extra) {
+        p = _desc.read_extra(ksv, p, _end, _args.storage, _args.depth);
+      } else if (no_extra) {
+        if (!_args.no_extra_out) return {nullptr, -2};
+        _args.no_extra_out->record_unused_view(ksv);
+        if (fail_fast) return {_end, -3};
+        p = skip_json_value_fast(p, _end, _args.depth);
+      } else {
+        p = skip_json_value_fast(p, _end, _args.depth);
+      }
+    } else {
+      int esc_idx = -1;
+      bool handled_escaped = false;
+      bool early_abort = false;
+      p = read_escaped_key_and_dispatch_cold(_desc, ksp, _end, kstart, _args,
+                                             esc_idx, handled_escaped,
+                                             early_abort);
+      if (!p) [[unlikely]]
+        return {nullptr, -2};
+      if (early_abort) [[unlikely]]
+        return {p, -3};
+      if (!handled_escaped) {
+        return {p, esc_idx};
+      }
+    }
+
+    if (!p) [[unlikely]]
+      return {nullptr, -2};
+    p = skip_ws_fast(p, _end);
+    if (p < _end && *p == ',') [[likely]] {
+      p = skip_ws_fast(p + 1, _end);
+      continue;
+    }
+    if (p < _end && *p == '}') {
+      ++p;
+      return {p, -1};
+    }
+    return {nullptr, -2};
+  }
+}
+
+RFL_COLD void wrap_definitive_field_error_if_set_cold(
+    const std::string_view _field_name) {
+  if (direct_reader_tls().definitive_error.has_value()) [[unlikely]] {
+    wrap_definitive_field_error(_field_name);
+  }
+}
+
 RFL_COLD const char* diag_bool_cold(const char* _p, const char* _end,
                                     DirectDiagCtx&, const int _depth,
                                     std::optional<Error>& _err_out) {

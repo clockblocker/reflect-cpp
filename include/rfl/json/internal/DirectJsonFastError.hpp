@@ -70,6 +70,49 @@ RFL_API RFL_COLD Error finalize_no_extra_error_cold(
     std::size_t _n, bool _with_default);
 
 // ---------------------------------------------------------------------------
+// Out-of-Line Shared Slow-Key Resolver & Error Wrapper (DirectJsonDiag.cpp)
+// ---------------------------------------------------------------------------
+
+using DirectReadExtraFn = const char* (*)(std::string_view _key, const char* _p,
+                                          const char* _end, void* _storage,
+                                          int _depth);
+
+inline constexpr std::uint8_t kDirectSlowNoExtraFields = 1U << 0;
+inline constexpr std::uint8_t kDirectSlowFailFast = 1U << 1;
+
+struct DirectStructSlowDesc {
+  int (*match_key)(std::string_view) noexcept;
+  DirectReadExtraFn read_extra;
+  std::uint8_t flags;
+};
+
+struct DirectStructSlowArgs {
+  void* storage;
+  std::uint64_t seen_lo;
+  std::uint64_t seen_hi;
+  const std::string_view* ignore_key;
+  DirectFastErrNoExtra* no_extra_out;
+  int depth;
+  bool ignored_key_seen;
+};
+
+struct DirectNextFieldResult {
+  const char* p;
+  /// >= 0: unseen known field index to read;
+  /// -1: object closed ('}') cleanly;
+  /// -2: parse error (return nullptr);
+  /// -3: fast-error short-circuit (return p).
+  int idx;
+};
+
+RFL_API DirectNextFieldResult resolve_struct_key_slow(
+    const DirectStructSlowDesc& _desc, const char* _p, const char* _end,
+    DirectStructSlowArgs& _args);
+
+RFL_API RFL_COLD void wrap_definitive_field_error_if_set_cold(
+    std::string_view _field_name);
+
+// ---------------------------------------------------------------------------
 // GeoJSON Coordinate-Pair Vector Fast Loop
 // ---------------------------------------------------------------------------
 
