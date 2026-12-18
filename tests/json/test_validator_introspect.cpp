@@ -236,6 +236,21 @@ TEST(json, to_schema_emits_lossless_64bit_validator_bounds) {
   EXPECT_NE(schema.find("-5000000000"), std::string::npos) << schema;
   EXPECT_NE(schema.find("5000000000"), std::string::npos) << schema;
   EXPECT_NE(schema.find("18000000000000000000"), std::string::npos) << schema;
+
+  // Backwards-compatibility: custom validators constructing
+  // `ValidationType::Minimum{.value_ = rfl::Variant<double, int>(1)}` must
+  // continue compiling without changes.
+  const rfl::parsing::schema::ValidationType legacy_min{
+      rfl::parsing::schema::ValidationType::Minimum{
+          .value_ = rfl::Variant<double, int>(1),
+      }};
+  const auto* m =
+      rfl::get_if<rfl::parsing::schema::ValidationType::Minimum>(
+          &legacy_min.variant_);
+  ASSERT_NE(m, nullptr);
+  const auto extracted =
+      m->value_.visit([](const auto _v) { return static_cast<std::int64_t>(_v); });
+  EXPECT_EQ(extracted, 1);
 }
 
 }  // namespace test_validator_introspect
