@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "../Documentation.hpp"
 #include "../Metadata.hpp"
 #include "../NamedTuple.hpp"
 #include "../SchemaName.hpp"
@@ -36,21 +37,20 @@ struct Parser<R, W, NamedTuple<FieldTypes...>, ProcessorsType>
       ProcessorsType, FieldTypes...>;
 
   using Base::to_schema;
+  using Base::to_schema_with_docs;
 
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions) noexcept {
     using NT = NamedTuple<FieldTypes...>;
+    using DocPolicy = internal::doc_policy_t<ProcessorsType>;
     const auto build_inline = [&]() {
-      std::span<const FieldMeta> field_meta;
-      if constexpr (internal::has_field_metadata_v<NT>) {
-        field_meta = internal::get_field_metadata<NT>();
-      }
-      auto s = Base::template to_schema<void, void>(_definitions, nullptr,
-                                                    field_meta);
-      if constexpr (internal::has_struct_description_v<NT>) {
-        const auto desc = internal::get_struct_description<NT>();
+      const auto doc_lookup = internal::make_field_doc_lookup<NT, DocPolicy>();
+      auto s = Base::template to_schema_with_docs<void, void>(
+          _definitions, nullptr, doc_lookup);
+      if constexpr (has_struct_doc_v<NT, DocPolicy>) {
+        auto desc = struct_doc<NT, DocPolicy>();
         if (!desc.empty()) {
-          s = schema::wrap_description(std::move(s), std::string(desc));
+          s = schema::wrap_description(std::move(s), std::move(desc));
         }
       }
       return s;

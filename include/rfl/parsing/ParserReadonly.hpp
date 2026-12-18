@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "../Documentation.hpp"
 #include "../Metadata.hpp"
 #include "../Readonly.hpp"
 #include "../Result.hpp"
@@ -39,19 +40,31 @@ struct Parser<R, W, internal::ReadonlyNamedTuple<FieldTypes...>,
 
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions) noexcept {
+    using DocPolicy = internal::doc_policy_t<ProcessorsType>;
+    constexpr bool kRoHasDirectDocs = []() consteval {
+      bool has_cat = false;
+      if constexpr (internal::doc_policy_uses_catalog_v<DocPolicy>) {
+        using Cat = internal::doc_policy_catalog_t<DocPolicy>;
+        has_cat = internal::has_catalog_field_docs_direct_v<RoType, Cat> ||
+                  internal::has_catalog_struct_desc_direct_v<RoType, Cat>;
+      }
+      bool has_leg = false;
+      if constexpr (internal::doc_policy_uses_metadata_v<DocPolicy>) {
+        has_leg = internal::has_field_metadata_v<RoType> ||
+                  internal::has_struct_description_v<RoType>;
+      }
+      return has_cat || has_leg;
+    }();
     const auto build_inline = [&]() {
-      if constexpr (internal::has_field_metadata_v<RoType> ||
-                    internal::has_struct_description_v<RoType>) {
-        std::span<const FieldMeta> field_meta;
-        if constexpr (internal::has_field_metadata_v<RoType>) {
-          field_meta = internal::get_field_metadata<RoType>();
-        }
-        auto s = InnerParser::Base::template to_schema<void, void>(
-            _definitions, nullptr, field_meta);
-        if constexpr (internal::has_struct_description_v<RoType>) {
-          const auto desc = internal::get_struct_description<RoType>();
+      if constexpr (kRoHasDirectDocs) {
+        const auto doc_lookup =
+            internal::make_field_doc_lookup<RoType, DocPolicy>();
+        auto s = InnerParser::Base::template to_schema_with_docs<void, void>(
+            _definitions, nullptr, doc_lookup);
+        if constexpr (has_struct_doc_v<RoType, DocPolicy>) {
+          auto desc = struct_doc<RoType, DocPolicy>();
           if (!desc.empty()) {
-            s = schema::wrap_description(std::move(s), std::string(desc));
+            s = schema::wrap_description(std::move(s), std::move(desc));
           }
         }
         return s;

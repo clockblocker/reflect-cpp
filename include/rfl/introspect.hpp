@@ -13,15 +13,17 @@
 #include <utility>
 #include <vector>
 
+#include "Documentation.hpp"
 #include "Metadata.hpp"
 #include "NamedTuple.hpp"
 #include "Processors.hpp"
 #include "Result.hpp"
-#include "SchemaName.hpp"
 #include "Tuple.hpp"
 #include "Validator.hpp"
+#include "WireMetadata.hpp"
 #include "internal/StringLiteral.hpp"
 #include "internal/default_if_missing_v.hpp"
+#include "internal/flattened_field_docs.hpp"
 #include "internal/is_named_tuple.hpp"
 #include "internal/no_optionals_v.hpp"
 #include "internal/ptr_named_tuple_t.hpp"
@@ -898,19 +900,29 @@ struct FieldInfo {
   /// `rfl::Metadata<T>::fields` `skip_write`).
   bool skip_write = false;
 
-  /// Effective description (`rfl::Metadata<T>` overrides non-empty inline
-  /// `rfl::Description` / `rfl::Deprecated`).
+  /// Effective description (resolved under the active documentation policy:
+  /// `rfl::Documentation<T, Catalog>` > `rfl::Metadata<T>` > `rfl::Flatten`
+  /// substruct fallback > inline `rfl::Description` / `rfl::Deprecated`).
   std::string_view description{};
 
-  /// Effective deprecation message (`rfl::Metadata<T>` overrides non-empty
-  /// inline `rfl::Deprecated`).
+  /// Effective deprecation message (resolved under the active documentation
+  /// policy: `rfl::Documentation<T, Catalog>` > `rfl::Metadata<T>` >
+  /// `rfl::Flatten` substruct fallback > inline `rfl::Deprecated`).
   std::string_view deprecation_message{};
 
-  /// Matched out-of-band `rfl::FieldMeta` entry, if any.
+  /// Matched out-of-band `rfl::FieldMeta` entry (when active under the
+  /// documentation policy), if any.
   std::optional<FieldMeta> metadata{};
 
   /// Lossless summary of validator constraints extracted from this field.
   FieldConstraints constraints{};
+
+  /// Matched out-of-band `rfl::FieldWireMeta` entry, if any.
+  std::optional<FieldWireMeta> wire_metadata{};
+
+  /// Resolved out-of-band `rfl::FieldDoc` entry under the active documentation
+  /// policy (including `rfl::Flatten<Sub>` fallback), if any.
+  std::optional<FieldDoc> doc{};
 
   constexpr bool is_required() const noexcept {
     return presence == FieldPresence::Required;
@@ -1023,14 +1035,44 @@ struct StaticFieldSpec {
   FieldConstraints constraints;
 };
 
-inline FieldInfo make_field_info(const StaticFieldSpec& _spec,
-                                 const std::span<const FieldMeta> _meta,
-                                 const bool _struct_default_if_missing,
-                                 const bool _proc_default_if_missing,
-                                 const bool _proc_no_optionals) noexcept {
-  const auto m =
-      rfl::find_field_metadata(_meta, _spec.wire_name, _spec.raw_name);
-  const bool field_default_if_missing = m.has_value() && m->default_if_missing;
+constexpr FieldInfo make_field_info(
+    const StaticFieldSpec& _spec,
+    const std::span<const FieldWireMeta> _wire_meta,
+    const std::span<const FieldMeta> _legacy_wire_meta,
+    const FieldDocLookup& _doc_lookup,
+    const std::optional<FieldDoc>& _sub_doc,
+    const bool _struct_default_if_missing, const bool _proc_default_if_missing,
+    const bool _proc_no_optionals) noexcept {
+  const FieldWireMeta* wire_ptr =
+      rfl::find_field_wire_metadata(_wire_meta, _spec.wire_name, _spec.raw_name);
+  const std::optional<FieldWireMeta> wire_opt =
+      wire_ptr ? std::optional<FieldWireMeta>(*wire_ptr) : std::nullopt;
+  bool legacy_default_if_missing = false;
+  bool legacy_skip_read = false;
+  bool legacy_skip_write = false;
+  if (!_legacy_wire_meta.empty()) {
+    if (const auto lw = find_field_metadata_with_wire(
+            _legacy_wire_meta, _spec.wire_name, _spec.raw_name, _wire_meta);
+        lw.has_value()) {
+      legacy_default_if_missing = lw->default_if_missing;
+      legacy_skip_read = lw->skip_read;
+      legacy_skip_write = lw->skip_write;
+    }
+  }
+  const auto legacy_meta =
+      (_doc_lookup.use_legacy_prose && !_doc_lookup.legacy_meta.empty())
+          ? find_field_metadata_with_wire(_doc_lookup.legacy_meta,
+                                          _spec.wire_name, _spec.raw_name,
+                                          _wire_meta)
+          : std::optional<FieldMeta>{};
+  const auto effective_doc = merge_field_doc_fallback(
+      resolve_field_doc_from_lookup(_doc_lookup, _spec.wire_name,
+                                    _spec.raw_name),
+      _sub_doc);
+
+  const bool field_default_if_missing =
+      (wire_ptr != nullptr && wire_ptr->default_if_missing) ||
+      legacy_default_if_missing;
   const bool effective_default_if_missing = _proc_default_if_missing ||
                                             _struct_default_if_missing ||
                                             field_default_if_missing;
@@ -1044,14 +1086,22 @@ inline FieldInfo make_field_info(const StaticFieldSpec& _spec,
   }
 
   std::string_view desc = _spec.inline_description;
-  if (m.has_value() && !m->description.empty()) {
-    desc = m->description;
+  if (effective_doc.has_value() && !effective_doc->description.empty()) {
+    desc = effective_doc->description;
   }
 
   std::string_view depr = _spec.inline_deprecation_message;
-  if (m.has_value() && !m->deprecation_message.empty()) {
-    depr = m->deprecation_message;
+  if (effective_doc.has_value() &&
+      !effective_doc->deprecation_message.empty()) {
+    depr = effective_doc->deprecation_message;
   }
+
+  const bool skip_read = _spec.base_skip_read ||
+                         (wire_ptr != nullptr && wire_ptr->skip_read) ||
+                         legacy_skip_read;
+  const bool skip_write = _spec.base_skip_write ||
+                          (wire_ptr != nullptr && wire_ptr->skip_write) ||
+                          legacy_skip_write;
 
   return FieldInfo{
       .index = _spec.index,
@@ -1061,23 +1111,29 @@ inline FieldInfo make_field_info(const StaticFieldSpec& _spec,
       .nullable = _spec.nullable,
       .has_validator = _spec.has_validator,
       .is_extra_fields = _spec.is_extra_fields,
-      .skip_read = _spec.base_skip_read || (m.has_value() && m->skip_read),
-      .skip_write = _spec.base_skip_write || (m.has_value() && m->skip_write),
+      .skip_read = skip_read,
+      .skip_write = skip_write,
       .description = desc,
       .deprecation_message = depr,
-      .metadata = m,
+      .metadata = legacy_meta,
       .constraints = _spec.constraints,
+      .wire_metadata = wire_opt,
+      .doc = effective_doc,
   };
 }
 
-template <class Owner, class FieldTuple, class ProcessorsType,
-          std::size_t... _is, class Fn>
-void visit_fields_impl(const std::span<const FieldMeta> _meta,
-                       const std::span<const std::string_view> _raw_names,
-                       const bool _struct_default_if_missing,
-                       std::index_sequence<_is...>, Fn&& _fn) {
+template <class Owner, class FieldTuple, class ProcessorsType, class FlattenOwner,
+          std::size_t _flatten_offset, std::size_t... _is, class Fn>
+constexpr void visit_fields_impl(
+    const std::span<const FieldWireMeta> _wire_meta,
+    const std::span<const FieldMeta> _legacy_wire_meta,
+    const FieldDocLookup& _doc_lookup,
+    const std::span<const std::string_view> _raw_names,
+    const bool _struct_default_if_missing, std::index_sequence<_is...>,
+    Fn&& _fn) {
   constexpr bool kProcDefaultIfMissing = default_if_missing_v<ProcessorsType>;
   constexpr bool kProcNoOptionals = no_optionals_v<ProcessorsType>;
+  using DocPolicy = doc_policy_t<ProcessorsType>;
 
   auto visit_one = [&]<std::size_t _i>() {
     using F = tuple_element_t<_i, FieldTuple>;
@@ -1105,47 +1161,48 @@ void visit_fields_impl(const std::span<const FieldMeta> _meta,
                 ? extract_tuple_constraints<typename Info::Constraints>()
                 : FieldConstraints{},
     };
+    std::optional<FieldDoc> sub_doc;
+    if constexpr (!std::is_void_v<FlattenOwner> && _i >= _flatten_offset) {
+      sub_doc = resolve_flattened_substruct_doc<FlattenOwner, DocPolicy,
+                                                _i - _flatten_offset>(
+          wire_name, raw_name);
+    }
     const FieldDescriptor<Owner, RawT, _i> fd{make_field_info(
-        spec, _meta, _struct_default_if_missing, kProcDefaultIfMissing,
-        kProcNoOptionals)};
+        spec, _wire_meta, _legacy_wire_meta, _doc_lookup, sub_doc,
+        _struct_default_if_missing, kProcDefaultIfMissing, kProcNoOptionals)};
     _fn(fd);
   };
 
   (visit_one.template operator()<_is>(), ...);
 }
 
-template <class U, class NT, class ProcessorsType, bool _need_raw_names>
-inline std::span<const std::string_view> compute_introspect_raw_names() noexcept {
+template <class RawNT, std::size_t _proc_n>
+struct IntrospectRawNamesFromNT {
+  static constexpr std::array<std::string_view, _proc_n> kNames =
+      []<std::size_t... _is>(std::index_sequence<_is...>) consteval {
+        constexpr std::size_t kPrefix = _proc_n - RawNT::size();
+        std::array<std::string_view, _proc_n> arr{};
+        ((arr[kPrefix + _is] =
+              tuple_element_t<_is, typename RawNT::Fields>::name()),
+         ...);
+        return arr;
+      }(std::make_index_sequence<RawNT::size()>{});
+};
+
+template <class U, class NT, bool _need_raw_names>
+constexpr std::span<const std::string_view> compute_introspect_raw_names() noexcept {
   if constexpr (!_need_raw_names) {
     return {};
   } else if constexpr (is_named_tuple_v<U>) {
     if constexpr (U::size() > 0 && NT::size() >= U::size()) {
-      static constexpr auto kNames =
-          []<std::size_t... _is>(std::index_sequence<_is...>) {
-            constexpr std::size_t kPrefix = NT::size() - U::size();
-            std::array<std::string_view, NT::size()> arr{};
-            ((arr[kPrefix + _is] =
-                  tuple_element_t<_is, typename U::Fields>::name()),
-             ...);
-            return arr;
-          }(std::make_index_sequence<U::size()>{});
-      return kNames;
+      return IntrospectRawNamesFromNT<U, NT::size()>::kNames;
     } else {
       return {};
     }
   } else {
     using RawNT = ptr_named_tuple_t<U>;
     if constexpr (RawNT::size() > 0 && NT::size() >= RawNT::size()) {
-      static constexpr auto kNames =
-          []<std::size_t... _is>(std::index_sequence<_is...>) {
-            constexpr std::size_t kPrefix = NT::size() - RawNT::size();
-            std::array<std::string_view, NT::size()> arr{};
-            ((arr[kPrefix + _is] =
-                  tuple_element_t<_is, typename RawNT::Fields>::name()),
-             ...);
-            return arr;
-          }(std::make_index_sequence<RawNT::size()>{});
-      return kNames;
+      return IntrospectRawNamesFromNT<RawNT, NT::size()>::kNames;
     } else {
       return {};
     }
@@ -1156,14 +1213,23 @@ inline std::span<const std::string_view> compute_introspect_raw_names() noexcept
 
 /// Visits every reflected field of `Struct` (an aggregate struct,
 /// `rfl::NamedTuple`, `rfl::Readonly<T>`, or `rfl::Nothing`) after applying
-/// processors `Ps...` and `rfl::Metadata<Struct>` wire traits.
+/// processors `Ps...` (including optional documentation policies such as
+/// `rfl::CatalogDocs<Catalog>`, `rfl::CatalogDocsOnly<Catalog>`, or
+/// `rfl::NoDocs`) and `rfl::WireMetadata<Struct>` / `rfl::Metadata<Struct>`
+/// wire traits.
+///
+/// Usable in `constexpr` / `consteval` contexts whenever the active
+/// documentation providers are `constexpr`, and at runtime with out-of-line
+/// `.cpp` prose providers.
 ///
 /// The visitor `_fn` is invoked in declaration order with a
 /// `rfl::FieldDescriptor<std::remove_cvref_t<Struct>, RawFieldType, Index>`.
 template <class Struct, class... Ps, class Fn>
-void for_each_field(Fn&& _fn) {
+constexpr void for_each_field(Fn&& _fn) {
   using Raw = std::remove_cvref_t<Struct>;
   using U = unwrap_readonly_t<Raw>;
+  using ProcessorsType = Processors<Ps...>;
+  using DocPolicy = internal::doc_policy_t<ProcessorsType>;
   if constexpr (std::is_same_v<U, Nothing>) {
     (void)_fn;
     return;
@@ -1171,20 +1237,37 @@ void for_each_field(Fn&& _fn) {
     using NT = named_tuple_t<U, Ps...>;
     constexpr std::size_t kN = NT::size();
     if constexpr (kN > 0) {
-      using ProcessorsType = Processors<Ps...>;
-      const auto meta = field_metadata<Raw>();
+      constexpr auto wire_meta = wire_metadata<Raw>();
+      constexpr auto legacy_wire_meta =
+          internal::get_constexpr_field_metadata_with_fallback<Raw>();
+      const auto doc_lookup = internal::make_field_doc_lookup<Raw, DocPolicy>();
+      constexpr bool kHasFlattenDocs =
+          internal::has_flattened_substruct_docs_v<U, DocPolicy>;
+      using FlattenOwner = std::conditional_t<kHasFlattenDocs, U, void>;
+      constexpr std::size_t kFlattenOffset = []() consteval -> std::size_t {
+        if constexpr (!kHasFlattenDocs) {
+          return 0;
+        } else if constexpr (internal::is_named_tuple_v<U>) {
+          return NT::size() >= U::size() ? (NT::size() - U::size()) : 0;
+        } else {
+          using RawNT = internal::ptr_named_tuple_t<U>;
+          return NT::size() >= RawNT::size() ? (NT::size() - RawNT::size()) : 0;
+        }
+      }();
       constexpr bool kNeedRawNames =
           (sizeof...(Ps) > 0) ||
           internal::metadata_has_field_renames_v<Raw> ||
           internal::metadata_has_field_renames_v<
               internal::metadata_fallback_target_t<Raw>>;
-      const auto raw_names =
-          internal::compute_introspect_raw_names<U, NT, ProcessorsType,
-                                                 kNeedRawNames>();
-      internal::visit_fields_impl<Raw, typename NT::Fields, ProcessorsType>(
-          meta, raw_names, struct_default_if_missing_v<Raw>,
-          std::make_index_sequence<kN>{}, std::forward<Fn>(_fn));
+      constexpr auto raw_names =
+          internal::compute_introspect_raw_names<U, NT, kNeedRawNames>();
+      internal::visit_fields_impl<Raw, typename NT::Fields, ProcessorsType,
+                                  FlattenOwner, kFlattenOffset>(
+          wire_meta, legacy_wire_meta, doc_lookup, raw_names,
+          struct_default_if_missing_v<Raw>, std::make_index_sequence<kN>{},
+          std::forward<Fn>(_fn));
     } else {
+      (void)struct_default_if_missing_v<Raw>;
       (void)_fn;
     }
   }

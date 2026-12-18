@@ -1,0 +1,757 @@
+#include <gtest/gtest.h>
+
+#include <array>
+#include <rfl/Deprecated.hpp>
+#include <rfl/Description.hpp>
+#include <rfl/Documentation.hpp>
+#include <rfl/Metadata.hpp>
+#include <rfl/Readonly.hpp>
+#include <rfl/SchemaName.hpp>
+#include <rfl/SnakeCaseToCamelCase.hpp>
+#include <rfl/TaggedUnion.hpp>
+#include <rfl/WireMetadata.hpp>
+#include <rfl/introspect.hpp>
+#include <rfl/json.hpp>
+#include <rfl/msgpack/native.hpp>
+#include <rfl/rpc.hpp>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "wire_meta_docs_fixture_docs.hpp"
+#include "wire_meta_docs_fixture_dto.hpp"
+
+namespace test_wire_meta_docs {
+
+// Mixed DTO: WireMetadata + legacy Metadata + inline wrappers + Documentation
+// + optional SchemaName (and another without SchemaName).
+struct MixedPrecedenceDto {
+  rfl::Description<"Inline alpha desc", int> alpha = 1;
+  rfl::Deprecated<"Inline old beta", "Inline beta desc", int> beta = 2;
+  int gamma = 3;
+  int delta = 4;
+};
+
+struct LegacyWireSwapDto {
+  int left = 10;
+  int right = 20;
+};
+
+struct AgreeingWireAndLegacyDto {
+  int port = 4455;
+};
+
+struct NullCatalogFallbackDto {
+  int x = 1;
+};
+
+struct ConstexprOverridesRuntimeLegacyDto {
+  int value = 42;
+};
+
+struct ReadonlyFallbackTarget {
+  int count = 0;
+};
+using ReadonlyFallbackNT = rfl::named_tuple_t<ReadonlyFallbackTarget>;
+using ReadonlyFallbackDto = rfl::Readonly<ReadonlyFallbackTarget>;
+
+struct OptInSchemaNamedDto {
+  int code = 200;
+};
+
+struct LocalCatalog {};
+
+struct DanglingFieldDocProvider {};
+
+struct NonStaticDocProvider {
+  std::string_view description = "ignored non-static";
+  rfl::FieldDoc fields[1] = {{"a", "ignored"}};
+};
+
+}  // namespace test_wire_meta_docs
+
+template <>
+struct rfl::WireMetadata<test_wire_meta_docs::MixedPrecedenceDto> {
+  static constexpr rfl::FieldWireMeta fields[] = {
+      {.name = "alpha", .rename = "alphaWire"},
+      {.name = "delta", .skip_write = true},
+  };
+};
+
+template <>
+struct rfl::Metadata<test_wire_meta_docs::MixedPrecedenceDto> {
+  static constexpr std::string_view description = "Legacy struct description.";
+  static constexpr std::array<rfl::FieldMeta, 3> fields = {{
+      {.name = "alpha",
+       .description = "Legacy alpha desc",
+       .deprecation_message = "Legacy alpha dep"},
+      {.name = "beta", .description = "Legacy beta desc"},
+      {.name = "gamma",
+       .description = "Legacy gamma desc",
+       .default_if_missing = true},
+  }};
+};
+
+template <>
+struct rfl::Documentation<test_wire_meta_docs::MixedPrecedenceDto,
+                          test_wire_meta_docs::LocalCatalog> {
+  static constexpr std::string_view description = "Catalog struct description.";
+  static constexpr rfl::FieldDoc fields[] = {
+      {.name = "alpha", .description = "Catalog alpha desc"},
+      {.name = "beta", .deprecation_message = "Catalog beta dep"},
+  };
+};
+
+// Legacy Metadata owns swap renames + old prose; LocalCatalog provides new
+// prose under CatalogDocsOnly without touching wire renames.
+template <>
+struct rfl::Metadata<test_wire_meta_docs::LegacyWireSwapDto> {
+  static constexpr std::string_view description = "Legacy swap prose.";
+  static constexpr std::array<rfl::FieldMeta, 2> fields = {{
+      {.name = "left", .description = "Legacy left", .rename = "right"},
+      {.name = "right", .description = "Legacy right", .rename = "left"},
+  }};
+};
+
+template <>
+struct rfl::Documentation<test_wire_meta_docs::LegacyWireSwapDto,
+                          test_wire_meta_docs::LocalCatalog> {
+  static constexpr std::string_view description = "Catalog swap prose.";
+  static constexpr rfl::FieldDoc fields[] = {
+      {.name = "left", .description = "Catalog C++ left (wire right)"},
+      {.name = "right", .description = "Catalog C++ right (wire left)"},
+  };
+};
+
+// Agreeing WireMetadata + Metadata (identical rename and identical
+// struct default_if_missing) must compile without conflict.
+template <>
+struct rfl::WireMetadata<test_wire_meta_docs::AgreeingWireAndLegacyDto> {
+  static constexpr bool default_if_missing = true;
+  static constexpr rfl::FieldWireMeta fields[] = {
+      {.name = "port", .rename = "listenPort"},
+  };
+};
+
+template <>
+struct rfl::Metadata<test_wire_meta_docs::AgreeingWireAndLegacyDto> {
+  static constexpr bool default_if_missing = true;
+  static constexpr std::array<rfl::FieldMeta, 1> fields = {{
+      {.name = "port", .description = "Listen port", .rename = "listenPort"},
+  }};
+};
+
+// Null catalog description safely falls back to legacy Metadata description.
+template <>
+struct rfl::Metadata<test_wire_meta_docs::NullCatalogFallbackDto> {
+  static constexpr std::string_view description = "Legacy fallback desc";
+};
+
+template <>
+struct rfl::Documentation<test_wire_meta_docs::NullCatalogFallbackDto,
+                          test_wire_meta_docs::LocalCatalog> {
+  static constexpr const char* description = nullptr;
+};
+
+// Constexpr catalog description overrides runtime-only legacy Metadata
+// description cleanly inside consteval without triggering non-constexpr errors.
+template <>
+struct rfl::Metadata<test_wire_meta_docs::ConstexprOverridesRuntimeLegacyDto> {
+  static std::string description() { return "Runtime legacy description"; }
+};
+
+template <>
+struct rfl::Documentation<
+    test_wire_meta_docs::ConstexprOverridesRuntimeLegacyDto,
+    test_wire_meta_docs::LocalCatalog> {
+  static constexpr std::string_view description =
+      "Constexpr catalog overrides runtime legacy";
+};
+
+// Readonly fallback: Documentation + SchemaName on underlying NamedTupleType.
+template <>
+struct rfl::SchemaName<test_wire_meta_docs::ReadonlyFallbackNT> {
+  static constexpr std::string_view value = "ReadonlyFallbackNamed";
+};
+
+template <>
+struct rfl::Documentation<test_wire_meta_docs::ReadonlyFallbackNT,
+                          test_wire_meta_docs::LocalCatalog> {
+  static constexpr std::string_view description =
+      "Fallback NT description for Readonly.";
+  static constexpr rfl::FieldDoc fields[] = {
+      {.name = "count", .description = "Fallback NT count field."},
+  };
+};
+
+// Opt-in SchemaName alongside WireMetadata + Documentation.
+template <>
+struct rfl::SchemaName<test_wire_meta_docs::OptInSchemaNamedDto> {
+  static constexpr std::string_view value = "CustomOptInCode";
+};
+
+template <>
+struct rfl::WireMetadata<test_wire_meta_docs::OptInSchemaNamedDto> {
+  static constexpr rfl::FieldWireMeta fields[] = {
+      {.name = "code", .rename = "statusCode"},
+  };
+};
+
+template <>
+struct rfl::Documentation<test_wire_meta_docs::OptInSchemaNamedDto,
+                          test_wire_meta_docs::LocalCatalog> {
+  static constexpr std::string_view description = "Status code envelope.";
+  static constexpr rfl::FieldDoc fields[] = {
+      {.name = "code", .description = "HTTP/RPC numeric status code."},
+  };
+};
+
+template <>
+struct rfl::Documentation<test_wire_meta_docs::DanglingFieldDocProvider,
+                          test_wire_meta_docs::LocalCatalog> {
+  static std::vector<rfl::FieldDoc> fields() { return {{"a", "dangling"}}; }
+};
+
+namespace test_wire_meta_docs {
+
+namespace {
+
+template <class... Ps>
+std::string summarize_shared_here() {
+  std::string out;
+  rfl::for_each_field<SharedWireDto, Ps...>([&](const auto& fd) {
+    out += std::string(fd.name);
+    out += "|";
+    out += std::string(fd.raw_name);
+    out += "|";
+    out += std::to_string(static_cast<int>(fd.presence));
+    out += "|";
+    out += fd.skip_read ? "1" : "0";
+    out += fd.skip_write ? "1" : "0";
+    out += "|";
+    out += std::string(fd.description);
+    out += "|";
+    out += std::string(fd.deprecation_message);
+    out += ";";
+  });
+  return out;
+}
+
+// Genuine C++20 consteval catalog builder proving zero-allocation compile-time
+// use of wire_metadata, constexpr_struct_description, constexpr_field_docs,
+// and for_each_field (with swap-safe lookup and Flatten<Selector> fallback).
+struct ConstexprCatalogRow {
+  std::string_view wire_name{};
+  std::string_view raw_name{};
+  std::string_view description{};
+  std::string_view deprecation{};
+  rfl::FieldPresence presence = rfl::FieldPresence::Required;
+  bool skip_read = false;
+  bool skip_write = false;
+};
+
+template <class Dto, class... Ps>
+consteval auto build_consteval_table() {
+  constexpr std::size_t kN = rfl::named_tuple_t<Dto, Ps...>::size();
+  std::array<ConstexprCatalogRow, kN> rows{};
+  std::size_t idx = 0;
+  rfl::for_each_field<Dto, Ps...>([&](const auto& fd) {
+    rows[idx++] = ConstexprCatalogRow{
+        .wire_name = fd.name,
+        .raw_name = fd.raw_name,
+        .description = fd.description,
+        .deprecation = fd.deprecation_message,
+        .presence = fd.presence,
+        .skip_read = fd.skip_read,
+        .skip_write = fd.skip_write,
+    };
+  });
+  return rows;
+}
+
+constexpr auto kSharedRows =
+    build_consteval_table<SharedWireDto, rfl::CatalogDocs<FixtureCatalog>>();
+static_assert(kSharedRows.size() == 7);
+static_assert(kSharedRows[0].wire_name == "maxClients");
+static_assert(kSharedRows[0].raw_name == "max_clients");
+static_assert(kSharedRows[0].presence == rfl::FieldPresence::DefaultVal);
+static_assert(kSharedRows[0].description == "Maximum simultaneous clients.");
+static_assert(kSharedRows[1].wire_name == "display_name");
+static_assert(kSharedRows[1].description == "Human-readable node label.");
+static_assert(kSharedRows[1].deprecation == "Use node_title instead.");
+static_assert(kSharedRows[2].skip_write && !kSharedRows[2].skip_read);
+static_assert(kSharedRows[3].skip_read && kSharedRows[3].skip_write);
+
+constexpr auto kSwapRows =
+    build_consteval_table<SwapRenameDto, rfl::CatalogDocs<FixtureCatalog>>();
+static_assert(kSwapRows.size() == 2);
+static_assert(kSwapRows[0].wire_name == "b");
+static_assert(kSwapRows[0].raw_name == "a");
+static_assert(kSwapRows[0].description == "Doc for C++ member a (wire b).");
+static_assert(kSwapRows[1].wire_name == "a");
+static_assert(kSwapRows[1].raw_name == "b");
+static_assert(kSwapRows[1].description == "Doc for C++ member b (wire a).");
+
+constexpr auto kFlatRows = build_consteval_table<
+    FlattenedRequestDto, rfl::SnakeCaseToCamelCase,
+    rfl::CatalogDocs<FixtureCatalog>>();
+static_assert(kFlatRows.size() == 3);
+static_assert(kFlatRows[0].wire_name == "inputName");
+static_assert(kFlatRows[0].description == "Reusable selector input name.");
+static_assert(kFlatRows[1].wire_name == "inputUuid");
+static_assert(kFlatRows[1].description == "Reusable selector input UUID.");
+static_assert(kFlatRows[2].wire_name == "enabled");
+static_assert(kFlatRows[2].description == "Whether the target is enabled.");
+
+constexpr auto kFlatOverrideRows = build_consteval_table<
+    FlattenedOverrideDto, rfl::CatalogDocs<FixtureCatalog>>();
+static_assert(kFlatOverrideRows[0].description ==
+              "Overridden outer input name.");
+static_assert(kFlatOverrideRows[1].description ==
+              "Reusable selector input UUID.");
+
+static_assert(rfl::has_wire_metadata_v<SharedWireDto>);
+static_assert(rfl::wire_metadata<SharedWireDto>().size() == 3);
+static_assert(rfl::wire_metadata<SharedWireDto>()[0].rename == "maxClients");
+static_assert(rfl::wire_struct_default_if_missing_v<StructDefaultDto>);
+static_assert(rfl::struct_default_if_missing_v<StructDefaultDto>);
+static_assert(
+    rfl::constexpr_struct_description<SharedWireDto,
+                                      rfl::CatalogDocs<FixtureCatalog>>() ==
+    "Fixture catalog description for SharedWireDto.");
+static_assert(
+    rfl::constexpr_struct_description<SharedWireDto, rfl::NoDocs>().empty());
+static_assert(
+    rfl::constexpr_struct_description<SharedWireDto>().empty());
+static_assert(
+    rfl::constexpr_field_docs<SharedWireDto,
+                              rfl::CatalogDocs<FixtureCatalog>>()
+        .size() == 3);
+static_assert(
+    rfl::constexpr_struct_description<NullCatalogFallbackDto,
+                                      rfl::CatalogDocs<LocalCatalog>>() ==
+    "Legacy fallback desc");
+static_assert(
+    rfl::constexpr_struct_description<NullCatalogFallbackDto,
+                                      rfl::CatalogDocsOnly<LocalCatalog>>()
+        .empty());
+static_assert(
+    rfl::constexpr_struct_description<ConstexprOverridesRuntimeLegacyDto,
+                                      rfl::CatalogDocs<LocalCatalog>>() ==
+    "Constexpr catalog overrides runtime legacy");
+
+// Concept checks: dangling owning-by-value fields() and non-static members.
+static_assert(rfl::has_field_docs_v<DanglingFieldDocProvider,
+                                    rfl::CatalogDocs<LocalCatalog>>);
+static_assert(!rfl::has_borrowed_field_docs_v<DanglingFieldDocProvider,
+                                              rfl::CatalogDocs<LocalCatalog>>);
+static_assert(
+    !rfl::has_field_docs_v<NonStaticDocProvider,
+                           rfl::CatalogDocs<LocalCatalog>>);
+static_assert(
+    !rfl::has_struct_doc_v<NonStaticDocProvider,
+                           rfl::CatalogDocs<LocalCatalog>>);
+
+// DirectJson collapses CatalogDocs markers to the exact same canonical fast
+// path as undocumented Processors<>.
+static_assert(rfl::internal::direct::is_direct_processor_pack_v<
+              rfl::Processors<rfl::CatalogDocs<FixtureCatalog>>>);
+static_assert(
+    std::is_same_v<
+        rfl::internal::direct::canonical_direct_reader_processors_t<
+            rfl::Processors<rfl::SnakeCaseToCamelCase,
+                            rfl::CatalogDocs<FixtureCatalog>>>,
+        rfl::Processors<rfl::SnakeCaseToCamelCase>>);
+static_assert(
+    std::is_same_v<
+        rfl::internal::direct::canonical_direct_writer_processors_t<
+            rfl::Processors<rfl::SnakeCaseToCamelCase, rfl::NoDocs>>,
+        rfl::Processors<rfl::SnakeCaseToCamelCase>>);
+
+// SchemaName stays optional.
+static_assert(!rfl::has_schema_name_v<SharedWireDto>);
+static_assert(rfl::has_schema_name_v<OptInSchemaNamedDto>);
+
+}  // namespace
+
+TEST(json, wire_metadata_and_docs_multi_tu_odr_and_include_order) {
+  const auto rt = collect_runtime_tu_snapshot();
+  EXPECT_TRUE(rt.codecs_and_projections_ok);
+
+  // Runtime TU (without docs header) and Exporter TU (with docs header) MUST
+  // produce byte-identical undocumented schemas, JSON, and introspection!
+  EXPECT_EQ(rt.shared_json, rfl::json::write(SharedWireDto{}));
+  EXPECT_EQ(rt.shared_schema, rfl::json::to_schema<SharedWireDto>());
+  EXPECT_EQ(rt.swap_json, rfl::json::write(SwapRenameDto{}));
+  EXPECT_EQ(rt.swap_schema, rfl::json::to_schema<SwapRenameDto>());
+  EXPECT_EQ(
+      rt.flattened_schema,
+      (rfl::json::to_schema<FlattenedRequestDto, rfl::SnakeCaseToCamelCase>()));
+  EXPECT_EQ(rt.out_of_line_schema, rfl::json::to_schema<OutOfLineProseDto>());
+  EXPECT_EQ(rt.shared_introspect_summary, summarize_shared_here());
+
+  // Undocumented schema must have wire renames/skips active and ZERO catalog
+  // prose leaked into it!
+  EXPECT_NE(rt.shared_schema.find(R"("maxClients")"), std::string::npos);
+  EXPECT_EQ(rt.shared_schema.find(R"("max_clients")"), std::string::npos);
+  EXPECT_EQ(rt.shared_schema.find(R"("write_secret")"), std::string::npos);
+  EXPECT_EQ(rt.shared_schema.find(R"("runtime_counter")"), std::string::npos);
+  EXPECT_EQ(rt.shared_schema.find("Fixture catalog description"),
+            std::string::npos);
+  EXPECT_EQ(rt.shared_schema.find("Maximum simultaneous clients"),
+            std::string::npos);
+
+  // Reverse include-order TU must match Exporter TU byte-for-byte for BOTH
+  // undocumented and documented outputs!
+  const auto ord = collect_reverse_include_order_snapshot();
+  EXPECT_EQ(ord.shared_undoc_schema, rt.shared_schema);
+  EXPECT_EQ(
+      ord.shared_doc_schema,
+      (rfl::json::to_schema<SharedWireDto, rfl::CatalogDocs<FixtureCatalog>>()));
+  EXPECT_EQ(
+      ord.swap_doc_schema,
+      (rfl::json::to_schema<SwapRenameDto, rfl::CatalogDocs<FixtureCatalog>>()));
+  EXPECT_EQ(ord.out_of_line_doc_schema,
+            (rfl::json::to_schema<OutOfLineProseDto,
+                                  rfl::CatalogDocs<FixtureCatalog>>()));
+  EXPECT_EQ(ord.shared_undoc_introspect, rt.shared_introspect_summary);
+  EXPECT_EQ(ord.shared_doc_introspect,
+            summarize_shared_here<rfl::CatalogDocs<FixtureCatalog>>());
+}
+
+TEST(json, wire_metadata_and_docs_catalog_out_of_line_swap_and_flatten) {
+  // 1. CatalogDocs vs AltCatalog on the same DTO.
+  const auto fix_schema =
+      rfl::json::to_schema<SharedWireDto, rfl::CatalogDocs<FixtureCatalog>>();
+  EXPECT_NE(
+      fix_schema.find("Fixture catalog description for SharedWireDto."),
+      std::string::npos)
+      << fix_schema;
+  EXPECT_NE(fix_schema.find("Maximum simultaneous clients."), std::string::npos)
+      << fix_schema;
+  EXPECT_NE(fix_schema.find("Use node_title instead."), std::string::npos)
+      << fix_schema;
+  EXPECT_EQ(fix_schema.find("Alt max clients prose."), std::string::npos);
+
+  const auto alt_schema =
+      rfl::json::to_schema<SharedWireDto, rfl::CatalogDocs<AltCatalog>>();
+  EXPECT_NE(
+      alt_schema.find("Alternate catalog description for SharedWireDto."),
+      std::string::npos)
+      << alt_schema;
+  EXPECT_NE(alt_schema.find("Alt max clients prose."), std::string::npos)
+      << alt_schema;
+  EXPECT_EQ(alt_schema.find("Maximum simultaneous clients."), std::string::npos);
+
+  // 2. SwapRenameDto schema matches C++ member docs to their swapped wire keys!
+  const auto swap_schema =
+      rfl::json::to_schema<SwapRenameDto, rfl::CatalogDocs<FixtureCatalog>>();
+  const auto swap_gen = rfl::json::read<rfl::Generic>(swap_schema);
+  ASSERT_TRUE(swap_gen.has_value());
+  const auto defs =
+      swap_gen->to_object().value().get("$defs").value().to_object().value();
+  ASSERT_EQ(defs.size(), 1u);
+  const auto swap_props = defs.begin()
+                              ->second.to_object()
+                              .value()
+                              .get("properties")
+                              .value()
+                              .to_object()
+                              .value();
+  EXPECT_EQ(swap_props.get("b")
+                .value()
+                .to_object()
+                .value()
+                .get("description")
+                .value()
+                .to_string()
+                .value(),
+            "Doc for C++ member a (wire b).");
+  EXPECT_EQ(swap_props.get("a")
+                .value()
+                .to_object()
+                .value()
+                .get("description")
+                .value()
+                .to_string()
+                .value(),
+            "Doc for C++ member b (wire a).");
+
+  // 3. Out-of-line `.cpp` prose works seamlessly at runtime in struct_doc,
+  //    field_docs, to_schema, and for_each_field.
+  EXPECT_EQ((rfl::struct_doc<OutOfLineProseDto,
+                             rfl::CatalogDocs<FixtureCatalog>>()),
+            "Out-of-line prose description defined in its own .cpp.");
+  EXPECT_EQ(
+      (rfl::field_docs<OutOfLineProseDto, rfl::CatalogDocs<FixtureCatalog>>()
+           .size()),
+      2u);
+
+  const auto ool_schema =
+      rfl::json::to_schema<OutOfLineProseDto,
+                           rfl::CatalogDocs<FixtureCatalog>>();
+  EXPECT_NE(ool_schema.find(
+                "Out-of-line prose description defined in its own .cpp."),
+            std::string::npos)
+      << ool_schema;
+  EXPECT_NE(ool_schema.find("Out-of-line max items limit."), std::string::npos)
+      << ool_schema;
+  EXPECT_NE(ool_schema.find("Use version instead."), std::string::npos)
+      << ool_schema;
+  EXPECT_NE(ool_schema.find(R"("maxItems")"), std::string::npos) << ool_schema;
+
+  std::vector<std::pair<std::string, std::string>> ool_fields;
+  rfl::for_each_field<OutOfLineProseDto, rfl::CatalogDocs<FixtureCatalog>>(
+      [&](const auto& fd) {
+        ool_fields.emplace_back(std::string(fd.name),
+                                std::string(fd.description));
+      });
+  ASSERT_EQ(ool_fields.size(), 2u);
+  EXPECT_EQ(ool_fields[0].first, "maxItems");
+  EXPECT_EQ(ool_fields[0].second, "Out-of-line max items limit.");
+  EXPECT_EQ(ool_fields[1].first, "tag");
+  EXPECT_EQ(ool_fields[1].second, "Out-of-line tag.");
+
+  // 4. Flattened reusable selector doc inheritance + selective override.
+  const auto flat_schema =
+      rfl::json::to_schema<FlattenedRequestDto, rfl::SnakeCaseToCamelCase,
+                           rfl::CatalogDocs<FixtureCatalog>>();
+  EXPECT_NE(flat_schema.find("Reusable selector input name."),
+            std::string::npos)
+      << flat_schema;
+  EXPECT_NE(flat_schema.find("Reusable selector input UUID."),
+            std::string::npos)
+      << flat_schema;
+  EXPECT_NE(flat_schema.find("Whether the target is enabled."),
+            std::string::npos)
+      << flat_schema;
+
+  const auto flat_ov_schema =
+      rfl::json::to_schema<FlattenedOverrideDto,
+                           rfl::CatalogDocs<FixtureCatalog>>();
+  EXPECT_NE(flat_ov_schema.find("Overridden outer input name."),
+            std::string::npos)
+      << flat_ov_schema;
+  EXPECT_EQ(flat_ov_schema.find("Reusable selector input name."),
+            std::string::npos)
+      << flat_ov_schema;
+  EXPECT_NE(flat_ov_schema.find("Reusable selector input UUID."),
+            std::string::npos)
+      << flat_ov_schema;
+}
+
+TEST(json, wire_metadata_and_docs_precedence_fallback_mixed_and_rpc) {
+  // 1. Mixed WireMetadata + legacy Metadata + inline + Documentation under all
+  //    4 policies (CatalogDocs, CatalogDocsOnly, MetadataDocs, NoDocs).
+  // Wire traits remain identical across all policies!
+  const MixedPrecedenceDto m{.alpha = 11, .beta = 22, .gamma = 33, .delta = 44};
+  EXPECT_EQ(rfl::json::write(m), R"({"alphaWire":11,"beta":22,"gamma":33})");
+  // delta has skip_write=true only -> required on read unless supplied or
+  // DefaultIfMissing is enabled; gamma defaults via legacy Metadata fallback.
+  EXPECT_FALSE(
+      rfl::json::read<MixedPrecedenceDto>(R"({"alphaWire":5,"beta":6})")
+          .has_value());
+  const auto m_read = rfl::json::read<MixedPrecedenceDto>(
+      R"({"alphaWire":5,"beta":6,"delta":9})");
+  ASSERT_TRUE(m_read.has_value()) << m_read.error().what();
+  EXPECT_EQ(m_read->alpha.value(), 5);
+  EXPECT_EQ(m_read->beta.value(), 6);
+  EXPECT_EQ(m_read->gamma, 3);  // defaulted via legacy Metadata fallback!
+  EXPECT_EQ(m_read->delta, 9);
+
+  // Same wire behavior under Native MessagePack!
+  const auto m_mp = rfl::msgpack::native::write(m);
+  EXPECT_FALSE(rfl::msgpack::native::read<MixedPrecedenceDto>(m_mp).has_value());
+  const auto m_mp_back =
+      rfl::msgpack::native::read<MixedPrecedenceDto, rfl::DefaultIfMissing>(
+          m_mp);
+  ASSERT_TRUE(m_mp_back.has_value()) << m_mp_back.error().what();
+  EXPECT_EQ(m_mp_back->alpha.value(), 11);
+  EXPECT_EQ(m_mp_back->delta, 4);  // skipped on write -> default on read
+
+  // Policy: CatalogDocs<LocalCatalog> (Documentation > Metadata > Inline).
+  EXPECT_EQ(
+      (rfl::struct_doc<MixedPrecedenceDto, rfl::CatalogDocs<LocalCatalog>>()),
+      "Catalog struct description.");
+  std::vector<rfl::FieldInfo> cat_infos;
+  rfl::for_each_field<MixedPrecedenceDto, rfl::CatalogDocs<LocalCatalog>>(
+      [&](const auto& fd) { cat_infos.push_back(fd.info()); });
+  ASSERT_EQ(cat_infos.size(), 4u);
+  EXPECT_EQ(cat_infos[0].name, "alphaWire");
+  EXPECT_EQ(cat_infos[0].description, "Catalog alpha desc");  // Catalog wins
+  EXPECT_EQ(cat_infos[0].deprecation_message,
+            "Legacy alpha dep");  // Per-attribute fallback to Metadata!
+  EXPECT_EQ(cat_infos[1].description, "Legacy beta desc");  // Metadata > Inline
+  EXPECT_EQ(cat_infos[1].deprecation_message,
+            "Catalog beta dep");  // Catalog > Inline
+  EXPECT_EQ(cat_infos[2].description, "Legacy gamma desc");
+  EXPECT_EQ(cat_infos[2].presence, rfl::FieldPresence::DefaultVal);
+  EXPECT_TRUE(cat_infos[3].skip_write);
+
+  // Policy: CatalogDocsOnly<LocalCatalog> (Documentation > Inline; legacy
+  // Metadata prose ignored, legacy wire traits preserved!).
+  std::vector<rfl::FieldInfo> only_infos;
+  rfl::for_each_field<MixedPrecedenceDto, rfl::CatalogDocsOnly<LocalCatalog>>(
+      [&](const auto& fd) { only_infos.push_back(fd.info()); });
+  ASSERT_EQ(only_infos.size(), 4u);
+  EXPECT_EQ(only_infos[0].name, "alphaWire");
+  EXPECT_EQ(only_infos[0].description, "Catalog alpha desc");
+  EXPECT_EQ(only_infos[0].deprecation_message, "");  // Legacy dep ignored!
+  EXPECT_EQ(only_infos[1].description, "Inline beta desc");  // Inline preserved
+  EXPECT_EQ(only_infos[1].deprecation_message, "Catalog beta dep");
+  EXPECT_EQ(only_infos[2].description, "");  // Legacy gamma prose ignored!
+  EXPECT_EQ(only_infos[2].presence,
+            rfl::FieldPresence::DefaultVal);  // Legacy wire trait preserved!
+  EXPECT_TRUE(only_infos[3].skip_write);
+
+  // Policy: MetadataDocs (default: Metadata > Inline; Documentation ignored!).
+  EXPECT_EQ(rfl::struct_doc<MixedPrecedenceDto>(), "Legacy struct description.");
+  std::vector<rfl::FieldInfo> meta_infos;
+  rfl::for_each_field<MixedPrecedenceDto>(
+      [&](const auto& fd) { meta_infos.push_back(fd.info()); });
+  ASSERT_EQ(meta_infos.size(), 4u);
+  EXPECT_EQ(meta_infos[0].description, "Legacy alpha desc");
+  EXPECT_EQ(meta_infos[0].deprecation_message, "Legacy alpha dep");
+  EXPECT_EQ(meta_infos[1].description, "Legacy beta desc");
+  EXPECT_EQ(meta_infos[1].deprecation_message, "Inline old beta");
+
+  // Policy: NoDocs (inline only; wire traits preserved!).
+  EXPECT_EQ((rfl::struct_doc<MixedPrecedenceDto, rfl::NoDocs>()), "");
+  std::vector<rfl::FieldInfo> no_infos;
+  rfl::for_each_field<MixedPrecedenceDto, rfl::NoDocs>(
+      [&](const auto& fd) { no_infos.push_back(fd.info()); });
+  ASSERT_EQ(no_infos.size(), 4u);
+  EXPECT_EQ(no_infos[0].name, "alphaWire");
+  EXPECT_EQ(no_infos[0].description, "Inline alpha desc");
+  EXPECT_EQ(no_infos[0].deprecation_message, "");
+  EXPECT_EQ(no_infos[1].description, "Inline beta desc");
+  EXPECT_EQ(no_infos[1].deprecation_message, "Inline old beta");
+  EXPECT_EQ(no_infos[2].description, "");
+  EXPECT_EQ(no_infos[2].presence, rfl::FieldPresence::DefaultVal);
+  EXPECT_TRUE(no_infos[3].skip_write);
+
+  const auto nodocs_schema =
+      rfl::json::to_schema<MixedPrecedenceDto, rfl::NoDocs>();
+  EXPECT_EQ(nodocs_schema.find("Legacy struct description"), std::string::npos);
+  EXPECT_EQ(nodocs_schema.find("Catalog struct description"),
+            std::string::npos);
+  EXPECT_NE(nodocs_schema.find("Inline alpha desc"), std::string::npos);
+  EXPECT_NE(nodocs_schema.find(R"("alphaWire")"), std::string::npos);
+  EXPECT_EQ(nodocs_schema.find(R"("delta")"), std::string::npos);
+
+  // 2. Legacy Metadata swap renames + CatalogDocsOnly: swap-safe lookup works
+  //    even when legacy Metadata prose is suppressed!
+  const auto leg_swap_only =
+      rfl::json::to_schema<LegacyWireSwapDto,
+                           rfl::CatalogDocsOnly<LocalCatalog>>();
+  EXPECT_NE(leg_swap_only.find("Catalog swap prose."), std::string::npos);
+  EXPECT_EQ(leg_swap_only.find("Legacy swap prose."), std::string::npos);
+  const auto leg_swap_gen = rfl::json::read<rfl::Generic>(leg_swap_only);
+  ASSERT_TRUE(leg_swap_gen.has_value());
+  const auto leg_defs = leg_swap_gen->to_object()
+                            .value()
+                            .get("$defs")
+                            .value()
+                            .to_object()
+                            .value();
+  const auto leg_props = leg_defs.begin()
+                             ->second.to_object()
+                             .value()
+                             .get("properties")
+                             .value()
+                             .to_object()
+                             .value();
+  EXPECT_EQ(leg_props.get("right")
+                .value()
+                .to_object()
+                .value()
+                .get("description")
+                .value()
+                .to_string()
+                .value(),
+            "Catalog C++ left (wire right)");
+  EXPECT_EQ(leg_props.get("left")
+                .value()
+                .to_object()
+                .value()
+                .get("description")
+                .value()
+                .to_string()
+                .value(),
+            "Catalog C++ right (wire left)");
+
+  // 3. Agreeing WireMetadata + Metadata compiles and works cleanly.
+  const auto ag = rfl::json::read<AgreeingWireAndLegacyDto>("{}");
+  ASSERT_TRUE(ag.has_value());
+  EXPECT_EQ(ag->port, 4455);
+  EXPECT_EQ(rfl::json::write(*ag), R"({"listenPort":4455})");
+
+  // 4. Readonly direct Documentation and fallback to underlying NamedTupleType
+  //    (preserving SchemaName<ReadonlyFallbackNT>).
+  const auto ro_direct_schema =
+      rfl::json::to_schema<ReadonlyWireDto, rfl::CatalogDocs<FixtureCatalog>>();
+  EXPECT_NE(ro_direct_schema.find("Readonly wire-renamed audio track map."),
+            std::string::npos);
+  EXPECT_NE(ro_direct_schema.find("Track 1 enabled."), std::string::npos);
+
+  const auto ro_fb_schema =
+      rfl::json::to_schema<ReadonlyFallbackDto,
+                           rfl::CatalogDocs<LocalCatalog>>();
+  EXPECT_NE(ro_fb_schema.find("ReadonlyFallbackNamed"), std::string::npos)
+      << ro_fb_schema;
+  EXPECT_NE(ro_fb_schema.find("Fallback NT description for Readonly."),
+            std::string::npos)
+      << ro_fb_schema;
+  EXPECT_NE(ro_fb_schema.find("Fallback NT count field."), std::string::npos)
+      << ro_fb_schema;
+  EXPECT_EQ(
+      (rfl::constexpr_struct_description<ReadonlyFallbackDto,
+                                         rfl::CatalogDocs<LocalCatalog>>()),
+      "Fallback NT description for Readonly.");
+
+  // 5. TaggedUnion alternative with WireMetadata + Documentation.
+  using TaggedChoice = rfl::TaggedUnion<"kind", TaggedAltA, TaggedAltB>;
+  const auto tagged_schema =
+      rfl::json::to_schema<TaggedChoice, rfl::CatalogDocs<FixtureCatalog>>();
+  EXPECT_NE(tagged_schema.find("Tagged alternative A."), std::string::npos)
+      << tagged_schema;
+  EXPECT_NE(tagged_schema.find("Alpha counter."), std::string::npos)
+      << tagged_schema;
+  EXPECT_NE(tagged_schema.find(R"("alphaCount")"), std::string::npos)
+      << tagged_schema;
+
+  // 6. Opt-in SchemaName + WireMetadata + Documentation.
+  const auto named_schema =
+      rfl::json::to_schema<OptInSchemaNamedDto,
+                           rfl::CatalogDocs<LocalCatalog>>();
+  EXPECT_NE(named_schema.find(R"("CustomOptInCode")"), std::string::npos)
+      << named_schema;
+  EXPECT_NE(named_schema.find("Status code envelope."), std::string::npos)
+      << named_schema;
+  EXPECT_NE(named_schema.find(R"("statusCode")"), std::string::npos)
+      << named_schema;
+
+  // 7. RPC to_manifest + wire_name integration with WireMetadata + CatalogDocs.
+  using GetNodeProc =
+      rfl::rpc::Procedure<"GetNode", FlattenedRequestDto, SharedWireDto>;
+  using TestApi = rfl::rpc::Group<GetNodeProc>;
+  static_assert(rfl::rpc::wire_name<SharedWireDto, "max_clients">() ==
+                "maxClients");
+  const auto undoc_manifest =
+      rfl::rpc::to_manifest<TestApi, rfl::SnakeCaseToCamelCase>();
+  const auto doc_manifest =
+      rfl::rpc::to_manifest<TestApi, rfl::SnakeCaseToCamelCase,
+                            rfl::CatalogDocs<FixtureCatalog>>();
+  EXPECT_EQ(undoc_manifest.find("Fixture catalog description"),
+            std::string::npos);
+  EXPECT_NE(doc_manifest.find("Fixture catalog description for SharedWireDto."),
+            std::string::npos)
+      << doc_manifest;
+  EXPECT_NE(doc_manifest.find("Reusable selector input name."),
+            std::string::npos)
+      << doc_manifest;
+  EXPECT_NE(doc_manifest.find(R"("maxClients")"), std::string::npos)
+      << doc_manifest;
+}
+
+}  // namespace test_wire_meta_docs

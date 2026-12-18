@@ -10,12 +10,19 @@
 #include <type_traits>
 #include <utility>
 
+#include "WireMetadata.hpp"
+
 namespace rfl {
 
 /// Out-of-band per-field metadata (documentation, deprecation, and optional
 /// compile-time wire/serialization traits) attached to a reflected struct
 /// WITHOUT wrapping fields in `rfl::Description`, `rfl::Deprecated`,
 /// `rfl::Rename`, `rfl::DefaultVal`, or `rfl::Skip*`.
+///
+/// For new code that wants to isolate prose edits from runtime codec rebuilds,
+/// prefer placing wire traits in `<rfl/WireMetadata.hpp>` (`rfl::WireMetadata`)
+/// and exporter-only prose in `<rfl/Documentation.hpp>` (`rfl::Documentation`).
+/// `rfl::Metadata<T>` remains fully supported, including mixed wire+prose use.
 struct FieldMeta {
   /// C++ member name (or explicit `rfl::Rename` / processed wire name for
   /// documentation-only entries). Exact wire-name matches take precedence over
@@ -76,6 +83,11 @@ struct FieldMeta {
 /// - Wire traits (`FieldMeta::rename`, `FieldMeta::default_if_missing`,
 ///   `FieldMeta::skip_read`, `FieldMeta::skip_write`) require `fields` to be
 ///   usable in a constant expression (`static constexpr`).
+/// - When both `rfl::WireMetadata<T>` and `rfl::Metadata<T>` are specialized
+///   for the same `T`, wire traits merge per field (`WireMetadata<T>` takes
+///   precedence and falls back to `Metadata<T>`), while conflicting struct
+///   `default_if_missing` or conflicting non-empty field `rename` values fail
+///   at compile time with `static_assert`.
 /// - `rfl::Metadata<Inner>` attaches to `Inner`'s own schema definition
 ///   (`$defs/Inner`) and serialization; fields flattened via
 ///   `rfl::Flatten<Inner>` are looked up on the enclosing struct's
@@ -89,48 +101,6 @@ template <class T>
 struct Metadata {};
 
 namespace internal {
-
-template <class T>
-struct metadata_target {
-  using type = std::remove_cvref_t<T>;
-  static constexpr std::size_t field_offset = 0;
-};
-
-template <class T>
-  requires requires { typename std::remove_cvref_t<T>::RflMetadataTarget; }
-struct metadata_target<T> {
-  using type = typename std::remove_cvref_t<T>::RflMetadataTarget;
-  static constexpr std::size_t field_offset =
-      std::remove_cvref_t<T>::kRflMetadataFieldOffset;
-};
-
-template <class T>
-using metadata_target_t = typename metadata_target<T>::type;
-
-template <class T>
-struct readonly_unwrap {
-  using type = std::remove_cvref_t<T>;
-};
-
-template <class T>
-  requires requires {
-    typename std::remove_cvref_t<T>::RflReadonlyTag;
-    typename std::remove_cvref_t<T>::NamedTupleType;
-  }
-struct readonly_unwrap<T> {
-  using type = typename std::remove_cvref_t<T>::NamedTupleType;
-};
-
-template <class T>
-using readonly_unwrap_t =
-    typename readonly_unwrap<std::remove_cvref_t<T>>::type;
-
-template <class T>
-using metadata_fallback_target_t = readonly_unwrap_t<metadata_target_t<T>>;
-
-template <class T>
-inline constexpr std::size_t metadata_field_offset_v =
-    metadata_target<T>::field_offset;
 
 template <class T>
 struct is_field_meta_span : std::false_type {};
@@ -173,6 +143,20 @@ constexpr std::span<const FieldMeta> to_field_meta_span(const R& _r) noexcept {
     return std::span<const FieldMeta>(_r.data(),
                                       static_cast<std::size_t>(_r.size()));
   }
+}
+
+template <class R>
+constexpr std::size_t field_meta_constexpr_probe(const R& _r) noexcept {
+  const auto s = to_field_meta_span(_r);
+  std::size_t acc = s.size();
+  for (const auto& entry : s) {
+    acc += entry.name.size() + entry.description.size() +
+           entry.deprecation_message.size() + entry.rename.size() +
+           static_cast<std::size_t>(entry.default_if_missing) +
+           static_cast<std::size_t>(entry.skip_read) +
+           static_cast<std::size_t>(entry.skip_write);
+  }
+  return acc;
 }
 
 template <class T>
@@ -236,6 +220,60 @@ constexpr bool has_struct_description_v =
     HasStructDescriptionVar<std::remove_cvref_t<T>> ||
     HasStructDescriptionFn<std::remove_cvref_t<T>>;
 
+template <class S>
+constexpr std::size_t struct_desc_constexpr_probe(const S& _d) noexcept {
+  if constexpr (std::is_pointer_v<std::remove_cvref_t<S>>) {
+    return _d ? std::string_view(_d).size() : std::size_t{0};
+  } else {
+    return std::string_view(_d).size();
+  }
+}
+
+template <class S>
+constexpr std::string_view struct_desc_to_view(const S& _d) noexcept {
+  if constexpr (std::is_pointer_v<std::remove_cvref_t<S>>) {
+    return _d ? std::string_view(_d) : std::string_view{};
+  } else {
+    return std::string_view(_d);
+  }
+}
+
+template <std::size_t>
+struct MetadataConstexprSink {};
+
+template <class T>
+concept HasConstexprStructDescriptionVar =
+    HasStructDescriptionVar<T> &&
+    requires {
+      typename MetadataConstexprSink<
+          struct_desc_constexpr_probe(Metadata<T>::description)>;
+    };
+
+template <class T>
+concept HasConstexprStructDescriptionFn =
+    HasStructDescriptionFn<T> &&
+    requires {
+      typename MetadataConstexprSink<
+          struct_desc_constexpr_probe(Metadata<T>::description())>;
+    };
+
+template <class T>
+inline constexpr bool has_constexpr_struct_description_v =
+    HasConstexprStructDescriptionVar<std::remove_cvref_t<T>> ||
+    HasConstexprStructDescriptionFn<std::remove_cvref_t<T>>;
+
+template <class T>
+constexpr std::string_view get_constexpr_struct_description() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (HasConstexprStructDescriptionFn<U>) {
+    return struct_desc_to_view(Metadata<U>::description());
+  } else if constexpr (HasConstexprStructDescriptionVar<U>) {
+    return struct_desc_to_view(Metadata<U>::description);
+  } else {
+    return {};
+  }
+}
+
 template <class T>
 std::string get_struct_description() {
   using U = std::remove_cvref_t<T>;
@@ -263,7 +301,8 @@ inline constexpr std::optional<FieldMeta> find_field_metadata(
     const std::string_view _raw_name = {}) noexcept {
   for (const auto& entry : _meta) {
     if (!entry.rename.empty()) {
-      if (entry.rename == _wire_name) {
+      if (entry.rename == _wire_name &&
+          (_raw_name.empty() || entry.name == _raw_name)) {
         return entry;
       }
     } else if (entry.name == _wire_name) {
@@ -280,9 +319,6 @@ inline constexpr std::optional<FieldMeta> find_field_metadata(
   return std::nullopt;
 }
 
-template <std::size_t>
-struct MetadataConstexprSink {};
-
 template <class T>
 concept HasStructDefaultIfMissing = requires {
   Metadata<T>::default_if_missing;
@@ -292,30 +328,34 @@ concept HasStructDefaultIfMissing = requires {
       decltype(&Metadata<T>::default_if_missing)>;
 };
 
+template <class T, bool _has_def = HasStructDefaultIfMissing<
+                       std::remove_cvref_t<T>>>
+struct LegacyStructDefaultHelper {
+  static constexpr bool declared = false;
+  static constexpr bool value = false;
+};
+
 template <class T>
-inline constexpr bool metadata_struct_default_if_missing_v = []() consteval {
+struct LegacyStructDefaultHelper<T, true> {
   using U = std::remove_cvref_t<T>;
-  if constexpr (HasStructDefaultIfMissing<U>) {
-    return Metadata<U>::default_if_missing;
-  } else {
-    return false;
-  }
-}();
+  static constexpr bool declared = true;
+  static constexpr bool value = Metadata<U>::default_if_missing;
+};
 
 template <class T>
 concept HasConstexprFieldMetaVar =
     HasFieldMetaVar<T> &&
     requires {
-      typename MetadataConstexprSink<to_field_meta_span(Metadata<T>::fields)
-                                         .size()>;
+      typename MetadataConstexprSink<
+          field_meta_constexpr_probe(Metadata<T>::fields)>;
     };
 
 template <class T>
 concept HasConstexprFieldMetaFn =
     HasFieldMetaFn<T> &&
     requires {
-      typename MetadataConstexprSink<to_field_meta_span(Metadata<T>::fields())
-                                         .size()>;
+      typename MetadataConstexprSink<
+          field_meta_constexpr_probe(Metadata<T>::fields())>;
     };
 
 template <class T>
@@ -335,85 +375,237 @@ constexpr std::span<const FieldMeta> get_constexpr_field_metadata() noexcept {
   }
 }
 
+template <class T>
+inline constexpr bool has_constexpr_field_metadata_with_fallback_v =
+    has_constexpr_field_metadata_v<std::remove_cvref_t<T>> ||
+    (!has_field_metadata_v<std::remove_cvref_t<T>> &&
+     has_constexpr_field_metadata_v<metadata_fallback_target_t<T>>);
+
+template <class T>
+constexpr std::span<const FieldMeta>
+get_constexpr_field_metadata_with_fallback() noexcept {
+  using Raw = std::remove_cvref_t<T>;
+  using Fallback = metadata_fallback_target_t<Raw>;
+  if constexpr (has_constexpr_field_metadata_v<Raw>) {
+    return get_constexpr_field_metadata<Raw>();
+  } else if constexpr (!has_field_metadata_v<Raw> &&
+                       !std::is_same_v<Raw, Fallback> &&
+                       has_constexpr_field_metadata_v<Fallback>) {
+    return get_constexpr_field_metadata<Fallback>();
+  } else {
+    return {};
+  }
+}
+
 constexpr bool field_meta_has_wire_traits(const FieldMeta& _m) noexcept {
   return !_m.rename.empty() || _m.default_if_missing || _m.skip_read ||
          _m.skip_write;
 }
 
-template <class T>
-inline constexpr bool metadata_has_field_renames_v = []() consteval {
-  using U = std::remove_cvref_t<T>;
-  if constexpr (!has_constexpr_field_metadata_v<U>) {
-    return false;
-  } else {
-    for (const auto& entry : get_constexpr_field_metadata<U>()) {
-      if (!entry.rename.empty()) return true;
-    }
-    return false;
+struct LegacyMetaFieldSummaryData {
+  bool has_renames = false;
+  bool has_defaults = false;
+  bool has_skip_read = false;
+  bool has_skip_write = false;
+};
+
+constexpr LegacyMetaFieldSummaryData summarize_legacy_meta_fields(
+    const std::span<const FieldMeta> _fields) noexcept {
+  LegacyMetaFieldSummaryData out{};
+  for (const auto& entry : _fields) {
+    if (!entry.rename.empty()) out.has_renames = true;
+    if (entry.default_if_missing) out.has_defaults = true;
+    if (entry.skip_read) out.has_skip_read = true;
+    if (entry.skip_write) out.has_skip_write = true;
   }
-}();
+  return out;
+}
+
+template <class T, bool _has_fields = has_constexpr_field_metadata_v<T>>
+struct LegacyMetaFieldTraitSummary {
+  static constexpr bool has_renames = false;
+  static constexpr bool has_defaults = false;
+  static constexpr bool has_skip_read = false;
+  static constexpr bool has_skip_write = false;
+  static constexpr bool has_any_wire_trait = false;
+};
 
 template <class T>
-inline constexpr bool metadata_has_field_defaults_v = []() consteval {
+struct LegacyMetaFieldTraitSummary<T, true> {
   using U = std::remove_cvref_t<T>;
-  if constexpr (!has_constexpr_field_metadata_v<U>) {
-    return false;
-  } else {
-    for (const auto& entry : get_constexpr_field_metadata<U>()) {
-      if (entry.default_if_missing) return true;
+  static constexpr LegacyMetaFieldSummaryData kData =
+      summarize_legacy_meta_fields(get_constexpr_field_metadata<U>());
+  static constexpr bool has_renames = kData.has_renames;
+  static constexpr bool has_defaults = kData.has_defaults;
+  static constexpr bool has_skip_read = kData.has_skip_read;
+  static constexpr bool has_skip_write = kData.has_skip_write;
+  static constexpr bool has_any_wire_trait =
+      has_renames || has_defaults || has_skip_read || has_skip_write;
+};
+
+constexpr bool wire_and_legacy_have_conflicting_renames(
+    const std::span<const FieldWireMeta> _wire,
+    const std::span<const FieldMeta> _legacy) noexcept {
+  for (const auto& w : _wire) {
+    if (w.rename.empty()) continue;
+    for (const auto& m : _legacy) {
+      if (m.name == w.name && !m.rename.empty() && m.rename != w.rename) {
+        return true;
+      }
     }
-    return false;
   }
-}();
+  return false;
+}
 
 template <class T>
-inline constexpr bool metadata_has_field_skip_read_v = []() consteval {
-  using U = std::remove_cvref_t<T>;
-  if constexpr (!has_constexpr_field_metadata_v<U>) {
-    return false;
-  } else {
-    for (const auto& entry : get_constexpr_field_metadata<U>()) {
-      if (entry.skip_read) return true;
-    }
-    return false;
-  }
-}();
+inline constexpr bool has_any_wire_source_v =
+    has_any_wire_fields_v<std::remove_cvref_t<T>> ||
+    HasWireStructDefaultIfMissing<std::remove_cvref_t<T>> ||
+    has_constexpr_field_metadata_v<std::remove_cvref_t<T>> ||
+    HasStructDefaultIfMissing<std::remove_cvref_t<T>>;
+
+/// Unified wire-trait summary merging `rfl::WireMetadata<T>` and legacy
+/// `rfl::Metadata<T>`.
+///
+/// Unspecialized types hit the `false` primary template with zero consteval
+/// lambdas and zero extra instantiations. When either trait is specialized,
+/// this validates `constexpr`-ness, duplicate field names, and conflicts
+/// between `WireMetadata<T>` and `Metadata<T>` at compile time.
+template <class T, bool _has_any = has_any_wire_source_v<T>>
+struct UnifiedWireTraits {
+  static constexpr bool struct_default_declared = false;
+  static constexpr bool struct_default_if_missing = false;
+  static constexpr bool has_renames = false;
+  static constexpr bool has_defaults = false;
+  static constexpr bool has_skip_read = false;
+  static constexpr bool has_skip_write = false;
+  static constexpr bool has_field_wire_traits = false;
+  static constexpr bool has_wire_traits = false;
+  static constexpr bool needs_field_validation = false;
+};
 
 template <class T>
-inline constexpr bool metadata_has_field_skip_write_v = []() consteval {
+struct UnifiedWireTraits<T, true> {
   using U = std::remove_cvref_t<T>;
-  if constexpr (!has_constexpr_field_metadata_v<U>) {
-    return false;
-  } else {
-    for (const auto& entry : get_constexpr_field_metadata<U>()) {
-      if (entry.skip_write) return true;
-    }
-    return false;
-  }
-}();
+  using WireFields = WireFieldTraitSummary<U>;
+  using WireDef = WireStructDefaultHelper<U>;
+  using LegacyFields = LegacyMetaFieldTraitSummary<U>;
+  using LegacyDef = LegacyStructDefaultHelper<U>;
+
+  static constexpr bool kStructDefaultConflict =
+      WireDef::declared && LegacyDef::declared &&
+      (WireDef::value != LegacyDef::value);
+  static_assert(
+      !kStructDefaultConflict,
+      "Conflicting default_if_missing values between rfl::WireMetadata<T> and "
+      "rfl::Metadata<T>.");
+
+  static constexpr bool kFieldRenameConflict =
+      WireFields::has_renames && LegacyFields::has_renames &&
+      wire_and_legacy_have_conflicting_renames(
+          get_constexpr_wire_fields<U>(), get_constexpr_field_metadata<U>());
+  static_assert(
+      !kFieldRenameConflict,
+      "Conflicting field rename values between rfl::WireMetadata<T> and "
+      "rfl::Metadata<T>.");
+
+  static constexpr bool struct_default_declared =
+      WireDef::declared || LegacyDef::declared;
+  static constexpr bool struct_default_if_missing =
+      WireDef::declared ? WireDef::value : LegacyDef::value;
+  static constexpr bool has_renames =
+      WireFields::has_renames || LegacyFields::has_renames;
+  static constexpr bool has_defaults =
+      WireFields::has_defaults || LegacyFields::has_defaults;
+  static constexpr bool has_skip_read =
+      WireFields::has_skip_read || LegacyFields::has_skip_read;
+  static constexpr bool has_skip_write =
+      WireFields::has_skip_write || LegacyFields::has_skip_write;
+  static constexpr bool has_field_wire_traits =
+      has_renames || has_defaults || has_skip_read || has_skip_write;
+  static constexpr bool has_wire_traits =
+      struct_default_if_missing || has_field_wire_traits;
+  static constexpr bool needs_field_validation =
+      WireFields::has_entries || LegacyFields::has_any_wire_trait;
+};
+
+template <class T>
+inline constexpr bool metadata_struct_default_if_missing_v =
+    UnifiedWireTraits<std::remove_cvref_t<T>>::struct_default_if_missing;
+
+template <class T>
+inline constexpr bool metadata_has_field_renames_v =
+    UnifiedWireTraits<std::remove_cvref_t<T>>::has_renames;
+
+template <class T>
+inline constexpr bool metadata_has_field_defaults_v =
+    UnifiedWireTraits<std::remove_cvref_t<T>>::has_defaults;
+
+template <class T>
+inline constexpr bool metadata_has_field_skip_read_v =
+    UnifiedWireTraits<std::remove_cvref_t<T>>::has_skip_read;
+
+template <class T>
+inline constexpr bool metadata_has_field_skip_write_v =
+    UnifiedWireTraits<std::remove_cvref_t<T>>::has_skip_write;
 
 template <class T>
 inline constexpr bool metadata_has_field_wire_traits_v =
-    metadata_has_field_renames_v<T> || metadata_has_field_defaults_v<T> ||
-    metadata_has_field_skip_read_v<T> || metadata_has_field_skip_write_v<T>;
+    UnifiedWireTraits<std::remove_cvref_t<T>>::has_field_wire_traits;
+
+template <class T>
+inline constexpr bool metadata_needs_wire_processing_v =
+    UnifiedWireTraits<std::remove_cvref_t<T>>::needs_field_validation ||
+    UnifiedWireTraits<std::remove_cvref_t<T>>::has_field_wire_traits;
 
 template <class T>
 inline constexpr bool metadata_has_wire_traits_v =
-    metadata_struct_default_if_missing_v<T> ||
-    metadata_has_field_wire_traits_v<T>;
+    UnifiedWireTraits<std::remove_cvref_t<T>>::has_wire_traits;
 
 template <class T>
 constexpr std::optional<FieldMeta> metadata_find_constexpr_field(
     const std::string_view _raw_name) noexcept {
   using U = std::remove_cvref_t<T>;
+  using Unified = UnifiedWireTraits<U>;
+  (void)Unified::has_wire_traits;
+
+  const FieldWireMeta* wire = nullptr;
+  if constexpr (has_constexpr_wire_fields_v<U>) {
+    wire = wire_find_constexpr_field<U>(_raw_name);
+  }
+
+  const FieldMeta* legacy = nullptr;
   if constexpr (has_constexpr_field_metadata_v<U>) {
     for (const auto& entry : get_constexpr_field_metadata<U>()) {
       if (entry.name == _raw_name) {
-        return entry;
+        legacy = &entry;
+        break;
       }
     }
   }
-  return std::nullopt;
+
+  if (!wire && !legacy) {
+    return std::nullopt;
+  }
+
+  FieldMeta out{.name = _raw_name};
+  if (legacy) {
+    out.description = legacy->description;
+    out.deprecation_message = legacy->deprecation_message;
+    out.rename = legacy->rename;
+    out.default_if_missing = legacy->default_if_missing;
+    out.skip_read = legacy->skip_read;
+    out.skip_write = legacy->skip_write;
+  }
+  if (wire) {
+    if (!wire->rename.empty()) {
+      out.rename = wire->rename;
+    }
+    out.default_if_missing = out.default_if_missing || wire->default_if_missing;
+    out.skip_read = out.skip_read || wire->skip_read;
+    out.skip_write = out.skip_write || wire->skip_write;
+  }
+  return out;
 }
 
 template <class T, std::size_t _n>
@@ -421,9 +613,23 @@ constexpr bool metadata_validate_wire_trait_names(
     const std::array<std::string_view, _n>& _raw_names,
     const std::size_t _offset = 0) noexcept {
   using U = std::remove_cvref_t<T>;
-  if constexpr (!has_constexpr_field_metadata_v<U>) {
-    return true;
-  } else {
+  using Unified = UnifiedWireTraits<U>;
+  (void)Unified::has_wire_traits;
+
+  if constexpr (has_constexpr_wire_fields_v<U>) {
+    for (const auto& entry : get_constexpr_wire_fields<U>()) {
+      bool found = false;
+      for (std::size_t i = _offset; i < _n; ++i) {
+        if (_raw_names[i] == entry.name) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return false;
+    }
+  }
+
+  if constexpr (has_constexpr_field_metadata_v<U>) {
     for (const auto& entry : get_constexpr_field_metadata<U>()) {
       if (!field_meta_has_wire_traits(entry)) continue;
       bool found = false;
@@ -435,8 +641,9 @@ constexpr bool metadata_validate_wire_trait_names(
       }
       if (!found) return false;
     }
-    return true;
   }
+
+  return true;
 }
 
 template <std::size_t _n>
@@ -463,7 +670,7 @@ constexpr MetadataFieldFlagsTable<_n> metadata_extract_field_flags(
       out.any_default_if_missing = true;
     }
   }
-  if constexpr (has_constexpr_field_metadata_v<U>) {
+  if constexpr (metadata_has_field_wire_traits_v<U>) {
     for (std::size_t i = _offset; i < _n; ++i) {
       if (const auto meta = metadata_find_constexpr_field<U>(_raw_names[i]);
           meta.has_value()) {
@@ -608,21 +815,17 @@ inline std::string struct_description() {
   }
 }
 
-/// True when `rfl::Metadata<T>::default_if_missing` (or its unwrapped
+/// True when `rfl::WireMetadata<T>::default_if_missing` or
+/// `rfl::Metadata<T>::default_if_missing` (or their unwrapped
 /// `rfl::Readonly<T>` / tagged-union target) is `true`.
 template <class T>
-inline constexpr bool struct_default_if_missing_v = []() consteval {
-  using Raw = std::remove_cvref_t<T>;
-  using Fallback = internal::metadata_fallback_target_t<Raw>;
-  if constexpr (internal::HasStructDefaultIfMissing<Raw>) {
-    return Metadata<Raw>::default_if_missing;
-  } else if constexpr (!std::is_same_v<Raw, Fallback> &&
-                       internal::HasStructDefaultIfMissing<Fallback>) {
-    return Metadata<Fallback>::default_if_missing;
-  } else {
-    return false;
-  }
-}();
+inline constexpr bool struct_default_if_missing_v =
+    internal::UnifiedWireTraits<std::remove_cvref_t<T>>::struct_default_declared
+        ? internal::UnifiedWireTraits<
+              std::remove_cvref_t<T>>::struct_default_if_missing
+        : internal::UnifiedWireTraits<
+              internal::metadata_fallback_target_t<T>>::
+              struct_default_if_missing;
 
 /// Looks up a field metadata entry by processed wire name (honoring
 /// `FieldMeta::rename`) with optional fallback to the pre-processor member
