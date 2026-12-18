@@ -45,24 +45,23 @@ class Raw {
   }
 
   Raw(const Raw& _other)
-      : heap_(_other.is_inline_ ? std::vector<std::byte>{} : _other.heap_),
-        inline_len_(_other.inline_len_),
+      : inline_len_(_other.inline_len_),
         is_inline_(_other.is_inline_),
         record_encoded_(_other.record_encoded_) {
-    if (is_inline_) {
-      std::memcpy(inline_buf_, _other.inline_buf_, inline_len_);
+    if (is_inline_) [[likely]] {
+      std::memcpy(inline_buf_, _other.inline_buf_, kInlineCap);
+    } else {
+      heap_ = _other.heap_;
     }
   }
 
   Raw(Raw&& _other) noexcept
-      : heap_(_other.is_inline_ ? std::vector<std::byte>{}
-                                : std::move(_other.heap_)),
+      : heap_(std::move(_other.heap_)),
         inline_len_(_other.inline_len_),
         is_inline_(_other.is_inline_),
         record_encoded_(_other.record_encoded_) {
-    if (is_inline_) {
-      std::memcpy(inline_buf_, _other.inline_buf_, inline_len_);
-    } else {
+    std::memcpy(inline_buf_, _other.inline_buf_, kInlineCap);
+    if (!is_inline_) [[unlikely]] {
       _other.is_inline_ = true;
       _other.inline_len_ = 1U;
       _other.inline_buf_[0] = std::byte{0xc0};
@@ -72,8 +71,8 @@ class Raw {
 
   Raw& operator=(const Raw& _other) {
     if (this == &_other) return *this;
-    if (_other.is_inline_) {
-      std::memcpy(inline_buf_, _other.inline_buf_, _other.inline_len_);
+    if (_other.is_inline_) [[likely]] {
+      std::memcpy(inline_buf_, _other.inline_buf_, kInlineCap);
       inline_len_ = _other.inline_len_;
       is_inline_ = true;
       if (!heap_.empty()) heap_.clear();
@@ -88,8 +87,9 @@ class Raw {
 
   Raw& operator=(Raw&& _other) noexcept {
     if (this == &_other) return *this;
-    if (_other.is_inline_) {
-      std::memcpy(inline_buf_, _other.inline_buf_, _other.inline_len_);
+    const bool rec = _other.record_encoded_;
+    if (_other.is_inline_) [[likely]] {
+      std::memcpy(inline_buf_, _other.inline_buf_, kInlineCap);
       inline_len_ = _other.inline_len_;
       is_inline_ = true;
       if (!heap_.empty()) heap_.clear();
@@ -102,7 +102,7 @@ class Raw {
       _other.inline_buf_[0] = std::byte{0xc0};
       _other.record_encoded_ = false;
     }
-    record_encoded_ = _other.record_encoded_;
+    record_encoded_ = rec;
     return *this;
   }
 

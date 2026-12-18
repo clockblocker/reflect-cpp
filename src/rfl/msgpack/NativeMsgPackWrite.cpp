@@ -731,9 +731,9 @@ RFL_COLD RFL_NOINLINE void mp_write_struct_records(
   for (std::size_t i = 0; i < n; ++i) {
     const auto& fd = fields[i];
     if (fd.kind == MpFieldKind::ExtraFields || fd.key_size == 0U) continue;
-    const bool emit = ((fd.flags & kMpWriteAlwaysEmit) != 0U) ||
-                      !mp_field_is_empty(fd, _ptrs[i]);
-    if (emit) {
+    const bool should_emit = ((fd.flags & kMpWriteAlwaysEmit) != 0U) ||
+                             !mp_field_is_empty(fd, _ptrs[i]);
+    if (should_emit) {
       emit_mask[i >> 6] |= (std::uint64_t{1} << (i & 63U));
       ++emit_count;
     }
@@ -1323,9 +1323,9 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
     for (std::size_t i = 0; i < n; ++i) {
       const auto& fd = fields[i];
       if (fd.kind == MpFieldKind::ExtraFields || fd.key_size == 0U) continue;
-      const bool emit = ((fd.flags & kMpWriteAlwaysEmit) != 0U) ||
-                        !mp_field_is_empty(fd, _ptrs[i]);
-      if (emit) {
+      const bool should_emit = ((fd.flags & kMpWriteAlwaysEmit) != 0U) ||
+                               !mp_field_is_empty(fd, _ptrs[i]);
+      if (should_emit) {
         emit_mask[i >> 6] |= (std::uint64_t{1} << (i & 63U));
         ++emit_count;
       }
@@ -1778,6 +1778,33 @@ void write_generic_to_buf(const Generic& _g, std::vector<std::byte>& _out,
   DirectMsgPackBuf buf(_opts.msgpackr_records);
   write_generic_to_direct_buf(_g, buf);
   buf.append_to_vector(_out);
+}
+
+RFL_COLD void DirectMsgPackBuf::write_enum_uint_str_cold(std::uint64_t _v) {
+  char tmp[24];
+  char* p = tmp + sizeof(tmp);
+  do {
+    *--p = static_cast<char>('0' + (_v % 10U));
+    _v /= 10U;
+  } while (_v != 0U);
+  write_str_fast(p, static_cast<std::size_t>((tmp + sizeof(tmp)) - p));
+}
+
+RFL_COLD void DirectMsgPackBuf::write_enum_int_str_cold(const std::int64_t _v) {
+  if (_v >= 0) {
+    write_enum_uint_str_cold(static_cast<std::uint64_t>(_v));
+    return;
+  }
+  char tmp[24];
+  char* p = tmp + sizeof(tmp);
+  std::uint64_t mag =
+      static_cast<std::uint64_t>(0ULL - static_cast<std::uint64_t>(_v));
+  do {
+    *--p = static_cast<char>('0' + (mag % 10U));
+    mag /= 10U;
+  } while (mag != 0U);
+  *--p = '-';
+  write_str_fast(p, static_cast<std::size_t>((tmp + sizeof(tmp)) - p));
 }
 
 }  // namespace rfl::msgpack::native::internal

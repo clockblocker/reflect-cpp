@@ -889,10 +889,10 @@ struct DirectMsgPackWrite {
         if (const auto sv = direct::lookup_enum_single_wire_name<U>(_v);
             sv.has_value()) [[likely]] {
           _buf.write_str_fast(sv->data(), sv->size());
+        } else if constexpr (std::is_signed_v<std::underlying_type_t<U>>) {
+          _buf.write_enum_int_str_cold(static_cast<std::int64_t>(_v));
         } else {
-          const auto s = rfl::internal::enum_to_string_with_transform<
-              U, rfl::internal::enum_name_transform_v<ProcessorsType>>(_v);
-          _buf.write_str(s.data(), s.size());
+          _buf.write_enum_uint_str_cold(static_cast<std::uint64_t>(_v));
         }
       } else {
         const auto s = rfl::internal::enum_to_string_with_transform<

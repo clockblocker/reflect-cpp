@@ -2461,4 +2461,160 @@ TEST(MsgPackDirectTableTest, Pass5ZeroCopyOptionalOmittablePresentAndReflector) 
   }
 }
 
+enum class Pass6SignedEnum : std::int16_t { Neg = -2, Zero = 0, Pos = 5 };
+enum class Pass6UnsignedEnum : std::uint8_t { A = 1, B = 2 };
+
+struct Pass6AuthSub {
+  std::string challenge{};
+  std::string salt{};
+};
+
+struct Pass6HelloLike {
+  std::string version{};
+  std::uint8_t rpc_version = 1;
+  rfl::Omittable<Pass6AuthSub> auth{};
+  std::optional<Pass6AuthSub> opt_auth{};
+};
+
+TEST(MsgPackDirectTableTest, Pass6CompactDescsRawMoveAssignVecElemsAndEnumFallback) {
+  static_assert(sizeof(mp::internal::MpReadFieldDesc) == 2U);
+  static_assert(sizeof(mp::internal::MpReadPlan) <= 88U);
+
+  // Split trailing empty_fns (kMpWriteHasEmptyFn) on Custom omittable fields
+  // in both standard maps and msgpackr record mode.
+  {
+    for (const bool rec : {false, true}) {
+      const mp::WriteOptions wopts{.msgpackr_records = rec};
+      const mp::ReadOptions ropts{.allow_msgpackr_records = rec};
+      const Pass6HelloLike absent{.version = "5.5", .rpc_version = 1};
+      const auto w_abs = mp::write(absent, wopts);
+      const auto d_abs = mp::read<Pass6HelloLike>(w_abs, ropts);
+      ASSERT_TRUE(d_abs.has_value()) << d_abs.error().what();
+      EXPECT_FALSE(d_abs->auth.has_value());
+      EXPECT_FALSE(d_abs->opt_auth.has_value());
+
+      const Pass6HelloLike present{
+          .version = "5.5",
+          .rpc_version = 1,
+          .auth = Pass6AuthSub{.challenge = "c1", .salt = "s1"},
+          .opt_auth = Pass6AuthSub{.challenge = "c2", .salt = "s2"},
+      };
+      const auto w_pre = mp::write(present, wopts);
+      const auto d_pre = mp::read<Pass6HelloLike>(w_pre, ropts);
+      ASSERT_TRUE(d_pre.has_value()) << d_pre.error().what();
+      ASSERT_TRUE(d_pre->auth.has_value());
+      EXPECT_EQ(d_pre->auth->challenge, "c1");
+      EXPECT_EQ(d_pre->auth->salt, "s1");
+      ASSERT_TRUE(d_pre->opt_auth.has_value());
+      EXPECT_EQ(d_pre->opt_auth->challenge, "c2");
+    }
+  }
+
+  // Raw heap move-assignment must preserve record_encoded_ == true!
+  {
+    const auto big_rec = mp::write(
+        std::vector<std::string>{std::string(40U, 'r'), std::string(40U, 's')},
+        mp::WriteOptions{.msgpackr_records = true});
+    ASSERT_GT(big_rec.size(), rfl::msgpack::Raw::kInlineCap);
+    auto src = rfl::msgpack::Raw::from_trusted_bytes(big_rec, true);
+    ASSERT_TRUE(src.is_record_encoded());
+    rfl::msgpack::Raw dst;
+    dst = std::move(src);
+    EXPECT_TRUE(dst.is_record_encoded());
+    EXPECT_EQ(dst.vec(), big_rec);
+    EXPECT_TRUE(src.is_nil());
+    EXPECT_FALSE(src.is_record_encoded());
+
+    // Inline copy/move assignment round-trip
+    const auto tiny = mp::write(42);
+    auto inl_src = rfl::msgpack::Raw::from_trusted_bytes(tiny, true);
+    rfl::msgpack::Raw inl_copy(inl_src);
+    EXPECT_TRUE(inl_copy.is_record_encoded());
+    EXPECT_EQ(inl_copy.vec(), tiny);
+    rfl::msgpack::Raw inl_moved;
+    inl_moved = std::move(inl_src);
+    EXPECT_TRUE(inl_moved.is_record_encoded());
+    EXPECT_EQ(inl_moved.vec(), tiny);
+  }
+
+  // Out-of-range signed & unsigned enum fallback writes exact decimal string
+  {
+    struct EnumOutOfRangeDto {
+      Pass6SignedEnum s = Pass6SignedEnum::Zero;
+      Pass6UnsignedEnum u = Pass6UnsignedEnum::A;
+    };
+    const EnumOutOfRangeDto v{
+        .s = static_cast<Pass6SignedEnum>(-77),
+        .u = static_cast<Pass6UnsignedEnum>(200),
+    };
+    const auto wire = mp::write(v);
+    const auto gen = mp::read<rfl::Generic>(wire);
+    ASSERT_TRUE(gen.has_value()) << gen.error().what();
+    const auto obj = gen->to_object().value();
+    EXPECT_EQ(obj.at("s").to_string().value(), "-77");
+    EXPECT_EQ(obj.at("u").to_string().value(), "200");
+  }
+
+  // Out-of-line mp_write_vec_elems / mp_read_vec_in_place + error wrapping +
+  // SkipField (SkipDeserialization) with 2-byte MpReadFieldDesc
+  {
+    struct InPlaceElem {
+      int id = 0;
+      std::string name{};
+    };
+    static_assert(rfl::internal::direct::is_default_init_safe<InPlaceElem>());
+    struct SkipElem {
+      int id = 0;
+      std::string name{};
+      rfl::SkipDeserialization<int> ignored = 0;
+    };
+    struct Batch {
+      std::vector<InPlaceElem> items{};
+      std::array<SkipElem, 2> pair{};
+    };
+    const Batch in{
+        .items = {InPlaceElem{.id = 1, .name = "one"},
+                  InPlaceElem{.id = 2, .name = "two"}},
+        .pair = {SkipElem{.id = 3, .name = "three", .ignored = 33},
+                 SkipElem{.id = 4, .name = "four", .ignored = 44}},
+    };
+    const auto wire = mp::write(in);
+    const auto dec = mp::read<Batch>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    ASSERT_EQ(dec->items.size(), 2U);
+    EXPECT_EQ(dec->items[0].id, 1);
+    EXPECT_EQ(dec->items[0].name, "one");
+    EXPECT_EQ(dec->items[1].id, 2);
+    EXPECT_EQ(dec->pair[0].ignored.value(), 0);
+    EXPECT_EQ(dec->pair[1].name, "four");
+    EXPECT_EQ(dec->pair[1].ignored.value(), 0);
+
+    // Empty vector
+    const auto empty_wire = mp::write(Batch{});
+    const auto empty_dec = mp::read<Batch>(empty_wire);
+    ASSERT_TRUE(empty_dec.has_value()) << empty_dec.error().what();
+    EXPECT_TRUE(empty_dec->items.empty());
+
+    // Malformed element at index 1 wraps structured path via mp_wrap_elem_err
+    rfl::Generic::Array bad_items;
+    {
+      rfl::Generic::Object e0;
+      e0["id"] = std::int64_t{1};
+      e0["name"] = std::string("ok");
+      bad_items.push_back(rfl::Generic(e0));
+      rfl::Generic::Object e1;
+      e1["id"] = std::string("not-an-int");
+      e1["name"] = std::string("bad");
+      bad_items.push_back(rfl::Generic(e1));
+    }
+    const auto bad_vec_wire = mp::write(rfl::Generic(bad_items));
+    const auto bad_vec = mp::read<std::vector<InPlaceElem>>(bad_vec_wire);
+    ASSERT_FALSE(bad_vec.has_value());
+    ASSERT_FALSE(bad_vec.error().details().empty());
+    ASSERT_GE(bad_vec.error().details()[0].path.size(), 2U);
+    EXPECT_EQ(std::get<std::size_t>(bad_vec.error().details()[0].path[0]), 1U);
+    EXPECT_EQ(std::get<std::string>(bad_vec.error().details()[0].path[1]), "id");
+  }
+}
+
 }  // namespace test_rpc_msgpack

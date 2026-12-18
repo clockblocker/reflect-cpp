@@ -191,6 +191,8 @@ struct DirectMsgPackBuf {
   RFL_API void write_float32(float _v);
   RFL_API void write_float64(double _v);
   RFL_API void write_str(const char* _s, std::size_t _len);
+  RFL_API RFL_COLD void write_enum_int_str_cold(std::int64_t _v);
+  RFL_API RFL_COLD void write_enum_uint_str_cold(std::uint64_t _v);
   RFL_API void write_bin(const void* _p, std::size_t _len);
   RFL_API void write_array_header(std::size_t _n);
   RFL_API void write_map_header(std::size_t _n);
@@ -396,13 +398,11 @@ using MpExtraReadFn = bool (*)(MpReadCtx& _ctx, void* _extra_ptr,
 using MpResetUnseenFn = void (*)(void* const* _ptrs,
                                  const std::uint64_t* _unseen_words);
 
-inline constexpr std::uint8_t kMpReadSkipDeser = 0x01U;
-
 struct MpReadFieldDesc {
   MpFieldKind kind = MpFieldKind::Custom;
-  std::uint8_t flags = 0;
-  MpReadCustomFn read_fn = nullptr;
+  std::uint8_t custom_idx = 0;
 };
+static_assert(sizeof(MpReadFieldDesc) == 2U);
 
 inline constexpr std::uint8_t kMpReadPlanUseWordHash = 0x01U;
 inline constexpr std::uint8_t kMpReadPlanAllNamesAscii = 0x02U;
@@ -416,13 +416,13 @@ struct MpReadPlan {
   const void* hash_table = nullptr;
   std::uint64_t required_mask[2] = {0ULL, 0ULL};
   std::uint64_t resettable_mask[2] = {0ULL, 0ULL};
-  std::uint64_t skip_deser_mask[2] = {0ULL, 0ULL};
   MpExtraReadFn extra_read_fn = nullptr;
   MpResetUnseenFn reset_unseen_fn = nullptr;
   std::uint32_t fields_offset = 0;
+  std::uint32_t custom_offset = 0;
   std::uint32_t names_offset = 0;
   std::uint32_t hash_offset = 0;
-  std::uint32_t hash_mask = 0;
+  std::uint16_t hash_mask = 0;
   std::uint16_t num_fields = 0;
   std::int16_t pos_extra = -1;
   std::uint8_t flags = 0;
@@ -430,6 +430,13 @@ struct MpReadPlan {
   RFL_ALWAYS_INLINE const MpReadFieldDesc* fields_ptr() const noexcept {
     return reinterpret_cast<const MpReadFieldDesc*>(
         reinterpret_cast<const std::byte*>(this) + fields_offset);
+  }
+
+  RFL_ALWAYS_INLINE const MpReadCustomFn* custom_fns_ptr() const noexcept {
+    return custom_offset != 0U
+               ? reinterpret_cast<const MpReadCustomFn*>(
+                     reinterpret_cast<const std::byte*>(this) + custom_offset)
+               : nullptr;
   }
 
   RFL_ALWAYS_INLINE const std::string_view* names_ptr() const noexcept {
@@ -517,6 +524,12 @@ RFL_API RFL_COLD Error mp_null_ptr_error() noexcept;
 RFL_API RFL_COLD void mp_set_enum_names_only_err(
     MpReadCtx& _ctx, std::string_view _sv, const std::string_view* _names,
     std::size_t _n) noexcept;
+
+RFL_API RFL_COLD void mp_wrap_elem_err(MpReadCtx& _ctx,
+                                       std::uint32_t _idx) noexcept;
+
+RFL_API RFL_COLD void mp_wrap_field_err(MpReadCtx& _ctx,
+                                        std::string_view _key) noexcept;
 
 /// Root slots-mode entrypoint constructing `T` directly into `_raw_out` on
 /// success (`true`) or placement-constructing `Error` into `_raw_out` on

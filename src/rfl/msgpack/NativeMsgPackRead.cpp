@@ -1905,10 +1905,9 @@ RFL_NOINLINE bool mp_read_field_cold(MpReadCtx& _ctx,
 
 /// Hot-path field dispatcher kept compact (~2 KB) in `mp_read_struct_table`;
 /// rarer kinds delegate to `mp_read_field_cold`.
-RFL_ALWAYS_INLINE bool mp_read_field_value(MpReadCtx& _ctx,
-                                           const MpReadFieldDesc& _fd,
-                                           void* _ptr,
-                                           const bool _slots_mode) {
+RFL_ALWAYS_INLINE bool mp_read_field_value(
+    MpReadCtx& _ctx, const MpReadFieldDesc& _fd,
+    const MpReadCustomFn* _custom_fns, void* _ptr, const bool _slots_mode) {
   switch (_fd.kind) {
     case MpFieldKind::Bool: {
       bool v = false;
@@ -2069,7 +2068,7 @@ RFL_ALWAYS_INLINE bool mp_read_field_value(MpReadCtx& _ctx,
       return true;
     }
     case MpFieldKind::Custom:
-      return _fd.read_fn(_ctx, _ptr);
+      return _custom_fns[_fd.custom_idx](_ctx, _ptr);
     case MpFieldKind::SkipField:
     case MpFieldKind::ExtraFields:
       return true;
@@ -2295,6 +2294,7 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
   const bool validate_utf8 = _ctx.opts.validate_utf8;
   const int pos_extra = _plan->pos_extra;
   const MpReadFieldDesc* const fields = _plan->fields_ptr();
+  const MpReadCustomFn* const custom_fns = _plan->custom_fns_ptr();
   const std::string_view* const names = _plan->names_ptr();
   const void* const hash_table = _plan->hash_table_ptr();
 
@@ -2329,7 +2329,7 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
     if (idx >= 0) [[likely]] {
       const auto u = static_cast<std::size_t>(idx);
       const auto& fd = fields[u];
-      if ((fd.flags & kMpReadSkipDeser) != 0U) [[unlikely]] {
+      if (fd.kind == MpFieldKind::SkipField) [[unlikely]] {
         if (!mp_skip_value(_ctx)) return false;
         continue;
       }
@@ -2340,7 +2340,8 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
       }
       seen[u >> 6] |= bit_mask;
       const std::byte* const val_start = _ctx.p;
-      if (!mp_read_field_value(_ctx, fd, _ptrs[u], slots_mode)) [[unlikely]] {
+      if (!mp_read_field_value(_ctx, fd, custom_fns, _ptrs[u], slots_mode))
+          [[unlikely]] {
         if (!record_field_err_and_skip(_ctx, names[u], val_start, fail_fast,
                                        errs)) {
           return false;
@@ -2471,31 +2472,15 @@ std::optional<Error> mp_read_root(const std::span<const std::byte> _bytes,
 std::optional<Error> mp_read_root_struct_in_place(
     const std::span<const std::byte> _bytes, const ReadOptions& _opts,
     const MpReadPlan* _plan, void* const* _ptrs) noexcept {
-  if (_bytes.empty()) [[unlikely]] {
-    return Error("Empty MessagePack input");
+  alignas(Error) std::byte err_buf[sizeof(Error)];
+  if (mp_read_root_struct_in_place_into_buf(_bytes, _opts, _plan, _ptrs,
+                                            err_buf)) [[likely]] {
+    return std::nullopt;
   }
-  ReadOptions clamped = _opts;
-  clamped.max_depth = std::clamp(clamped.max_depth, 1, 1024);
-
-  MpReadCtx ctx{};
-  ctx.start = _bytes.data();
-  ctx.p = _bytes.data();
-  ctx.end = _bytes.data() + _bytes.size();
-  ctx.opts = clamped;
-
-  if (mp_read_struct_table(ctx, _plan, _ptrs, nullptr)) [[likely]] {
-    if (ctx.p == ctx.end) [[likely]] {
-      return std::nullopt;
-    }
-    return Error("Trailing bytes after MessagePack value");
-  }
-
-  if (ctx.hit_msgpackr_record) [[unlikely]] {
-    return mp_read_root_struct_record_fallback(_bytes, clamped, _plan, _ptrs);
-  }
-
-  return ctx.err ? std::move(*ctx.err)
-                 : Error("Failed to parse MessagePack input.");
+  Error* const src = std::launder(reinterpret_cast<Error*>(err_buf));
+  std::optional<Error> out(std::move(*src));
+  src->~Error();
+  return out;
 }
 
 namespace {
@@ -2513,18 +2498,17 @@ RFL_COLD RFL_NOINLINE std::optional<Error> mp_read_root_node_norm_fallback(
                       _reset_fn);
 }
 
-RFL_COLD RFL_NOINLINE std::optional<Error>
-mp_read_root_node_struct_norm_fallback(const MsgPackDoc& _doc,
-                                       const std::uint32_t _idx,
-                                       const MpReadPlan* _plan,
-                                       void* const* _ptrs) noexcept {
+RFL_COLD RFL_NOINLINE bool mp_read_root_node_struct_norm_fallback_into_buf(
+    const MsgPackDoc& _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
+    void* const* _ptrs, void* _err_buf) noexcept {
   DirectMsgPackBuf norm_buf(false);
   write_node_to_direct_buf(_doc, _idx, norm_buf);
   ReadOptions norm_opts{};
   norm_opts.max_depth = 1024;
   norm_opts.allow_msgpackr_records = false;
   norm_opts.allow_msgpackr_undefined = false;
-  return mp_read_root_struct_in_place(norm_buf.span(), norm_opts, _plan, _ptrs);
+  return mp_read_root_struct_in_place_into_buf(norm_buf.span(), norm_opts,
+                                               _plan, _ptrs, _err_buf);
 }
 
 }  // namespace
@@ -2552,19 +2536,15 @@ std::optional<Error> mp_read_root_node(const MsgPackDoc* _doc,
 std::optional<Error> mp_read_root_node_struct_in_place(
     const MsgPackDoc* _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
     void* const* _ptrs) noexcept {
-  if (!_doc) [[unlikely]] {
-    return Error("Null MessagePack document.");
+  alignas(Error) std::byte err_buf[sizeof(Error)];
+  if (mp_read_root_node_struct_in_place_into_buf(_doc, _idx, _plan, _ptrs,
+                                                 err_buf)) [[likely]] {
+    return std::nullopt;
   }
-  const auto& n = _doc->node(_idx);
-  if (!_doc->used_records && n.kind != NodeKind::Undefined) [[likely]] {
-    ReadOptions slice_opts{};
-    slice_opts.max_depth = 1024;
-    slice_opts.allow_msgpackr_records = false;
-    slice_opts.allow_msgpackr_undefined = true;
-    return mp_read_root_struct_in_place(_doc->raw_slice(n), slice_opts, _plan,
-                                        _ptrs);
-  }
-  return mp_read_root_node_struct_norm_fallback(*_doc, _idx, _plan, _ptrs);
+  Error* const src = std::launder(reinterpret_cast<Error*>(err_buf));
+  std::optional<Error> out(std::move(*src));
+  src->~Error();
+  return out;
 }
 
 RFL_COLD void mp_set_default_opt_err(MpReadCtx& _ctx) noexcept {
@@ -2720,12 +2700,8 @@ bool mp_read_root_node_struct_in_place_into_buf(
     return mp_read_root_struct_in_place_into_buf(_doc->raw_slice(n), slice_opts,
                                                  _plan, _ptrs, _err_buf);
   }
-  if (auto err =
-          mp_read_root_node_struct_norm_fallback(*_doc, _idx, _plan, _ptrs)) {
-    ::new (_err_buf) Error(std::move(*err));
-    return false;
-  }
-  return true;
+  return mp_read_root_node_struct_norm_fallback_into_buf(*_doc, _idx, _plan,
+                                                        _ptrs, _err_buf);
 }
 
 RFL_COLD void mp_move_and_destroy_err_into(void* _dst,
@@ -2752,6 +2728,20 @@ RFL_COLD void mp_set_enum_names_only_err(MpReadCtx& _ctx,
   }
   msg += "].";
   _ctx.err = Error(std::move(msg));
+}
+
+RFL_COLD void mp_wrap_elem_err(MpReadCtx& _ctx,
+                               const std::uint32_t _idx) noexcept {
+  if (!_ctx.hit_msgpackr_record && _ctx.err) {
+    _ctx.err = parsing::wrap_error("", _idx, std::move(*_ctx.err));
+  }
+}
+
+RFL_COLD void mp_wrap_field_err(MpReadCtx& _ctx,
+                                const std::string_view _key) noexcept {
+  if (!_ctx.hit_msgpackr_record && _ctx.err) {
+    _ctx.err = parsing::wrap_field_error(_key, std::move(*_ctx.err));
+  }
 }
 
 }  // namespace rfl::msgpack::native::internal
