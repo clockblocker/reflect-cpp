@@ -31,6 +31,11 @@ inline constexpr std::int32_t kPow10TableMaxExp = 324;
 /// full-range Eisel-Lemire float/double parsing.
 RFL_API extern const std::uint64_t kPow10SigTable[668 * 2];
 
+/// Out-of-line hot integer formatters (callers needing inline vector loops use
+/// `write_u64_inline` / `write_i64_inline`).
+RFL_API char* write_u64_fast(char* _p, std::uint64_t _v) noexcept;
+RFL_API char* write_i64_fast(char* _p, std::int64_t _v) noexcept;
+
 /// Out-of-line exact Schubfach IEEE-754 double formatter (subnormals,
 /// exact-midpoint tie-breaks). Caller guarantees `_buf` has >= 48 bytes.
 RFL_API char* write_f64_schubfach_slow(char* _buf, std::uint64_t _raw) noexcept;
@@ -229,14 +234,6 @@ RFL_ALWAYS_INLINE char* write_i64_inline(char* _p,
     u = static_cast<std::uint64_t>(_v);
   }
   return write_u64_inline(_p, u);
-}
-
-inline char* write_u64_fast(char* _p, const std::uint64_t _v) noexcept {
-  return write_u64_inline(_p, _v);
-}
-
-inline char* write_i64_fast(char* _p, const std::int64_t _v) noexcept {
-  return write_i64_inline(_p, _v);
 }
 
 /// Writes 16- or 17-digit significand `_val` (`10^15 <= _val < 10^17`) and

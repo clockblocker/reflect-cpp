@@ -73,89 +73,99 @@ struct DirectJsonWriter {
     _buf.append(s.data(), s.size());
   }
 
+  template <bool _has_prefix, class M, std::size_t _i, class RefsT>
+  RFL_ALWAYS_INLINE static void emit_one_struct_field(DirectJsonBuf& _buf,
+                                                      const RefsT& _refs,
+                                                      bool& _comma) {
+    using Names = typename M::Names;
+    constexpr auto kAlwaysEmitArr = M::kAlwaysEmitArr;
+    constexpr auto kHasPriorEmitted =
+        M::template has_prior_emitted<_has_prefix>();
+    constexpr bool kFirstBakedOpen = !_has_prefix && kAlwaysEmitArr[0] &&
+                                     is_simple_json_key(Names::names_[0]);
+    if constexpr (M::kMetaSkipWriteMask.template test_c<_i>()) {
+      return;
+    } else {
+      const auto& f = direct::get_slot<_i>(_refs);
+      using CleanF = std::remove_cvref_t<decltype(f)>;
+      if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
+        for (const auto& [ek, ev] : f) {
+          _buf.write_key(ek, kHasPriorEmitted[_i] ? true : _comma);
+          if constexpr (!kHasPriorEmitted[_i]) _comma = true;
+          write_val(_buf, ev);
+        }
+      } else {
+        constexpr bool kIsSkipSer = direct::is_skip_serialization_v<CleanF>;
+        [[maybe_unused]] constexpr bool kAlways = kAlwaysEmitArr[_i];
+        [[maybe_unused]] constexpr bool kPrior = kHasPriorEmitted[_i];
+        if constexpr (!kAlways) {
+          if constexpr (kIsSkipSer) {
+            return;
+          } else if (parsing::is_empty(f)) {
+            return;
+          }
+        }
+        constexpr std::string_view kName = Names::names_[_i];
+        constexpr bool kSimple = is_simple_json_key(kName);
+        if constexpr (_i == 0 && kFirstBakedOpen) {
+          constexpr auto kOpen =
+              make_prefixed_key_colon<'{', kName.size()>(kName);
+          _buf.ensure(kOpen.size);
+          std::memcpy(_buf.ptr, kOpen.data, kOpen.size);
+          _buf.ptr += kOpen.size;
+        } else if constexpr (kPrior && kSimple) {
+          constexpr auto kCk =
+              make_prefixed_key_colon<',', kName.size()>(kName);
+          _buf.ensure(kCk.size);
+          std::memcpy(_buf.ptr, kCk.data, kCk.size);
+          _buf.ptr += kCk.size;
+        } else if constexpr (kSimple) {
+          constexpr auto kCk =
+              make_prefixed_key_colon<',', kName.size()>(kName);
+          _buf.ensure(kCk.size);
+          const std::size_t off = _comma ? 0U : 1U;
+          std::memcpy(_buf.ptr, kCk.data + off, kCk.size - off);
+          _buf.ptr += kCk.size - off;
+        } else {
+          _buf.write_key(kName, kPrior ? true : _comma);
+        }
+        if constexpr (!kPrior) _comma = true;
+        if constexpr (kIsSkipSer) {
+          _buf.write_null();
+        } else {
+          write_val(_buf, f);
+        }
+      }
+    }
+  }
+
+  template <bool _has_prefix, class M, class RefsT, std::size_t... _is>
+  RFL_ALWAYS_INLINE static void emit_struct_fields_seq(
+      DirectJsonBuf& _buf, const RefsT& _refs, bool& _comma,
+      std::index_sequence<_is...>) {
+    (emit_one_struct_field<_has_prefix, M, _is>(_buf, _refs, _comma), ...);
+  }
+
   /// Unified struct field serializer. When `_has_prefix == false`, emits
   /// opening `{` (or baked `{"key0":`) and closing `}`; when `_has_prefix ==
   /// true` (TaggedUnion body after `{"disc":"Tag"`), every emitted field
   /// unconditionally leads with `,` and caller emits closing `}`.
   template <bool _has_prefix, class S>
-  static void write_struct_fields_impl(DirectJsonBuf& _buf, const S& _s) {
+  RFL_ALWAYS_INLINE static void write_struct_fields_impl(DirectJsonBuf& _buf,
+                                                         const S& _s) {
     using CleanS = std::remove_cvref_t<S>;
     using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
     using Names = typename M::Names;
     constexpr std::size_t kN = M::kN;
     const auto refs = direct::tie_flattened_fields(_s);
-    constexpr auto kAlwaysEmitArr = M::kAlwaysEmitArr;
-    constexpr auto kHasPriorEmitted =
-        M::template has_prior_emitted<_has_prefix>();
-
-    constexpr bool kFirstBakedOpen = !_has_prefix && kAlwaysEmitArr[0] &&
+    constexpr bool kFirstBakedOpen = !_has_prefix && M::kAlwaysEmitArr[0] &&
                                      is_simple_json_key(Names::names_[0]);
     bool comma = _has_prefix;
     if constexpr (!_has_prefix && !kFirstBakedOpen) {
       _buf.put('{');
     }
-
-    auto emit_field = [&]<std::size_t _i>() {
-      if constexpr (M::kMetaSkipWriteMask.template test_c<_i>()) {
-        return;
-      } else {
-        const auto& f = direct::get_slot<_i>(refs);
-        using CleanF = std::remove_cvref_t<decltype(f)>;
-        if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
-          for (const auto& [ek, ev] : f) {
-            _buf.write_key(ek, kHasPriorEmitted[_i] ? true : comma);
-            if constexpr (!kHasPriorEmitted[_i]) comma = true;
-            write_val(_buf, ev);
-          }
-        } else {
-          constexpr bool kIsSkipSer = direct::is_skip_serialization_v<CleanF>;
-          [[maybe_unused]] constexpr bool kAlways = kAlwaysEmitArr[_i];
-          [[maybe_unused]] constexpr bool kPrior = kHasPriorEmitted[_i];
-          if constexpr (!kAlways) {
-            if constexpr (kIsSkipSer) {
-              return;
-            } else if (parsing::is_empty(f)) {
-              return;
-            }
-          }
-          constexpr std::string_view kName = Names::names_[_i];
-          constexpr bool kSimple = is_simple_json_key(kName);
-          if constexpr (_i == 0 && kFirstBakedOpen) {
-            constexpr auto kOpen =
-                make_prefixed_key_colon<'{', kName.size()>(kName);
-            _buf.ensure(kOpen.size);
-            std::memcpy(_buf.ptr, kOpen.data, kOpen.size);
-            _buf.ptr += kOpen.size;
-          } else if constexpr (kPrior && kSimple) {
-            constexpr auto kCk =
-                make_prefixed_key_colon<',', kName.size()>(kName);
-            _buf.ensure(kCk.size);
-            std::memcpy(_buf.ptr, kCk.data, kCk.size);
-            _buf.ptr += kCk.size;
-          } else if constexpr (kSimple) {
-            constexpr auto kCk =
-                make_prefixed_key_colon<',', kName.size()>(kName);
-            _buf.ensure(kCk.size);
-            const std::size_t off = comma ? 0U : 1U;
-            std::memcpy(_buf.ptr, kCk.data + off, kCk.size - off);
-            _buf.ptr += kCk.size - off;
-          } else {
-            _buf.write_key(kName, kPrior ? true : comma);
-          }
-          if constexpr (!kPrior) comma = true;
-          if constexpr (kIsSkipSer) {
-            _buf.write_null();
-          } else {
-            write_val(_buf, f);
-          }
-        }
-      }
-    };
-
-    [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-      (emit_field.template operator()<_is>(), ...);
-    }(std::make_index_sequence<kN>{});
-
+    emit_struct_fields_seq<_has_prefix, M>(_buf, refs, comma,
+                                           std::make_index_sequence<kN>{});
     if constexpr (!_has_prefix) {
       _buf.put('}');
     }
@@ -510,13 +520,8 @@ struct DirectJsonWriter {
       }
     } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType>) {
       if constexpr (direct_struct_flat_str_fixed_v<U, ProcessorsType>() > 0) {
-        if constexpr (rfl::internal::direct_flattened_field_count_v<U> <= 4) {
-          DirectJsonFastWriters<ProcessorsType>::write_struct_flat_str(_buf,
-                                                                       _v);
-        } else {
-          DirectJsonFastWriters<ProcessorsType>::
-              template write_struct_flat_str_outlined<U>(_buf, &_v);
-        }
+        DirectJsonFastWriters<ProcessorsType>::template write_struct_flat_str<
+            U>(_buf, &_v);
       } else if constexpr (rfl::internal::direct_flattened_field_count_v<U> <=
                            3) {
         write_struct_fields_impl<false>(_buf, _v);
@@ -555,26 +560,30 @@ struct DirectJsonWriter {
   template <class T>
   static std::string write_str(const T& _obj) {
     using U = std::remove_cvref_t<T>;
-    if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> &&
-                  !rfl::internal::has_reflection_type_v<U> &&
+    if constexpr (!is_json_raw_v<U> &&
                   !direct::has_effective_write_reflector_v<U> &&
-                  direct_max_serialized_bytes<U, ProcessorsType>() == 0) {
-      if constexpr (direct_struct_flat_str_fixed_v<U, ProcessorsType>() > 0 &&
-                    rfl::internal::direct_flattened_field_count_v<U> > 4) {
+                  !rfl::internal::has_reflection_type_v<U> &&
+                  direct_max_serialized_bytes<U, ProcessorsType>() > 0U &&
+                  direct_max_serialized_bytes<U, ProcessorsType>() <= 512U) {
+      constexpr std::size_t kMax =
+          direct_max_serialized_bytes<U, ProcessorsType>();
+      char tmp[kMax];
+      char* const end =
+          DirectJsonFastWriters<ProcessorsType>::write_bounded_raw(tmp, _obj,
+                                                                   false);
+      return std::string(tmp, static_cast<std::size_t>(end - tmp));
+    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> &&
+                         !rfl::internal::has_reflection_type_v<U> &&
+                         !direct::has_effective_write_reflector_v<U> &&
+                         direct_max_serialized_bytes<U, ProcessorsType>() ==
+                             0U) {
+      if constexpr (direct_struct_flat_str_fixed_v<U, ProcessorsType>() > 0U) {
         return write_direct_to_string_driver(
             &DirectJsonFastWriters<ProcessorsType>::
-                template write_struct_flat_str_outlined<U>,
+                template write_struct_flat_str<U>,
             &_obj);
-      } else if constexpr (direct_struct_flat_str_fixed_v<U,
-                                                          ProcessorsType>() ==
-                               0 &&
-                           rfl::internal::direct_flattened_field_count_v<U> >
-                               3) {
-        return write_direct_to_string_driver(&write_struct_outlined<U>, &_obj);
       } else {
-        DirectJsonBuf buf;
-        write_val(buf, _obj);
-        return buf.to_string();
+        return write_direct_to_string_driver(&write_struct_outlined<U>, &_obj);
       }
     } else {
       DirectJsonBuf buf;

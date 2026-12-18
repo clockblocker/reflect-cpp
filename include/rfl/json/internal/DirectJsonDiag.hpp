@@ -244,6 +244,11 @@ RFL_API RFL_COLD const char* diag_string_cold(const char* _p, const char* _end,
                                               DirectDiagCtx& _ctx, int _depth,
                                               std::optional<Error>& _err_out);
 
+RFL_API RFL_COLD const char* diag_enum_names_only_cold(
+    const char* _p, const char* _end, const std::string_view* _names,
+    std::size_t _n, DirectDiagCtx& _ctx, int _depth,
+    std::optional<Error>& _err_out);
+
 RFL_API RFL_COLD const char* diag_bytestring_cold(
     const char* _p, const char* _end, DirectDiagCtx& _ctx, int _depth,
     std::optional<Error>& _err_out);
@@ -589,18 +594,36 @@ struct DirectJsonDiag {
       }
       return next;
     } else if constexpr (rfl::internal::enums::is_non_byte_enum<U>) {
-      std::string s;
-      const char* const next = scan_string_into_fast(_p, _end, s);
-      if (!next) {
-        return diag_string_cold(_p, _end, _ctx, _depth, _err_out);
+      if constexpr (kEnumNamesOnly && !rfl::internal::enums::is_flag_enum<U> &&
+                    !rfl::internal::has_custom_enum_names_v<U,
+                                                            ProcessorsType>) {
+        constexpr auto kArr = rfl::get_enumerator_array<U>();
+        constexpr std::size_t kN = kArr.size();
+        static constexpr std::array<std::string_view, kN> kNames =
+            [&]() consteval {
+              std::array<std::string_view, kN> out{};
+              for (std::size_t i = 0U; i < kN; ++i) {
+                out[i] = kArr[i].first;
+              }
+              return out;
+            }();
+        return diag_enum_names_only_cold(
+            _p, _end, kN > 0U ? kNames.data() : nullptr, kN, _ctx, _depth,
+            _err_out);
+      } else {
+        std::string s;
+        const char* const next = scan_string_into_fast(_p, _end, s);
+        if (!next) {
+          return diag_string_cold(_p, _end, _ctx, _depth, _err_out);
+        }
+        auto res = rfl::internal::string_to_enum_with_transform_noexcept<
+            U, kEnumNamesOnly,
+            rfl::internal::enum_name_transform_v<ProcessorsType>>(s);
+        if (!res) {
+          _err_out.emplace(std::move(res).error());
+        }
+        return next;
       }
-      auto res = rfl::internal::string_to_enum_with_transform_noexcept<
-          U, kEnumNamesOnly,
-          rfl::internal::enum_name_transform_v<ProcessorsType>>(s);
-      if (!res) {
-        _err_out.emplace(std::move(res).error());
-      }
-      return next;
     } else if constexpr (direct::direct_std_vector_any<U>::value ||
                          direct::is_direct_seq_container_v<U> ||
                          direct::is_direct_set_container_v<U>) {

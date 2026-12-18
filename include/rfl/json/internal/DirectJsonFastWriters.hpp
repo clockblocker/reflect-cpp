@@ -405,20 +405,6 @@ struct DirectJsonFastWriters {
     _buf.ptr = write_bounded_raw(_buf.ptr, _v, _buf.allow_inf_and_nan);
   }
 
-  /// Cold fallback for direct-bound `out_str_` reuse when remaining capacity is
-  /// tighter than worst-case scalar headroom: serializes into an unbound stack
-  /// `DirectJsonBuf` (`out_str_ == nullptr`) and appends exact final bytes so
-  /// exact-fit caller buffers never spill and no duplicate per-field serializer
-  /// template is instantiated.
-  template <class S>
-  RFL_COLD static void write_struct_flat_str_via_tmp(DirectJsonBuf& _buf,
-                                                     const S& _s) {
-    DirectJsonBuf tmp;
-    tmp.allow_inf_and_nan = _buf.allow_inf_and_nan;
-    write_struct_flat_str(tmp, _s);
-    _buf.append(tmp.data, static_cast<std::size_t>(tmp.ptr - tmp.data));
-  }
-
   template <class CleanS>
   struct FlatStrRemFixed {
     using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
@@ -468,41 +454,18 @@ struct DirectJsonFastWriters {
     return acc;
   }
 
-  /// Non-templated cold escape slow path shared across ALL flat-string structs
-  /// (returns nullptr only when bound `_buf.out_str_` needs staging spill).
-  RFL_COLD RFL_NOINLINE static char* write_flat_str_escape_slow(
-      DirectJsonBuf& _buf, char* p, const std::string& _str,
-      const std::size_t _clean, const std::size_t _rem_fixed,
-      const std::size_t _dyn_rem, const std::size_t _saved_off) {
-    _buf.ptr = p;
-    _buf.write_string_slow(_str.data(), _str.size(), _clean);
-    const std::size_t rem_need = add_sat_sz(_rem_fixed, _dyn_rem);
-    const std::size_t avail = static_cast<std::size_t>(_buf.end - _buf.ptr);
-    if (avail < rem_need) [[unlikely]] {
-      if (_buf.out_str_) {
-        _buf.ptr = _buf.data + _saved_off;
-        return nullptr;
-      }
-      _buf.grow(rem_need);
-    }
-    return _buf.ptr;
-  }
-
   RFL_ALWAYS_INLINE static char* write_flat_str_field_val(
       DirectJsonBuf& _buf, char* p, const std::string& _str,
       const std::size_t _rem_fixed, std::size_t& _dyn_rem,
       const std::size_t _saved_off) {
-    *p++ = '"';
     const std::size_t slen = _str.size();
     _dyn_rem = (slen <= _dyn_rem) ? (_dyn_rem - slen) : 0U;
-    const std::size_t clean = copy_clean_json_ascii(p, _str.data(), slen);
-    p += clean;
-    if (clean == slen) [[likely]] {
-      *p++ = '"';
-      return p;
+    if (char* const next = copy_quoted_clean_json_ascii(p, _str.data(), slen))
+        [[likely]] {
+      return next;
     }
-    return write_flat_str_escape_slow(_buf, p, _str, clean, _rem_fixed,
-                                      _dyn_rem, _saved_off);
+    return write_flat_str_escape_slow_cold(_buf, p, _str, _rem_fixed, _dyn_rem,
+                                           _saved_off);
   }
 
   template <class V>
@@ -605,9 +568,13 @@ struct DirectJsonFastWriters {
   /// Single-ensure register-pointer writer for flat structs whose fields are
   /// bounded scalars, std::string, optional<scalar/string>, or single literals
   /// (e.g. Record2, Record16, License sub-structs, Telemetry, Fanuc, Wolf).
+  /// Takes `const void*` directly so `write_direct_to_string_driver` and
+  /// `write_direct_via_tmp_cold` share this single function with zero thunks.
   template <class S>
-  static void write_struct_flat_str(DirectJsonBuf& _buf, const S& _s) {
+  static void write_struct_flat_str(DirectJsonBuf& _buf,
+                                    const void* const _obj) {
     using CleanS = std::remove_cvref_t<S>;
+    const CleanS& _s = *static_cast<const CleanS*>(_obj);
     using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
     using FlatList = typename M::FlatList;
     constexpr std::size_t kN = M::kN;
@@ -624,7 +591,7 @@ struct DirectJsonFastWriters {
         static_cast<std::size_t>(_buf.ptr - _buf.data);
     if (static_cast<std::size_t>(_buf.end - _buf.ptr) < need) [[unlikely]] {
       if (_buf.out_str_) {
-        write_struct_flat_str_via_tmp(_buf, _s);
+        write_direct_via_tmp_cold(_buf, &write_struct_flat_str<CleanS>, _obj);
         return;
       }
       _buf.grow(need);
@@ -636,20 +603,14 @@ struct DirectJsonFastWriters {
       *p++ = '{';
     }
 
-    if (write_struct_flat_str_seq<S, M>(
+    if (write_struct_flat_str_seq<CleanS, M>(
             _buf, refs, p, comma, dyn_rem, saved_off,
             std::make_index_sequence<kN>{})) [[likely]] {
       *p++ = '}';
       _buf.ptr = p;
     } else {
-      write_struct_flat_str_via_tmp(_buf, _s);
+      write_direct_via_tmp_cold(_buf, &write_struct_flat_str<CleanS>, _obj);
     }
-  }
-
-  template <class S>
-  RFL_NOINLINE static void write_struct_flat_str_outlined(
-      DirectJsonBuf& _buf, const void* const _s) {
-    write_struct_flat_str(_buf, *static_cast<const S*>(_s));
   }
 
   template <class E>
@@ -724,10 +685,9 @@ struct DirectJsonFastWriters {
   template <class E>
   static void write_flat_str_vector(DirectJsonBuf& _buf, const E* _data,
                                     const std::size_t _n) {
-    constexpr std::size_t kN =
-        rfl::internal::direct_flattened_field_count_v<std::remove_cvref_t<E>>;
+    using CleanE = std::remove_cvref_t<E>;
     constexpr std::size_t kFlatFixed =
-        direct_struct_flat_str_fixed_v<E, ProcessorsType>();
+        direct_struct_flat_str_fixed_v<CleanE, ProcessorsType>();
     constexpr std::size_t kEstPerElem = kFlatFixed + 32U;
     constexpr std::size_t kMaxN = kMaxReserve / kEstPerElem;
     if (_n > 8) {
@@ -736,11 +696,7 @@ struct DirectJsonFastWriters {
     _buf.put('[');
     for (std::size_t i = 0; i < _n; ++i) {
       if (i > 0) _buf.put(',');
-      if constexpr (kN > 4) {
-        write_struct_flat_str_outlined<std::remove_cvref_t<E>>(_buf, &_data[i]);
-      } else {
-        write_struct_flat_str(_buf, _data[i]);
-      }
+      write_struct_flat_str<CleanE>(_buf, &_data[i]);
     }
     _buf.put(']');
   }

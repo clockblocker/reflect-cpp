@@ -786,6 +786,32 @@ RFL_COLD const char* diag_string_cold(const char* _p, const char* _end,
                        Error("Could not cast to string."));
 }
 
+RFL_COLD const char* diag_enum_names_only_cold(
+    const char* _p, const char* _end, const std::string_view* const _names,
+    const std::size_t _n, DirectDiagCtx& _ctx, const int _depth,
+    std::optional<Error>& _err_out) {
+  std::string s;
+  const char* const next = scan_string_into_fast(_p, _end, s);
+  if (!next) {
+    return diag_string_cold(_p, _end, _ctx, _depth, _err_out);
+  }
+  for (std::size_t i = 0U; i < _n; ++i) {
+    if (_names[i] == s) {
+      return next;
+    }
+  }
+  std::string msg = "Invalid enum value: '";
+  msg += s;
+  msg += "'. Must be one of [";
+  for (std::size_t i = 0U; i < _n; ++i) {
+    if (i > 0U) msg += ", ";
+    msg += _names[i];
+  }
+  msg += "].";
+  _err_out.emplace(std::move(msg));
+  return next;
+}
+
 RFL_COLD const char* diag_bytestring_cold(const char* _p, const char* _end,
                                           DirectDiagCtx&, const int _depth,
                                           std::optional<Error>& _err_out) {

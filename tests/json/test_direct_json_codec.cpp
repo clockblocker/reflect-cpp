@@ -2939,6 +2939,66 @@ TEST(json, direct_root_driver_and_nondefault_optional_slots) {
   ASSERT_TRUE(five_rt.has_value()) << five_rt.error().what();
   EXPECT_EQ(five_rt->f1, five.f1);
   EXPECT_EQ(five_rt->f5, five.f5);
+
+  // Bounded <=512B stack-only write_str path (finite + non-finite rejection).
+  struct BoundedSmallDto {
+    bool ok = true;
+    std::int64_t i = -42;
+    std::uint64_t u = 18446744073709551615ULL;
+    double d = 1.5;
+  };
+  const BoundedSmallDto bs{};
+  EXPECT_EQ(rfl::json::write(bs), write_via_dom(bs));
+  const BoundedSmallDto bs_nan{true, 0, 0,
+                               std::numeric_limits<double>::quiet_NaN()};
+  EXPECT_THROW((void)rfl::json::write(bs_nan), std::runtime_error);
+
+  // Flat-string struct escaped-char slow path + exact-fit out_str_ spill via
+  // write_direct_via_tmp_cold and write_flat_str_escape_slow_cold.
+  const OutlinedFiveFieldDto five_esc{"a\"b\\c\nd", "clean_short",
+                                      "x\ty\rz_longer_string_12345", "plain",
+                                      "end\x01"};
+  const std::string five_esc_js = rfl::json::write(five_esc);
+  EXPECT_EQ(five_esc_js, write_via_dom(five_esc));
+  std::string tight_buf(five_esc_js.size(), ' ');
+  rfl::json::write(five_esc, tight_buf);
+  EXPECT_EQ(tight_buf, five_esc_js);
+  std::string tiny_buf = "x";
+  rfl::json::write(five_esc, tiny_buf);
+  EXPECT_EQ(tiny_buf, five_esc_js);
+  const auto five_esc_rt = rfl::json::read<OutlinedFiveFieldDto>(five_esc_js);
+  ASSERT_TRUE(five_esc_rt.has_value()) << five_esc_rt.error().what();
+  EXPECT_EQ(five_esc_rt->f1, five_esc.f1);
+  EXPECT_EQ(five_esc_rt->f3, five_esc.f3);
+  EXPECT_EQ(five_esc_rt->f5, five_esc.f5);
+
+  // EnumNamesOnly cold diagnostic path parity (valid enum + other field error,
+  // unknown enum name, and non-string enum value).
+  {
+    using enum_canon_test::EnumOuter;
+    const auto e_bad_name = rfl::json::read<EnumOuter, rfl::EnumNamesOnly>(
+        R"({"mode":"NoSuchMode","id":7})");
+    const auto e_bad_name_dom =
+        read_via_dom<EnumOuter, rfl::EnumNamesOnly>(
+            R"({"mode":"NoSuchMode","id":7})");
+    ASSERT_FALSE(e_bad_name.has_value() || e_bad_name_dom.has_value());
+    EXPECT_EQ(e_bad_name.error().what(), e_bad_name_dom.error().what());
+
+    const auto e_bad_type = rfl::json::read<EnumOuter, rfl::EnumNamesOnly>(
+        R"({"mode":123,"id":7})");
+    const auto e_bad_type_dom =
+        read_via_dom<EnumOuter, rfl::EnumNamesOnly>(R"({"mode":123,"id":7})");
+    ASSERT_FALSE(e_bad_type.has_value() || e_bad_type_dom.has_value());
+    EXPECT_EQ(e_bad_type.error().what(), e_bad_type_dom.error().what());
+
+    const auto e_other_err = rfl::json::read<EnumOuter, rfl::EnumNamesOnly>(
+        R"({"mode":"Beta","id":"oops"})");
+    const auto e_other_err_dom =
+        read_via_dom<EnumOuter, rfl::EnumNamesOnly>(
+            R"({"mode":"Beta","id":"oops"})");
+    ASSERT_FALSE(e_other_err.has_value() || e_other_err_dom.has_value());
+    EXPECT_EQ(e_other_err.error().what(), e_other_err_dom.error().what());
+  }
 }
 
 #endif  // RFL_JSON_FLAGS_HPP_

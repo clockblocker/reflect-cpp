@@ -224,14 +224,24 @@ struct DirectJsonReader {
           _out = *r;
           return p;
         }
-        if constexpr (kEnumNamesOnly) return nullptr;
+        if constexpr (kEnumNamesOnly) {
+          return nullptr;
+        } else {
+          auto res = rfl::internal::string_to_enum_with_transform_noexcept<
+              E, false, kEnumTransform>(sv);
+          if (!res) [[unlikely]]
+            return nullptr;
+          _out = *res;
+          return p;
+        }
+      } else {
+        auto res = rfl::internal::string_to_enum_with_transform_noexcept<
+            E, kEnumNamesOnly, kEnumTransform>(sv);
+        if (!res) [[unlikely]]
+          return nullptr;
+        _out = *res;
+        return p;
       }
-      auto res = rfl::internal::string_to_enum_with_transform_noexcept<
-          E, kEnumNamesOnly, kEnumTransform>(sv);
-      if (!res) [[unlikely]]
-        return nullptr;
-      _out = *res;
-      return p;
     }
   }
 
