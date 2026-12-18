@@ -593,8 +593,8 @@ struct DirectJsonReader {
       if constexpr (kInplaceSafe) {
         return read_struct<true, U>(p, _end, _out, _depth);
       } else if constexpr (std::is_move_assignable_v<U>) {
-        std::optional<U> tmp;
-        p = read_struct<false, U>(p, _end, tmp, _depth);
+        direct::ScopedDirectRawSlot<U> tmp;
+        p = read_struct<false, U>(p, _end, tmp.raw, _depth);
         if (!p) return nullptr;
 #if RFL_HAS_EXCEPTIONS
         try {
@@ -809,7 +809,11 @@ struct DirectJsonReader {
     } else if constexpr (direct::is_rfl_variant_v<U>) {
       return read_variant_impl<true, false, U>(p, _end, _slot, _depth);
     } else if constexpr (is_direct_struct_v<U, ProcessorsType>) {
-      return read_struct<false, U>(p, _end, _slot, _depth);
+      direct::ScopedDirectRawSlot<U> tmp;
+      p = read_struct<false, U>(p, _end, tmp.raw, _depth);
+      if (!p) return nullptr;
+      _slot.emplace(std::move(*tmp));
+      return p;
     } else {
       return read_fallback_slice_opt(p, _end, _slot, _depth);
     }
@@ -1452,12 +1456,15 @@ struct DirectJsonReader {
   }
 
   /// Unified struct field parser (handles both `_inplace == true` into `S&`
-  /// and `_inplace == false` into `std::optional<S>&` without default-init).
+  /// and `_inplace == false` into `DirectRawSlot<S>&` without default-init).
   /// Starts at `p` right after `{` (ws skipped).
-  template <bool _inplace, class S, class Target>
+  template <bool _inplace, class S>
   RFL_NOINLINE static const char* read_struct_fields(
-      const char* p, const char* const _end, Target& _target, const int _depth,
-      const std::string_view* const _ignore_key = nullptr,
+      const char* p, const char* const _end,
+      std::conditional_t<_inplace, std::remove_cvref_t<S>&,
+                         direct::DirectRawSlot<std::remove_cvref_t<S>>&>
+          _target,
+      const int _depth, const std::string_view* const _ignore_key = nullptr,
       DirectFastErr* const _fast_err_out = nullptr,
       const bool _fresh_default = false) {
     using CleanS = std::remove_cvref_t<S>;
@@ -1478,13 +1485,20 @@ struct DirectJsonReader {
         return nullptr;
       }
 #endif
+      struct UnwindResetGuard {
+        direct::DirectRawSlot<CleanS>& target_ref;
+        bool active = true;
+        ~UnwindResetGuard() noexcept {
+          if (active) target_ref.reset();
+        }
+      } reset_guard{_target};
       p = read_struct_fields<true, CleanS>(p, _end, *_target, _depth,
                                            _ignore_key, _fast_err_out,
                                            /*_fresh_default=*/true);
       if (!p) [[unlikely]] {
-        _target.reset();
         return nullptr;
       }
+      reset_guard.active = false;
       return p;
     } else {
       if (p >= _end) [[unlikely]] {
@@ -1732,10 +1746,13 @@ struct DirectJsonReader {
     }
   }
 
-  template <bool _inplace, class S, class Target>
+  template <bool _inplace, class S>
   static const char* read_struct(
-      const char* p, const char* const _end, Target& _target, const int _depth,
-      const std::string_view* const _ignore_key = nullptr,
+      const char* p, const char* const _end,
+      std::conditional_t<_inplace, std::remove_cvref_t<S>&,
+                         direct::DirectRawSlot<std::remove_cvref_t<S>>&>
+          _target,
+      const int _depth, const std::string_view* const _ignore_key = nullptr,
       DirectFastErr* const _fast_err_out = nullptr,
       const bool _fresh_default = false) {
     if (p >= _end || *p != '{') [[unlikely]]
@@ -1815,7 +1832,11 @@ struct DirectJsonReader {
         _out.emplace();
         p = read_struct<true, T>(p, end, *_out, 0, nullptr, &fast_err, true);
       } else {
-        p = read_struct<false, T>(p, end, _out, 0, nullptr, &fast_err);
+        direct::ScopedDirectRawSlot<T> raw_tmp;
+        p = read_struct<false, T>(p, end, raw_tmp.raw, 0, nullptr, &fast_err);
+        if (p && raw_tmp.raw.constructed) {
+          _out.emplace(std::move(*raw_tmp));
+        }
       }
       if (!p) {
         if constexpr (direct::is_default_init_safe<T>()) _out.reset();

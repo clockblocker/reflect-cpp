@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string_view>
 #include <type_traits>
@@ -565,19 +566,71 @@ inline constexpr bool single_member_accepts_emplace_helper_v<
     Helper, rfl::internal::MemberTypeList<OnlyMember>> =
     std::is_constructible_v<std::remove_cvref_t<OnlyMember>, Helper>;
 
+/// Raw placement-construction target for direct non-default-init struct
+/// decoding directly into caller storage (e.g. `Result<T>`), avoiding an
+/// intermediate `std::optional<T>` and move construction.
+template <class T>
+struct DirectRawSlot {
+  void* ptr = nullptr;
+  bool constructed = false;
+
+  RFL_ALWAYS_INLINE void emplace() {
+    ::new (ptr) T();
+    constructed = true;
+  }
+
+  template <class Arg>
+  RFL_ALWAYS_INLINE void emplace(Arg&& _arg) {
+    ::new (ptr) T(std::forward<Arg>(_arg));
+    constructed = true;
+  }
+
+  RFL_ALWAYS_INLINE T& operator*() noexcept {
+    return *std::launder(static_cast<T*>(ptr));
+  }
+
+  RFL_ALWAYS_INLINE void reset() noexcept {
+    if (constructed) {
+      (**this).~T();
+      constructed = false;
+    }
+  }
+};
+
+/// Stack-backed RAII wrapper owning a `DirectRawSlot<T>` for non-root callers
+/// that transfer the reconstructed value into an `std::optional<T>` or variant.
+template <class T>
+struct ScopedDirectRawSlot {
+  alignas(T) unsigned char storage[sizeof(T)];
+  DirectRawSlot<T> raw{storage, false};
+
+  ScopedDirectRawSlot() noexcept = default;
+  ~ScopedDirectRawSlot() noexcept { raw.reset(); }
+  ScopedDirectRawSlot(const ScopedDirectRawSlot&) = delete;
+  ScopedDirectRawSlot& operator=(const ScopedDirectRawSlot&) = delete;
+
+  RFL_ALWAYS_INLINE T& operator*() noexcept { return *raw; }
+};
+
 template <class S, class Target, class SlotsT>
 RFL_ALWAYS_INLINE void emplace_reconstructed_from_slots(Target& _target,
                                                         SlotsT& _slots) {
   using CleanS = std::remove_cvref_t<S>;
-  using ExpectedSlots = DirectFlatSlots<flattened_field_type_list_t<CleanS>>;
-  using Helper = EmplaceReconstructedFromSlots<CleanS>;
-  using Members = rfl::internal::member_type_list_t<CleanS>;
-  if constexpr (std::is_same_v<std::remove_cvref_t<SlotsT>, ExpectedSlots> &&
-                !single_member_accepts_emplace_helper_v<Helper, Members> &&
-                requires { _target.emplace(Helper{_slots}); }) {
-    _target.emplace(Helper{_slots});
+  if constexpr (std::is_same_v<std::remove_cvref_t<Target>,
+                               DirectRawSlot<CleanS>>) {
+    ::new (_target.ptr) CleanS(reconstruct_from_slots<CleanS, 0>(_slots));
+    _target.constructed = true;
   } else {
-    _target.emplace(reconstruct_from_slots<CleanS, 0>(_slots));
+    using ExpectedSlots = DirectFlatSlots<flattened_field_type_list_t<CleanS>>;
+    using Helper = EmplaceReconstructedFromSlots<CleanS>;
+    using Members = rfl::internal::member_type_list_t<CleanS>;
+    if constexpr (std::is_same_v<std::remove_cvref_t<SlotsT>, ExpectedSlots> &&
+                  !single_member_accepts_emplace_helper_v<Helper, Members> &&
+                  requires { _target.emplace(Helper{_slots}); }) {
+      _target.emplace(Helper{_slots});
+    } else {
+      _target.emplace(reconstruct_from_slots<CleanS, 0>(_slots));
+    }
   }
 }
 

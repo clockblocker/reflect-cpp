@@ -2,6 +2,7 @@
 #define RFL_JSON_READ_HPP_
 
 #include <iosfwd>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -96,6 +97,134 @@ Result<T> read_direct_root(const std::string_view _sv,
   DirectRootStateGuard root_guard(!_with_flags);
   const char* const end = _sv.data() + _sv.size();
   const char* const start_p = skip_ws_fast(_sv.data(), end);
+#ifndef REFLECTCPP_USE_STD_EXPECTED
+  using Builder = rfl::internal::cpp20::ResultBuilderAccess;
+  Result<T> res = Builder::make_uninit<T>();
+  if constexpr (is_direct_struct_v<T, ReaderProcessors>) {
+    constexpr bool kFastErr = ReaderT::template kCanFastErr<T>;
+    std::conditional_t<kFastErr, typename ReaderT::DirectFastErr, int>
+        fast_err{};
+    typename ReaderT::DirectFastErr* fast_err_ptr = nullptr;
+    if constexpr (kFastErr) {
+      fast_err_ptr = &fast_err;
+    }
+    const char* p = nullptr;
+    if (start_p < end && *start_p == '{') [[likely]] {
+      if constexpr (rfl::internal::direct::is_default_init_safe<T>()) {
+        ::new (Builder::raw_storage(res)) T();
+        Builder::mark_value(res);
+        p = ReaderT::template read_struct<true, T>(start_p, end, *res, 0,
+                                                   nullptr, fast_err_ptr,
+                                                   /*_fresh_default=*/true);
+      } else {
+        rfl::internal::direct::DirectRawSlot<T> raw_slot{
+            Builder::raw_storage(res), false};
+        p = ReaderT::template read_struct<false, T>(start_p, end, raw_slot, 0,
+                                                    nullptr, fast_err_ptr);
+        if (raw_slot.constructed) {
+          Builder::mark_value(res);
+        }
+      }
+    }
+    std::uint64_t missing_mask = 0ULL;
+    bool has_unused = false;
+    if constexpr (kFastErr) {
+      missing_mask = fast_err.missing_mask;
+      if constexpr (ReaderT::kNoExtraFields) {
+        has_unused = fast_err.has_unused_key;
+      }
+    }
+    if (p) [[likely]] {
+      p = skip_ws_fast(p, end);
+      if (p == end && !has_unused && missing_mask == 0ULL) [[likely]] {
+        return res;
+      }
+    }
+    Builder::destroy_value_to_uninit(res);
+    using M = typename ReaderT::template StructMeta<T>;
+    static constexpr DirectReadErrorMeta kErrMeta{
+        DiagT::template diag_fn_for<T>(),
+        kFastErr ? M::Names::names_.data() : nullptr,
+        kFastErr ? M::kN : 0U,
+        ReaderT::kFailFast,
+        kFastErr ? ReaderT::kNoExtraFields : false,
+        kFastErr ? (M::kDefaultIfMissing || M::kHasDefaultVal) : false,
+    };
+    const DirectFastErrNoExtra* no_extra_ptr = nullptr;
+    if constexpr (kFastErr && ReaderT::kNoExtraFields) {
+      no_extra_ptr = &fast_err;
+    }
+    if constexpr (_with_flags) {
+      finish_direct_read_error_flags_into_cold(
+          Builder::raw_storage(res), kErrMeta, _sv, _raw_json, _flag, start_p,
+          p, missing_mask, no_extra_ptr);
+    } else {
+      finish_direct_read_error_into_cold(Builder::raw_storage(res), kErrMeta,
+                                         _sv, start_p, p, missing_mask,
+                                         no_extra_ptr);
+    }
+    Builder::mark_error(res);
+    return res;
+  } else if constexpr (rfl::internal::direct::is_default_init_safe<T>()) {
+    ::new (Builder::raw_storage(res)) T();
+    Builder::mark_value(res);
+    const char* p = ReaderT::read_val_fresh(start_p, end, *res, 0);
+    if (p) [[likely]] {
+      p = skip_ws_fast(p, end);
+      if (p == end) [[likely]] {
+        return res;
+      }
+    }
+    Builder::destroy_value_to_uninit(res);
+    static constexpr DirectReadErrorMeta kErrMeta{
+        DiagT::template diag_fn_for<T>(),
+        nullptr,
+        0U,
+        ReaderT::kFailFast,
+        false,
+        false,
+    };
+    if constexpr (_with_flags) {
+      finish_direct_read_error_flags_into_cold(
+          Builder::raw_storage(res), kErrMeta, _sv, _raw_json, _flag, start_p,
+          p, 0ULL, nullptr);
+    } else {
+      finish_direct_read_error_into_cold(Builder::raw_storage(res), kErrMeta,
+                                         _sv, start_p, p, 0ULL, nullptr);
+    }
+    Builder::mark_error(res);
+    return res;
+  } else {
+    std::optional<T> out;
+    const char* p = ReaderT::read_val_opt(start_p, end, out, 0);
+    if (p) [[likely]] {
+      p = skip_ws_fast(p, end);
+      if (p == end) [[likely]] {
+        ::new (Builder::raw_storage(res)) T(std::move(*out));
+        Builder::mark_value(res);
+        return res;
+      }
+    }
+    static constexpr DirectReadErrorMeta kErrMeta{
+        DiagT::template diag_fn_for<T>(),
+        nullptr,
+        0U,
+        ReaderT::kFailFast,
+        false,
+        false,
+    };
+    if constexpr (_with_flags) {
+      finish_direct_read_error_flags_into_cold(
+          Builder::raw_storage(res), kErrMeta, _sv, _raw_json, _flag, start_p,
+          p, 0ULL, nullptr);
+    } else {
+      finish_direct_read_error_into_cold(Builder::raw_storage(res), kErrMeta,
+                                         _sv, start_p, p, 0ULL, nullptr);
+    }
+    Builder::mark_error(res);
+    return res;
+  }
+#else
   std::optional<T> out;
   if constexpr (ReaderT::template kCanFastErr<T>) {
     typename ReaderT::DirectFastErr fast_err{};
@@ -107,8 +236,12 @@ Result<T> read_direct_root(const std::string_view _sv,
                                                    nullptr, &fast_err,
                                                    /*_fresh_default=*/true);
       } else {
-        p = ReaderT::template read_struct<false, T>(start_p, end, out, 0,
-                                                    nullptr, &fast_err);
+        rfl::internal::direct::ScopedDirectRawSlot<T> raw_tmp;
+        p = ReaderT::template read_struct<false, T>(start_p, end, raw_tmp.raw,
+                                                    0, nullptr, &fast_err);
+        if (p && raw_tmp.raw.constructed) {
+          out.emplace(std::move(*raw_tmp));
+        }
       }
     }
     if (p) [[likely]] {
@@ -166,6 +299,7 @@ Result<T> read_direct_root(const std::string_view _sv,
                                                  0ULL, nullptr));
     }
   }
+#endif
 }
 
 template <class T, class ReaderProcessors>

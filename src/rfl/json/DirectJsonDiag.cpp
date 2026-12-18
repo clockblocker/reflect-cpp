@@ -291,6 +291,26 @@ RFL_COLD Error finish_direct_read_error_cold(
                                              _no_extra_err);
 }
 
+RFL_COLD void finish_direct_read_error_flags_into_cold(
+    void* const _err_storage, const DirectReadErrorMeta& _meta,
+    const std::string_view _sv, const std::string_view _raw_json,
+    const ReadFlag _flag, const char* const _start_p, const char* const _end_p,
+    const std::uint64_t _missing_mask,
+    const DirectFastErrNoExtra* const _no_extra_err) {
+  ::new (_err_storage) Error(finish_direct_read_error_flags_cold(
+      _meta, _sv, _raw_json, _flag, _start_p, _end_p, _missing_mask,
+      _no_extra_err));
+}
+
+RFL_COLD void finish_direct_read_error_into_cold(
+    void* const _err_storage, const DirectReadErrorMeta& _meta,
+    const std::string_view _sv, const char* const _start_p,
+    const char* const _end_p, const std::uint64_t _missing_mask,
+    const DirectFastErrNoExtra* const _no_extra_err) {
+  ::new (_err_storage) Error(finish_direct_read_error_flags_cold(
+      _meta, _sv, _sv, 0U, _start_p, _end_p, _missing_mask, _no_extra_err));
+}
+
 namespace {
 
 RFL_COLD const char* read_escaped_key_and_dispatch_cold(

@@ -16,6 +16,7 @@
 #include "exceptions.hpp"
 
 #include "cold.hpp"
+#include "noinline.hpp"
 
 namespace rfl::internal {
 
@@ -300,7 +301,7 @@ class Error {
     return Error(std::move(msg), std::move(det));
   }
 
-  void destroy() noexcept {
+  RFL_COLD RFL_NOINLINE void destroy() noexcept {
     if (!is_lazy()) [[likely]] {
       storage_.what.~basic_string();
       if (details_tag_ != 0) [[unlikely]] {
@@ -315,7 +316,7 @@ class Error {
     }
   }
 
-  void copy_from(const Error& _e) {
+  RFL_COLD RFL_NOINLINE void copy_from(const Error& _e) {
     if (!_e.is_lazy()) [[likely]] {
       new (&storage_.what) std::string(_e.storage_.what);
       if (_e.details_tag_ != 0) [[unlikely]] {
@@ -341,7 +342,7 @@ class Error {
     }
   }
 
-  void move_from(Error&& _e) noexcept {
+  RFL_COLD RFL_NOINLINE void move_from(Error&& _e) noexcept {
     if (!_e.is_lazy()) [[likely]] {
       new (&storage_.what) std::string(std::move(_e.storage_.what));
       details_tag_ = std::exchange(_e.details_tag_, std::uintptr_t{0});

@@ -301,11 +301,11 @@ struct DirectJsonReaderVariants {
               if (res_end) _target.emplace(std::move(alt));
             }
           } else {
-            std::optional<CleanAlt> alt_opt;
+            direct::ScopedDirectRawSlot<CleanAlt> alt_raw;
             res_end =
                 DirectReader::template read_struct_fields<false, CleanAlt>(
-                    field_p, _end, alt_opt, _depth + 1, ign);
-            if (res_end) assign_or_emplace(std::move(*alt_opt));
+                    field_p, _end, alt_raw.raw, _depth + 1, ign);
+            if (res_end) assign_or_emplace(std::move(*alt_raw));
           }
         } else if constexpr (direct::is_direct_empty_struct_v<CleanAlt> &&
                              std::is_default_constructible_v<CleanAlt>) {
