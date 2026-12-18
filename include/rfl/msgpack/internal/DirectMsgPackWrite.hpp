@@ -47,6 +47,7 @@
 #include "../../visit.hpp"
 #include "../Raw.hpp"
 #include "DirectMsgPackBuf.hpp"
+#include "DirectMsgPackTraits.hpp"
 #include "NativeMsgPack.hpp"
 
 namespace rfl::msgpack::native::internal {
@@ -112,7 +113,8 @@ consteval MpFieldKind mp_write_field_kind() noexcept {
   using U = std::remove_cvref_t<T>;
   if constexpr (rfl::internal::is_extra_fields_v<U>) {
     return MpFieldKind::ExtraFields;
-  } else if constexpr (direct::has_effective_write_reflector_v<U>) {
+  } else if constexpr (has_direct_codec_write_v<U> ||
+                       direct::has_effective_write_reflector_v<U>) {
     return MpFieldKind::Custom;
   } else if constexpr (std::is_same_v<U, bool>) {
     return MpFieldKind::Bool;
@@ -288,6 +290,27 @@ struct is_std_array_of_f64<std::array<double, _N>> : std::true_type {
   static constexpr std::size_t size = _N;
 };
 
+template <class FieldT>
+inline bool mp_is_empty_custom_field_fn(const void* _ptr) {
+  if constexpr (has_direct_codec_is_empty_v<FieldT>) {
+    return DirectCodec<FieldT>::is_empty(*static_cast<const FieldT*>(_ptr));
+  } else {
+    return parsing::is_empty(*static_cast<const FieldT*>(_ptr));
+  }
+}
+
+template <class ExtraT>
+inline std::size_t mp_extra_count_fn(const void* _ptr) {
+  return static_cast<const ExtraT*>(_ptr)->size();
+}
+
+template <class ExtraT>
+inline void mp_extra_keys_fn(DirectMsgPackBuf& _buf, const void* _ptr) {
+  for (const auto& [ek, _] : *static_cast<const ExtraT*>(_ptr)) {
+    _buf.write_str(ek.data(), ek.size());
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Table-Driven Layer-A Direct MessagePack Writer
 // ---------------------------------------------------------------------------
@@ -296,6 +319,17 @@ template <class ProcessorsType>
 struct DirectMsgPackWrite {
   static constexpr bool kAllRequired =
       rfl::internal::no_optionals_v<ProcessorsType>;
+
+  template <class T>
+  static constexpr bool kIsDirectStruct =
+      direct::is_direct_struct_base_v<T, ProcessorsType> &&
+      !has_direct_codec_write_v<std::remove_cvref_t<T>>;
+
+  template <class T>
+  static constexpr bool kIsDirectNamedTuple =
+      is_direct_mp_named_tuple_base_v<T> &&
+      !direct::has_effective_write_reflector_v<std::remove_cvref_t<T>> &&
+      !has_direct_codec_write_v<std::remove_cvref_t<T>>;
 
   template <class T>
   RFL_COLD static void write_fallback(DirectMsgPackBuf& _buf, const T& _v) {
@@ -314,14 +348,18 @@ struct DirectMsgPackWrite {
     write_val(_buf, *static_cast<const FieldT*>(_ptr));
   }
 
-  template <class FieldT>
-  static bool is_empty_custom_field_fn(const void* _ptr) {
-    return parsing::is_empty(*static_cast<const FieldT*>(_ptr));
-  }
-
-  template <class ExtraT>
-  static std::size_t extra_count_fn(const void* _ptr) {
-    return static_cast<const ExtraT*>(_ptr)->size();
+  template <class CleanF>
+  static consteval MpWriteCustomFn select_custom_field_write_fn() noexcept {
+    using FieldCanonPs =
+        direct_mp_writer_field_processors_t<CleanF, ProcessorsType>;
+    using FW = DirectMsgPackWrite<FieldCanonPs>;
+    if constexpr (FW::template kIsDirectStruct<CleanF>) {
+      return &FW::template write_struct_fn<CleanF>;
+    } else if constexpr (FW::template kIsDirectNamedTuple<CleanF>) {
+      return &FW::template write_named_tuple_fn<CleanF>;
+    } else {
+      return &FW::template write_custom_field_fn<CleanF>;
+    }
   }
 
   template <class ExtraT>
@@ -329,13 +367,6 @@ struct DirectMsgPackWrite {
     for (const auto& [ek, ev] : *static_cast<const ExtraT*>(_ptr)) {
       _buf.write_str(ek.data(), ek.size());
       write_val(_buf, ev);
-    }
-  }
-
-  template <class ExtraT>
-  static void extra_keys_fn(DirectMsgPackBuf& _buf, const void* _ptr) {
-    for (const auto& [ek, _] : *static_cast<const ExtraT*>(_ptr)) {
-      _buf.write_str(ek.data(), ek.size());
     }
   }
 
@@ -375,7 +406,11 @@ struct DirectMsgPackWrite {
              } else if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
                arr[_is].kind = MpFieldKind::ExtraFields;
              } else {
-               constexpr bool kAlways = M::kAlwaysEmitArr[_is];
+               constexpr bool kAlways =
+                   kAllRequired
+                       ? M::kAlwaysEmitArr[_is]
+                       : (M::kAlwaysEmitArr[_is] &&
+                          !has_direct_codec_is_empty_v<CleanF>);
                constexpr bool kIsSkipSer =
                    direct::is_skip_serialization_v<CleanF>;
                if constexpr (kIsSkipSer && !kAlways) {
@@ -431,22 +466,23 @@ struct DirectMsgPackWrite {
     static constexpr std::size_t kBlobCap =
         kFieldInfo.total_key_bytes > 0U ? kFieldInfo.total_key_bytes : 1U;
 
-    static constexpr std::array<std::byte, kBlobCap> kKeysBlob = []() consteval {
-      std::array<std::byte, kBlobCap> blob{};
-      for (std::size_t i = 0; i < kN; ++i) {
-        if (kFieldInfo.entries[i].key_size > 0U) {
-          mp_encode_str_into(blob.data() + kFieldInfo.entries[i].key_offset,
-                             Names::names_[i]);
-        }
-      }
-      return blob;
-    }();
+    struct PlanData {
+      std::array<std::byte, kBlobCap> keys_blob{};
+      std::array<MpWriteFieldDesc, kN> descs{};
+    };
 
-    static constexpr std::array<MpWriteFieldDesc, kN> kDescs =
+    static constexpr PlanData kData =
         []<class... Fs, std::size_t... _is>(
             rfl::internal::MemberTypeList<Fs...>,
             std::index_sequence<_is...>) consteval {
-          std::array<MpWriteFieldDesc, kN> out{};
+          PlanData data{};
+          for (std::size_t i = 0; i < kN; ++i) {
+            if (kFieldInfo.entries[i].key_size > 0U) {
+              mp_encode_str_into(
+                  data.keys_blob.data() + kFieldInfo.entries[i].key_offset,
+                  Names::names_[i]);
+            }
+          }
           (([&]() {
              using CleanF = std::remove_cvref_t<Fs>;
              const auto& e = kFieldInfo.entries[_is];
@@ -457,16 +493,16 @@ struct DirectMsgPackWrite {
              d.flags = e.flags;
              if constexpr (kFieldInfo.entries[_is].kind ==
                            MpFieldKind::Custom) {
-               d.write_fn = &write_custom_field_fn<CleanF>;
+               d.write_fn = select_custom_field_write_fn<CleanF>();
                if constexpr ((kFieldInfo.entries[_is].flags &
                               kMpWriteAlwaysEmit) == 0U) {
-                 d.is_empty_fn = &is_empty_custom_field_fn<CleanF>;
+                 d.is_empty_fn = &mp_is_empty_custom_field_fn<CleanF>;
                }
              }
-             out[_is] = d;
+             data.descs[_is] = d;
            }()),
            ...);
-          return out;
+          return data;
         }(FlatList{}, std::make_index_sequence<kN>{});
 
     static constexpr MpExtraCountFn kExtraCountFn = []() consteval {
@@ -474,7 +510,7 @@ struct DirectMsgPackWrite {
         using ExtraT = std::remove_cvref_t<typename direct::DirectFieldPtrs<
             FlatList, true>::template elem_t<static_cast<std::size_t>(
             kPosExtra)>>;
-        return &extra_count_fn<ExtraT>;
+        return &mp_extra_count_fn<ExtraT>;
       } else {
         return MpExtraCountFn{nullptr};
       }
@@ -496,7 +532,7 @@ struct DirectMsgPackWrite {
         using ExtraT = std::remove_cvref_t<typename direct::DirectFieldPtrs<
             FlatList, true>::template elem_t<static_cast<std::size_t>(
             kPosExtra)>>;
-        return &extra_keys_fn<ExtraT>;
+        return &mp_extra_keys_fn<ExtraT>;
       } else {
         return MpExtraWriteFn{nullptr};
       }
@@ -514,14 +550,205 @@ struct DirectMsgPackWrite {
     }();
 
     static constexpr MpWritePlan kPlan{
-        kKeysBlob.data(),
+        kData.keys_blob.data(),
         kFieldInfo.total_key_bytes,
         kFieldInfo.max_fixed_bytes,
         static_cast<std::uint16_t>(kN),
         kFieldInfo.fixed_emit_count,
         static_cast<std::int16_t>(kPosExtra),
         kFieldInfo.all_fixed_emit,
-        kDescs.data(),
+        kData.descs.data(),
+        kExtraCountFn,
+        kExtraPairsFn,
+        kExtraKeysFn,
+        kExtraValsFn,
+    };
+  };
+
+  template <class NT>
+  struct NamedTuplePlanHolder;
+
+  template <class... FieldTypes>
+  struct NamedTuplePlanHolder<rfl::NamedTuple<FieldTypes...>> {
+    using NT = rfl::NamedTuple<FieldTypes...>;
+    using ValueList = named_tuple_value_list_t<NT>;
+    static constexpr std::size_t kN = sizeof...(FieldTypes);
+    static constexpr int kPosExtra = NT::pos_extra_fields();
+    static constexpr std::array<std::string_view, kN> kNames{
+        std::remove_cvref_t<FieldTypes>::name()...};
+
+    static constexpr auto kFieldInfo =
+        []<class... Fs, std::size_t... _is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<_is...>) consteval {
+          struct Entry {
+            std::uint32_t key_offset = 0;
+            std::uint16_t key_size = 0;
+            MpFieldKind kind = MpFieldKind::Custom;
+            std::uint8_t flags = 0;
+            bool skip_completely = false;
+          };
+          std::array<Entry, kN> arr{};
+          std::uint32_t blob_off = 0;
+          (([&]() {
+             using CleanF = std::remove_cvref_t<Fs>;
+             if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
+               arr[_is].kind = MpFieldKind::ExtraFields;
+             } else {
+               constexpr bool kIsSkipSer =
+                   direct::is_skip_serialization_v<CleanF>;
+               constexpr bool kAlways =
+                   kAllRequired ||
+                   (!kIsSkipSer && !has_direct_codec_is_empty_v<CleanF> &&
+                    parsing::is_required<const CleanF*, false>());
+               if constexpr (kIsSkipSer && !kAlways) {
+                 arr[_is].kind = MpFieldKind::SkipField;
+                 arr[_is].skip_completely = true;
+               } else {
+                 const std::size_t ksz = mp_encoded_str_size(kNames[_is].size());
+                 arr[_is].key_offset = blob_off;
+                 arr[_is].key_size = static_cast<std::uint16_t>(ksz);
+                 blob_off += static_cast<std::uint32_t>(ksz);
+                 if constexpr (kIsSkipSer) {
+                   arr[_is].kind = MpFieldKind::SkipField;
+                   arr[_is].flags = kMpWriteAlwaysEmit | kMpWriteNullInstead;
+                 } else {
+                   arr[_is].kind = mp_write_field_kind<CleanF>();
+                   arr[_is].flags = kAlways ? kMpWriteAlwaysEmit : 0U;
+                 }
+               }
+             }
+           }()),
+           ...);
+          struct Result {
+            std::array<Entry, kN> entries{};
+            std::uint32_t total_key_bytes = 0;
+            std::uint32_t max_fixed_bytes = 0;
+            std::uint16_t fixed_emit_count = 0;
+            bool all_fixed_emit = true;
+          };
+          Result r{};
+          r.entries = arr;
+          r.total_key_bytes = blob_off;
+          r.all_fixed_emit = (kPosExtra < 0);
+          std::uint16_t cnt = 0;
+          std::uint32_t max_fixed = 0;
+          for (std::size_t i = 0; i < kN; ++i) {
+            if (arr[i].skip_completely ||
+                arr[i].kind == MpFieldKind::ExtraFields) {
+              continue;
+            }
+            ++cnt;
+            max_fixed += static_cast<std::uint32_t>(arr[i].key_size) +
+                         mp_field_max_fixed_val_bytes(arr[i].kind);
+            if ((arr[i].flags & kMpWriteAlwaysEmit) == 0U) {
+              r.all_fixed_emit = false;
+            }
+          }
+          r.max_fixed_bytes = max_fixed;
+          r.fixed_emit_count = cnt;
+          return r;
+        }(ValueList{}, std::make_index_sequence<kN>{});
+
+    static constexpr std::size_t kBlobCap =
+        kFieldInfo.total_key_bytes > 0U ? kFieldInfo.total_key_bytes : 1U;
+
+    struct PlanData {
+      std::array<std::byte, kBlobCap> keys_blob{};
+      std::array<MpWriteFieldDesc, kN> descs{};
+    };
+
+    static constexpr PlanData kData =
+        []<class... Fs, std::size_t... _is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<_is...>) consteval {
+          PlanData data{};
+          for (std::size_t i = 0; i < kN; ++i) {
+            if (kFieldInfo.entries[i].key_size > 0U) {
+              mp_encode_str_into(
+                  data.keys_blob.data() + kFieldInfo.entries[i].key_offset,
+                  kNames[i]);
+            }
+          }
+          (([&]() {
+             using CleanF = std::remove_cvref_t<Fs>;
+             const auto& e = kFieldInfo.entries[_is];
+             MpWriteFieldDesc d{};
+             d.key_offset = e.key_offset;
+             d.key_size = e.key_size;
+             d.kind = e.kind;
+             d.flags = e.flags;
+             if constexpr (kFieldInfo.entries[_is].kind ==
+                           MpFieldKind::Custom) {
+               d.write_fn = select_custom_field_write_fn<CleanF>();
+               if constexpr ((kFieldInfo.entries[_is].flags &
+                              kMpWriteAlwaysEmit) == 0U) {
+                 d.is_empty_fn = &mp_is_empty_custom_field_fn<CleanF>;
+               }
+             }
+             data.descs[_is] = d;
+           }()),
+           ...);
+          return data;
+        }(ValueList{}, std::make_index_sequence<kN>{});
+
+    static constexpr MpExtraCountFn kExtraCountFn = []() consteval {
+      if constexpr (kPosExtra >= 0) {
+        using ExtraT = std::remove_cvref_t<
+            rfl::internal::nth_element_t<static_cast<std::size_t>(kPosExtra),
+                                         typename std::remove_cvref_t<
+                                             FieldTypes>::Type...>>;
+        return &mp_extra_count_fn<ExtraT>;
+      } else {
+        return MpExtraCountFn{nullptr};
+      }
+    }();
+
+    static constexpr MpExtraWriteFn kExtraPairsFn = []() consteval {
+      if constexpr (kPosExtra >= 0) {
+        using ExtraT = std::remove_cvref_t<
+            rfl::internal::nth_element_t<static_cast<std::size_t>(kPosExtra),
+                                         typename std::remove_cvref_t<
+                                             FieldTypes>::Type...>>;
+        return &extra_pairs_fn<ExtraT>;
+      } else {
+        return MpExtraWriteFn{nullptr};
+      }
+    }();
+
+    static constexpr MpExtraWriteFn kExtraKeysFn = []() consteval {
+      if constexpr (kPosExtra >= 0) {
+        using ExtraT = std::remove_cvref_t<
+            rfl::internal::nth_element_t<static_cast<std::size_t>(kPosExtra),
+                                         typename std::remove_cvref_t<
+                                             FieldTypes>::Type...>>;
+        return &mp_extra_keys_fn<ExtraT>;
+      } else {
+        return MpExtraWriteFn{nullptr};
+      }
+    }();
+
+    static constexpr MpExtraWriteFn kExtraValsFn = []() consteval {
+      if constexpr (kPosExtra >= 0) {
+        using ExtraT = std::remove_cvref_t<
+            rfl::internal::nth_element_t<static_cast<std::size_t>(kPosExtra),
+                                         typename std::remove_cvref_t<
+                                             FieldTypes>::Type...>>;
+        return &extra_vals_fn<ExtraT>;
+      } else {
+        return MpExtraWriteFn{nullptr};
+      }
+    }();
+
+    static constexpr MpWritePlan kPlan{
+        kData.keys_blob.data(),
+        kFieldInfo.total_key_bytes,
+        kFieldInfo.max_fixed_bytes,
+        static_cast<std::uint16_t>(kN),
+        kFieldInfo.fixed_emit_count,
+        static_cast<std::int16_t>(kPosExtra),
+        kFieldInfo.all_fixed_emit,
+        kData.descs.data(),
         kExtraCountFn,
         kExtraPairsFn,
         kExtraKeysFn,
@@ -530,18 +757,37 @@ struct DirectMsgPackWrite {
   };
 
   template <class CleanS>
-  RFL_NOINLINE static void write_struct_outlined(
+  RFL_NOINLINE static void write_struct_fn(DirectMsgPackBuf& _buf,
+                                           const void* _ptr) {
+    const auto refs =
+        direct::tie_flattened_fields(*static_cast<const CleanS*>(_ptr));
+    mp_write_struct_table(_buf, &PlanHolder<CleanS>::kPlan, refs.ptrs, nullptr);
+  }
+
+  template <class CleanS>
+  RFL_NOINLINE static void write_struct_prefixed(
       DirectMsgPackBuf& _buf, const CleanS& _s,
-      const MpTaggedPrefix* _prefix = nullptr) {
+      const MpTaggedPrefix* _prefix) {
     const auto refs = direct::tie_flattened_fields(_s);
     mp_write_struct_table(_buf, &PlanHolder<CleanS>::kPlan, refs.ptrs, _prefix);
+  }
+
+  template <class NT>
+  RFL_NOINLINE static void write_named_tuple_fn(DirectMsgPackBuf& _buf,
+                                                const void* _ptr) {
+    const auto& vals = static_cast<const NT*>(_ptr)->values();
+    const void* ptrs[NT::size()];
+    [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+      ((ptrs[_is] = std::addressof(rfl::get<_is>(vals))), ...);
+    }(std::make_index_sequence<NT::size()>{});
+    mp_write_struct_table(_buf, &NamedTuplePlanHolder<NT>::kPlan, ptrs,
+                          nullptr);
   }
 
   template <rfl::internal::StringLiteral _disc, class Alt>
   static void write_tagged_union_alt(DirectMsgPackBuf& _buf, const Alt& _v) {
     using CleanAlt = std::remove_cvref_t<Alt>;
-    constexpr bool kIsDirect =
-        direct::is_direct_struct_base_v<CleanAlt, ProcessorsType>;
+    constexpr bool kIsDirect = kIsDirectStruct<CleanAlt>;
     constexpr bool kOwnsDisc =
         direct::tagged_union_owns_disc_v<CleanAlt, _disc, kIsDirect>;
     if constexpr (kOwnsDisc) {
@@ -578,7 +824,7 @@ struct DirectMsgPackWrite {
           static_cast<std::uint32_t>(kPackedTag.kSize),
       };
       if constexpr (kIsDirect) {
-        write_struct_outlined(_buf, _v, &kPrefix);
+        write_struct_prefixed(_buf, _v, &kPrefix);
       } else {
         mp_write_tagged_empty(_buf, &kPrefix);
       }
@@ -613,6 +859,9 @@ struct DirectMsgPackWrite {
     if constexpr (std::is_same_v<U, rfl::msgpack::Raw>) {
       _buf.write_raw_bytes(_v.bytes().data(), _v.bytes().size(),
                            _v.is_record_encoded());
+    } else if constexpr (has_direct_codec_write_v<U>) {
+      DirectWriter dw(_buf);
+      DirectCodec<U>::write(_v, dw);
     } else if constexpr (direct::has_effective_write_reflector_v<U>) {
       if constexpr (requires { typename Reflector<U>::ReflType; }) {
         using ReflT = std::remove_cvref_t<typename Reflector<U>::ReflType>;
@@ -822,9 +1071,12 @@ struct DirectMsgPackWrite {
         const ReflT& reflected = r;
         write_val(_buf, reflected);
       }
-    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType>) {
-      write_struct_outlined(_buf, _v, nullptr);
-    } else if constexpr (direct::is_direct_empty_struct_v<U>) {
+    } else if constexpr (kIsDirectStruct<U>) {
+      write_struct_fn<U>(_buf, std::addressof(_v));
+    } else if constexpr (kIsDirectNamedTuple<U>) {
+      write_named_tuple_fn<U>(_buf, std::addressof(_v));
+    } else if constexpr (direct::is_direct_empty_struct_v<U> ||
+                         is_direct_mp_empty_named_tuple_v<U>) {
       mp_write_empty_struct(_buf);
     } else {
       write_fallback(_buf, _v);

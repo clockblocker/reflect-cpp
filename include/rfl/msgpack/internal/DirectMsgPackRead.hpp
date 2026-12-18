@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -43,6 +44,7 @@
 #include "../../internal/fail_fast_v.hpp"
 #include "../../internal/has_reflection_type_v.hpp"
 #include "../../internal/has_reflector.hpp"
+#include "../../internal/is_default_val_v.hpp"
 #include "../../internal/is_extra_fields.hpp"
 #include "../../internal/is_literal.hpp"
 #include "../../internal/is_validator.hpp"
@@ -57,6 +59,7 @@
 #include "../../parsing/wrap_error.hpp"
 #include "../Raw.hpp"
 #include "DirectMsgPackBuf.hpp"
+#include "DirectMsgPackTraits.hpp"
 #include "NativeMsgPack.hpp"
 
 namespace rfl::msgpack::native::internal {
@@ -70,7 +73,8 @@ consteval MpFieldKind mp_read_field_kind() noexcept {
     return MpFieldKind::ExtraFields;
   } else if constexpr (std::is_same_v<U, rfl::msgpack::Raw>) {
     return MpFieldKind::Raw;
-  } else if constexpr (Reader::template has_custom_constructor<U> ||
+  } else if constexpr (has_direct_codec_read_v<U> ||
+                       Reader::template has_custom_constructor<U> ||
                        direct::has_effective_read_reflector_v<U>) {
     return MpFieldKind::Custom;
   } else if constexpr (std::is_same_v<U, bool>) {
@@ -195,6 +199,245 @@ consteval MpFieldKind mp_read_field_kind() noexcept {
 }
 
 // ---------------------------------------------------------------------------
+// ProcessorsType-Independent DirectCodec & Slots-Mode Helpers
+// ---------------------------------------------------------------------------
+
+template <class U>
+inline bool read_direct_codec_opt(MpReadCtx& _ctx, std::optional<U>& _out) {
+  rfl::msgpack::Raw raw;
+  if (!mp_read_raw(_ctx, raw)) return false;
+  constexpr bool kNothrow =
+      noexcept(DirectCodec<U>::from_raw(std::move(raw))) &&
+      std::is_nothrow_move_constructible_v<U>;
+  auto apply = [&]() -> bool {
+    auto converted = DirectCodec<U>::from_raw(std::move(raw));
+    if constexpr (direct::is_result_v<decltype(converted)>) {
+      if (!converted) [[unlikely]] {
+        _ctx.err = std::move(converted).error();
+        return false;
+      }
+      _out.emplace(std::move(*converted));
+    } else {
+      _out.emplace(std::move(converted));
+    }
+    return true;
+  };
+  if constexpr (kNothrow) {
+    return apply();
+  } else {
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      return apply();
+#if RFL_HAS_EXCEPTIONS
+    } catch (const std::exception& e) {
+      _ctx.err = Error(e.what());
+      return false;
+    } catch (...) {
+      _ctx.err = Error("Unknown exception while constructing DirectCodec type.");
+      return false;
+    }
+#endif
+  }
+}
+
+template <class U>
+inline bool read_direct_codec_in_place(MpReadCtx& _ctx, U& _out) {
+  rfl::msgpack::Raw raw;
+  if (!mp_read_raw(_ctx, raw)) return false;
+  constexpr bool kNothrow =
+      noexcept(DirectCodec<U>::from_raw(std::move(raw))) &&
+      std::is_nothrow_move_assignable_v<U>;
+  auto apply = [&]() -> bool {
+    auto converted = DirectCodec<U>::from_raw(std::move(raw));
+    if constexpr (direct::is_result_v<decltype(converted)>) {
+      if (!converted) [[unlikely]] {
+        _ctx.err = std::move(converted).error();
+        return false;
+      }
+      _out = std::move(*converted);
+    } else {
+      _out = std::move(converted);
+    }
+    return true;
+  };
+  if constexpr (kNothrow) {
+    return apply();
+  } else {
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      return apply();
+#if RFL_HAS_EXCEPTIONS
+    } catch (const std::exception& e) {
+      _ctx.err = Error(e.what());
+      return false;
+    } catch (...) {
+      _ctx.err = Error("Unknown exception while constructing DirectCodec type.");
+      return false;
+    }
+#endif
+  }
+}
+
+template <class CleanS, bool _fill_optional>
+RFL_NOINLINE bool read_struct_slots_into_raw(
+    MpReadCtx& _ctx, const MpReadPlan* _plan, void* _raw_out,
+    const std::string_view* _ignored_key) {
+  using FlatList = direct::flattened_field_type_list_t<CleanS>;
+  constexpr std::size_t kN =
+      rfl::internal::direct_flattened_field_count_v<CleanS>;
+  constexpr int kPosExtra = direct::extra_fields_info<FlatList>::pos_;
+  direct::DirectStructSlots<CleanS> flat_slots;
+  void* ptrs[kN];
+  [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+    ((ptrs[_is] = std::addressof(direct::get_slot<_is>(flat_slots))), ...);
+  }(std::make_index_sequence<kN>{});
+  if (!mp_read_struct_table(_ctx, _plan, ptrs, _ignored_key)) {
+    return false;
+  }
+  if constexpr (_fill_optional) {
+    if (!direct::fill_unseen_slots_by_struct_cold<CleanS>(flat_slots)) {
+      mp_set_default_opt_err(_ctx);
+      return false;
+    }
+  }
+  if constexpr (kPosExtra >= 0) {
+    auto& ex =
+        direct::get_slot<static_cast<std::size_t>(kPosExtra)>(flat_slots);
+    if (!ex.has_value()) ex.emplace();
+  }
+  direct::DirectRawSlot<CleanS> raw_slot{_raw_out, false};
+  constexpr bool kNothrowReconstruct =
+      []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+        return (true && ... &&
+                std::is_nothrow_move_constructible_v<std::remove_cvref_t<Fs>>);
+      }(FlatList{});
+  if constexpr (kNothrowReconstruct) {
+    direct::emplace_reconstructed_from_slots<CleanS>(raw_slot, flat_slots);
+  } else {
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      direct::emplace_reconstructed_from_slots<CleanS>(raw_slot, flat_slots);
+#if RFL_HAS_EXCEPTIONS
+    } catch (const std::exception& e) {
+      _ctx.err = Error(e.what());
+      return false;
+    } catch (...) {
+      mp_set_default_opt_err(_ctx);
+      return false;
+    }
+#endif
+  }
+  return true;
+}
+
+template <class NT>
+struct DirectNamedTupleSlots
+    : direct::DirectFlatSlots<named_tuple_value_list_t<NT>> {};
+
+template <class NT>
+RFL_COLD inline bool fill_unseen_named_tuple_slots_cold(
+    DirectNamedTupleSlots<NT>& _nt_slots) {
+  constexpr std::size_t kN = NT::size();
+  constexpr int kPosExtra = NT::pos_extra_fields();
+  bool init_ok = true;
+  [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+    auto fill_one = [&]<std::size_t _i>() {
+      if (!init_ok) return;
+      if constexpr (static_cast<int>(_i) != kPosExtra) {
+        auto& sl = _nt_slots.template get<_i>();
+        if (!sl.has_value()) {
+          using FT = typename std::remove_cvref_t<decltype(sl)>::value_type;
+          if constexpr (std::is_default_constructible_v<FT>) {
+#if RFL_HAS_EXCEPTIONS
+            try {
+#endif
+              sl.emplace();
+#if RFL_HAS_EXCEPTIONS
+            } catch (...) {
+              init_ok = false;
+            }
+#endif
+          } else {
+            init_ok = false;
+          }
+        }
+      }
+    };
+    (fill_one.template operator()<_is>(), ...);
+  }(std::make_index_sequence<kN>{});
+  return init_ok;
+}
+
+template <class... FieldTypes, std::size_t... _is>
+RFL_ALWAYS_INLINE void emplace_named_tuple_from_slots_impl(
+    void* _raw_out,
+    DirectNamedTupleSlots<rfl::NamedTuple<FieldTypes...>>& _nt_slots,
+    std::index_sequence<_is...>) {
+  if constexpr (sizeof...(FieldTypes) == 1U) {
+    ::new (_raw_out) rfl::NamedTuple<FieldTypes...>(
+        std::remove_cvref_t<FieldTypes>(
+            std::move(*_nt_slots.template get<_is>()))...);
+  } else {
+    ::new (_raw_out)
+        rfl::NamedTuple<FieldTypes...>(std::move(*_nt_slots.template get<_is>())...);
+  }
+}
+
+template <class NT, bool _fill_optional>
+RFL_NOINLINE bool read_named_tuple_slots_into_raw(
+    MpReadCtx& _ctx, const MpReadPlan* _plan, void* _raw_out,
+    const std::string_view* _ignored_key) {
+  constexpr std::size_t kN = NT::size();
+  constexpr int kPosExtra = NT::pos_extra_fields();
+  DirectNamedTupleSlots<NT> nt_slots;
+  void* ptrs[kN];
+  [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+    ((ptrs[_is] = std::addressof(nt_slots.template get<_is>())), ...);
+  }(std::make_index_sequence<kN>{});
+  if (!mp_read_struct_table(_ctx, _plan, ptrs, _ignored_key)) {
+    return false;
+  }
+  if constexpr (_fill_optional) {
+    if (!fill_unseen_named_tuple_slots_cold<NT>(nt_slots)) {
+      mp_set_default_opt_err(_ctx);
+      return false;
+    }
+  }
+  if constexpr (kPosExtra >= 0) {
+    auto& ex = nt_slots.template get<static_cast<std::size_t>(kPosExtra)>();
+    if (!ex.has_value()) ex.emplace();
+  }
+  constexpr bool kNothrowReconstruct =
+      []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+        return (true && ... &&
+                std::is_nothrow_move_constructible_v<std::remove_cvref_t<Fs>>);
+      }(named_tuple_value_list_t<NT>{});
+  if constexpr (kNothrowReconstruct) {
+    emplace_named_tuple_from_slots_impl(_raw_out, nt_slots,
+                                        std::make_index_sequence<kN>{});
+  } else {
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      emplace_named_tuple_from_slots_impl(_raw_out, nt_slots,
+                                          std::make_index_sequence<kN>{});
+#if RFL_HAS_EXCEPTIONS
+    } catch (const std::exception& e) {
+      _ctx.err = Error(e.what());
+      return false;
+    } catch (...) {
+      mp_set_default_opt_err(_ctx);
+      return false;
+    }
+#endif
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Table-Driven Zero-DOM Direct MessagePack Reader
 // ---------------------------------------------------------------------------
 
@@ -213,15 +456,27 @@ struct DirectMsgPackRead {
   template <class T>
   static constexpr bool kIsDirectStruct =
       direct::is_direct_struct_base_v<T, ProcessorsType> &&
-      !Reader::template has_custom_constructor<std::remove_cvref_t<T>>;
+      !Reader::template has_custom_constructor<std::remove_cvref_t<T>> &&
+      !has_direct_codec_read_v<std::remove_cvref_t<T>>;
+
+  template <class T>
+  static constexpr bool kIsDirectNamedTuple =
+      is_direct_mp_named_tuple_base_v<T> &&
+      !direct::has_effective_read_reflector_v<std::remove_cvref_t<T>> &&
+      !Reader::template has_custom_constructor<std::remove_cvref_t<T>> &&
+      !has_direct_codec_read_v<std::remove_cvref_t<T>>;
 
   template <class CleanS>
   static constexpr bool kUseInPlaceStruct = []() consteval {
-    using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
-    if constexpr (M::kDefaultIfMissing || M::kHasDefaultVal) {
-      return true;
+    if constexpr (!kIsDirectStruct<CleanS>) {
+      return false;
     } else {
-      return direct::is_default_init_safe<CleanS>();
+      using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
+      if constexpr (M::kDefaultIfMissing || M::kHasDefaultVal) {
+        return true;
+      } else {
+        return direct::is_default_init_safe<CleanS>();
+      }
     }
   }();
 
@@ -269,6 +524,18 @@ struct DirectMsgPackRead {
   template <class FieldT>
   static bool read_custom_opt_fn(MpReadCtx& _ctx, void* _ptr) {
     return read_val_opt(_ctx, *static_cast<std::optional<FieldT>*>(_ptr));
+  }
+
+  template <class CleanF, bool _slots_mode>
+  static consteval MpReadCustomFn select_custom_field_read_fn() noexcept {
+    using FieldCanonPs =
+        direct_mp_reader_field_processors_t<CleanF, ProcessorsType>;
+    using FR = DirectMsgPackRead<FieldCanonPs>;
+    if constexpr (_slots_mode) {
+      return &FR::template read_custom_opt_fn<CleanF>;
+    } else {
+      return &FR::template read_custom_in_place_fn<CleanF>;
+    }
   }
 
   template <class ExtraT, bool _slots_mode>
@@ -328,11 +595,7 @@ struct DirectMsgPackRead {
                    mp_read_field_kind<CleanF, _slots_mode>();
                d.kind = kKind;
                if constexpr (kKind == MpFieldKind::Custom) {
-                 if constexpr (_slots_mode) {
-                   d.read_fn = &read_custom_opt_fn<CleanF>;
-                 } else {
-                   d.read_fn = &read_custom_in_place_fn<CleanF>;
-                 }
+                 d.read_fn = select_custom_field_read_fn<CleanF, _slots_mode>();
                }
              }
              out[_is] = d;
@@ -412,6 +675,165 @@ struct DirectMsgPackRead {
     };
   };
 
+  template <class NT>
+  struct NamedTupleReadPlanHolder;
+
+  template <class... FieldTypes>
+  struct NamedTupleReadPlanHolder<rfl::NamedTuple<FieldTypes...>> {
+    using NT = rfl::NamedTuple<FieldTypes...>;
+    using ValueList = named_tuple_value_list_t<NT>;
+    static constexpr std::size_t kN = sizeof...(FieldTypes);
+    static constexpr int kPosExtra = NT::pos_extra_fields();
+    using MaskT = direct::FieldMask<kN>;
+    using HashSlot = direct::StructKeyHashSlot;
+    static constexpr std::uint8_t kEmptySlot = 0xFFU;
+    static constexpr bool kUseHashTable = (kN >= 5U);
+
+    static constexpr std::array<std::string_view, kN> kNames{
+        std::remove_cvref_t<FieldTypes>::name()...};
+
+    static constexpr bool kAllNamesAscii = []() consteval {
+      for (std::size_t i = 0; i < kN; ++i) {
+        if (static_cast<int>(i) == kPosExtra) continue;
+        for (const char c : kNames[i]) {
+          if (static_cast<unsigned char>(c) >= 0x80U) return false;
+        }
+      }
+      return true;
+    }();
+
+    static constexpr auto kWordHashes =
+        direct::compute_word_field_hashes(kNames);
+    static constexpr bool kUseWordHash =
+        kUseHashTable && (std::endian::native == std::endian::little) &&
+        direct::field_hashes_unique(kWordHashes, kPosExtra);
+    static constexpr auto kHashes =
+        kUseWordHash ? kWordHashes : direct::compute_field_hashes(kNames);
+    static constexpr std::size_t kTableCap =
+        !kUseHashTable
+            ? std::size_t{1}
+            : (kN <= 64U ? std::bit_ceil(kN * 4U) : std::bit_ceil(kN * 2U));
+    static constexpr std::size_t kTableMask = kTableCap - 1U;
+
+    static constexpr MaskT kSkipDeserMask =
+        direct::skip_deser_mask_v<ValueList>;
+
+    template <class CleanF>
+    static consteval bool nt_field_is_required() noexcept {
+      if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
+        return false;
+      } else if constexpr (direct::is_default_val_v<CleanF>) {
+        using Inner = typename rfl::internal::default_val_t<CleanF>::Type;
+        return !(std::is_default_constructible_v<Inner> &&
+                 std::is_default_constructible_v<CleanF>);
+      } else {
+        return kAllRequired ||
+               (!direct::is_skip_v<CleanF> &&
+                !direct::is_skip_deserialization_v<CleanF> &&
+                parsing::is_required<CleanF, false>());
+      }
+    }
+
+    static constexpr MaskT kRequiredMask =
+        []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+          return direct::mask_from_flags(std::array<bool, sizeof...(Fs)>{
+              nt_field_is_required<std::remove_cvref_t<Fs>>()...});
+        }(ValueList{});
+
+    static constexpr MaskT kNonExtraMask = []() consteval {
+      MaskT m = MaskT::all_low();
+      if constexpr (kPosExtra >= 0) m.clear(static_cast<std::size_t>(kPosExtra));
+      return m;
+    }();
+
+    static constexpr bool kHasOptionalFields =
+        kNonExtraMask.and_not(kRequiredMask).any();
+
+    struct PlanData {
+      std::array<std::string_view, kN> names{};
+      std::array<HashSlot, kTableCap> hash_table{};
+      std::array<MpReadFieldDesc, kN> descs{};
+    };
+
+    static constexpr PlanData kData =
+        []<class... Fs, std::size_t... _is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<_is...>) consteval {
+          PlanData data{};
+          data.names = kNames;
+          if constexpr (kUseHashTable) {
+            for (std::size_t i = 0; i < kN; ++i) {
+              if (static_cast<int>(i) == kPosExtra) continue;
+              const std::uint32_t h = kHashes[i];
+              std::size_t slot_idx = static_cast<std::size_t>(h) & kTableMask;
+              while (data.hash_table[slot_idx].idx != kEmptySlot) {
+                slot_idx = (slot_idx + 1U) & kTableMask;
+              }
+              data.hash_table[slot_idx] =
+                  HashSlot{static_cast<std::uint8_t>(i),
+                           static_cast<std::uint8_t>(h >> 24)};
+            }
+          }
+          (([&]() {
+             using CleanF = std::remove_cvref_t<Fs>;
+             MpReadFieldDesc d{};
+             if constexpr (kSkipDeserMask.template test_c<_is>()) {
+               d.kind = MpFieldKind::SkipField;
+               d.flags = kMpReadSkipDeser;
+             } else if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
+               d.kind = MpFieldKind::ExtraFields;
+             } else {
+               constexpr MpFieldKind kKind = mp_read_field_kind<CleanF, true>();
+               d.kind = kKind;
+               if constexpr (kKind == MpFieldKind::Custom) {
+                 d.read_fn = select_custom_field_read_fn<CleanF, true>();
+               }
+             }
+             data.descs[_is] = d;
+           }()),
+           ...);
+          return data;
+        }(ValueList{}, std::make_index_sequence<kN>{});
+
+    static constexpr MpExtraReadFn kExtraReadFn = []() consteval {
+      if constexpr (kPosExtra >= 0) {
+        using ExtraT = std::remove_cvref_t<
+            rfl::internal::nth_element_t<static_cast<std::size_t>(kPosExtra),
+                                         typename std::remove_cvref_t<
+                                             FieldTypes>::Type...>>;
+        return &extra_read_fn<ExtraT, true>;
+      } else {
+        return MpExtraReadFn{nullptr};
+      }
+    }();
+
+    static constexpr std::uint64_t mask_word(const MaskT& _m,
+                                             const std::size_t _w) noexcept {
+      return (_w < MaskT::kWords) ? _m.w[_w] : 0ULL;
+    }
+
+    static constexpr MpReadPlan kPlan{
+        kData.names.data(),
+        kUseHashTable ? static_cast<const void*>(kData.hash_table.data())
+                      : nullptr,
+        static_cast<std::uint32_t>(kTableMask),
+        static_cast<std::uint16_t>(kN),
+        static_cast<std::int16_t>(kPosExtra),
+        {mask_word(kRequiredMask, 0U), mask_word(kRequiredMask, 1U)},
+        {0ULL, 0ULL},
+        {mask_word(kSkipDeserMask, 0U), mask_word(kSkipDeserMask, 1U)},
+        kUseWordHash,
+        kAllNamesAscii,
+        kNoExtraFields,
+        kFailFast,
+        false,
+        true,
+        kData.descs.data(),
+        kExtraReadFn,
+        nullptr,
+    };
+  };
+
   template <class CleanS>
   RFL_NOINLINE static bool read_struct_in_place(
       MpReadCtx& _ctx, CleanS& _out,
@@ -422,31 +844,61 @@ struct DirectMsgPackRead {
   }
 
   template <class CleanS>
-  RFL_NOINLINE static bool read_struct_slots(
+  static bool read_struct_slots(
       MpReadCtx& _ctx, std::optional<CleanS>& _out,
       const std::string_view* _ignored_key = nullptr) {
     using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
-    direct::DirectFlatSlots<typename M::FlatList> flat_slots;
-    void* ptrs[M::kN];
-    [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-      ((ptrs[_is] = std::addressof(direct::get_slot<_is>(flat_slots))), ...);
-    }(std::make_index_sequence<M::kN>{});
-    if (!mp_read_struct_table(_ctx, &ReadPlanHolder<CleanS, true>::kPlan, ptrs,
-                              _ignored_key)) {
-      return false;
-    }
-    if constexpr (M::kHasOptionalFields) {
-      if (!direct::fill_unseen_slots_cold<CleanS, ProcessorsType>(flat_slots)) {
-        _ctx.err = Error("Failed to default-construct optional field.");
+    if constexpr (std::is_move_constructible_v<CleanS>) {
+      direct::ScopedDirectRawSlot<CleanS> raw_tmp;
+      if (!read_struct_slots_into_raw<CleanS, M::kHasOptionalFields>(
+              _ctx, &ReadPlanHolder<CleanS, true>::kPlan, raw_tmp.raw.ptr,
+              _ignored_key)) {
         return false;
       }
+      raw_tmp.raw.constructed = true;
+      _out.emplace(std::move(*raw_tmp));
+      return true;
+    } else {
+      direct::DirectStructSlots<CleanS> flat_slots;
+      void* ptrs[M::kN];
+      [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+        ((ptrs[_is] = std::addressof(direct::get_slot<_is>(flat_slots))), ...);
+      }(std::make_index_sequence<M::kN>{});
+      if (!mp_read_struct_table(_ctx, &ReadPlanHolder<CleanS, true>::kPlan,
+                                ptrs, _ignored_key)) {
+        return false;
+      }
+      if constexpr (M::kHasOptionalFields) {
+        if (!direct::fill_unseen_slots_by_struct_cold<CleanS>(flat_slots)) {
+          mp_set_default_opt_err(_ctx);
+          return false;
+        }
+      }
+      if constexpr (M::kPosExtra >= 0) {
+        auto& ex = direct::get_slot<static_cast<std::size_t>(M::kPosExtra)>(
+            flat_slots);
+        if (!ex.has_value()) ex.emplace();
+      }
+      direct::emplace_reconstructed_from_slots<CleanS>(
+          _out,
+          static_cast<direct::DirectFlatSlots<typename M::FlatList>&>(
+              flat_slots));
+      return true;
     }
-    if constexpr (M::kPosExtra >= 0) {
-      auto& ex =
-          direct::get_slot<static_cast<std::size_t>(M::kPosExtra)>(flat_slots);
-      if (!ex.has_value()) ex.emplace();
+  }
+
+  template <class NT>
+  static bool read_named_tuple_opt(
+      MpReadCtx& _ctx, std::optional<NT>& _out,
+      const std::string_view* _ignored_key = nullptr) {
+    using NTPlan = NamedTupleReadPlanHolder<NT>;
+    direct::ScopedDirectRawSlot<NT> raw_tmp;
+    if (!read_named_tuple_slots_into_raw<NT, NTPlan::kHasOptionalFields>(
+            _ctx, &NTPlan::kPlan, raw_tmp.raw.ptr, _ignored_key)) {
+      return false;
     }
-    direct::emplace_reconstructed_from_slots<CleanS>(_out, flat_slots);
+    raw_tmp.raw.constructed = true;
+    _out.emplace(std::move(*raw_tmp));
     return true;
   }
 
@@ -614,7 +1066,10 @@ struct DirectMsgPackRead {
           } else {
             ok = read_struct_slots(_ctx, alt_val, ignored);
           }
-        } else if constexpr (direct::is_direct_empty_struct_v<CleanAlt>) {
+        } else if constexpr (kIsDirectNamedTuple<CleanAlt>) {
+          ok = read_named_tuple_opt(_ctx, alt_val, ignored);
+        } else if constexpr (direct::is_direct_empty_struct_v<CleanAlt> ||
+                             is_direct_mp_empty_named_tuple_v<CleanAlt>) {
           ok = mp_read_empty_struct(_ctx, kNoExtraFields, kFailFast, ignored);
           if (ok) alt_val.emplace();
         } else {
@@ -737,6 +1192,8 @@ struct DirectMsgPackRead {
     using U = std::remove_cvref_t<T>;
     if constexpr (std::is_same_v<U, rfl::msgpack::Raw>) {
       return mp_read_raw(_ctx, _out);
+    } else if constexpr (has_direct_codec_read_v<U>) {
+      return read_direct_codec_in_place(_ctx, _out);
     } else if constexpr (Reader::template has_custom_constructor<U>) {
       return read_fallback_in_place(_ctx, _out);
     } else if constexpr (direct::has_effective_read_reflector_v<U>) {
@@ -1016,7 +1473,17 @@ struct DirectMsgPackRead {
       } else {
         return read_fallback_in_place(_ctx, _out);
       }
-    } else if constexpr (direct::is_direct_empty_struct_v<U>) {
+    } else if constexpr (kIsDirectNamedTuple<U>) {
+      if constexpr (std::is_move_assignable_v<U>) {
+        std::optional<U> tmp;
+        if (!read_named_tuple_opt(_ctx, tmp, nullptr)) return false;
+        _out = std::move(*tmp);
+        return true;
+      } else {
+        return read_fallback_in_place(_ctx, _out);
+      }
+    } else if constexpr (direct::is_direct_empty_struct_v<U> ||
+                         is_direct_mp_empty_named_tuple_v<U>) {
       return mp_read_empty_struct(_ctx, kNoExtraFields, kFailFast, nullptr);
     } else {
       return read_fallback_in_place(_ctx, _out);
@@ -1028,6 +1495,8 @@ struct DirectMsgPackRead {
     using U = std::remove_cvref_t<T>;
     if constexpr (std::is_same_v<U, rfl::msgpack::Raw>) {
       return mp_read_raw(_ctx, _out.emplace());
+    } else if constexpr (has_direct_codec_read_v<U>) {
+      return read_direct_codec_opt(_ctx, _out);
     } else if constexpr (Reader::template has_custom_constructor<U>) {
       return read_fallback_opt(_ctx, _out);
     } else if constexpr (direct::has_effective_read_reflector_v<U>) {
@@ -1155,7 +1624,10 @@ struct DirectMsgPackRead {
       } else {
         return read_struct_slots(_ctx, _out, nullptr);
       }
-    } else if constexpr (direct::is_direct_empty_struct_v<U>) {
+    } else if constexpr (kIsDirectNamedTuple<U>) {
+      return read_named_tuple_opt(_ctx, _out, nullptr);
+    } else if constexpr (direct::is_direct_empty_struct_v<U> ||
+                         is_direct_mp_empty_named_tuple_v<U>) {
       if (!mp_read_empty_struct(_ctx, kNoExtraFields, kFailFast, nullptr)) {
         return false;
       }

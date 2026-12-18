@@ -361,10 +361,15 @@ struct MpReadCtx {
   ReadOptions opts{};
   int depth = 0;
   bool hit_msgpackr_record = false;
+  bool check_eof_at_depth0 = false;
   std::optional<Error> err{};
 };
 
 using MpReadCustomFn = bool (*)(MpReadCtx& _ctx, void* _ptr);
+using MpReadSlotsIntoRawFn = bool (*)(MpReadCtx& _ctx,
+                                      const struct MpReadPlan* _plan,
+                                      void* _raw_out,
+                                      const std::string_view* _ignored_key);
 using MpResetOptFn = void (*)(void* _ptr) noexcept;
 using MpExtraReadFn = bool (*)(MpReadCtx& _ctx, void* _extra_ptr,
                                std::string_view _key);
@@ -420,6 +425,34 @@ RFL_API std::optional<Error> mp_read_root_struct_in_place(
 RFL_API std::optional<Error> mp_read_root_node_struct_in_place(
     const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlan* _plan,
     void* const* _ptrs) noexcept;
+
+/// Root in-place entrypoint matching `ResultBuilderAccess`: on failure,
+/// destroys the pre-constructed `T` at `_raw_out` via `_destroy_fn` (when
+/// non-null) and placement-constructs `Error` directly into `_raw_out`,
+/// eliminating per-DTO `std::optional<Error>` and `Result::operator=(Error)`.
+RFL_API bool mp_read_root_struct_in_place_into_err(
+    std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const MpReadPlan* _plan, void* const* _ptrs, void* _raw_out,
+    MpResetOptFn _destroy_fn) noexcept;
+
+RFL_API bool mp_read_root_node_struct_in_place_into_err(
+    const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlan* _plan,
+    void* const* _ptrs, void* _raw_out, MpResetOptFn _destroy_fn) noexcept;
+
+/// Root slots-mode entrypoint constructing `T` directly into `_raw_out` on
+/// success (`true`) or placement-constructing `Error` into `_raw_out` on
+/// failure (`false`), eliminating per-DTO `std::optional<T>`, `reset_opt_thunk`,
+/// `read_root_thunk`, and `std::optional<Error>` boilerplate at call sites.
+RFL_API bool mp_read_root_struct_slots_into_err(
+    std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const MpReadPlan* _plan, void* _raw_out,
+    MpReadSlotsIntoRawFn _slots_fn) noexcept;
+
+RFL_API bool mp_read_root_node_struct_slots_into_err(
+    const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlan* _plan,
+    void* _raw_out, MpReadSlotsIntoRawFn _slots_fn) noexcept;
+
+RFL_API RFL_COLD void mp_set_default_opt_err(MpReadCtx& _ctx) noexcept;
 
 // Core zero-DOM streaming reader primitives (RFL_API out-of-line)
 RFL_API bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,

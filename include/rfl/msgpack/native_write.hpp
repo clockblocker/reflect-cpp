@@ -13,6 +13,7 @@
 #include "../parsing/Parser.hpp"
 #include "Raw.hpp"
 #include "internal/DirectMsgPackBuf.hpp"
+#include "internal/DirectMsgPackTraits.hpp"
 #include "internal/DirectMsgPackWrite.hpp"
 #include "internal/NativeMsgPack.hpp"
 
@@ -21,22 +22,33 @@ namespace rfl::msgpack::native {
 namespace internal {
 
 template <class T, class... Ps>
-inline void write_root_thunk(DirectMsgPackBuf& _buf, const void* _ptr) {
+RFL_COLD void write_root_legacy_thunk(DirectMsgPackBuf& _buf,
+                                      const void* _ptr) {
   const auto& obj = *static_cast<const T*>(_ptr);
+  using ParentType = parsing::Parent<Writer>;
+  NativeWriterState state{};
+  state.direct_buf = &_buf;
+  state.opts.msgpackr_records = _buf.msgpackr_records;
+  const Writer w(&state);
+  parsing::Parser<Reader, Writer, T, Processors<Ps...>>::write(
+      w, obj, typename ParentType::Root{});
+}
+
+template <class T, class... Ps>
+consteval MpWriteCustomFn select_write_root_fn() noexcept {
   if constexpr (rfl::internal::direct::is_direct_processor_pack_v<
                     Processors<Ps...>>) {
-    using CanonPs =
-        rfl::internal::direct::canonical_direct_writer_processors_t<
-            Processors<Ps...>>;
-    DirectMsgPackWrite<CanonPs>::write_val(_buf, obj);
+    using CanonPs = direct_mp_writer_processors_t<T, Ps...>;
+    using W = DirectMsgPackWrite<CanonPs>;
+    if constexpr (W::template kIsDirectStruct<T>) {
+      return &W::template write_struct_fn<T>;
+    } else if constexpr (W::template kIsDirectNamedTuple<T>) {
+      return &W::template write_named_tuple_fn<T>;
+    } else {
+      return &W::template write_custom_field_fn<T>;
+    }
   } else {
-    using ParentType = parsing::Parent<Writer>;
-    NativeWriterState state{};
-    state.direct_buf = &_buf;
-    state.opts.msgpackr_records = _buf.msgpackr_records;
-    const Writer w(&state);
-    parsing::Parser<Reader, Writer, T, Processors<Ps...>>::write(
-        w, obj, typename ParentType::Root{});
+    return &write_root_legacy_thunk<T, Ps...>;
   }
 }
 
@@ -48,8 +60,8 @@ void write_into(const auto& _obj, std::vector<std::byte>& _out,
                 const WriteOptions& _opts = {}) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   internal::mp_write_root_into_vec(std::addressof(_obj),
-                                   &internal::write_root_thunk<T, Ps...>, _out,
-                                   _opts);
+                                   internal::select_write_root_fn<T, Ps...>(),
+                                   _out, _opts);
 }
 
 /// Appends the native MessagePack encoding of `_obj` directly into a
@@ -59,8 +71,8 @@ void write_into(const auto& _obj, std::string& _out,
                 const WriteOptions& _opts = {}) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   internal::mp_write_root_into_str(std::addressof(_obj),
-                                   &internal::write_root_thunk<T, Ps...>, _out,
-                                   _opts);
+                                   internal::select_write_root_fn<T, Ps...>(),
+                                   _out, _opts);
 }
 
 /// Serializes `_obj` directly to MessagePack bytes in a `std::vector<std::byte>`
@@ -69,7 +81,7 @@ template <class... Ps>
 std::vector<std::byte> write(const auto& _obj, const WriteOptions& _opts = {}) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   return internal::mp_write_root_vec(std::addressof(_obj),
-                                     &internal::write_root_thunk<T, Ps...>,
+                                     internal::select_write_root_fn<T, Ps...>(),
                                      _opts);
 }
 
@@ -79,7 +91,7 @@ template <class... Ps>
 std::string write_string(const auto& _obj, const WriteOptions& _opts = {}) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   return internal::mp_write_root_str(std::addressof(_obj),
-                                     &internal::write_root_thunk<T, Ps...>,
+                                     internal::select_write_root_fn<T, Ps...>(),
                                      _opts);
 }
 

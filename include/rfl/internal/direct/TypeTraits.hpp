@@ -180,6 +180,11 @@ struct is_direct_reader_relevant_no_enum_processor
     : std::bool_constant<is_direct_reader_relevant_processor<P>::value &&
                          !is_direct_enum_processor<P>::value> {};
 
+template <class P>
+struct is_direct_writer_relevant_no_enum_processor
+    : std::bool_constant<is_direct_writer_relevant_processor<P>::value &&
+                         !is_direct_enum_processor<P>::value> {};
+
 template <template <class> class Pred, class Acc, class... Rest>
 struct filter_direct_processors;
 
@@ -209,6 +214,11 @@ template <class ProcessorsType>
 using canonical_direct_writer_processors_t =
     typename filter_direct_processor_pack<is_direct_writer_relevant_processor,
                                           ProcessorsType>::type;
+
+template <class ProcessorsType>
+using canonical_direct_writer_processors_no_enum_t =
+    typename filter_direct_processor_pack<
+        is_direct_writer_relevant_no_enum_processor, ProcessorsType>::type;
 
 template <class ProcessorsType>
 using canonical_direct_reader_processors_t =

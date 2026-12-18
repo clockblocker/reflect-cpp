@@ -2278,6 +2278,7 @@ RFL_COLD RFL_NOINLINE std::optional<Error> mp_read_root_struct_record_fallback(
 bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
                           void* const* _ptrs,
                           const std::string_view* _ignored_key) {
+  const bool check_eof = (_ctx.depth == 0) && _ctx.check_eof_at_depth0;
   std::uint32_t count = 0;
   if (!rd_map_header_raw(_ctx, count)) return false;
   DepthGuard dg(_ctx.depth);
@@ -2385,6 +2386,10 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
     if ((rst0 | rst1) != 0ULL) [[unlikely]] {
       mp_reset_unseen_opt_fields(_plan, _ptrs, rst0, rst1);
     }
+  }
+
+  if (check_eof && _ctx.p != _ctx.end) [[unlikely]] {
+    return set_ctx_err(_ctx, "Trailing bytes after MessagePack value");
   }
 
   return true;
@@ -2555,6 +2560,139 @@ std::optional<Error> mp_read_root_node_struct_in_place(
                                         _ptrs);
   }
   return mp_read_root_node_struct_norm_fallback(*_doc, _idx, _plan, _ptrs);
+}
+
+RFL_COLD void mp_set_default_opt_err(MpReadCtx& _ctx) noexcept {
+  _ctx.err = Error("Failed to default-construct optional field.");
+}
+
+namespace {
+
+RFL_COLD RFL_NOINLINE bool mp_read_root_struct_slots_record_fallback(
+    const std::span<const std::byte> _bytes, const ReadOptions& _clamped,
+    const MpReadPlan* _plan, void* _raw_out,
+    const MpReadSlotsIntoRawFn _slots_fn) noexcept {
+  MsgPackDoc doc;
+  if (auto err = parse_doc(_bytes, _clamped, doc, true)) {
+    ::new (_raw_out) Error(std::move(*err));
+    return false;
+  }
+  DirectMsgPackBuf norm_buf(false);
+  write_node_to_direct_buf(doc, doc.root, norm_buf);
+  ReadOptions norm_opts = _clamped;
+  norm_opts.allow_msgpackr_records = false;
+  norm_opts.allow_msgpackr_undefined = false;
+  MpReadCtx nctx{};
+  const auto nspan = norm_buf.span();
+  nctx.start = nspan.data();
+  nctx.p = nspan.data();
+  nctx.end = nspan.data() + nspan.size();
+  nctx.opts = norm_opts;
+  nctx.check_eof_at_depth0 = true;
+  if (_slots_fn(nctx, _plan, _raw_out, nullptr)) {
+    return true;
+  }
+  ::new (_raw_out) Error(nctx.err ? std::move(*nctx.err)
+                                  : Error("Failed to parse MessagePack input."));
+  return false;
+}
+
+RFL_COLD RFL_NOINLINE bool mp_read_root_node_struct_slots_norm_fallback(
+    const MsgPackDoc& _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
+    void* _raw_out, const MpReadSlotsIntoRawFn _slots_fn) noexcept {
+  DirectMsgPackBuf norm_buf(false);
+  write_node_to_direct_buf(_doc, _idx, norm_buf);
+  ReadOptions norm_opts{};
+  norm_opts.max_depth = 1024;
+  norm_opts.allow_msgpackr_records = false;
+  norm_opts.allow_msgpackr_undefined = false;
+  return mp_read_root_struct_slots_into_err(norm_buf.span(), norm_opts, _plan,
+                                            _raw_out, _slots_fn);
+}
+
+}  // namespace
+
+bool mp_read_root_struct_slots_into_err(
+    const std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const MpReadPlan* _plan, void* _raw_out,
+    const MpReadSlotsIntoRawFn _slots_fn) noexcept {
+  if (_bytes.empty()) [[unlikely]] {
+    ::new (_raw_out) Error("Empty MessagePack input");
+    return false;
+  }
+  ReadOptions clamped = _opts;
+  clamped.max_depth = std::clamp(clamped.max_depth, 1, 1024);
+
+  MpReadCtx ctx{};
+  ctx.start = _bytes.data();
+  ctx.p = _bytes.data();
+  ctx.end = _bytes.data() + _bytes.size();
+  ctx.opts = clamped;
+  ctx.check_eof_at_depth0 = true;
+
+  if (_slots_fn(ctx, _plan, _raw_out, nullptr)) [[likely]] {
+    return true;
+  }
+
+  if (ctx.hit_msgpackr_record) [[unlikely]] {
+    return mp_read_root_struct_slots_record_fallback(_bytes, clamped, _plan,
+                                                     _raw_out, _slots_fn);
+  }
+
+  ::new (_raw_out) Error(ctx.err ? std::move(*ctx.err)
+                                 : Error("Failed to parse MessagePack input."));
+  return false;
+}
+
+bool mp_read_root_node_struct_slots_into_err(
+    const MsgPackDoc* _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
+    void* _raw_out, const MpReadSlotsIntoRawFn _slots_fn) noexcept {
+  if (!_doc) [[unlikely]] {
+    ::new (_raw_out) Error("Null MessagePack document.");
+    return false;
+  }
+  const auto& n = _doc->node(_idx);
+  if (!_doc->used_records && n.kind != NodeKind::Undefined) [[likely]] {
+    ReadOptions slice_opts{};
+    slice_opts.max_depth = 1024;
+    slice_opts.allow_msgpackr_records = false;
+    slice_opts.allow_msgpackr_undefined = true;
+    return mp_read_root_struct_slots_into_err(_doc->raw_slice(n), slice_opts,
+                                              _plan, _raw_out, _slots_fn);
+  }
+  return mp_read_root_node_struct_slots_norm_fallback(*_doc, _idx, _plan,
+                                                      _raw_out, _slots_fn);
+}
+
+bool mp_read_root_struct_in_place_into_err(
+    const std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const MpReadPlan* _plan, void* const* _ptrs, void* _raw_out,
+    const MpResetOptFn _destroy_fn) noexcept {
+  if (auto err = mp_read_root_struct_in_place(_bytes, _opts, _plan, _ptrs))
+      [[unlikely]] {
+    if (_destroy_fn != nullptr) {
+      _destroy_fn(_raw_out);
+    }
+    ::new (_raw_out) Error(std::move(*err));
+    return false;
+  }
+  return true;
+}
+
+bool mp_read_root_node_struct_in_place_into_err(
+    const MsgPackDoc* _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
+    void* const* _ptrs, void* _raw_out,
+    const MpResetOptFn _destroy_fn) noexcept {
+  if (auto err =
+          mp_read_root_node_struct_in_place(_doc, _idx, _plan, _ptrs))
+      [[unlikely]] {
+    if (_destroy_fn != nullptr) {
+      _destroy_fn(_raw_out);
+    }
+    ::new (_raw_out) Error(std::move(*err));
+    return false;
+  }
+  return true;
 }
 
 }  // namespace rfl::msgpack::native::internal

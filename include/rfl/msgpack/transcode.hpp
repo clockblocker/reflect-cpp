@@ -16,6 +16,7 @@
 #include "../json/internal/DirectJsonBuf.hpp"
 #include "../json/internal/JsonDom.hpp"
 #include "Raw.hpp"
+#include "internal/DirectMsgPackBuf.hpp"
 #include "internal/NativeMsgPack.hpp"
 
 namespace rfl::msgpack::native {
@@ -23,25 +24,24 @@ namespace rfl::msgpack::native {
 namespace internal {
 
 inline std::optional<Error> encode_json_dom_to_msgpack(
-    const rfl::json::internal::JsonDomNode* _node, std::vector<std::byte>& _out,
-    const WriteOptions& _opts) {
+    const rfl::json::internal::JsonDomNode* _node, DirectWriter& _out) {
   using Kind = rfl::json::internal::JsonDomNode::Kind;
   if (!_node) {
-    encode_nil(_out);
+    _out.write_nil();
     return std::nullopt;
   }
   switch (_node->kind()) {
     case Kind::Null:
-      encode_nil(_out);
+      _out.write_nil();
       return std::nullopt;
     case Kind::Bool:
-      encode_bool(_out, _node->as_bool());
+      _out.write_bool(_node->as_bool());
       return std::nullopt;
     case Kind::Int:
-      encode_int(_out, _node->as_sint(), _opts.msgpackr_records);
+      _out.write_int(_node->as_sint());
       return std::nullopt;
     case Kind::Uint:
-      encode_uint(_out, _node->as_uint(), _opts.msgpackr_records);
+      _out.write_uint(_node->as_uint());
       return std::nullopt;
     case Kind::Double: {
       const double d = _node->as_num();
@@ -50,37 +50,37 @@ inline std::optional<Error> encode_json_dom_to_msgpack(
             "Non-finite floating-point value cannot be transcoded to "
             "MessagePack");
       }
-      encode_float64(_out, d);
+      _out.write_float64(d);
       return std::nullopt;
     }
     case Kind::String:
-      encode_str(_out, _node->as_str());
+      _out.write_str(_node->as_str());
       return std::nullopt;
     case Kind::Array: {
-      encode_array_header(_out, _node->arr_size());
+      _out.write_array_header(_node->arr_size());
       for (const auto* it = _node->arr_head(); it != nullptr; it = it->next) {
-        if (auto err = encode_json_dom_to_msgpack(it->val, _out, _opts)) {
+        if (auto err = encode_json_dom_to_msgpack(it->val, _out)) {
           return err;
         }
       }
       return std::nullopt;
     }
     case Kind::Object: {
-      if (_opts.msgpackr_records) {
-        encode_record_prefix(_out, _node->obj_size());
+      if (_out.msgpackr_records()) {
+        _out.write_record_prefix(_node->obj_size());
         for (const auto* it = _node->obj_head(); it != nullptr; it = it->next) {
-          encode_str(_out, it->key_sv());
+          _out.write_str(it->key_sv());
         }
         for (const auto* it = _node->obj_head(); it != nullptr; it = it->next) {
-          if (auto err = encode_json_dom_to_msgpack(it->val, _out, _opts)) {
+          if (auto err = encode_json_dom_to_msgpack(it->val, _out)) {
             return err;
           }
         }
       } else {
-        encode_map_header(_out, _node->obj_size());
+        _out.write_map_header(_node->obj_size());
         for (const auto* it = _node->obj_head(); it != nullptr; it = it->next) {
-          encode_str(_out, it->key_sv());
-          if (auto err = encode_json_dom_to_msgpack(it->val, _out, _opts)) {
+          _out.write_str(it->key_sv());
+          if (auto err = encode_json_dom_to_msgpack(it->val, _out)) {
             return err;
           }
         }
@@ -194,13 +194,31 @@ inline Result<rfl::msgpack::Raw> from_json_raw(
     return error(err_msg.empty() ? std::string("Invalid JSON input")
                                  : std::move(err_msg));
   }
-  std::vector<std::byte> out;
-  out.reserve(_json.str().size());
-  if (auto err = internal::encode_json_dom_to_msgpack(doc.root, out, _opts)) {
+  internal::DirectMsgPackBuf buf(_opts.msgpackr_records);
+  DirectWriter dw(buf);
+  if (auto err = internal::encode_json_dom_to_msgpack(doc.root, dw)) {
     return error(std::move(*err));
   }
-  return rfl::msgpack::Raw::from_trusted_bytes(std::move(out),
+  return rfl::msgpack::Raw::from_trusted_bytes(buf.span(),
                                                _opts.msgpackr_records);
+}
+
+/// Streams a valid `rfl::json::Raw` directly into a `DirectWriter` without an
+/// intermediate `rfl::msgpack::Raw` buffer allocation and without linking
+/// `reflectcpp_native_msgpack_legacy`.
+inline std::optional<Error> write_json_raw_to(const rfl::json::Raw& _json,
+                                              DirectWriter& _out,
+                                              const int _max_depth = 128) {
+  rfl::json::internal::JsonDomDoc doc;
+  std::string err_msg;
+  const std::size_t depth_limit =
+      static_cast<std::size_t>(std::clamp(_max_depth, 1, 1024));
+  if (!rfl::json::internal::parse_json_dom(_json.str(), 0, doc, err_msg,
+                                           depth_limit)) {
+    return Error(err_msg.empty() ? std::string("Invalid JSON input")
+                                 : std::move(err_msg));
+  }
+  return internal::encode_json_dom_to_msgpack(doc.root, _out);
 }
 
 /// Losslessly transcodes an opaque `rfl::msgpack::Raw` value into compact RFC

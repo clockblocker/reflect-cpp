@@ -323,6 +323,69 @@ class Raw {
   bool record_encoded_ = false;
 };
 
+namespace native {
+
+/// Lightweight non-owning output handle for `DirectCodec<T>::write`, backed
+/// exclusively by `reflectcpp_native_msgpack_write` (never pulls in DOM
+/// `Writer` or `reflectcpp_native_msgpack_legacy`).
+class DirectWriter {
+ public:
+  explicit DirectWriter(internal::DirectMsgPackBuf& _buf) noexcept
+      : buf_(_buf) {}
+
+  bool msgpackr_records() const noexcept { return buf_.msgpackr_records; }
+
+  void write_nil() { buf_.write_nil(); }
+  void write_bool(const bool _v) { buf_.write_bool(_v); }
+  void write_int(const std::int64_t _v) { buf_.write_int(_v); }
+  void write_uint(const std::uint64_t _v) { buf_.write_uint(_v); }
+  void write_float32(const float _v) { buf_.write_float32(_v); }
+  void write_float64(const double _v) { buf_.write_float64(_v); }
+  void write_str(const std::string_view _s) {
+    buf_.write_str(_s.data(), _s.size());
+  }
+  void write_bin(const std::span<const std::byte> _b) {
+    buf_.write_bin(_b.data(), _b.size());
+  }
+  void write_array_header(const std::size_t _n) { buf_.write_array_header(_n); }
+  void write_map_header(const std::size_t _n) { buf_.write_map_header(_n); }
+  void write_record_prefix(const std::size_t _field_count) {
+    buf_.write_record_prefix(_field_count);
+  }
+  void write_raw_bytes(const std::span<const std::byte> _bytes,
+                       const bool _is_record_encoded = false) {
+    buf_.write_raw_bytes(_bytes.data(), _bytes.size(), _is_record_encoded);
+  }
+  void write_raw(const Raw& _raw) {
+    const auto sp = _raw.bytes();
+    buf_.write_raw_bytes(sp.data(), sp.size(), _raw.is_record_encoded());
+  }
+  void write_generic(const Generic& _g) { buf_.write_generic(_g); }
+
+ private:
+  internal::DirectMsgPackBuf& buf_;
+};
+
+/// Optional customization point allowing user types (such as dual-codec opaque
+/// wrappers) to participate directly in the zero-DOM `DirectMsgPack` fast path
+/// without falling back to `Reader`/`Writer` DOM parsing or linking
+/// `reflectcpp_native_msgpack_legacy`.
+///
+/// Specialize for `T` with `static constexpr bool enabled = true;` and any
+/// combination of:
+/// - `static Result<T> from_raw(rfl::msgpack::Raw&& _raw) noexcept;`
+/// - `static void write(const T& _val, DirectWriter& _out);`
+/// - Optional `static constexpr bool may_contain_enum = false;` (defaults to
+///   `false` when `enabled == true`, letting enclosing DTOs strip enum-only
+///   processors).
+/// - Optional `static bool is_empty(const T& _val) noexcept;`
+template <class T>
+struct DirectCodec {
+  static constexpr bool enabled = false;
+};
+
+}  // namespace native
+
 }  // namespace rfl::msgpack
 
 namespace rfl::parsing {

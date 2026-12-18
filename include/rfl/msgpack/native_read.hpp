@@ -23,6 +23,7 @@
 #include "Raw.hpp"
 #include "internal/DirectMsgPackBuf.hpp"
 #include "internal/DirectMsgPackRead.hpp"
+#include "internal/DirectMsgPackTraits.hpp"
 #include "internal/NativeMsgPack.hpp"
 
 namespace rfl::msgpack::native {
@@ -74,19 +75,86 @@ consteval bool use_direct_root_struct_in_place() noexcept {
 }
 
 template <class T, class ReaderPs>
+consteval bool use_direct_root_struct_slots() noexcept {
+  using R = DirectMsgPackRead<ReaderPs>;
+  if constexpr (R::template kIsDirectStruct<T>) {
+    return !R::template kUseInPlaceStruct<T>;
+  } else {
+    return false;
+  }
+}
+
+template <class T>
+inline void destroy_raw_thunk(void* _raw) noexcept {
+  std::launder(static_cast<T*>(_raw))->~T();
+}
+
+template <class T>
+consteval MpResetOptFn select_destroy_raw_fn() noexcept {
+  if constexpr (std::is_trivially_destructible_v<T>) {
+    return nullptr;
+  } else {
+    return &destroy_raw_thunk<T>;
+  }
+}
+
+template <class T, class ReaderPs>
 Result<T> read_direct_span(const std::span<const std::byte> _bytes,
                            const ReadOptions& _opts) noexcept {
+  using R = DirectMsgPackRead<ReaderPs>;
   if constexpr (use_direct_root_struct_in_place<T, ReaderPs>()) {
+#ifndef REFLECTCPP_USE_STD_EXPECTED
+    using Builder = rfl::internal::cpp20::ResultBuilderAccess;
+    Result<T> res = Builder::make_uninit<T>();
+    T* const obj = ::new (Builder::raw_storage(res)) T();
+    const auto refs = rfl::internal::direct::tie_flattened_fields(*obj);
+    if (mp_read_root_struct_in_place_into_err(
+            _bytes, _opts, &R::template ReadPlanHolder<T, false>::kPlan,
+            refs.ptrs, Builder::raw_storage(res),
+            select_destroy_raw_fn<T>())) [[likely]] {
+      Builder::mark_value(res);
+    } else {
+      Builder::mark_error(res);
+    }
+    return res;
+#else
     Result<T> res(std::in_place);
     const auto refs = rfl::internal::direct::tie_flattened_fields(*res);
     if (auto err = mp_read_root_struct_in_place(
-            _bytes, _opts,
-            &DirectMsgPackRead<ReaderPs>::template ReadPlanHolder<T,
-                                                                  false>::kPlan,
+            _bytes, _opts, &R::template ReadPlanHolder<T, false>::kPlan,
             refs.ptrs)) [[unlikely]] {
       res = error(std::move(*err));
     }
     return res;
+#endif
+#ifndef REFLECTCPP_USE_STD_EXPECTED
+  } else if constexpr (use_direct_root_struct_slots<T, ReaderPs>()) {
+    using Builder = rfl::internal::cpp20::ResultBuilderAccess;
+    using M = rfl::internal::direct::StructLayoutMeta<T, ReaderPs>;
+    Result<T> res = Builder::make_uninit<T>();
+    if (mp_read_root_struct_slots_into_err(
+            _bytes, _opts, &R::template ReadPlanHolder<T, true>::kPlan,
+            Builder::raw_storage(res),
+            &read_struct_slots_into_raw<T, M::kHasOptionalFields>)) [[likely]] {
+      Builder::mark_value(res);
+    } else {
+      Builder::mark_error(res);
+    }
+    return res;
+  } else if constexpr (R::template kIsDirectNamedTuple<T>) {
+    using Builder = rfl::internal::cpp20::ResultBuilderAccess;
+    using NTPlan = typename R::template NamedTupleReadPlanHolder<T>;
+    Result<T> res = Builder::make_uninit<T>();
+    if (mp_read_root_struct_slots_into_err(
+            _bytes, _opts, &NTPlan::kPlan, Builder::raw_storage(res),
+            &read_named_tuple_slots_into_raw<T, NTPlan::kHasOptionalFields>))
+        [[likely]] {
+      Builder::mark_value(res);
+    } else {
+      Builder::mark_error(res);
+    }
+    return res;
+#endif
   } else {
     std::optional<T> out;
     if (auto err = mp_read_root(_bytes, _opts, &out,
@@ -100,17 +168,60 @@ Result<T> read_direct_span(const std::span<const std::byte> _bytes,
 
 template <class T, class ReaderPs>
 Result<T> read_direct_node(const Reader::InputVarType& _var) noexcept {
+  using R = DirectMsgPackRead<ReaderPs>;
   if constexpr (use_direct_root_struct_in_place<T, ReaderPs>()) {
+#ifndef REFLECTCPP_USE_STD_EXPECTED
+    using Builder = rfl::internal::cpp20::ResultBuilderAccess;
+    Result<T> res = Builder::make_uninit<T>();
+    T* const obj = ::new (Builder::raw_storage(res)) T();
+    const auto refs = rfl::internal::direct::tie_flattened_fields(*obj);
+    if (mp_read_root_node_struct_in_place_into_err(
+            _var.doc, _var.idx, &R::template ReadPlanHolder<T, false>::kPlan,
+            refs.ptrs, Builder::raw_storage(res),
+            select_destroy_raw_fn<T>())) [[likely]] {
+      Builder::mark_value(res);
+    } else {
+      Builder::mark_error(res);
+    }
+    return res;
+#else
     Result<T> res(std::in_place);
     const auto refs = rfl::internal::direct::tie_flattened_fields(*res);
     if (auto err = mp_read_root_node_struct_in_place(
-            _var.doc, _var.idx,
-            &DirectMsgPackRead<ReaderPs>::template ReadPlanHolder<T,
-                                                                  false>::kPlan,
+            _var.doc, _var.idx, &R::template ReadPlanHolder<T, false>::kPlan,
             refs.ptrs)) [[unlikely]] {
       res = error(std::move(*err));
     }
     return res;
+#endif
+#ifndef REFLECTCPP_USE_STD_EXPECTED
+  } else if constexpr (use_direct_root_struct_slots<T, ReaderPs>()) {
+    using Builder = rfl::internal::cpp20::ResultBuilderAccess;
+    using M = rfl::internal::direct::StructLayoutMeta<T, ReaderPs>;
+    Result<T> res = Builder::make_uninit<T>();
+    if (mp_read_root_node_struct_slots_into_err(
+            _var.doc, _var.idx, &R::template ReadPlanHolder<T, true>::kPlan,
+            Builder::raw_storage(res),
+            &read_struct_slots_into_raw<T, M::kHasOptionalFields>)) [[likely]] {
+      Builder::mark_value(res);
+    } else {
+      Builder::mark_error(res);
+    }
+    return res;
+  } else if constexpr (R::template kIsDirectNamedTuple<T>) {
+    using Builder = rfl::internal::cpp20::ResultBuilderAccess;
+    using NTPlan = typename R::template NamedTupleReadPlanHolder<T>;
+    Result<T> res = Builder::make_uninit<T>();
+    if (mp_read_root_node_struct_slots_into_err(
+            _var.doc, _var.idx, &NTPlan::kPlan, Builder::raw_storage(res),
+            &read_named_tuple_slots_into_raw<T, NTPlan::kHasOptionalFields>))
+        [[likely]] {
+      Builder::mark_value(res);
+    } else {
+      Builder::mark_error(res);
+    }
+    return res;
+#endif
   } else {
     std::optional<T> out;
     if (auto err = mp_read_root_node(_var.doc, _var.idx, &out,
@@ -132,10 +243,8 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
     const std::span<const std::byte> _bytes,
     const ReadOptions& _opts = {}) noexcept {
   if constexpr (internal::use_direct_mp_reader_v<T, Ps...>) {
-    using CanonPs =
-        rfl::internal::direct::canonical_direct_reader_processors_t<
-            Processors<Ps...>>;
-    return internal::read_direct_span<T, CanonPs>(_bytes, _opts);
+    using ReaderPs = internal::direct_mp_reader_processors_t<T, Ps...>;
+    return internal::read_direct_span<T, ReaderPs>(_bytes, _opts);
   } else {
     internal::MsgPackDoc doc;
     if (auto err = internal::parse_doc(_bytes, _opts, doc, true)) {
@@ -156,12 +265,11 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
     const Reader::InputVarType& _var) noexcept {
   if constexpr (internal::use_direct_mp_reader_v<T, Ps...> &&
                 !std::is_same_v<std::remove_cvref_t<T>, Generic> &&
-                !Reader::template has_custom_constructor<
-                    std::remove_cvref_t<T>>) {
-    using CanonPs =
-        rfl::internal::direct::canonical_direct_reader_processors_t<
-            Processors<Ps...>>;
-    return internal::read_direct_node<T, CanonPs>(_var);
+                (!Reader::template has_custom_constructor<
+                     std::remove_cvref_t<T>> ||
+                 internal::has_direct_codec_read_v<T>)) {
+    using ReaderPs = internal::direct_mp_reader_processors_t<T, Ps...>;
+    return internal::read_direct_node<T, ReaderPs>(_var);
   } else {
     const Reader r{};
     return parsing::Parser<Reader, Writer, T, Processors<Ps...>>::read(r, _var);

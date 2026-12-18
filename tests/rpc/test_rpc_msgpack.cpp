@@ -1680,4 +1680,460 @@ TEST(MsgPackDirectTableTest, OmittableAndPresentFastTagsAndVecArrays) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Pass 4: DirectCodec<T>, Zero-DOM NamedTuple, Enum Canonicalization & Direct
+// Slots-Mode Result<T> Construction
+// ---------------------------------------------------------------------------
+
+struct DualWireRaw {
+  std::variant<rfl::msgpack::Raw, rfl::Generic> payload = rfl::msgpack::Raw();
+
+  DualWireRaw() = default;
+  explicit DualWireRaw(rfl::msgpack::Raw _raw) noexcept
+      : payload(std::move(_raw)) {}
+  explicit DualWireRaw(rfl::Generic _g) : payload(std::move(_g)) {}
+
+  // Deliberately traps if legacy DOM Parser/from_native_msgpack_obj is ever
+  // invoked instead of DirectCodec<DualWireRaw>.
+  static rfl::Result<DualWireRaw> from_native_msgpack_obj(
+      const mp::Reader::InputVarType&) noexcept {
+    return rfl::error("Legacy DOM path must not be called for DualWireRaw");
+  }
+
+  bool is_raw() const noexcept {
+    return std::holds_alternative<rfl::msgpack::Raw>(payload);
+  }
+  const rfl::msgpack::Raw& raw() const {
+    return std::get<rfl::msgpack::Raw>(payload);
+  }
+};
+
+struct CheckedMapRaw {
+  rfl::msgpack::Raw raw = rfl::msgpack::Raw();
+};
+
+struct OmittableDirectRaw {
+  std::optional<rfl::msgpack::Raw> value = std::nullopt;
+};
+
+}  // namespace test_rpc_msgpack
+
+namespace rfl::msgpack::native {
+
+template <>
+struct DirectCodec<test_rpc_msgpack::DualWireRaw> {
+  static constexpr bool enabled = true;
+  static constexpr bool may_contain_enum = false;
+
+  static test_rpc_msgpack::DualWireRaw from_raw(
+      rfl::msgpack::Raw&& _raw) noexcept {
+    return test_rpc_msgpack::DualWireRaw(std::move(_raw));
+  }
+
+  static void write(const test_rpc_msgpack::DualWireRaw& _v,
+                    DirectWriter& _out) {
+    if (const auto* r = std::get_if<rfl::msgpack::Raw>(&_v.payload)) {
+      _out.write_raw(*r);
+    } else {
+      _out.write_generic(std::get<rfl::Generic>(_v.payload));
+    }
+  }
+};
+
+template <>
+struct DirectCodec<test_rpc_msgpack::CheckedMapRaw> {
+  static constexpr bool enabled = true;
+
+  static rfl::Result<test_rpc_msgpack::CheckedMapRaw> from_raw(
+      rfl::msgpack::Raw&& _raw) noexcept {
+    if (!_raw.is_map() || _raw.is_empty_map()) {
+      return rfl::error("CheckedMapRaw requires a non-empty MessagePack map");
+    }
+    return test_rpc_msgpack::CheckedMapRaw{.raw = std::move(_raw)};
+  }
+
+  static void write(const test_rpc_msgpack::CheckedMapRaw& _v,
+                    DirectWriter& _out) {
+    _out.write_raw(_v.raw);
+  }
+};
+
+template <>
+struct DirectCodec<test_rpc_msgpack::OmittableDirectRaw> {
+  static constexpr bool enabled = true;
+
+  static test_rpc_msgpack::OmittableDirectRaw from_raw(
+      rfl::msgpack::Raw&& _raw) noexcept {
+    if (_raw.is_nil()) {
+      return test_rpc_msgpack::OmittableDirectRaw{.value = std::nullopt};
+    }
+    return test_rpc_msgpack::OmittableDirectRaw{.value = std::move(_raw)};
+  }
+
+  static void write(const test_rpc_msgpack::OmittableDirectRaw& _v,
+                    DirectWriter& _out) {
+    if (!_v.value.has_value()) {
+      _out.write_nil();
+    } else {
+      _out.write_raw(*_v.value);
+    }
+  }
+
+  static bool is_empty(const test_rpc_msgpack::OmittableDirectRaw& _v) noexcept {
+    return !_v.value.has_value();
+  }
+};
+
+}  // namespace rfl::msgpack::native
+
+namespace test_rpc_msgpack {
+
+TEST(MsgPackDirectTableTest, DirectCodecZeroDomRoundTripAndOmission) {
+  using NonEmptyStr = rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+  struct WireDto {
+    NonEmptyStr input_name;
+    DualWireRaw settings;
+    std::optional<DualWireRaw> opt_settings = std::nullopt;
+    rfl::Omittable<DualWireRaw> omit_settings{};
+    rfl::Present<std::optional<CheckedMapRaw>> checked = std::nullopt;
+    std::unordered_map<std::string, DualWireRaw> extra_map{};
+  };
+
+  static_assert(!mp::internal::mp_type_may_contain_enum<DualWireRaw>());
+  static_assert(!mp::internal::mp_type_may_contain_enum<WireDto>());
+  static_assert(
+      std::is_same_v<
+          mp::internal::direct_mp_reader_processors_t<WireDto,
+                                                      rfl::EnumNamesOnly>,
+          rfl::Processors<>>);
+
+  rfl::Generic::Object obj;
+  obj["fps"] = std::int64_t{60};
+  obj["label"] = std::string("cam");
+  const auto map_raw = rfl::msgpack::Raw::from_generic(rfl::Generic(obj));
+  ASSERT_TRUE(map_raw.has_value());
+
+  WireDto in{
+      .input_name = NonEmptyStr::from_value("Mic/Aux").value(),
+      .settings = DualWireRaw(rfl::Generic(obj)),
+      .opt_settings = DualWireRaw(*map_raw),
+      .omit_settings = DualWireRaw(*map_raw),
+      .checked = CheckedMapRaw{.raw = *map_raw},
+      .extra_map = {{"k1", DualWireRaw(*map_raw)}},
+  };
+
+  for (const bool use_records : {false, true}) {
+    const auto wire =
+        mp::write(in, mp::WriteOptions{.msgpackr_records = use_records});
+    const auto dec = mp::read<WireDto, rfl::EnumNamesOnly>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->input_name.value(), "Mic/Aux");
+    ASSERT_TRUE(dec->settings.is_raw());
+    EXPECT_EQ(dec->settings.raw().to_generic().value().to_object().value()
+                  .at("fps").to_int().value(),
+              60);
+    ASSERT_TRUE(dec->opt_settings.has_value());
+    EXPECT_TRUE(dec->opt_settings->is_raw());
+    ASSERT_TRUE(dec->omit_settings.has_value());
+    EXPECT_TRUE(dec->omit_settings->is_raw());
+    ASSERT_TRUE(dec->checked.value().has_value());
+    EXPECT_TRUE(dec->checked.value()->raw.is_map());
+    ASSERT_EQ(dec->extra_map.size(), 1U);
+    EXPECT_TRUE(dec->extra_map.at("k1").is_raw());
+  }
+
+  // Root DirectCodec read/write (span + pre-parsed DOM node) never hits legacy
+  const auto root_wire = mp::write(DualWireRaw(*map_raw));
+  const auto root_dec = mp::read<DualWireRaw>(root_wire);
+  ASSERT_TRUE(root_dec.has_value()) << root_dec.error().what();
+  EXPECT_TRUE(root_dec->is_raw());
+  EXPECT_EQ(root_dec->raw(), *map_raw);
+
+  mp::internal::MsgPackDoc doc;
+  ASSERT_FALSE(
+      mp::internal::parse_doc(root_wire, mp::ReadOptions{}, doc, true)
+          .has_value());
+  const auto node_dec =
+      mp::read<DualWireRaw>(mp::Reader::InputVarType{&doc, doc.root});
+  ASSERT_TRUE(node_dec.has_value()) << node_dec.error().what();
+  EXPECT_TRUE(node_dec->is_raw());
+
+  // DirectCodec returning rfl::Result<T> propagates validation errors cleanly
+  const auto bad_checked = mp::write(std::map<std::string, int>{});
+  const auto bad_res = mp::read<CheckedMapRaw>(bad_checked);
+  ASSERT_FALSE(bad_res.has_value());
+  EXPECT_NE(bad_res.error().what().find("CheckedMapRaw"), std::string::npos);
+
+  // DirectCodec::is_empty omits empty field by default, emits nil with
+  // NoOptionals
+  struct WithOmittableCodec {
+    int id = 1;
+    OmittableDirectRaw meta{};
+  };
+  const auto omitted_wire = mp::write(WithOmittableCodec{.id = 7, .meta = {}});
+  const auto omitted_gen = mp::read<rfl::Generic>(omitted_wire);
+  ASSERT_TRUE(omitted_gen.has_value());
+  EXPECT_EQ(omitted_gen->to_object().value().size(), 1U);
+
+  const auto forced_wire =
+      mp::write<rfl::NoOptionals>(WithOmittableCodec{.id = 7, .meta = {}});
+  const auto forced_gen = mp::read<rfl::Generic>(forced_wire);
+  ASSERT_TRUE(forced_gen.has_value());
+  EXPECT_EQ(forced_gen->to_object().value().size(), 2U);
+
+  // DirectWriter + write_json_raw_to streams rfl::json::Raw with zero
+  // intermediate Raw buffer (both standard maps and msgpackr records).
+  const auto jraw = rfl::json::Raw::from_string(
+      R"({"fps":60,"u64":18446744073709551615,"label":"cam"})");
+  ASSERT_TRUE(jraw.has_value());
+  for (const bool use_records : {false, true}) {
+    mp::internal::DirectMsgPackBuf dbuf(use_records);
+    mp::DirectWriter dw(dbuf);
+    ASSERT_FALSE(mp::write_json_raw_to(*jraw, dw).has_value());
+    const auto back_json =
+        mp::to_json_raw(rfl::msgpack::Raw::from_trusted_bytes(dbuf.span(),
+                                                              use_records),
+                        mp::ReadOptions{});
+    ASSERT_TRUE(back_json.has_value()) << back_json.error().what();
+    EXPECT_NE(back_json->str().find("18446744073709551615"), std::string::npos);
+    EXPECT_NE(back_json->str().find("\"cam\""), std::string::npos);
+  }
+}
+
+TEST(MsgPackDirectTableTest, DirectNamedTupleProjectionsAndEdgeCases) {
+  using NonEmptyStr = rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+
+  struct BaseSceneItem {
+    int scene_item_id = 0;
+    std::string source_name{};
+    bool enabled = false;
+    double scale_x = 1.0;
+    double scale_y = 1.0;
+    std::optional<std::string> blend_mode = std::nullopt;
+  };
+
+  using SceneItemPick =
+      rfl::Pick<BaseSceneItem, "scene_item_id", "source_name", "enabled">;
+  using SceneItemOmit = rfl::Omit<BaseSceneItem, "scale_y">;
+  using SceneItemExtended =
+      rfl::Extend<SceneItemOmit, rfl::Field<"tag", NonEmptyStr>,
+                  rfl::Field<"raw", DualWireRaw>>;
+  using SceneItemPartial = rfl::Partial<BaseSceneItem>;
+
+  static_assert(mp::internal::DirectMsgPackWrite<
+                rfl::Processors<>>::kIsDirectNamedTuple<SceneItemPick>);
+  static_assert(mp::internal::DirectMsgPackRead<
+                rfl::Processors<>>::kIsDirectNamedTuple<SceneItemExtended>);
+  static_assert(mp::internal::DirectMsgPackRead<
+                rfl::Processors<>>::kIsDirectNamedTuple<SceneItemPartial>);
+
+  // Wide NamedTuple (>= 5 fields, exercises open-addressed HashSlot table +
+  // Validator + DirectCodec + optional field)
+  const auto raw_num = rfl::msgpack::Raw::from_trusted_bytes(mp::write(42));
+  SceneItemExtended ext(
+      rfl::Field<"scene_item_id", int>(11),
+      rfl::Field<"source_name", std::string>("Camera"),
+      rfl::Field<"enabled", bool>(true),
+      rfl::Field<"scale_x", double>(1.5),
+      rfl::Field<"blend_mode", std::optional<std::string>>(std::nullopt),
+      rfl::Field<"tag", NonEmptyStr>(NonEmptyStr::from_value("live").value()),
+      rfl::Field<"raw", DualWireRaw>(DualWireRaw(raw_num)));
+
+  for (const bool use_records : {false, true}) {
+    const auto wire =
+        mp::write(ext, mp::WriteOptions{.msgpackr_records = use_records});
+    const auto dec = mp::read<SceneItemExtended, rfl::NoExtraFields>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->get<"scene_item_id">(), 11);
+    EXPECT_EQ(dec->get<"source_name">(), "Camera");
+    EXPECT_TRUE(dec->get<"enabled">());
+    EXPECT_DOUBLE_EQ(dec->get<"scale_x">(), 1.5);
+    EXPECT_FALSE(dec->get<"blend_mode">().has_value());
+    EXPECT_EQ(dec->get<"tag">().value(), "live");
+    EXPECT_TRUE(dec->get<"raw">().is_raw());
+    EXPECT_EQ(dec->get<"raw">().raw(), raw_num);
+
+    // Trailing byte rejection on root NamedTuple slots path
+    auto trailing = wire;
+    trailing.push_back(std::byte{0x01});
+    EXPECT_FALSE(mp::read<SceneItemExtended>(trailing).has_value());
+
+    // Pre-parsed DOM node read path
+    mp::internal::MsgPackDoc doc;
+    ASSERT_FALSE(mp::internal::parse_doc(wire, mp::ReadOptions{}, doc, true)
+                     .has_value());
+    const auto node_dec =
+        mp::read<SceneItemExtended>(mp::Reader::InputVarType{&doc, doc.root});
+    ASSERT_TRUE(node_dec.has_value()) << node_dec.error().what();
+    EXPECT_EQ(node_dec->get<"source_name">(), "Camera");
+  }
+
+  // Missing required field & extra field rejection on NamedTuple
+  {
+    const auto empty_map = bytes_of({0x80});
+    EXPECT_FALSE(mp::read<SceneItemPick>(empty_map).has_value());
+    const auto partial_ok = mp::read<SceneItemPartial>(empty_map);
+    ASSERT_TRUE(partial_ok.has_value()) << partial_ok.error().what();
+    EXPECT_FALSE(partial_ok->get<"source_name">().has_value());
+
+    const auto with_extra =
+        mp::write(std::map<std::string, int>{{"unexpected", 1}});
+    EXPECT_TRUE(mp::read<SceneItemPartial>(with_extra).has_value());
+    EXPECT_FALSE(
+        (mp::read<SceneItemPartial, rfl::NoExtraFields>(with_extra))
+            .has_value());
+  }
+
+  // Single-field NamedTuple wrapping another NamedTuple (tests unambiguous
+  // placement construction) + empty NamedTuple<>
+  {
+    using InnerNT = rfl::NamedTuple<rfl::Field<"x", int>>;
+    using OuterNT = rfl::NamedTuple<rfl::Field<"inner", InnerNT>>;
+    const OuterNT outer(rfl::Field<"inner", InnerNT>(InnerNT(99)));
+    const auto wire = mp::write(outer);
+    const auto dec = mp::read<OuterNT>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->get<"inner">().get<"x">(), 99);
+
+    const auto empty_nt_wire = mp::write(rfl::NamedTuple<>{});
+    EXPECT_TRUE(mp::read<rfl::NamedTuple<>>(empty_nt_wire).has_value());
+    const auto non_empty = mp::write(std::map<std::string, int>{{"k", 1}});
+    EXPECT_FALSE(
+        (mp::read<rfl::NamedTuple<>, rfl::NoExtraFields>(non_empty))
+            .has_value());
+  }
+
+  // NamedTuple with ExtraFields + DefaultVal
+  {
+    using FlexNT = rfl::NamedTuple<rfl::Field<"id", int>,
+                                   rfl::Field<"retries", rfl::DefaultVal<int>>,
+                                   rfl::Field<"extra", rfl::ExtraFields<int>>>;
+    const auto wire =
+        mp::write(std::map<std::string, int>{{"id", 5}, {"a", 10}, {"b", 20}});
+    const auto dec = mp::read<FlexNT>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->get<"id">(), 5);
+    EXPECT_EQ(dec->get<"retries">().value(), 0);
+    EXPECT_EQ(dec->get<"extra">().at("a"), 10);
+    EXPECT_EQ(dec->get<"extra">().at("b"), 20);
+
+    for (const bool use_records : {false, true}) {
+      const auto rt = mp::read<FlexNT>(
+          mp::write(*dec, mp::WriteOptions{.msgpackr_records = use_records}));
+      ASSERT_TRUE(rt.has_value()) << rt.error().what();
+      EXPECT_EQ(rt->get<"extra">().size(), 2U);
+    }
+  }
+}
+
+enum class Pass4Mode { Fast, Accurate };
+
+TEST(MsgPackDirectTableTest, EnumCanonicalizationAndSlotsDirectResult) {
+  using Mode = Pass4Mode;
+  using NonEmptyStr = rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+
+  struct EnumFreeValidatedDto {
+    NonEmptyStr name;
+    std::optional<int> priority = std::nullopt;
+  };
+  struct EnumValidatedDto {
+    NonEmptyStr name;
+    Mode mode = Mode::Fast;
+  };
+  struct AllRequiredValidatedDto {
+    NonEmptyStr key;
+    NonEmptyStr val;
+  };
+  struct DefaultValStruct {
+    rfl::DefaultVal<int> count = 42;
+    std::string label{};
+  };
+
+  // Enum-free canonicalization strips enum-only processors on both read/write
+  static_assert(!mp::internal::mp_type_may_contain_enum<EnumFreeValidatedDto>());
+  static_assert(mp::internal::mp_type_may_contain_enum<EnumValidatedDto>());
+  static_assert(
+      std::is_same_v<mp::internal::direct_mp_reader_processors_t<
+                         EnumFreeValidatedDto, rfl::EnumNamesOnly>,
+                     rfl::Processors<>>);
+  static_assert(
+      std::is_same_v<mp::internal::direct_mp_reader_processors_t<
+                         EnumValidatedDto, rfl::EnumNamesOnly>,
+                     rfl::Processors<rfl::EnumNamesOnly>>);
+  static_assert(
+      std::is_same_v<mp::internal::direct_mp_writer_processors_t<
+                         EnumFreeValidatedDto, rfl::UnderlyingEnums>,
+                     rfl::Processors<>>);
+  static_assert(
+      std::is_same_v<mp::internal::direct_mp_writer_processors_t<
+                         EnumValidatedDto, rfl::UnderlyingEnums>,
+                     rfl::Processors<rfl::UnderlyingEnums>>);
+  static_assert(
+      std::is_same_v<
+          mp::internal::direct_mp_reader_field_processors_t<
+              NonEmptyStr,
+              rfl::Processors<rfl::NoExtraFields, rfl::EnumNamesOnly>>,
+          rfl::Processors<>>);
+
+  // Slots-mode direct Result<T> construction (with optional field omitted &
+  // present, trailing bytes, missing field, validator error, msgpackr records)
+  for (const bool use_records : {false, true}) {
+    const auto wire = mp::write(
+        EnumFreeValidatedDto{
+            .name = NonEmptyStr::from_value("alpha").value(),
+            .priority = std::nullopt,
+        },
+        mp::WriteOptions{.msgpackr_records = use_records});
+    const auto dec = mp::read<EnumFreeValidatedDto, rfl::EnumNamesOnly>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->name.value(), "alpha");
+    EXPECT_FALSE(dec->priority.has_value());
+
+    auto trailing = wire;
+    trailing.push_back(std::byte{0x00});
+    EXPECT_FALSE(
+        (mp::read<EnumFreeValidatedDto, rfl::EnumNamesOnly>(trailing))
+            .has_value());
+  }
+
+  // Validator rejection on slots-mode direct Result<T>
+  const auto empty_name_wire =
+      mp::write(std::map<std::string, std::string>{{"name", ""}});
+  EXPECT_FALSE(
+      (mp::read<EnumFreeValidatedDto, rfl::EnumNamesOnly>(empty_name_wire))
+          .has_value());
+
+  // All-required slots-mode struct (_fill_optional = false)
+  const auto req_wire = mp::write(AllRequiredValidatedDto{
+      .key = NonEmptyStr::from_value("k").value(),
+      .val = NonEmptyStr::from_value("v").value(),
+  });
+  const auto req_dec = mp::read<AllRequiredValidatedDto>(req_wire);
+  ASSERT_TRUE(req_dec.has_value()) << req_dec.error().what();
+  EXPECT_EQ(req_dec->key.value(), "k");
+  EXPECT_EQ(req_dec->val.value(), "v");
+  EXPECT_FALSE(mp::read<AllRequiredValidatedDto>(bytes_of({0x80})).has_value());
+
+  // Enum-containing struct MUST keep EnumNamesOnly (reject numeric string)
+  const auto bad_enum_num =
+      mp::write(std::map<std::string, std::string>{{"name", "x"}, {"mode", "0"}});
+  EXPECT_FALSE(
+      (mp::read<EnumValidatedDto, rfl::EnumNamesOnly>(bad_enum_num))
+          .has_value());
+  const auto good_enum = mp::write(
+      std::map<std::string, std::string>{{"name", "x"}, {"mode", "Accurate"}});
+  const auto enum_dec =
+      mp::read<EnumValidatedDto, rfl::EnumNamesOnly>(good_enum);
+  ASSERT_TRUE(enum_dec.has_value()) << enum_dec.error().what();
+  EXPECT_EQ(enum_dec->mode, Mode::Accurate);
+
+  // DefaultVal in-class initializer MUST be preserved (never routed to slots!)
+  const auto def_wire =
+      mp::write(std::map<std::string, std::string>{{"label", "hi"}});
+  const auto def_dec = mp::read<DefaultValStruct>(def_wire);
+  ASSERT_TRUE(def_dec.has_value()) << def_dec.error().what();
+  EXPECT_EQ(def_dec->count.value(), 42);
+  EXPECT_EQ(def_dec->label, "hi");
+}
+
 }  // namespace test_rpc_msgpack
