@@ -65,6 +65,7 @@ When reflect-cpp is consumed as a subproject, `REFLECTCPP_USE_VCPKG` defaults to
 When embedding reflect-cpp inside larger projects or shared libraries, additional CMake controls are available:
 
 - **`REFLECTCPP_HIDDEN_VISIBILITY`** (default `OFF`): compiles static `reflectcpp` with hidden symbol visibility (`-fvisibility=hidden` / `-fvisibility-inlines-hidden`).
+- **`REFLECTCPP_GC_SECTIONS`** (default `OFF`): compiles static `reflectcpp` objects with private per-function/data sections (`-ffunction-sections -fdata-sections` on GCC/Clang, `/Gy` on MSVC) without propagating flags to consumers, enabling linker dead-code stripping (such as `-Wl,--gc-sections`, `-Wl,-dead_strip`, or `/OPT:REF`) to drop unused out-of-line helpers in runtime-only binaries.
 - **`reflectcpp::headers`**: an exported `INTERFACE` target propagating core reflection (`ctre`/`enchantum`) and native JSON headers, compile features, and compile definitions without linking compiled `reflectcpp` objects (useful for header-only reflection or intermediate `OBJECT` libraries; final binaries/DSOs using out-of-line symbols still link `reflectcpp::reflectcpp`, and non-JSON backends are not propagated through `reflectcpp::headers`).
 
 ### Building standalone
