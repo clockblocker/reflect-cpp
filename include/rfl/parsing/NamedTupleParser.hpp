@@ -491,7 +491,13 @@ struct NamedTupleParser {
   static void build_object(const W& _w, const NamedTuple<FieldTypes...>& _tup,
                            OutputObjectOrArrayType* _ptr,
                            std::integer_sequence<int, _is...>) {
-    (add_field_to_object<_is, MetaTraits>(_w, _tup, _ptr), ...);
+    if constexpr (sizeof...(_is) == 0) {
+      static_cast<void>(_w);
+      static_cast<void>(_tup);
+      static_cast<void>(_ptr);
+    } else {
+      (add_field_to_object<_is, MetaTraits>(_w, _tup, _ptr), ...);
+    }
   }
 
   template <typename View, class MetaTraits, int... _is>

@@ -8,7 +8,9 @@
 #include <rfl/json.hpp>
 #include <rfl/rpc.hpp>
 #include <rfl/rpc/effect.hpp>
+#include <rfl/rpc/effect_msgpack.hpp>
 #include <rfl/rpc/jsonrpc.hpp>
+#include <rfl/rpc/msgpack.hpp>
 #include <string>
 #include <vector>
 
@@ -100,6 +102,30 @@ TEST(rpc, qt_macro_order_json_then_rpc_then_jsonrpc) {
       [&]() { done = true; });
   EXPECT_TRUE(done);
   EXPECT_GE(emitted.size(), 3u);
+
+  // Exercise native MessagePack router + Effect MessagePack framing under Qt
+  // keyword macros (`slots`, `emit`, `signals`).
+  rfl::rpc::MsgPackRouter<> mp_router;
+  mp_router.add<PingProc>([](const PingReq& _req) {
+    return PingResp{.doubled = _req.value * 2};
+  });
+  mp_router.add_stream<TickStream>(
+      [](const PingReq& _req, rfl::rpc::MsgPackChunkSink<TickChunk>& _sink) {
+        for (int i = 0; i < _req.value; ++i) {
+          _sink.send(TickChunk{.seq = i});
+        }
+        return rfl::Nothing{};
+      });
+  rfl::rpc::effect::msgpack::StreamDecoder mp_decoder;
+  std::vector<std::vector<std::byte>> mp_out;
+  const auto mp_req = rfl::rpc::effect::msgpack::encode_request(
+      rfl::rpc::RequestId(1), "qt.ticks", PingReq{.value = 2});
+  const auto mp_res = mp_decoder.feed_and_dispatch(
+      mp_req, mp_router,
+      [&](const auto& _frame) { mp_out.push_back(_frame); });
+  ASSERT_TRUE(mp_res.has_value());
+  EXPECT_EQ(*mp_res, 1u);
+  EXPECT_EQ(mp_out.size(), 3u);
 }
 
 }  // namespace test_qt_macro_json_rpc
