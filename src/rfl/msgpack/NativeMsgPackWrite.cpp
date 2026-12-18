@@ -1771,4 +1771,11 @@ void mp_write_root_into_str(const void* _obj, const MpWriteCustomFn _fn,
   buf.append_to_string(_out);
 }
 
+void write_generic_to_buf(const Generic& _g, std::vector<std::byte>& _out,
+                          const WriteOptions& _opts) {
+  DirectMsgPackBuf buf(_opts.msgpackr_records);
+  write_generic_to_direct_buf(_g, buf);
+  buf.append_to_vector(_out);
+}
+
 }  // namespace rfl::msgpack::native::internal

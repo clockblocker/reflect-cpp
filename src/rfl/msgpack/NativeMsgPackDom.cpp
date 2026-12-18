@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "rfl/Generic.hpp"
 #include "rfl/internal/cold.hpp"
 #include "rfl/internal/noinline.hpp"
 #include "NativeMsgPackCommon.hpp"
@@ -844,6 +845,71 @@ void write_node_to_buf(const MsgPackDoc& _doc, const std::uint32_t _idx,
   DirectMsgPackBuf buf(_opts.msgpackr_records);
   write_node_to_direct_buf(_doc, _idx, buf);
   buf.append_to_vector(_out);
+}
+
+Result<Generic> node_to_generic(const MsgPackDoc& _doc,
+                                const std::uint32_t _idx) noexcept {
+  const auto& n = _doc.node(_idx);
+  switch (n.kind) {
+    case NodeKind::Nil:
+    case NodeKind::Undefined:
+      return Generic{};
+    case NodeKind::Bool:
+      return Generic(n.data.b_val);
+    case NodeKind::Int:
+      return Generic(n.data.i_val);
+    case NodeKind::Uint:
+      if (n.data.u_val <= static_cast<std::uint64_t>(
+                              std::numeric_limits<std::int64_t>::max())) {
+        return Generic(static_cast<std::int64_t>(n.data.u_val));
+      }
+      return error(
+          "MessagePack uint64 value exceeds signed int64 range representable "
+          "by rfl::Generic; use rfl::msgpack::Raw or a typed uint64_t field.");
+    case NodeKind::Float32:
+    case NodeKind::Float64:
+      return Generic(n.data.d_val);
+    case NodeKind::Str:
+      return Generic(std::string(_doc.str_view(n)));
+    case NodeKind::Bin:
+      return error(
+          "MessagePack binary payload cannot be represented losslessly in "
+          "rfl::Generic; use rfl::msgpack::Raw or rfl::Bytestring.");
+    case NodeKind::Ext:
+      return error("Cannot convert MessagePack ext value to rfl::Generic.");
+    case NodeKind::Array: {
+      const std::uint32_t first = n.data.span_val.offset;
+      const std::uint32_t count = n.data.span_val.count;
+      Generic::Array arr;
+      arr.reserve(count);
+      for (std::uint32_t i = 0; i < count; ++i) {
+        auto item = node_to_generic(_doc, _doc.array_items[first + i]);
+        if (!item) return error(std::move(item).error());
+        arr.push_back(std::move(*item));
+      }
+      return Generic(std::move(arr));
+    }
+    case NodeKind::Map: {
+      const std::uint32_t first = n.data.span_val.offset;
+      const std::uint32_t count = n.data.span_val.count;
+      Generic::Object obj;
+      for (std::uint32_t i = 0; i < count; ++i) {
+        const auto& e = _doc.map_entries[first + i];
+        if (_doc.node(e.val).kind == NodeKind::Undefined) continue;
+        const auto& kn = _doc.node(e.key);
+        if (kn.kind != NodeKind::Str) {
+          return error(
+              "Cannot convert MessagePack map with non-string key to "
+              "rfl::Generic::Object.");
+        }
+        auto val = node_to_generic(_doc, e.val);
+        if (!val) return error(std::move(val).error());
+        obj[std::string(_doc.str_view(kn))] = std::move(*val);
+      }
+      return Generic(std::move(obj));
+    }
+  }
+  return error("Unknown MessagePack node kind.");
 }
 
 }  // namespace rfl::msgpack::native::internal
