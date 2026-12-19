@@ -9,6 +9,7 @@
 #include <rfl/enums.hpp>
 #include <rfl/internal/DirectFieldNames.hpp>
 #include <rfl/internal/PackedFieldNames.hpp>
+#include <rfl/introspect.hpp>
 #include <rfl/to_view.hpp>
 #include <string>
 #include <string_view>
@@ -109,5 +110,26 @@ int main() {
   const auto view = rfl::to_view(dto);
   RFL_HDR_CHECK(*view.get<"id">() == 7);
   RFL_HDR_CHECK(*view.get<"label">() == "hello");
+
+  // 5. Standalone wire-type introspection without optional codec headers.
+  static_assert(rfl::is_reflected_struct_v<HeaderOnlyDto>);
+  static_assert(rfl::wire_type_kind_v<HeaderOnlyMode> ==
+                rfl::WireTypeKind::Enum);
+  static_assert(rfl::WireTypeInfo<std::vector<std::string>>::element_kind ==
+                rfl::WireTypeKind::String);
+  static_assert(rfl::WireTypeInfo<rfl::Generic>::is_any);
+  static_assert(rfl::WireTypeInfo<rfl::json::Raw>::is_raw_json);
+  int introspect_count = 0;
+  rfl::for_each_field<HeaderOnlyDto>([&](const rfl::FieldInfo& _info) {
+    if (_info.name == "id") {
+      RFL_HDR_CHECK(_info.wire_type.kind == rfl::WireTypeKind::Integer);
+    } else if (_info.name == "label") {
+      RFL_HDR_CHECK(_info.wire_type.kind == rfl::WireTypeKind::String);
+    } else if (_info.name == "score") {
+      RFL_HDR_CHECK(_info.wire_type.kind == rfl::WireTypeKind::Floating);
+    }
+    ++introspect_count;
+  });
+  RFL_HDR_CHECK(introspect_count == 3);
   return 0;
 }
