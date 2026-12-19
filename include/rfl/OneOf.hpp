@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Result.hpp"
+#include "internal/FastBuiltinValidator.hpp"
 #include "parsing/schema/ValidationType.hpp"
 
 namespace rfl {
@@ -69,6 +70,30 @@ struct OneOf {
     }
   }
 };
+
+namespace internal {
+
+template <class C, class... Cs>
+struct FastBuiltinValidator<OneOf<C, Cs...>> {
+  static constexpr bool kSupported =
+      FastBuiltinValidator<C>::kSupported &&
+      (FastBuiltinValidator<Cs>::kSupported && ...);
+
+  template <class T>
+  static constexpr bool check(const T& _value) noexcept
+    requires(kSupported &&
+             (requires(const T& _v) { FastBuiltinValidator<C>::check(_v); }) &&
+             (requires(const T& _v) {
+               FastBuiltinValidator<Cs>::check(_v);
+             } && ...))
+  {
+    return ((FastBuiltinValidator<C>::check(_value) ? 1U : 0U) +
+            (0U + ... +
+             (FastBuiltinValidator<Cs>::check(_value) ? 1U : 0U))) == 1U;
+  }
+};
+
+}  // namespace internal
 
 }  // namespace rfl
 

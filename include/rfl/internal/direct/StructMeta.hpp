@@ -525,26 +525,36 @@ inline constexpr bool is_direct_struct_base_v = []() consteval {
 // Optional-slot aggregate reconstruction
 // ---------------------------------------------------------------------------
 
-template <class S, std::size_t _offset, class SlotsT>
+template <class S, std::size_t _offset, bool _allow_empty_opt = false,
+          class SlotsT>
 RFL_ALWAYS_INLINE S reconstruct_from_slots(SlotsT& _slots);
 
-template <class Sub, std::size_t _offset, class SlotsT>
+template <class Sub, std::size_t _offset, bool _allow_empty_opt, class SlotsT>
 struct ReconstructSubFromSlots {
   SlotsT& slots_;
 
   RFL_ALWAYS_INLINE Sub operator()() const {
-    return reconstruct_from_slots<Sub, _offset>(slots_);
+    return reconstruct_from_slots<Sub, _offset, _allow_empty_opt>(slots_);
   }
 };
 
-template <class FieldT, std::size_t _offset, class SlotsT>
+template <class FieldT, std::size_t _offset, bool _allow_empty_opt,
+          class SlotsT>
 RFL_ALWAYS_INLINE std::remove_cvref_t<FieldT> reconstruct_one_member(
     SlotsT& _slots) {
   using U = std::remove_cvref_t<FieldT>;
   if constexpr (rfl::internal::is_flatten_field<U>::value) {
     using Sub = std::remove_cvref_t<typename U::Type>;
     return U::emplace_from(
-        ReconstructSubFromSlots<Sub, _offset, SlotsT>{_slots});
+        ReconstructSubFromSlots<Sub, _offset, _allow_empty_opt, SlotsT>{
+            _slots});
+  } else if constexpr (_allow_empty_opt &&
+                       (is_optional_v<U> || is_omittable_v<U>)) {
+    auto& sl = get_slot<_offset>(_slots);
+    if (sl.has_value()) {
+      return std::move(*sl);
+    }
+    return U{};
   } else {
     return std::move(*get_slot<_offset>(_slots));
   }
@@ -563,31 +573,32 @@ compute_member_slot_offsets(
   return out;
 }
 
-template <class S, std::size_t _offset, class SlotsT, class... Ms,
-          std::size_t... _is>
+template <class S, std::size_t _offset, bool _allow_empty_opt, class SlotsT,
+          class... Ms, std::size_t... _is>
 RFL_ALWAYS_INLINE S reconstruct_from_slots_impl(
     SlotsT& _slots, rfl::internal::MemberTypeList<Ms...>,
     std::index_sequence<_is...>) {
   constexpr auto kOffsets =
       compute_member_slot_offsets(rfl::internal::MemberTypeList<Ms...>{});
-  return S{reconstruct_one_member<Ms, _offset + kOffsets[_is]>(_slots)...};
+  return S{reconstruct_one_member<Ms, _offset + kOffsets[_is],
+                                  _allow_empty_opt>(_slots)...};
 }
 
-template <class S, std::size_t _offset, class SlotsT>
+template <class S, std::size_t _offset, bool _allow_empty_opt, class SlotsT>
 RFL_ALWAYS_INLINE S reconstruct_from_slots(SlotsT& _slots) {
   using Members = rfl::internal::member_type_list_t<std::remove_cvref_t<S>>;
-  return reconstruct_from_slots_impl<S, _offset>(
+  return reconstruct_from_slots_impl<S, _offset, _allow_empty_opt>(
       _slots, Members{},
       std::make_index_sequence<rfl::num_fields<std::remove_cvref_t<S>>>{});
 }
 
-template <class S>
+template <class S, bool _allow_empty_opt = false>
 struct EmplaceReconstructedFromSlots {
   using SlotsT = DirectFlatSlots<flattened_field_type_list_t<S>>;
   SlotsT& slots_;
 
   RFL_ALWAYS_INLINE operator S() const {
-    return reconstruct_from_slots<S, 0>(slots_);
+    return reconstruct_from_slots<S, 0, _allow_empty_opt>(slots_);
   }
 };
 
@@ -675,28 +686,31 @@ struct ScopedDirectRawSlot {
   RFL_ALWAYS_INLINE T& operator*() noexcept { return *raw; }
 };
 
-template <class S, class Target, class SlotsT>
+template <class S, bool _allow_empty_opt = false, class Target, class SlotsT>
 RFL_ALWAYS_INLINE void emplace_reconstructed_from_slots(Target& _target,
                                                         SlotsT& _slots) {
   using CleanS = std::remove_cvref_t<S>;
   if constexpr (std::is_same_v<std::remove_cvref_t<Target>,
                                DirectRawSlot<CleanS>>) {
-    ::new (_target.ptr) CleanS(reconstruct_from_slots<CleanS, 0>(_slots));
+    ::new (_target.ptr)
+        CleanS(reconstruct_from_slots<CleanS, 0, _allow_empty_opt>(_slots));
     _target.constructed = true;
   } else if constexpr (std::is_same_v<std::remove_cvref_t<Target>,
                                       DirectRawSlotRef<CleanS>>) {
-    ::new (_target.base.ptr) CleanS(reconstruct_from_slots<CleanS, 0>(_slots));
+    ::new (_target.base.ptr)
+        CleanS(reconstruct_from_slots<CleanS, 0, _allow_empty_opt>(_slots));
     _target.base.constructed = true;
   } else {
     using ExpectedSlots = DirectFlatSlots<flattened_field_type_list_t<CleanS>>;
-    using Helper = EmplaceReconstructedFromSlots<CleanS>;
+    using Helper = EmplaceReconstructedFromSlots<CleanS, _allow_empty_opt>;
     using Members = rfl::internal::member_type_list_t<CleanS>;
     if constexpr (std::is_same_v<std::remove_cvref_t<SlotsT>, ExpectedSlots> &&
                   !single_member_accepts_emplace_helper_v<Helper, Members> &&
                   requires { _target.emplace(Helper{_slots}); }) {
       _target.emplace(Helper{_slots});
     } else {
-      _target.emplace(reconstruct_from_slots<CleanS, 0>(_slots));
+      _target.emplace(
+          reconstruct_from_slots<CleanS, 0, _allow_empty_opt>(_slots));
     }
   }
 }
@@ -893,6 +907,44 @@ struct StructLayoutMeta {
     return arr;
   }
 };
+
+template <class FieldT>
+RFL_ALWAYS_INLINE bool resettable_field_is_nonempty(
+    const FieldT& _f) noexcept {
+  using U = std::remove_cvref_t<FieldT>;
+  if constexpr (rfl::internal::is_flatten_field<U>::value) {
+    bool any = false;
+    rfl::internal::apply_to_fields(
+        _f.value_, [&any](const auto&... _refs) noexcept {
+          any = (false || ... || resettable_field_is_nonempty(_refs));
+        });
+    return any;
+  } else if constexpr (is_optional_v<U> || is_omittable_v<U>) {
+    return _f.has_value();
+  } else if constexpr (is_unique_ptr_v<U> || is_shared_ptr_v<U>) {
+    return static_cast<bool>(_f);
+  } else if constexpr (non_default_wrapper<U>::value) {
+    return resettable_field_is_nonempty(_f.value_);
+  } else {
+    return false;
+  }
+}
+
+/// Observes at runtime whether any resettable field (`std::optional`,
+/// `rfl::Omittable`, `std::unique_ptr`, `std::shared_ptr`) of a freshly
+/// constructed struct is currently non-empty. When invoked immediately after
+/// default construction of ordinary structs, Clang and GCC constant-fold this
+/// to `false` (zero runtime instructions) while remaining 100% sound for
+/// non-empty or `std::is_constant_evaluated()`-dependent runtime initializers.
+template <class CleanS>
+RFL_ALWAYS_INLINE bool any_resettable_field_nonempty(
+    const CleanS& _obj) noexcept {
+  bool any = false;
+  rfl::internal::apply_to_fields(_obj, [&any](const auto&... _refs) noexcept {
+    any = (false || ... || resettable_field_is_nonempty(_refs));
+  });
+  return any;
+}
 
 /// Generic 16-way recursive binary field-index dispatcher usable by any direct
 /// streaming reader. Intentionally `inline` (not `RFL_ALWAYS_INLINE`) so wide

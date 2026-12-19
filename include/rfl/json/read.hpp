@@ -137,9 +137,12 @@ RFL_ALWAYS_INLINE Result<T> read_direct_root_struct(
   constexpr bool kInplace = rfl::internal::direct::is_default_init_safe<T>();
   bool ok = false;
   if constexpr (kInplace) {
+    using ReaderT = DirectJsonReader<ReaderProcessors>;
+    bool fresh_default = false;
     if constexpr (std::is_trivially_default_constructible_v<T>) {
-      ::new (Builder::raw_storage(res)) T();
+      T* const obj = ::new (Builder::raw_storage(res)) T();
       Builder::mark_value(res);
+      fresh_default = ReaderT::fresh_default_flag(*obj);
     } else {
       const char* p0 = _sv.data();
       const char* const end = p0 + _sv.size();
@@ -148,18 +151,20 @@ RFL_ALWAYS_INLINE Result<T> read_direct_root_struct(
         ++p0;
       }
       if (p0 < end && *p0 == '{') [[likely]] {
-        ::new (Builder::raw_storage(res)) T();
+        T* const obj = ::new (Builder::raw_storage(res)) T();
         Builder::mark_value(res);
+        fresh_default = ReaderT::fresh_default_flag(*obj);
       }
     }
     if constexpr (_with_flags) {
       ok = read_direct_root_struct_flags_driver(
           DirectRootStructDescHolder<T, ReaderProcessors>::kDesc,
-          Builder::raw_storage(res), _sv, _raw_json, _flag, err_buf);
+          Builder::raw_storage(res), _sv, _raw_json, _flag, err_buf,
+          fresh_default);
     } else {
       ok = read_direct_root_struct_driver(
           DirectRootStructDescHolder<T, ReaderProcessors>::kDesc,
-          Builder::raw_storage(res), _sv, err_buf);
+          Builder::raw_storage(res), _sv, err_buf, fresh_default);
     }
   } else {
     rfl::internal::direct::DirectRawSlotBase raw_slot{
@@ -281,9 +286,9 @@ Result<T> read_direct_root(const std::string_view _sv,
     if (start_p < end && *start_p == '{') [[likely]] {
       if constexpr (rfl::internal::direct::is_default_init_safe<T>()) {
         out.emplace();
-        p = ReaderT::template read_struct<true, T>(start_p, end, *out, 0,
-                                                   nullptr, &fast_err,
-                                                   /*_fresh_default=*/true);
+        p = ReaderT::template read_struct<true, T>(
+            start_p, end, *out, 0, nullptr, &fast_err,
+            ReaderT::fresh_default_flag(*out));
       } else {
         rfl::internal::direct::ScopedDirectRawSlot<T> raw_tmp;
         p = ReaderT::template read_struct<false, T>(start_p, end, raw_tmp.raw,

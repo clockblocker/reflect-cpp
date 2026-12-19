@@ -371,7 +371,6 @@ struct DirectJsonWriter {
         _buf.ptr += 2;
         return;
       }
-      constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
       if constexpr (constexpr std::size_t kElemMax =
                         direct_max_serialized_bytes<E, ProcessorsType>();
                     kElemMax > 0 && !std::is_same_v<E, bool>) {
@@ -383,34 +382,9 @@ struct DirectJsonWriter {
             _buf, _v.data(), n);
       } else if constexpr (std::is_same_v<E, std::string> &&
                            !rfl::internal::has_write_reflector<std::string>) {
-        if (n > 16) {
-          _buf.reserve_hint(n < (kMaxReserve / 16U) ? n * 16U : kMaxReserve);
-        }
-        _buf.put('[');
-        const std::string* const data = _v.data();
-        for (std::size_t i = 0; i < n; ++i) {
-          const std::size_t slen = data[i].size();
-          if (slen > (std::numeric_limits<std::size_t>::max)() - 8U)
-              [[unlikely]] {
-            _buf.grow(slen);
-          }
-          _buf.ensure(slen + 3U);
-          char* p = _buf.ptr;
-          if (i > 0) *p++ = ',';
-          *p++ = '"';
-          const std::size_t clean =
-              copy_clean_json_ascii(p, data[i].data(), slen);
-          p += clean;
-          if (clean == slen) [[likely]] {
-            *p++ = '"';
-            _buf.ptr = p;
-          } else {
-            _buf.ptr = p;
-            _buf.write_string_slow(data[i].data(), slen, clean);
-          }
-        }
-        _buf.put(']');
+        write_string_vector(_buf, _v.data(), n);
       } else if constexpr (std::is_same_v<E, bool>) {
+        constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
         if (n > 32) {
           _buf.reserve_hint(n < (kMaxReserve / 6U) ? n * 6U + 2U : kMaxReserve);
         }

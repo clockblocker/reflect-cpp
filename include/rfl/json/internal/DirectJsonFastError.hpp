@@ -151,6 +151,7 @@ enum class DirectJsonFieldKind : std::uint8_t {
   ModeSlot = 0x20U,
   ModeSlotOpt = 0x30U,
 
+  SingleLiteral = 0xFDU,
   Custom = 0xFEU,
   Skip = 0xFFU,
 };
@@ -169,8 +170,11 @@ struct DirectJsonReadFieldDesc {
   std::uint16_t key_off;
   std::uint16_t key_len;
   DirectJsonFieldKind kind;
-  std::uint8_t pad[3]{};
+  std::uint8_t lit_len;
+  std::uint16_t lit_off;
 };
+
+static_assert(sizeof(DirectJsonReadFieldDesc) == 16U);
 
 inline constexpr std::uint8_t kDirectPlanUseCursor = 1U << 0;
 inline constexpr std::uint8_t kDirectPlanHasOptional = 1U << 1;
@@ -190,8 +194,9 @@ static_assert(sizeof(DirectJsonReadStructPlan) %
               0U);
 
 /// Single packed standard-layout COMDAT bundle holding the plan header,
-/// per-field descriptors, and `"key":` byte blob contiguously so each struct
-/// emits only ONE `.data.rel.ro` COMDAT section with zero internal relocations.
+/// per-field descriptors, and `"key":` / literal byte blob contiguously so each
+/// struct emits only ONE `.data.rel.ro` COMDAT section with zero internal
+/// relocations.
 template <std::size_t _kN, std::size_t _kBlobBytes>
 struct DirectJsonReadPlanStorage {
   DirectJsonReadStructPlan plan;
@@ -207,23 +212,34 @@ static_assert(offsetof(DirectJsonReadPlanStorageSample, key_blob) ==
               sizeof(DirectJsonReadStructPlan) +
                   sizeof(DirectJsonReadFieldDesc));
 
-struct DirectJsonTableResume {
-  std::uint64_t seen;
-  std::size_t next_idx;
-  bool finished_obj;
+/// Optional cold extension passed only for TaggedUnion `_ignore_key` or
+/// `kLeafStraightLine` cold fall-through resume.
+struct DirectJsonTableExt {
+  const std::string_view* ignore_key = nullptr;
+  std::uint64_t init_seen = 0ULL;
+  std::size_t init_next_idx = 0U;
+  bool has_resume = false;
+  bool init_finished = false;
 };
 
+/// Exactly 16 bytes so SysV x86-64 / AAPCS64 return it in registers (`rax:rdx`
+/// / `x0:x1`) without hidden `sret` stack traffic. Deferred fast-error state is
+/// already carried in `_fast_err_out`.
 struct DirectJsonTableReadResult {
   const char* p;
   std::uint64_t seen_mask;
-  bool deferred_err;
 };
+
+static_assert(sizeof(DirectJsonTableReadResult) == 16U);
 
 RFL_API DirectJsonTableReadResult read_json_struct_table(
     const char* _p, const char* _end, const void* _plan_bundle,
-    void* const* _field_ptrs, int _depth, const std::string_view* _ignore_key,
-    DirectFastErrBasic* _fast_err_out,
-    const DirectJsonTableResume* _resume = nullptr);
+    void* const* _field_ptrs, int _depth, DirectFastErrBasic* _fast_err_out);
+
+RFL_API DirectJsonTableReadResult read_json_struct_table_ext(
+    const char* _p, const char* _end, const void* _plan_bundle,
+    void* const* _field_ptrs, int _depth, DirectFastErrBasic* _fast_err_out,
+    const DirectJsonTableExt* _ext);
 
 // ---------------------------------------------------------------------------
 // GeoJSON Coordinate-Pair Vector Fast Loop

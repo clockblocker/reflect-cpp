@@ -132,6 +132,18 @@ RFL_ALWAYS_INLINE bool fast_key_colon_eq(const char* const _a,
     std::memcpy(&b1, _b + _len - 4U, 4);
     return ((a0 ^ b0) | (a1 ^ b1)) == 0U;
   } else if constexpr (_kMinLen > 16U) {
+    if constexpr (_kMaxLen <= 32U) {
+      std::uint64_t a0, b0, a1, b1, a2, b2, a3, b3;
+      std::memcpy(&a0, _a, 8);
+      std::memcpy(&b0, _b, 8);
+      std::memcpy(&a1, _a + 8, 8);
+      std::memcpy(&b1, _b + 8, 8);
+      std::memcpy(&a2, _a + _len - 16U, 8);
+      std::memcpy(&b2, _b + _len - 16U, 8);
+      std::memcpy(&a3, _a + _len - 8U, 8);
+      std::memcpy(&b3, _b + _len - 8U, 8);
+      return (((a0 ^ b0) | (a1 ^ b1)) | ((a2 ^ b2) | (a3 ^ b3))) == 0ULL;
+    }
     return std::memcmp(_a, _b, _len) == 0;
   } else if constexpr (_kMinLen >= 8U) {
     if (_len <= 16U) [[likely]] {
@@ -141,6 +153,18 @@ RFL_ALWAYS_INLINE bool fast_key_colon_eq(const char* const _a,
       std::memcpy(&a1, _a + _len - 8U, 8);
       std::memcpy(&b1, _b + _len - 8U, 8);
       return ((a0 ^ b0) | (a1 ^ b1)) == 0ULL;
+    }
+    if constexpr (_kMaxLen <= 32U) {
+      std::uint64_t a0, b0, a1, b1, a2, b2, a3, b3;
+      std::memcpy(&a0, _a, 8);
+      std::memcpy(&b0, _b, 8);
+      std::memcpy(&a1, _a + 8, 8);
+      std::memcpy(&b1, _b + 8, 8);
+      std::memcpy(&a2, _a + _len - 16U, 8);
+      std::memcpy(&b2, _b + _len - 16U, 8);
+      std::memcpy(&a3, _a + _len - 8U, 8);
+      std::memcpy(&b3, _b + _len - 8U, 8);
+      return (((a0 ^ b0) | (a1 ^ b1)) | ((a2 ^ b2) | (a3 ^ b3))) == 0ULL;
     }
     return std::memcmp(_a, _b, _len) == 0;
   } else {

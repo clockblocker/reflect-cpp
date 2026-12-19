@@ -797,4 +797,33 @@ void DirectJsonBuf::finish_flags_stream(std::ostream& _stream,
   buf.write_to_ostream(_stream);
 }
 
+void write_string_vector(DirectJsonBuf& _buf, const std::string* const _data,
+                         const std::size_t _n) {
+  constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
+  if (_n > 16U) {
+    _buf.reserve_hint(_n < (kMaxReserve / 16U) ? _n * 16U : kMaxReserve);
+  }
+  _buf.put('[');
+  for (std::size_t i = 0; i < _n; ++i) {
+    const std::size_t slen = _data[i].size();
+    if (slen > (std::numeric_limits<std::size_t>::max)() - 8U) [[unlikely]] {
+      _buf.grow(slen);
+    }
+    _buf.ensure(slen + 3U);
+    char* p = _buf.ptr;
+    if (i > 0U) *p++ = ',';
+    *p++ = '"';
+    const std::size_t clean = copy_clean_json_ascii(p, _data[i].data(), slen);
+    p += clean;
+    if (clean == slen) [[likely]] {
+      *p++ = '"';
+      _buf.ptr = p;
+    } else {
+      _buf.ptr = p;
+      _buf.write_string_slow(_data[i].data(), slen, clean);
+    }
+  }
+  _buf.put(']');
+}
+
 }  // namespace rfl::json::internal

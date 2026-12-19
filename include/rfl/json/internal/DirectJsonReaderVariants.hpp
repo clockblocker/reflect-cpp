@@ -285,7 +285,7 @@ struct DirectJsonReaderVariants {
               return DirectReader::template read_struct_fields<true, CleanAlt>(
                   field_p, _end, static_cast<void*>(std::addressof(_alt)),
                   _depth + 1, ign, nullptr,
-                  /*_fresh_default=*/true);
+                  DirectReader::fresh_default_flag(_alt));
             };
             if constexpr (_in_place) {
               res_end = read_into(

@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "Result.hpp"
+#include "internal/FastBuiltinValidator.hpp"
 #include "internal/cold.hpp"
 #include "internal/noinline.hpp"
 #include "parsing/schema/ValidationType.hpp"
@@ -299,6 +300,88 @@ struct NotEqualTo {
         .value_ = internal::to_schema_bound_value<T, _threshold>()}};
   }
 };
+
+namespace internal {
+
+template <auto _threshold>
+struct FastBuiltinValidator<EqualTo<_threshold>> {
+  static constexpr bool kSupported =
+      std::is_arithmetic_v<std::remove_cvref_t<decltype(_threshold)>>;
+  template <class T>
+  static constexpr bool check(const T& _value) noexcept
+    requires(kSupported && std::is_arithmetic_v<std::remove_cvref_t<T>>)
+  {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    return !(_value != threshold);
+  }
+};
+
+template <auto _threshold>
+struct FastBuiltinValidator<Minimum<_threshold>> {
+  static constexpr bool kSupported =
+      std::is_arithmetic_v<std::remove_cvref_t<decltype(_threshold)>>;
+  template <class T>
+  static constexpr bool check(const T& _value) noexcept
+    requires(kSupported && std::is_arithmetic_v<std::remove_cvref_t<T>>)
+  {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    return !(_value < threshold);
+  }
+};
+
+template <auto _threshold>
+struct FastBuiltinValidator<ExclusiveMinimum<_threshold>> {
+  static constexpr bool kSupported =
+      std::is_arithmetic_v<std::remove_cvref_t<decltype(_threshold)>>;
+  template <class T>
+  static constexpr bool check(const T& _value) noexcept
+    requires(kSupported && std::is_arithmetic_v<std::remove_cvref_t<T>>)
+  {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    return !(_value <= threshold);
+  }
+};
+
+template <auto _threshold>
+struct FastBuiltinValidator<Maximum<_threshold>> {
+  static constexpr bool kSupported =
+      std::is_arithmetic_v<std::remove_cvref_t<decltype(_threshold)>>;
+  template <class T>
+  static constexpr bool check(const T& _value) noexcept
+    requires(kSupported && std::is_arithmetic_v<std::remove_cvref_t<T>>)
+  {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    return !(_value > threshold);
+  }
+};
+
+template <auto _threshold>
+struct FastBuiltinValidator<ExclusiveMaximum<_threshold>> {
+  static constexpr bool kSupported =
+      std::is_arithmetic_v<std::remove_cvref_t<decltype(_threshold)>>;
+  template <class T>
+  static constexpr bool check(const T& _value) noexcept
+    requires(kSupported && std::is_arithmetic_v<std::remove_cvref_t<T>>)
+  {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    return !(_value >= threshold);
+  }
+};
+
+template <auto _threshold>
+struct FastBuiltinValidator<NotEqualTo<_threshold>> {
+  static constexpr bool kSupported =
+      std::is_arithmetic_v<std::remove_cvref_t<decltype(_threshold)>>;
+  template <class T>
+  static constexpr bool check(const T& _value) noexcept
+    requires(kSupported && std::is_arithmetic_v<std::remove_cvref_t<T>>)
+  {
+    constexpr auto threshold = static_cast<T>(_threshold);
+    return !(_value == threshold);
+  }
+};
+
+}  // namespace internal
 
 }  // namespace rfl
 

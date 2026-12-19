@@ -5,6 +5,7 @@
 #include <concepts>
 #include <cstddef>
 #include <exception>
+#include <optional>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -12,6 +13,7 @@
 
 #include "AllOf.hpp"
 #include "Result.hpp"
+#include "internal/FastBuiltinValidator.hpp"
 #include "internal/HasValidation.hpp"
 #include "internal/exceptions.hpp"
 
@@ -77,6 +79,29 @@ struct Validator {
       }
 #endif
     }
+  }
+
+  /// Fast-path boolean-only validation + emplacement into `std::optional`
+  /// without constructing intermediate `Result<T>` / `Error` objects.
+  /// Strictly gated on exact built-in pure-predicate specializations of
+  /// `internal::FastBuiltinValidator` so derived, normalizing, or user
+  /// validators always execute `ValidationType::validate`.
+  static bool emplace_validated_fast(std::optional<Validator>& _slot,
+                                     T&& _value) noexcept(
+      std::is_nothrow_move_constructible_v<T>)
+    requires(internal::FastBuiltinValidator<ValidationType>::kSupported &&
+             requires(const T& _v) {
+               {
+                 internal::FastBuiltinValidator<ValidationType>::check(_v)
+               } -> std::convertible_to<bool>;
+             })
+  {
+    if (!internal::FastBuiltinValidator<ValidationType>::check(_value))
+        [[unlikely]] {
+      return false;
+    }
+    _slot.emplace(Validator(AlreadyValidated{}, std::move(_value)));
+    return true;
   }
 
   /// Default constructor - validates a default-constructed T.

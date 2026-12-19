@@ -180,12 +180,12 @@ RFL_API RFL_COLD void finish_direct_read_error_struct_flags_into_cold(
 /// after placement-constructing `Error` in `_err_storage`.
 RFL_API bool read_direct_root_struct_driver(
     const DirectRootStructDriverDesc& _desc, void* _target,
-    std::string_view _sv, void* _err_storage);
+    std::string_view _sv, void* _err_storage, bool _fresh_default = false);
 
 RFL_API bool read_direct_root_struct_flags_driver(
     const DirectRootStructDriverDesc& _desc, void* _target,
     std::string_view _sv, std::string_view _raw_json, ReadFlag _flag,
-    void* _err_storage);
+    void* _err_storage, bool _fresh_default = false);
 
 RFL_API RFL_COLD void move_and_destroy_error_into_cold(
     void* _dst_storage, void* _src_storage) noexcept;
@@ -832,6 +832,12 @@ struct DirectJsonDiag {
     }
   }
 
+  template <class U>
+  static constexpr DirectDiagFn canonical_diag_val_fn() noexcept {
+    using CanonProc = direct_json_table_field_processors_t<U, ProcessorsType>;
+    return &DirectJsonDiag<CanonProc>::template diag_val_fn<U>;
+  }
+
   template <class T>
   static constexpr DirectDiagFn diag_fn_for() noexcept {
     using U = std::remove_cvref_t<T>;
@@ -909,19 +915,19 @@ struct DirectJsonDiag {
                                sizeof(Inner) == 8) {
             return &diag_opt_u64_cold;
           } else {
-            return &diag_val_fn<U>;
+            return canonical_diag_val_fn<U>();
           }
         } else {
-          return &diag_val_fn<U>;
+          return canonical_diag_val_fn<U>();
         }
       } else if constexpr (rfl::internal::enums::is_non_byte_enum<U> &&
                            rfl::internal::underlying_enums_v<ProcessorsType>) {
         return diag_fn_for<std::underlying_type_t<U>>();
       } else {
-        return &diag_val_fn<U>;
+        return canonical_diag_val_fn<U>();
       }
     } else {
-      return &diag_val_fn<U>;
+      return canonical_diag_val_fn<U>();
     }
   }
 

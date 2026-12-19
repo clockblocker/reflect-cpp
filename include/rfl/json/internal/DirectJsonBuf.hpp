@@ -245,6 +245,11 @@ RFL_API RFL_COLD char* write_flat_str_escape_slow_cold(
     DirectJsonBuf& _buf, char* _p, const std::string& _str,
     std::size_t _rem_fixed, std::size_t _dyn_rem, std::size_t _saved_off);
 
+/// Out-of-line JSON array writer for non-empty `std::vector<std::string>`
+/// (eliminates duplicated SSE2/SWAR string-vector loops across consumer TUs).
+RFL_API void write_string_vector(DirectJsonBuf& _buf, const std::string* _data,
+                                 std::size_t _n);
+
 }  // namespace rfl::json::internal
 
 #endif

@@ -409,7 +409,8 @@ template <bool _with_flags>
 inline bool read_direct_root_struct_driver_impl(
     const DirectRootStructDriverDesc& _desc, void* const _target,
     const std::string_view _sv, const std::string_view _raw_json,
-    const ReadFlag _flag, void* const _err_storage) {
+    const ReadFlag _flag, void* const _err_storage,
+    const bool _fresh_default) {
   const parsing::VariantProbeSuspendGuard suspend_probe;
   DirectRootStateGuard root_guard(!_with_flags);
   const char* const end = _sv.data() + _sv.size();
@@ -426,7 +427,7 @@ inline bool read_direct_root_struct_driver_impl(
     if (start_p < end && *start_p == '{') [[likely]] {
       const char* const body_p = skip_ws_fast(start_p + 1, end);
       p = _desc.read_fields_fn(body_p, end, _target, 1, nullptr, fast_err_ptr,
-                               _desc.inplace);
+                               _desc.inplace && _fresh_default);
     }
     if (_desc.can_fast_err) {
       missing_mask = fast_err.missing_mask;
@@ -456,7 +457,7 @@ inline bool read_direct_root_struct_driver_impl(
   if (start_p < end && *start_p == '{') [[likely]] {
     const char* const body_p = skip_ws_fast(start_p + 1, end);
     p = _desc.read_fields_fn(body_p, end, _target, 1, nullptr, fast_err_ptr,
-                             _desc.inplace);
+                             _desc.inplace && _fresh_default);
   }
   if (_desc.can_fast_err) {
     missing_mask = fast_err.missing_mask;
@@ -487,18 +488,19 @@ inline bool read_direct_root_struct_driver_impl(
 bool read_direct_root_struct_driver(const DirectRootStructDriverDesc& _desc,
                                     void* const _target,
                                     const std::string_view _sv,
-                                    void* const _err_storage) {
-  return read_direct_root_struct_driver_impl<false>(_desc, _target, _sv, _sv,
-                                                    0U, _err_storage);
+                                    void* const _err_storage,
+                                    const bool _fresh_default) {
+  return read_direct_root_struct_driver_impl<false>(
+      _desc, _target, _sv, _sv, 0U, _err_storage, _fresh_default);
 }
 
 bool read_direct_root_struct_flags_driver(
     const DirectRootStructDriverDesc& _desc, void* const _target,
     const std::string_view _sv, const std::string_view _raw_json,
-    const ReadFlag _flag, void* const _err_storage) {
-  return read_direct_root_struct_driver_impl<true>(_desc, _target, _sv,
-                                                   _raw_json, _flag,
-                                                   _err_storage);
+    const ReadFlag _flag, void* const _err_storage,
+    const bool _fresh_default) {
+  return read_direct_root_struct_driver_impl<true>(
+      _desc, _target, _sv, _raw_json, _flag, _err_storage, _fresh_default);
 }
 
 RFL_COLD void move_and_destroy_error_into_cold(
@@ -735,6 +737,15 @@ RFL_ALWAYS_INLINE bool fast_key_colon_eq_rt(const char* const _a,
   return std::memcmp(_a, _b, _len) == 0;
 }
 
+RFL_COLD RFL_NOINLINE const char* match_escaped_literal_cold(
+    const char* const _p, const char* const _end,
+    const std::string_view _expected) {
+  std::string_view sv;
+  std::string scratch;
+  const char* const q = scan_string_view_or_unescape(_p, _end, sv, scratch);
+  return (q && sv == _expected) ? q : nullptr;
+}
+
 template <class T>
 RFL_ALWAYS_INLINE void store_prim_mode(void* const _ptr,
                                        const std::uint8_t _mode,
@@ -807,25 +818,29 @@ void store_null_opt_by_base(void* const _ptr, const std::uint8_t _mode,
 
 }  // namespace
 
-DirectJsonTableReadResult read_json_struct_table(
+DirectJsonTableReadResult read_json_struct_table_ext(
     const char* p, const char* const _end, const void* const _plan_bundle,
     void* const* const _field_ptrs, const int _depth,
-    const std::string_view* const _ignore_key,
     DirectFastErrBasic* const _fast_err_out,
-    const DirectJsonTableResume* const _resume) {
+    const DirectJsonTableExt* const _ext) {
+  const std::string_view* ignore_key = nullptr;
   std::uint64_t seen = 0ULL;
   std::size_t next_idx = 0U;
   bool finished_obj = false;
-  if (_resume) [[unlikely]] {
-    seen = _resume->seen;
-    next_idx = _resume->next_idx;
-    finished_obj = _resume->finished_obj;
-    if (!finished_obj && p >= _end) [[unlikely]] {
-      return {nullptr, seen, false};
+  if (_ext) [[unlikely]] {
+    ignore_key = _ext->ignore_key;
+    if (_ext->has_resume) {
+      seen = _ext->init_seen;
+      next_idx = _ext->init_next_idx;
+      finished_obj = _ext->init_finished;
+      if (!finished_obj && p >= _end) [[unlikely]] {
+        return {nullptr, seen};
+      }
     }
-  } else {
+  }
+  if (!(_ext && _ext->has_resume)) [[likely]] {
     if (p >= _end) [[unlikely]] {
-      return {nullptr, 0ULL, false};
+      return {nullptr, 0ULL};
     }
     if (*p == '}') {
       ++p;
@@ -854,40 +869,43 @@ DirectJsonTableReadResult read_json_struct_table(
     for (;;) {
       int idx = -1;
       if (use_cursor) [[likely]] {
-        while (next_idx < n && fields[next_idx].key_len == 0U) {
-          ++next_idx;
-        }
         if (next_idx < n) [[likely]] {
-          const std::size_t cand = next_idx;
-          const DirectJsonReadFieldDesc& cf = fields[cand];
-          const std::size_t klen = cf.key_len;
-          if (static_cast<std::size_t>(_end - p) >= klen &&
-              ((seen >> cand) & 1ULL) == 0ULL &&
-              fast_key_colon_eq_rt(p, key_blob + cf.key_off, klen))
-              [[likely]] {
-            idx = static_cast<int>(cand);
-            p += klen;
-            if (p < _end && static_cast<unsigned char>(*p) <= 0x20U)
-                [[unlikely]] {
-              p = skip_ws_slow(p, _end);
-            }
-            next_idx = cand + 1U;
-          } else if (has_opt) {
-            const std::size_t skip_cand = cand + 1U;
-            if (skip_cand < n) {
-              const DirectJsonReadFieldDesc& sf = fields[skip_cand];
-              const std::size_t sklen = sf.key_len;
-              if (sklen != 0U && ((seen >> skip_cand) & 1ULL) == 0ULL &&
-                  ((req_mask >> cand) & 1ULL) == 0ULL &&
-                  static_cast<std::size_t>(_end - p) >= sklen &&
-                  fast_key_colon_eq_rt(p, key_blob + sf.key_off, sklen)) {
-                idx = static_cast<int>(skip_cand);
-                p += sklen;
-                if (p < _end && static_cast<unsigned char>(*p) <= 0x20U)
-                    [[unlikely]] {
-                  p = skip_ws_slow(p, _end);
+          if (fields[next_idx].key_len == 0U) [[unlikely]] {
+            do {
+              ++next_idx;
+            } while (next_idx < n && fields[next_idx].key_len == 0U);
+          }
+          if (next_idx < n) [[likely]] {
+            const std::size_t cand = next_idx;
+            const DirectJsonReadFieldDesc& cf = fields[cand];
+            const std::size_t klen = cf.key_len;
+            const std::size_t rem = static_cast<std::size_t>(_end - p);
+            if (rem >= klen && ((seen >> cand) & 1ULL) == 0ULL &&
+                fast_key_colon_eq_rt(p, key_blob + cf.key_off, klen))
+                [[likely]] {
+              idx = static_cast<int>(cand);
+              p += klen;
+              if (p < _end && static_cast<unsigned char>(*p) <= 0x20U)
+                  [[unlikely]] {
+                p = skip_ws_slow(p, _end);
+              }
+              next_idx = cand + 1U;
+            } else if (has_opt) {
+              const std::size_t skip_cand = cand + 1U;
+              if (skip_cand < n) {
+                const DirectJsonReadFieldDesc& sf = fields[skip_cand];
+                const std::size_t sklen = sf.key_len;
+                if (sklen != 0U && ((seen >> skip_cand) & 1ULL) == 0ULL &&
+                    ((req_mask >> cand) & 1ULL) == 0ULL && rem >= sklen &&
+                    fast_key_colon_eq_rt(p, key_blob + sf.key_off, sklen)) {
+                  idx = static_cast<int>(skip_cand);
+                  p += sklen;
+                  if (p < _end && static_cast<unsigned char>(*p) <= 0x20U)
+                      [[unlikely]] {
+                    p = skip_ws_slow(p, _end);
+                  }
+                  next_idx = skip_cand + 1U;
                 }
-                next_idx = skip_cand + 1U;
               }
             }
           }
@@ -899,7 +917,7 @@ DirectJsonTableReadResult read_json_struct_table(
             nullptr,
             seen,
             0ULL,
-            _ignore_key,
+            ignore_key,
             no_extra ? static_cast<DirectFastErrNoExtra*>(_fast_err_out)
                      : nullptr,
             _depth,
@@ -911,8 +929,8 @@ DirectJsonTableReadResult read_json_struct_table(
         p = res.p;
         if (res.idx < 0) {
           if (res.idx == -1) break;
-          if (res.idx == -3) return {p, seen, true};
-          return {nullptr, seen, false};
+          if (res.idx == -3) return {p, seen};
+          return {nullptr, seen};
         }
         idx = res.idx;
         if (use_cursor) {
@@ -928,6 +946,19 @@ DirectJsonTableReadResult read_json_struct_table(
 
       if (raw_kind == static_cast<std::uint8_t>(DirectJsonFieldKind::Custom)) {
         p = desc.custom_fn(p, _end, fptr, _depth);
+      } else if (raw_kind == static_cast<std::uint8_t>(
+                                 DirectJsonFieldKind::SingleLiteral)) {
+        const std::size_t llen = desc.lit_len;
+        const char* const lptr = key_blob + desc.lit_off;
+        const std::size_t rem = static_cast<std::size_t>(_end - p);
+        if (rem >= llen && fast_key_colon_eq_rt(p, lptr, llen)) [[likely]] {
+          p += llen;
+        } else if (p < _end && *p == '"') {
+          p = match_escaped_literal_cold(
+              p, _end, std::string_view(lptr + 1, llen - 2U));
+        } else {
+          p = nullptr;
+        }
       } else if (raw_kind ==
                  static_cast<std::uint8_t>(DirectJsonFieldKind::Skip)) {
         p = skip_json_value_fast(p, _end, _depth);
@@ -1099,7 +1130,7 @@ DirectJsonTableReadResult read_json_struct_table(
       if (!p) [[unlikely]] {
         wrap_definitive_field_error_if_set_cold(
             plan.slow_desc.key_match.names[uidx]);
-        return {nullptr, seen, false};
+        return {nullptr, seen};
       }
 
       if (p < _end && *p == ',') [[likely]] {
@@ -1119,7 +1150,7 @@ DirectJsonTableReadResult read_json_struct_table(
         ++p;
         break;
       }
-      return {nullptr, seen, false};
+      return {nullptr, seen};
     }
   }
 
@@ -1131,17 +1162,25 @@ DirectJsonTableReadResult read_json_struct_table(
       if (missing != 0ULL) {
         _fast_err_out->missing_mask = missing;
       }
-      return {p, seen, true};
+      return {p, seen};
     }
   }
   if (missing != 0ULL) [[unlikely]] {
     if (_fast_err_out) {
       _fast_err_out->missing_mask = missing;
-      return {p, seen, true};
+      return {p, seen};
     }
-    return {nullptr, seen, false};
+    return {nullptr, seen};
   }
-  return {p, seen, false};
+  return {p, seen};
+}
+
+DirectJsonTableReadResult read_json_struct_table(
+    const char* p, const char* const _end, const void* const _plan_bundle,
+    void* const* const _field_ptrs, const int _depth,
+    DirectFastErrBasic* const _fast_err_out) {
+  return read_json_struct_table_ext(p, _end, _plan_bundle, _field_ptrs, _depth,
+                                    _fast_err_out, nullptr);
 }
 
 RFL_COLD const char* diag_bool_cold(const char* _p, const char* _end,
