@@ -518,13 +518,34 @@ template <class E>
 struct DirectMpEnumTable {
   static constexpr auto kArr = rfl::get_enumerator_array<E>();
   static constexpr std::size_t kN = kArr.size();
-  static constexpr std::array<std::string_view, kN> kNames = []() consteval {
-    std::array<std::string_view, kN> out{};
+  static constexpr std::size_t kPackedSize = []() consteval {
+    std::size_t total = 0U;
     for (std::size_t i = 0U; i < kN; ++i) {
-      out[i] = kArr[i].first;
+      const std::size_t len = kArr[i].first.size();
+      total += (len < 255U ? 1U : 3U) + len;
     }
-    return out;
+    return total > 0U ? total : 1U;
   }();
+  static constexpr std::array<std::uint8_t, kPackedSize> kPackedNames =
+      []() consteval {
+        std::array<std::uint8_t, kPackedSize> out{};
+        std::size_t pos = 0U;
+        for (std::size_t i = 0U; i < kN; ++i) {
+          const std::string_view sv = kArr[i].first;
+          const std::size_t len = sv.size();
+          if (len < 255U) {
+            out[pos++] = static_cast<std::uint8_t>(len);
+          } else {
+            out[pos++] = 255U;
+            out[pos++] = static_cast<std::uint8_t>(len & 0xffU);
+            out[pos++] = static_cast<std::uint8_t>((len >> 8U) & 0xffU);
+          }
+          for (const char c : sv) {
+            out[pos++] = static_cast<std::uint8_t>(c);
+          }
+        }
+        return out;
+      }();
   static constexpr bool kContiguousZero = []() consteval {
     using RawT = std::underlying_type_t<E>;
     for (std::size_t i = 0U; i < kN; ++i) {
@@ -548,21 +569,67 @@ struct DirectMpEnumValues {
   }();
 };
 
-template <std::size_t _kN, std::size_t _kNumCustom>
+template <class FlatList, class Target, std::size_t _limit, std::size_t _kN>
+constexpr std::size_t mp_find_prior_custom_same_type(
+    const std::array<MpReadFieldDesc, _kN>& _descs) noexcept {
+  return [&]<class... Fs, std::size_t... _js>(
+             rfl::internal::MemberTypeList<Fs...>,
+             std::index_sequence<_js...>) constexpr {
+    std::size_t found = _kN;
+    (([&]() {
+       if constexpr (_js < _limit) {
+         if (found == _kN && _descs[_js].kind == MpFieldKind::Custom &&
+             std::is_same_v<Target, std::remove_cvref_t<Fs>>) {
+           found = _js;
+         }
+       }
+     }()),
+     ...);
+    return found;
+  }(FlatList{}, std::make_index_sequence<_kN>{});
+}
+
+template <std::size_t _kN, std::size_t _kNumCustom, bool _kHasAux>
 struct MpReadBundledPlan {
+  MpReadPlan plan{};
+  MpReadAuxOps aux{};
+  std::array<MpReadCustomFn, _kNumCustom> custom_fns{};
+  std::array<MpReadFieldDesc, _kN> descs{};
+};
+
+template <std::size_t _kN, std::size_t _kNumCustom>
+struct MpReadBundledPlan<_kN, _kNumCustom, false> {
   MpReadPlan plan{};
   std::array<MpReadCustomFn, _kNumCustom> custom_fns{};
   std::array<MpReadFieldDesc, _kN> descs{};
 };
 
 template <std::size_t _kN>
-struct MpReadBundledPlan<_kN, 0U> {
+struct MpReadBundledPlan<_kN, 0U, true> {
+  MpReadPlan plan{};
+  MpReadAuxOps aux{};
+  std::array<MpReadFieldDesc, _kN> descs{};
+};
+
+template <std::size_t _kN>
+struct MpReadBundledPlan<_kN, 0U, false> {
   MpReadPlan plan{};
   std::array<MpReadFieldDesc, _kN> descs{};
 };
 
-template <std::size_t _kN, std::size_t _kNumCustom, std::size_t _kTableCap>
+template <std::size_t _kN, std::size_t _kNumCustom, std::size_t _kTableCap,
+          bool _kHasAux>
 struct MpNtReadBundledPlan {
+  MpReadPlan plan{};
+  MpReadAuxOps aux{};
+  std::array<std::string_view, _kN> names{};
+  std::array<MpReadCustomFn, _kNumCustom> custom_fns{};
+  std::array<MpReadFieldDesc, _kN> descs{};
+  std::array<direct::StructKeyHashSlot, _kTableCap> hash_table{};
+};
+
+template <std::size_t _kN, std::size_t _kNumCustom, std::size_t _kTableCap>
+struct MpNtReadBundledPlan<_kN, _kNumCustom, _kTableCap, false> {
   MpReadPlan plan{};
   std::array<std::string_view, _kN> names{};
   std::array<MpReadCustomFn, _kNumCustom> custom_fns{};
@@ -571,7 +638,16 @@ struct MpNtReadBundledPlan {
 };
 
 template <std::size_t _kN, std::size_t _kTableCap>
-struct MpNtReadBundledPlan<_kN, 0U, _kTableCap> {
+struct MpNtReadBundledPlan<_kN, 0U, _kTableCap, true> {
+  MpReadPlan plan{};
+  MpReadAuxOps aux{};
+  std::array<std::string_view, _kN> names{};
+  std::array<MpReadFieldDesc, _kN> descs{};
+  std::array<direct::StructKeyHashSlot, _kTableCap> hash_table{};
+};
+
+template <std::size_t _kN, std::size_t _kTableCap>
+struct MpNtReadBundledPlan<_kN, 0U, _kTableCap, false> {
   MpReadPlan plan{};
   std::array<std::string_view, _kN> names{};
   std::array<MpReadFieldDesc, _kN> descs{};
@@ -795,7 +871,14 @@ struct DirectMsgPackRead {
                    mp_read_field_kind<CleanF, _slots_mode>();
                d.kind = kKind;
                if constexpr (kKind == MpFieldKind::Custom) {
-                 d.custom_idx = static_cast<std::uint8_t>(l.num_custom++);
+                 const std::size_t prior =
+                     mp_find_prior_custom_same_type<FlatList, CleanF, _is>(
+                         l.descs);
+                 if (prior < kN) {
+                   d.custom_idx = l.descs[prior].custom_idx;
+                 } else {
+                   d.custom_idx = static_cast<std::uint8_t>(l.num_custom++);
+                 }
                }
              }
              l.descs[_is] = d;
@@ -804,7 +887,9 @@ struct DirectMsgPackRead {
           return l;
         }(FlatList{}, std::make_index_sequence<kN>{});
 
-    using BundledPlan = MpReadBundledPlan<kN, kFieldLayout.num_custom>;
+    static constexpr bool kHasAux = (kPosExtra >= 0) || kHasCustomResettable;
+    using BundledPlan =
+        MpReadBundledPlan<kN, kFieldLayout.num_custom, kHasAux>;
     static_assert(std::is_standard_layout_v<BundledPlan>);
 
     static constexpr BundledPlan kBundled =
@@ -821,17 +906,21 @@ struct DirectMsgPackRead {
           out.plan.required_mask[1] = mask_word(M::kRequiredMask, 1U);
           out.plan.resettable_mask[0] = mask_word(M::kResettableMask, 0U);
           out.plan.resettable_mask[1] = mask_word(M::kResettableMask, 1U);
-          out.plan.extra_read_fn = kExtraReadFn;
-          out.plan.reset_unseen_fn = kResetUnseenFn;
+          if constexpr (kHasAux) {
+            out.plan.aux_offset =
+                static_cast<std::uint16_t>(offsetof(BundledPlan, aux));
+            out.aux.extra_read_fn = kExtraReadFn;
+            out.aux.reset_unseen_fn = kResetUnseenFn;
+          }
           out.plan.fields_offset =
-              static_cast<std::uint32_t>(offsetof(BundledPlan, descs));
+              static_cast<std::uint16_t>(offsetof(BundledPlan, descs));
           if constexpr (kFieldLayout.num_custom > 0U) {
             out.plan.custom_offset =
-                static_cast<std::uint32_t>(offsetof(BundledPlan, custom_fns));
+                static_cast<std::uint16_t>(offsetof(BundledPlan, custom_fns));
           }
           out.plan.hash_mask = static_cast<std::uint16_t>(KeyTbl::kTableMask);
-          out.plan.num_fields = static_cast<std::uint16_t>(kN);
-          out.plan.pos_extra = static_cast<std::int16_t>(kPosExtra);
+          out.plan.num_fields = static_cast<std::uint8_t>(kN);
+          out.plan.pos_extra = static_cast<std::int8_t>(kPosExtra);
           out.plan.flags = static_cast<std::uint8_t>(
               (KeyTbl::kUseWordHash ? kMpReadPlanUseWordHash : 0U) |
               (kAllNamesAscii ? kMpReadPlanAllNamesAscii : 0U) |
@@ -847,8 +936,12 @@ struct DirectMsgPackRead {
                if constexpr (kFieldLayout.descs[_is].kind ==
                              MpFieldKind::Custom) {
                  using CleanF = std::remove_cvref_t<Fs>;
-                 out.custom_fns[kFieldLayout.descs[_is].custom_idx] =
-                     select_custom_field_read_fn<CleanF, _slots_mode>();
+                 if constexpr (mp_find_prior_custom_same_type<
+                                   FlatList, CleanF, _is>(kFieldLayout.descs) ==
+                               kN) {
+                   out.custom_fns[kFieldLayout.descs[_is].custom_idx] =
+                       select_custom_field_read_fn<CleanF, _slots_mode>();
+                 }
                }
              }()),
              ...);
@@ -968,7 +1061,14 @@ struct DirectMsgPackRead {
                constexpr MpFieldKind kKind = mp_read_field_kind<CleanF, true>();
                d.kind = kKind;
                if constexpr (kKind == MpFieldKind::Custom) {
-                 d.custom_idx = static_cast<std::uint8_t>(l.num_custom++);
+                 const std::size_t prior =
+                     mp_find_prior_custom_same_type<ValueList, CleanF, _is>(
+                         l.descs);
+                 if (prior < kN) {
+                   d.custom_idx = l.descs[prior].custom_idx;
+                 } else {
+                   d.custom_idx = static_cast<std::uint8_t>(l.num_custom++);
+                 }
                }
              }
              l.descs[_is] = d;
@@ -977,8 +1077,9 @@ struct DirectMsgPackRead {
           return l;
         }(ValueList{}, std::make_index_sequence<kN>{});
 
+    static constexpr bool kHasAux = (kPosExtra >= 0);
     using BundledPlan =
-        MpNtReadBundledPlan<kN, kFieldLayout.num_custom, kTableCap>;
+        MpNtReadBundledPlan<kN, kFieldLayout.num_custom, kTableCap, kHasAux>;
     static_assert(std::is_standard_layout_v<BundledPlan>);
 
     static constexpr BundledPlan kBundled =
@@ -990,22 +1091,26 @@ struct DirectMsgPackRead {
           out.plan.hash_table = nullptr;
           out.plan.required_mask[0] = mask_word(kRequiredMask, 0U);
           out.plan.required_mask[1] = mask_word(kRequiredMask, 1U);
-          out.plan.extra_read_fn = kExtraReadFn;
+          if constexpr (kHasAux) {
+            out.plan.aux_offset =
+                static_cast<std::uint16_t>(offsetof(BundledPlan, aux));
+            out.aux.extra_read_fn = kExtraReadFn;
+          }
           out.plan.fields_offset =
-              static_cast<std::uint32_t>(offsetof(BundledPlan, descs));
+              static_cast<std::uint16_t>(offsetof(BundledPlan, descs));
           if constexpr (kFieldLayout.num_custom > 0U) {
             out.plan.custom_offset =
-                static_cast<std::uint32_t>(offsetof(BundledPlan, custom_fns));
+                static_cast<std::uint16_t>(offsetof(BundledPlan, custom_fns));
           }
           out.plan.names_offset =
-              static_cast<std::uint32_t>(offsetof(BundledPlan, names));
+              static_cast<std::uint16_t>(offsetof(BundledPlan, names));
           out.plan.hash_offset =
               kUseHashTable
-                  ? static_cast<std::uint32_t>(offsetof(BundledPlan, hash_table))
+                  ? static_cast<std::uint16_t>(offsetof(BundledPlan, hash_table))
                   : 0U;
           out.plan.hash_mask = static_cast<std::uint16_t>(kTableMask);
-          out.plan.num_fields = static_cast<std::uint16_t>(kN);
-          out.plan.pos_extra = static_cast<std::int16_t>(kPosExtra);
+          out.plan.num_fields = static_cast<std::uint8_t>(kN);
+          out.plan.pos_extra = static_cast<std::int8_t>(kPosExtra);
           out.plan.flags = static_cast<std::uint8_t>(
               (kUseWordHash ? kMpReadPlanUseWordHash : 0U) |
               (kAllNamesAscii ? kMpReadPlanAllNamesAscii : 0U) |
@@ -1031,8 +1136,12 @@ struct DirectMsgPackRead {
                if constexpr (kFieldLayout.descs[_is].kind ==
                              MpFieldKind::Custom) {
                  using CleanF = std::remove_cvref_t<Fs>;
-                 out.custom_fns[kFieldLayout.descs[_is].custom_idx] =
-                     select_custom_field_read_fn<CleanF, true>();
+                 if constexpr (mp_find_prior_custom_same_type<
+                                   ValueList, CleanF, _is>(
+                                   kFieldLayout.descs) == kN) {
+                   out.custom_fns[kFieldLayout.descs[_is].custom_idx] =
+                       select_custom_field_read_fn<CleanF, true>();
+                 }
                }
              }()),
              ...);
@@ -1146,11 +1255,11 @@ struct DirectMsgPackRead {
                                                             ProcessorsType> &&
                     kEnumTransform == rfl::EnumNameTransform::none) {
         using ET = DirectMpEnumTable<E>;
-        const std::string_view* const names =
-            ET::kN > 0U ? ET::kNames.data() : nullptr;
+        const std::uint8_t* const packed_names =
+            ET::kN > 0U ? ET::kPackedNames.data() : nullptr;
         std::string_view sv{};
         const std::int32_t idx = mp_read_enum_name_index(
-            _ctx, names, ET::kN, kEnumNamesOnly,
+            _ctx, packed_names, ET::kN, kEnumNamesOnly,
             kEnumNamesOnly ? nullptr : &sv);
         if (idx >= 0) [[likely]] {
           if constexpr (ET::kContiguousZero) {
@@ -1190,7 +1299,7 @@ struct DirectMsgPackRead {
                         std::numeric_limits<ParseType>::min()),
                     static_cast<std::int64_t>(
                         std::numeric_limits<ParseType>::max()),
-                    names, ET::kN, val)) {
+                    packed_names, ET::kN, val)) {
               return false;
             }
             _out = static_cast<E>(static_cast<ParseType>(val));
@@ -1201,7 +1310,7 @@ struct DirectMsgPackRead {
                     _ctx, sv,
                     static_cast<std::uint64_t>(
                         std::numeric_limits<ParseType>::max()),
-                    names, ET::kN, val)) {
+                    packed_names, ET::kN, val)) {
               return false;
             }
             _out = static_cast<E>(static_cast<ParseType>(val));

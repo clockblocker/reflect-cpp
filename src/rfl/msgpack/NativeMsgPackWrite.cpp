@@ -268,6 +268,9 @@ RFL_COLD RFL_NOINLINE std::byte* write_raw_in_reg_slow(
 }
 
 bool mp_field_is_empty(const MpWriteFieldDesc& _fd, const void* _ptr) {
+  if ((_fd.flags & kMpWriteNullablePtr) != 0U) {
+    return _ptr == nullptr;
+  }
   switch (_fd.kind) {
     case MpFieldKind::SkipField:
       return true;
@@ -337,7 +340,9 @@ bool mp_field_is_empty(const MpWriteFieldDesc& _fd, const void* _ptr) {
 RFL_NOINLINE void mp_write_field_value_records(DirectMsgPackBuf& _buf,
                                                const MpWriteFieldDesc& _fd,
                                                const void* _ptr) {
-  if ((_fd.flags & kMpWriteNullInstead) != 0U) [[unlikely]] {
+  if (_ptr == nullptr ||
+      ((_fd.flags & kMpWriteNullInstead) != 0U &&
+       _fd.kind == MpFieldKind::SkipField)) [[unlikely]] {
     _buf.write_nil();
     return;
   }
@@ -1357,8 +1362,10 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
     if (fd.key_size == 0U) continue;
     p = copy_key_fast(p, keys_blob + fd.key_offset, fd.key_size);
     if ((fd.flags & kMpWriteNullInstead) != 0U) [[unlikely]] {
-      *p++ = std::byte{0xc0};
-      continue;
+      if (fd.kind == MpFieldKind::SkipField || _ptrs[i] == nullptr) {
+        *p++ = std::byte{0xc0};
+        continue;
+      }
     }
 
     const void* const fp = _ptrs[i];

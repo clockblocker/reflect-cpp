@@ -2869,4 +2869,198 @@ TEST(MsgPackDirectTableTest, Pass7EnumTableSlotsFillAndInPlaceDefaultReset) {
   }
 }
 
+using Pass8PosVal = rfl::Validator<double, rfl::Minimum<0.0>>;
+using Pass8CropVal = rfl::Validator<int, rfl::Minimum<0>>;
+
+struct Pass8DedupAndUnwrapDto {
+  std::optional<Pass7NonEmptyStr> sceneName{};
+  std::optional<Pass7NonEmptyStr> sceneUuid{};
+  std::optional<Pass8PosVal> width{};
+  std::optional<Pass8PosVal> height{};
+  std::optional<Pass8CropVal> cropL{};
+  std::optional<Pass8CropVal> cropR{};
+  std::optional<Pass7ContigEnum> mode{};
+  Pass7NonEmptyStr requiredName = Pass7NonEmptyStr("init");
+  rfl::DefaultVal<int> port = 4455;
+  rfl::Present<std::optional<Pass7NonEmptyStr>> presentTag{};
+  rfl::Omittable<Pass7NonEmptyStr> omitTag{};
+  std::unique_ptr<Pass7NonEmptyStr> uptrName{};
+  std::shared_ptr<Pass8CropVal> sptrCrop{};
+  rfl::Rename<"renamedName", Pass7NonEmptyStr> renamed =
+      Pass7NonEmptyStr("ren");
+};
+
+TEST(MsgPackDirectTableTest, Pass8PackedEnumDedupCustomAndWriteUnwrap) {
+  using mp::internal::DirectMpEnumTable;
+  using mp::internal::DirectMsgPackRead;
+  using mp::internal::DirectMsgPackWrite;
+  using mp::internal::kMpWriteAlwaysEmit;
+  using mp::internal::kMpWriteNullablePtr;
+  using mp::internal::MpFieldKind;
+  using mp::internal::MpReadPlan;
+
+  // 1. Compact MpReadPlan & pure-.rodata packed enum table
+  static_assert(sizeof(MpReadPlan) <= 64U);
+  static_assert(DirectMpEnumTable<Pass7ContigEnum>::kN == 3U);
+  static_assert(
+      std::is_same_v<decltype(DirectMpEnumTable<Pass7ContigEnum>::kPackedNames),
+                     const std::array<std::uint8_t,
+                                      DirectMpEnumTable<Pass7ContigEnum>::kPackedSize>>);
+
+  // Verify error formatting unpacks exact enumerator list
+  {
+    const auto bad = mp::read<Pass7ContigEnum, rfl::EnumNamesOnly>(
+        mp::write(std::string("Bogus")));
+    ASSERT_FALSE(bad.has_value());
+    EXPECT_NE(bad.error().what().find("Must be one of [Zero, One, Two]."),
+              std::string::npos)
+        << bad.error().what();
+  }
+
+  // 2. Deduplicated custom_fns[] in ReadPlanHolder (6 repeated optional
+  //    validators + 1 optional enum + 1 required validator + 1 DefaultVal +
+  //    Present + Omittable + uptr + sptr + Rename -> far fewer unique fns)
+  {
+    using InPlaceHolder = DirectMsgPackRead<rfl::Processors<rfl::EnumNamesOnly>>::
+        template ReadPlanHolder<Pass8DedupAndUnwrapDto, true>;
+    // sceneName/sceneUuid share 1, width/height share 1, cropL/cropR share 1
+    static_assert(InPlaceHolder::kFieldLayout.descs[0].custom_idx ==
+                  InPlaceHolder::kFieldLayout.descs[1].custom_idx);
+    static_assert(InPlaceHolder::kFieldLayout.descs[2].custom_idx ==
+                  InPlaceHolder::kFieldLayout.descs[3].custom_idx);
+    static_assert(InPlaceHolder::kFieldLayout.descs[4].custom_idx ==
+                  InPlaceHolder::kFieldLayout.descs[5].custom_idx);
+    static_assert(InPlaceHolder::kFieldLayout.num_custom < 14U);
+  }
+
+  // 3. DirectMsgPackWrite wrapper unwrapping + kMpWriteNullablePtr
+  {
+    using WHolder = DirectMsgPackWrite<rfl::Processors<>>::template PlanHolder<
+        Pass8DedupAndUnwrapDto>;
+    constexpr auto& d = WHolder::kBundled.descs;
+    // sceneName (optional<NonEmptyStr>) -> String | NullablePtr, 0 fn ptrs
+    static_assert(d[0].kind == MpFieldKind::String);
+    static_assert((d[0].flags & kMpWriteNullablePtr) != 0U);
+    static_assert(d[0].write_fn == nullptr && d[0].is_empty_fn == nullptr);
+    // width (optional<PosVal>) -> F64 | NullablePtr, 0 fn ptrs
+    static_assert(d[2].kind == MpFieldKind::F64);
+    static_assert((d[2].flags & kMpWriteNullablePtr) != 0U);
+    static_assert(d[2].write_fn == nullptr && d[2].is_empty_fn == nullptr);
+    // cropL (optional<CropVal>) -> I32 | NullablePtr, 0 fn ptrs
+    static_assert(d[4].kind == MpFieldKind::I32);
+    static_assert((d[4].flags & kMpWriteNullablePtr) != 0U);
+    static_assert(d[4].write_fn == nullptr && d[4].is_empty_fn == nullptr);
+    // mode (optional<Enum>) -> Custom | NullablePtr, write_fn only, no is_empty_fn
+    static_assert(d[6].kind == MpFieldKind::Custom);
+    static_assert((d[6].flags & kMpWriteNullablePtr) != 0U);
+    static_assert(d[6].write_fn ==
+                      &DirectMsgPackWrite<rfl::Processors<>>::
+                          template write_custom_field_fn<Pass7ContigEnum> &&
+                  d[6].is_empty_fn == nullptr);
+    // requiredName (NonEmptyStr) -> String, 0 fn ptrs
+    static_assert(d[7].kind == MpFieldKind::String);
+    static_assert((d[7].flags & kMpWriteNullablePtr) == 0U);
+    static_assert(d[7].write_fn == nullptr && d[7].is_empty_fn == nullptr);
+    // port (DefaultVal<int>) -> I32, 0 fn ptrs
+    static_assert(d[8].kind == MpFieldKind::I32);
+    static_assert(d[8].write_fn == nullptr && d[8].is_empty_fn == nullptr);
+    // presentTag (Present<optional<NonEmptyStr>>) -> String | AlwaysEmit | NullablePtr
+    static_assert(d[9].kind == MpFieldKind::String);
+    static_assert((d[9].flags & kMpWriteAlwaysEmit) != 0U);
+    static_assert((d[9].flags & kMpWriteNullablePtr) != 0U);
+    // omitTag (Omittable<NonEmptyStr>) -> String | NullablePtr
+    static_assert(d[10].kind == MpFieldKind::String);
+    static_assert((d[10].flags & kMpWriteNullablePtr) != 0U);
+    // uptrName (unique_ptr<NonEmptyStr>) -> String | NullablePtr
+    static_assert(d[11].kind == MpFieldKind::String);
+    static_assert((d[11].flags & kMpWriteNullablePtr) != 0U);
+    // sptrCrop (shared_ptr<CropVal>) -> I32 | NullablePtr
+    static_assert(d[12].kind == MpFieldKind::I32);
+    static_assert((d[12].flags & kMpWriteNullablePtr) != 0U);
+    // renamed (Rename<..., NonEmptyStr>) -> String, 0 fn ptrs
+    static_assert(d[13].kind == MpFieldKind::String);
+    static_assert(d[13].write_fn == nullptr && d[13].is_empty_fn == nullptr);
+  }
+
+  // Round-trip: engaged + sparse, standard + msgpackr_records + NoOptionals
+  for (const bool use_records : {false, true}) {
+    const mp::WriteOptions wopts{.msgpackr_records = use_records};
+    const mp::ReadOptions ropts{.allow_msgpackr_records = true};
+
+    Pass8DedupAndUnwrapDto full;
+    full.sceneName = Pass7NonEmptyStr("Main");
+    full.sceneUuid = Pass7NonEmptyStr("uuid-1");
+    full.width = Pass8PosVal(1920.0);
+    full.height = Pass8PosVal(1080.0);
+    full.cropL = Pass8CropVal(4);
+    full.cropR = Pass8CropVal(8);
+    full.mode = Pass7ContigEnum::Two;
+    full.requiredName = Pass7NonEmptyStr("Mic");
+    full.port = 9001;
+    full.presentTag = std::optional<Pass7NonEmptyStr>(Pass7NonEmptyStr("tag"));
+    full.omitTag = Pass7NonEmptyStr("om");
+    full.uptrName = std::make_unique<Pass7NonEmptyStr>("up");
+    full.sptrCrop = std::make_shared<Pass8CropVal>(12);
+    full.renamed = Pass7NonEmptyStr("ren2");
+
+    const auto wire_full = mp::write(full, wopts);
+    const auto dec_full = mp::read<Pass8DedupAndUnwrapDto, rfl::EnumNamesOnly>(
+        wire_full, ropts);
+    ASSERT_TRUE(dec_full.has_value()) << dec_full.error().what();
+    EXPECT_EQ(dec_full->sceneName->value(), "Main");
+    EXPECT_EQ(dec_full->sceneUuid->value(), "uuid-1");
+    EXPECT_DOUBLE_EQ(dec_full->width->value(), 1920.0);
+    EXPECT_DOUBLE_EQ(dec_full->height->value(), 1080.0);
+    EXPECT_EQ(dec_full->cropL->value(), 4);
+    EXPECT_EQ(dec_full->cropR->value(), 8);
+    EXPECT_EQ(dec_full->mode, Pass7ContigEnum::Two);
+    EXPECT_EQ(dec_full->requiredName.value(), "Mic");
+    EXPECT_EQ(dec_full->port.value(), 9001);
+    ASSERT_TRUE(dec_full->presentTag.value().has_value());
+    EXPECT_EQ(dec_full->presentTag.value()->value(), "tag");
+    ASSERT_TRUE(dec_full->omitTag.has_value());
+    EXPECT_EQ(dec_full->omitTag->value(), "om");
+    ASSERT_NE(dec_full->uptrName, nullptr);
+    EXPECT_EQ(dec_full->uptrName->value(), "up");
+    ASSERT_NE(dec_full->sptrCrop, nullptr);
+    EXPECT_EQ(dec_full->sptrCrop->value(), 12);
+    EXPECT_EQ(dec_full->renamed.value().value(), "ren2");
+
+    // Sparse (all optionals/pointers empty; presentTag emits explicit nil)
+    Pass8DedupAndUnwrapDto sparse;
+    sparse.requiredName = Pass7NonEmptyStr("OnlyReq");
+    sparse.renamed = Pass7NonEmptyStr("r0");
+    const auto wire_sparse = mp::write(sparse, wopts);
+    const auto dec_sparse =
+        mp::read<Pass8DedupAndUnwrapDto, rfl::EnumNamesOnly>(wire_sparse,
+                                                             ropts);
+    ASSERT_TRUE(dec_sparse.has_value()) << dec_sparse.error().what();
+    EXPECT_FALSE(dec_sparse->sceneName.has_value());
+    EXPECT_FALSE(dec_sparse->width.has_value());
+    EXPECT_FALSE(dec_sparse->mode.has_value());
+    EXPECT_FALSE(dec_sparse->presentTag.value().has_value());
+    EXPECT_FALSE(dec_sparse->omitTag.has_value());
+    EXPECT_EQ(dec_sparse->uptrName, nullptr);
+    EXPECT_EQ(dec_sparse->sptrCrop, nullptr);
+    EXPECT_EQ(dec_sparse->requiredName.value(), "OnlyReq");
+    EXPECT_EQ(dec_sparse->port.value(), 4455);
+    EXPECT_EQ(dec_sparse->renamed.value().value(), "r0");
+
+    // NoOptionals (AddNullFields): empty nullable-ptr fields emit explicit nil
+    const auto wire_nulls = mp::write<rfl::NoOptionals>(sparse, wopts);
+    const auto gen_nulls = mp::read<rfl::Generic::Object>(wire_nulls, ropts);
+    ASSERT_TRUE(gen_nulls.has_value()) << gen_nulls.error().what();
+    EXPECT_TRUE(gen_nulls->get("sceneName").value().is_null());
+    EXPECT_TRUE(gen_nulls->get("width").value().is_null());
+    EXPECT_TRUE(gen_nulls->get("mode").value().is_null());
+    EXPECT_TRUE(gen_nulls->get("presentTag").value().is_null());
+    EXPECT_TRUE(gen_nulls->get("omitTag").value().is_null());
+    EXPECT_TRUE(gen_nulls->get("uptrName").value().is_null());
+    EXPECT_TRUE(gen_nulls->get("sptrCrop").value().is_null());
+    EXPECT_EQ(gen_nulls->get("requiredName").value().to_string().value(),
+              "OnlyReq");
+    EXPECT_EQ(gen_nulls->get("port").value().to_int().value(), 4455);
+  }
+}
+
 }  // namespace test_rpc_msgpack

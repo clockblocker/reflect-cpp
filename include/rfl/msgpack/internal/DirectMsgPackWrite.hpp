@@ -221,6 +221,139 @@ consteval MpFieldKind mp_write_field_kind() noexcept {
   }
 }
 
+template <class T>
+consteval bool mp_write_can_unwrap_step() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (has_direct_codec_write_v<U> ||
+                direct::has_effective_write_reflector_v<U> ||
+                mp_write_field_kind<U>() != MpFieldKind::Custom) {
+    return false;
+  } else if constexpr (direct::is_wrapper_v<U> || direct::is_present_v<U> ||
+                       rfl::internal::is_validator_v<U> ||
+                       direct::is_box_v<U> || direct::is_ref_v<U>) {
+    return true;
+  } else if constexpr (direct::is_skip_v<U>) {
+    return !U::skip_serialization_;
+  } else {
+    return false;
+  }
+}
+
+template <class T>
+consteval auto mp_write_unwrap_value_id() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (!mp_write_can_unwrap_step<U>()) {
+    return std::type_identity<U>{};
+  } else if constexpr (direct::is_wrapper_v<U>) {
+    return mp_write_unwrap_value_id<
+        typename direct::is_wrapper<U>::inner_type>();
+  } else if constexpr (direct::is_present_v<U>) {
+    return mp_write_unwrap_value_id<typename U::Type>();
+  } else if constexpr (rfl::internal::is_validator_v<U>) {
+    return mp_write_unwrap_value_id<typename U::ValueType>();
+  } else if constexpr (direct::is_skip_v<U>) {
+    return mp_write_unwrap_value_id<typename U::Type>();
+  } else if constexpr (direct::is_box_v<U>) {
+    return mp_write_unwrap_value_id<
+        typename direct::is_box<U>::element_type>();
+  } else {
+    return mp_write_unwrap_value_id<
+        typename direct::is_ref<U>::element_type>();
+  }
+}
+
+template <class T>
+using mp_write_unwrap_value_t =
+    typename decltype(mp_write_unwrap_value_id<T>())::type;
+
+template <class T>
+RFL_ALWAYS_INLINE const void* mp_write_unwrap_value_ptr(const T& _v) noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (!mp_write_can_unwrap_step<U>()) {
+    return std::addressof(_v);
+  } else if constexpr (direct::is_box_v<U> || direct::is_ref_v<U>) {
+    return mp_write_unwrap_value_ptr(*_v);
+  } else {
+    return mp_write_unwrap_value_ptr(_v.value());
+  }
+}
+
+template <class T>
+consteval bool mp_write_is_nullable_type() noexcept {
+  using U = std::remove_cvref_t<T>;
+  return direct::is_optional_v<U> || direct::is_omittable_v<U> ||
+         direct::is_unique_ptr_v<U> || direct::is_shared_ptr_v<U>;
+}
+
+template <class T>
+struct MpWriteFieldSpec {
+  using CleanT = std::remove_cvref_t<T>;
+  using Unwrapped = mp_write_unwrap_value_t<CleanT>;
+  static constexpr bool kUnwrappedValue = !std::is_same_v<CleanT, Unwrapped>;
+  static constexpr MpFieldKind kDirectKind = mp_write_field_kind<Unwrapped>();
+
+  static consteval bool can_peel_nullable() noexcept {
+    if constexpr (kDirectKind != MpFieldKind::Custom ||
+                  has_direct_codec_write_v<Unwrapped> ||
+                  has_direct_codec_is_empty_v<Unwrapped> ||
+                  direct::has_effective_write_reflector_v<Unwrapped> ||
+                  !mp_write_is_nullable_type<Unwrapped>()) {
+      return false;
+    } else if constexpr (!requires(const Unwrapped& _u) { *_u; }) {
+      return false;
+    } else {
+      using RawInner =
+          std::remove_cvref_t<decltype(*std::declval<const Unwrapped&>())>;
+      if constexpr (std::is_array_v<RawInner> ||
+                    direct::is_skip_serialization_v<RawInner>) {
+        return false;
+      } else {
+        using Leaf = mp_write_unwrap_value_t<RawInner>;
+        return !mp_write_is_nullable_type<Leaf>() &&
+               !direct::is_skip_serialization_v<Leaf> &&
+               mp_write_field_kind<Leaf>() != MpFieldKind::ExtraFields;
+      }
+    }
+  }
+
+  static constexpr bool kNullablePtr = can_peel_nullable();
+
+  static consteval auto leaf_type_id() noexcept {
+    if constexpr (kNullablePtr) {
+      using RawInner =
+          std::remove_cvref_t<decltype(*std::declval<const Unwrapped&>())>;
+      return std::type_identity<mp_write_unwrap_value_t<RawInner>>{};
+    } else {
+      return std::type_identity<Unwrapped>{};
+    }
+  }
+
+  using LeafT = typename decltype(leaf_type_id())::type;
+  static constexpr MpFieldKind kKind =
+      kNullablePtr ? mp_write_field_kind<LeafT>() : kDirectKind;
+  static constexpr bool kNeedsPtrAdjust = kUnwrappedValue || kNullablePtr;
+};
+
+template <class T>
+RFL_ALWAYS_INLINE const void* mp_write_field_ptr(const T& _f) noexcept {
+  using Spec = MpWriteFieldSpec<std::remove_cvref_t<T>>;
+  if constexpr (!Spec::kNeedsPtrAdjust) {
+    return std::addressof(_f);
+  } else if constexpr (!Spec::kNullablePtr) {
+    return mp_write_unwrap_value_ptr(_f);
+  } else {
+    using Unwrapped = typename Spec::Unwrapped;
+    const auto& u =
+        *static_cast<const Unwrapped*>(mp_write_unwrap_value_ptr(_f));
+    if constexpr (direct::is_optional_v<Unwrapped> ||
+                  direct::is_omittable_v<Unwrapped>) {
+      return u.has_value() ? mp_write_unwrap_value_ptr(*u) : nullptr;
+    } else {
+      return u ? mp_write_unwrap_value_ptr(*u) : nullptr;
+    }
+  }
+}
+
 consteval std::uint32_t mp_field_max_fixed_val_bytes(
     const MpFieldKind _k) noexcept {
   switch (_k) {
@@ -406,11 +539,14 @@ struct DirectMsgPackWrite {
              } else if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
                arr[_is].kind = MpFieldKind::ExtraFields;
              } else {
+               using Spec = MpWriteFieldSpec<CleanF>;
                constexpr bool kAlways =
                    kAllRequired
                        ? M::kAlwaysEmitArr[_is]
                        : (M::kAlwaysEmitArr[_is] &&
-                          !has_direct_codec_is_empty_v<CleanF>);
+                          !has_direct_codec_is_empty_v<CleanF> &&
+                          !has_direct_codec_is_empty_v<
+                              typename Spec::Unwrapped>);
                constexpr bool kIsSkipSer =
                    direct::is_skip_serialization_v<CleanF>;
                if constexpr (kIsSkipSer && !kAlways) {
@@ -426,8 +562,12 @@ struct DirectMsgPackWrite {
                    arr[_is].kind = MpFieldKind::SkipField;
                    arr[_is].flags = kMpWriteAlwaysEmit | kMpWriteNullInstead;
                  } else {
-                   arr[_is].kind = mp_write_field_kind<CleanF>();
-                   arr[_is].flags = kAlways ? kMpWriteAlwaysEmit : 0U;
+                   arr[_is].kind = Spec::kKind;
+                   arr[_is].flags = static_cast<std::uint8_t>(
+                       (kAlways ? kMpWriteAlwaysEmit : 0U) |
+                       (Spec::kNullablePtr ? kMpWriteNullablePtr : 0U) |
+                       ((kAlways && Spec::kNullablePtr) ? kMpWriteNullInstead
+                                                        : 0U));
                  }
                }
              }
@@ -452,8 +592,11 @@ struct DirectMsgPackWrite {
               continue;
             }
             ++cnt;
-            max_fixed += static_cast<std::uint32_t>(arr[i].key_size) +
-                         mp_field_max_fixed_val_bytes(arr[i].kind);
+            std::uint32_t val_fixed = mp_field_max_fixed_val_bytes(arr[i].kind);
+            if ((arr[i].flags & kMpWriteNullablePtr) != 0U && val_fixed < 1U) {
+              val_fixed = 1U;
+            }
+            max_fixed += static_cast<std::uint32_t>(arr[i].key_size) + val_fixed;
             if ((arr[i].flags & kMpWriteAlwaysEmit) == 0U) {
               r.all_fixed_emit = false;
             }
@@ -461,6 +604,17 @@ struct DirectMsgPackWrite {
           r.max_fixed_bytes = max_fixed;
           r.fixed_emit_count = cnt;
           return r;
+        }(FlatList{}, std::make_index_sequence<kN>{});
+
+    static constexpr bool kAnyPtrAdjust =
+        []<class... Fs, std::size_t... _is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<_is...>) consteval {
+          return (false || ... ||
+                  (!kFieldInfo.entries[_is].skip_completely &&
+                   kFieldInfo.entries[_is].kind != MpFieldKind::ExtraFields &&
+                   kFieldInfo.entries[_is].kind != MpFieldKind::SkipField &&
+                   MpWriteFieldSpec<std::remove_cvref_t<Fs>>::kNeedsPtrAdjust));
         }(FlatList{}, std::make_index_sequence<kN>{});
 
     static constexpr std::size_t kBlobCap =
@@ -527,10 +681,13 @@ struct DirectMsgPackWrite {
              d.flags = e.flags;
              if constexpr (kFieldInfo.entries[_is].kind ==
                            MpFieldKind::Custom) {
-               d.write_fn = select_custom_field_write_fn<CleanF>();
-               if constexpr ((kFieldInfo.entries[_is].flags &
+               using Spec = MpWriteFieldSpec<CleanF>;
+               using LeafT = typename Spec::LeafT;
+               d.write_fn = select_custom_field_write_fn<LeafT>();
+               if constexpr (!Spec::kNullablePtr &&
+                             (kFieldInfo.entries[_is].flags &
                               kMpWriteAlwaysEmit) == 0U) {
-                 d.is_empty_fn = &mp_is_empty_custom_field_fn<CleanF>;
+                 d.is_empty_fn = &mp_is_empty_custom_field_fn<LeafT>;
                }
              }
              out.descs[_is] = d;
@@ -570,11 +727,13 @@ struct DirectMsgPackWrite {
              if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
                arr[_is].kind = MpFieldKind::ExtraFields;
              } else {
+               using Spec = MpWriteFieldSpec<CleanF>;
                constexpr bool kIsSkipSer =
                    direct::is_skip_serialization_v<CleanF>;
                constexpr bool kAlways =
                    kAllRequired ||
                    (!kIsSkipSer && !has_direct_codec_is_empty_v<CleanF> &&
+                    !has_direct_codec_is_empty_v<typename Spec::Unwrapped> &&
                     parsing::is_required<const CleanF*, false>());
                if constexpr (kIsSkipSer && !kAlways) {
                  arr[_is].kind = MpFieldKind::SkipField;
@@ -588,8 +747,12 @@ struct DirectMsgPackWrite {
                    arr[_is].kind = MpFieldKind::SkipField;
                    arr[_is].flags = kMpWriteAlwaysEmit | kMpWriteNullInstead;
                  } else {
-                   arr[_is].kind = mp_write_field_kind<CleanF>();
-                   arr[_is].flags = kAlways ? kMpWriteAlwaysEmit : 0U;
+                   arr[_is].kind = Spec::kKind;
+                   arr[_is].flags = static_cast<std::uint8_t>(
+                       (kAlways ? kMpWriteAlwaysEmit : 0U) |
+                       (Spec::kNullablePtr ? kMpWriteNullablePtr : 0U) |
+                       ((kAlways && Spec::kNullablePtr) ? kMpWriteNullInstead
+                                                        : 0U));
                  }
                }
              }
@@ -614,8 +777,11 @@ struct DirectMsgPackWrite {
               continue;
             }
             ++cnt;
-            max_fixed += static_cast<std::uint32_t>(arr[i].key_size) +
-                         mp_field_max_fixed_val_bytes(arr[i].kind);
+            std::uint32_t val_fixed = mp_field_max_fixed_val_bytes(arr[i].kind);
+            if ((arr[i].flags & kMpWriteNullablePtr) != 0U && val_fixed < 1U) {
+              val_fixed = 1U;
+            }
+            max_fixed += static_cast<std::uint32_t>(arr[i].key_size) + val_fixed;
             if ((arr[i].flags & kMpWriteAlwaysEmit) == 0U) {
               r.all_fixed_emit = false;
             }
@@ -690,10 +856,13 @@ struct DirectMsgPackWrite {
              d.flags = e.flags;
              if constexpr (kFieldInfo.entries[_is].kind ==
                            MpFieldKind::Custom) {
-               d.write_fn = select_custom_field_write_fn<CleanF>();
-               if constexpr ((kFieldInfo.entries[_is].flags &
+               using Spec = MpWriteFieldSpec<CleanF>;
+               using LeafT = typename Spec::LeafT;
+               d.write_fn = select_custom_field_write_fn<LeafT>();
+               if constexpr (!Spec::kNullablePtr &&
+                             (kFieldInfo.entries[_is].flags &
                               kMpWriteAlwaysEmit) == 0U) {
-                 d.is_empty_fn = &mp_is_empty_custom_field_fn<CleanF>;
+                 d.is_empty_fn = &mp_is_empty_custom_field_fn<LeafT>;
                }
              }
              out.descs[_is] = d;
@@ -704,33 +873,66 @@ struct DirectMsgPackWrite {
   };
 
   template <class CleanS>
+  RFL_ALWAYS_INLINE static void write_struct_impl(
+      DirectMsgPackBuf& _buf, const CleanS& _s,
+      const MpTaggedPrefix* _prefix) {
+    using Holder = PlanHolder<CleanS>;
+    auto refs = direct::tie_flattened_fields(_s);
+    if constexpr (Holder::kAnyPtrAdjust) {
+      [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+        auto set_one = [&]<std::size_t _i>() {
+          constexpr auto& e = Holder::kFieldInfo.entries[_i];
+          if constexpr (!e.skip_completely &&
+                        e.kind != MpFieldKind::ExtraFields &&
+                        !(e.kind == MpFieldKind::SkipField &&
+                          (e.flags & kMpWriteNullInstead) != 0U)) {
+            using FieldT = std::remove_cvref_t<decltype(direct::get_slot<_i>(
+                refs))>;
+            if constexpr (MpWriteFieldSpec<FieldT>::kNeedsPtrAdjust) {
+              refs.ptrs[_i] = mp_write_field_ptr(direct::get_slot<_i>(refs));
+            }
+          }
+        };
+        (set_one.template operator()<_is>(), ...);
+      }(std::make_index_sequence<Holder::kN>{});
+    }
+    mp_write_struct_table(_buf, &Holder::kBundled.plan, refs.ptrs, _prefix);
+  }
+
+  template <class CleanS>
   RFL_NOINLINE static void write_struct_fn(DirectMsgPackBuf& _buf,
                                            const void* _ptr) {
-    const auto refs =
-        direct::tie_flattened_fields(*static_cast<const CleanS*>(_ptr));
-    mp_write_struct_table(_buf, &PlanHolder<CleanS>::kBundled.plan, refs.ptrs,
-                          nullptr);
+    write_struct_impl(_buf, *static_cast<const CleanS*>(_ptr), nullptr);
   }
 
   template <class CleanS>
   RFL_NOINLINE static void write_struct_prefixed(
       DirectMsgPackBuf& _buf, const CleanS& _s,
       const MpTaggedPrefix* _prefix) {
-    const auto refs = direct::tie_flattened_fields(_s);
-    mp_write_struct_table(_buf, &PlanHolder<CleanS>::kBundled.plan, refs.ptrs,
-                          _prefix);
+    write_struct_impl(_buf, _s, _prefix);
   }
 
   template <class NT>
   RFL_NOINLINE static void write_named_tuple_fn(DirectMsgPackBuf& _buf,
                                                 const void* _ptr) {
+    using Holder = NamedTuplePlanHolder<NT>;
     const auto& vals = static_cast<const NT*>(_ptr)->values();
     const void* ptrs[NT::size()];
     [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-      ((ptrs[_is] = std::addressof(rfl::get<_is>(vals))), ...);
+      auto set_one = [&]<std::size_t _i>() {
+        constexpr auto& e = Holder::kFieldInfo.entries[_i];
+        if constexpr (e.skip_completely ||
+                      e.kind == MpFieldKind::ExtraFields ||
+                      (e.kind == MpFieldKind::SkipField &&
+                       (e.flags & kMpWriteNullInstead) != 0U)) {
+          ptrs[_i] = std::addressof(rfl::get<_i>(vals));
+        } else {
+          ptrs[_i] = mp_write_field_ptr(rfl::get<_i>(vals));
+        }
+      };
+      (set_one.template operator()<_is>(), ...);
     }(std::make_index_sequence<NT::size()>{});
-    mp_write_struct_table(_buf, &NamedTuplePlanHolder<NT>::kBundled.plan, ptrs,
-                          nullptr);
+    mp_write_struct_table(_buf, &Holder::kBundled.plan, ptrs, nullptr);
   }
 
   template <rfl::internal::StringLiteral _disc, class Alt>

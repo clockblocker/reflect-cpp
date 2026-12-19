@@ -269,6 +269,7 @@ enum class MpFieldKind : std::uint8_t {
 
 inline constexpr std::uint8_t kMpWriteAlwaysEmit = 0x01U;
 inline constexpr std::uint8_t kMpWriteNullInstead = 0x02U;
+inline constexpr std::uint8_t kMpWriteNullablePtr = 0x04U;
 
 using MpWriteCustomFn = void (*)(DirectMsgPackBuf& _buf, const void* _ptr);
 using MpIsEmptyFn = bool (*)(const void* _ptr);
@@ -412,20 +413,24 @@ inline constexpr std::uint8_t kMpReadPlanFailFast = 0x08U;
 inline constexpr std::uint8_t kMpReadPlanHasDefaultOrDim = 0x10U;
 inline constexpr std::uint8_t kMpReadPlanSlotsMode = 0x20U;
 
+struct MpReadAuxOps {
+  MpExtraReadFn extra_read_fn = nullptr;
+  MpResetUnseenFn reset_unseen_fn = nullptr;
+};
+
 struct MpReadPlan {
   const std::string_view* names = nullptr;
   const void* hash_table = nullptr;
   std::uint64_t required_mask[2] = {0ULL, 0ULL};
   std::uint64_t resettable_mask[2] = {0ULL, 0ULL};
-  MpExtraReadFn extra_read_fn = nullptr;
-  MpResetUnseenFn reset_unseen_fn = nullptr;
-  std::uint32_t fields_offset = 0;
-  std::uint32_t custom_offset = 0;
-  std::uint32_t names_offset = 0;
-  std::uint32_t hash_offset = 0;
+  std::uint16_t fields_offset = 0;
+  std::uint16_t custom_offset = 0;
+  std::uint16_t names_offset = 0;
+  std::uint16_t hash_offset = 0;
+  std::uint16_t aux_offset = 0;
   std::uint16_t hash_mask = 0;
-  std::uint16_t num_fields = 0;
-  std::int16_t pos_extra = -1;
+  std::uint8_t num_fields = 0;
+  std::int8_t pos_extra = -1;
   std::uint8_t flags = 0;
 
   RFL_ALWAYS_INLINE const MpReadFieldDesc* fields_ptr() const noexcept {
@@ -437,6 +442,13 @@ struct MpReadPlan {
     return custom_offset != 0U
                ? reinterpret_cast<const MpReadCustomFn*>(
                      reinterpret_cast<const std::byte*>(this) + custom_offset)
+               : nullptr;
+  }
+
+  RFL_ALWAYS_INLINE const MpReadAuxOps* aux_ops_ptr() const noexcept {
+    return aux_offset != 0U
+               ? reinterpret_cast<const MpReadAuxOps*>(
+                     reinterpret_cast<const std::byte*>(this) + aux_offset)
                : nullptr;
   }
 
@@ -481,6 +493,7 @@ struct MpReadPlan {
     return (flags & kMpReadPlanSlotsMode) != 0U;
   }
 };
+static_assert(sizeof(MpReadPlan) <= 64U);
 
 // Type-erased root read entrypoints (single out-of-line framing + msgpackr
 // record normalization fallback, eliminating ~3.6 KB/DTO of template bloat).
@@ -537,25 +550,27 @@ RFL_API RFL_COLD bool mp_fail_err(MpReadCtx& _ctx, Error&& _err) noexcept;
 RFL_API RFL_COLD bool mp_fail_msg(MpReadCtx& _ctx, const char* _msg) noexcept;
 
 RFL_API RFL_COLD void mp_set_enum_names_only_err(
-    MpReadCtx& _ctx, std::string_view _sv, const std::string_view* _names,
+    MpReadCtx& _ctx, std::string_view _sv, const std::uint8_t* _packed_names,
     std::size_t _n) noexcept;
 
-/// Reads a MessagePack string and matches it against `_names[0.._n)`.
+/// Reads a MessagePack string and matches it against length-prefixed packed
+/// enum names `_packed_names` (containing `_n` entries, pure `.rodata` with
+/// zero PIE relocations).
 /// Returns matched index `[0, _n)` on hit, `-2` on non-string/wire error
 /// (already recorded in `_ctx`), or `-1` on unmatched string (sets enum error
 /// when `_names_only` is true, or writes `*_out_sv` when false).
 RFL_API std::int32_t mp_read_enum_name_index(
-    MpReadCtx& _ctx, const std::string_view* _names, std::size_t _n,
+    MpReadCtx& _ctx, const std::uint8_t* _packed_names, std::size_t _n,
     bool _names_only, std::string_view* _out_sv) noexcept;
 
 RFL_API RFL_COLD bool mp_parse_enum_signed_cold(
     MpReadCtx& _ctx, std::string_view _sv, std::int64_t _min_val,
-    std::int64_t _max_val, const std::string_view* _names, std::size_t _n,
+    std::int64_t _max_val, const std::uint8_t* _packed_names, std::size_t _n,
     std::int64_t& _out) noexcept;
 
 RFL_API RFL_COLD bool mp_parse_enum_unsigned_cold(
     MpReadCtx& _ctx, std::string_view _sv, std::uint64_t _max_val,
-    const std::string_view* _names, std::size_t _n,
+    const std::uint8_t* _packed_names, std::size_t _n,
     std::uint64_t& _out) noexcept;
 
 RFL_API RFL_COLD void mp_wrap_elem_err(MpReadCtx& _ctx,

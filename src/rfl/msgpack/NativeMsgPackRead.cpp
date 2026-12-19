@@ -2209,8 +2209,11 @@ RFL_COLD RFL_NOINLINE void mp_reset_unseen_opt_fields(
       }
     }
   }
-  if ((custom_rst[0] | custom_rst[1]) != 0ULL && _plan->reset_unseen_fn) {
-    _plan->reset_unseen_fn(_ptrs, custom_rst);
+  if ((custom_rst[0] | custom_rst[1]) != 0ULL) {
+    if (const MpReadAuxOps* const aux = _plan->aux_ops_ptr();
+        aux && aux->reset_unseen_fn) {
+      aux->reset_unseen_fn(_ptrs, custom_rst);
+    }
   }
 }
 
@@ -2349,13 +2352,18 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
       }
     } else if (_ignored_key && key_sv == *_ignored_key) {
       if (!mp_skip_value(_ctx)) return false;
-    } else if (pos_extra >= 0 && _plan->extra_read_fn) {
-      const std::byte* const val_start = _ctx.p;
-      if (!_plan->extra_read_fn(_ctx, _ptrs[pos_extra], key_sv)) [[unlikely]] {
-        if (!record_field_err_and_skip(_ctx, key_sv, val_start, fail_fast,
-                                       errs)) {
-          return false;
+    } else if (pos_extra >= 0) {
+      if (const MpReadAuxOps* const aux = _plan->aux_ops_ptr();
+          aux && aux->extra_read_fn) {
+        const std::byte* const val_start = _ctx.p;
+        if (!aux->extra_read_fn(_ctx, _ptrs[pos_extra], key_sv)) [[unlikely]] {
+          if (!record_field_err_and_skip(_ctx, key_sv, val_start, fail_fast,
+                                         errs)) {
+            return false;
+          }
         }
+      } else {
+        if (!mp_skip_value(_ctx)) return false;
       }
     } else if (no_extra) [[unlikely]] {
       if (!mp_skip_value(_ctx)) return false;
@@ -2780,23 +2788,55 @@ RFL_COLD bool mp_fail_msg(MpReadCtx& _ctx, const char* const _msg) noexcept {
   return false;
 }
 
+namespace {
+
+RFL_ALWAYS_INLINE std::size_t read_packed_name_len(
+    const std::uint8_t*& _p) noexcept {
+  std::size_t slen = *_p++;
+  if (slen == 255U) [[unlikely]] {
+    slen = static_cast<std::size_t>(_p[0]) |
+           (static_cast<std::size_t>(_p[1]) << 8U);
+    _p += 2;
+  }
+  return slen;
+}
+
+RFL_ALWAYS_INLINE std::int32_t find_packed_enum_name(
+    const std::uint8_t* _packed_names, const std::size_t _n,
+    const char* const _data, const std::size_t _len) noexcept {
+  const std::uint8_t* p = _packed_names;
+  for (std::size_t i = 0U; i < _n; ++i) {
+    const std::size_t slen = read_packed_name_len(p);
+    if (slen == _len && (_len == 0U || std::memcmp(p, _data, _len) == 0)) {
+      return static_cast<std::int32_t>(i);
+    }
+    p += slen;
+  }
+  return -1;
+}
+
+}  // namespace
+
 RFL_COLD void mp_set_enum_names_only_err(MpReadCtx& _ctx,
                                          const std::string_view _sv,
-                                         const std::string_view* const _names,
+                                         const std::uint8_t* const _packed_names,
                                          const std::size_t _n) noexcept {
   std::string msg = "Invalid enum value: '";
   msg += _sv;
   msg += "'. Must be one of [";
+  const std::uint8_t* p = _packed_names;
   for (std::size_t i = 0U; i < _n; ++i) {
     if (i > 0U) msg += ", ";
-    msg += _names[i];
+    const std::size_t slen = read_packed_name_len(p);
+    msg.append(reinterpret_cast<const char*>(p), slen);
+    p += slen;
   }
   msg += "].";
   _ctx.err = Error(std::move(msg));
 }
 
 std::int32_t mp_read_enum_name_index(MpReadCtx& _ctx,
-                                     const std::string_view* const _names,
+                                     const std::uint8_t* const _packed_names,
                                      const std::size_t _n,
                                      const bool _names_only,
                                      std::string_view* const _out_sv) noexcept {
@@ -2808,12 +2848,11 @@ std::int32_t mp_read_enum_name_index(MpReadCtx& _ctx,
       const std::size_t len = static_cast<std::size_t>(b & 0x1fU);
       if (static_cast<std::size_t>(_ctx.end - _ctx.p) > len) [[likely]] {
         const char* const data = reinterpret_cast<const char*>(_ctx.p + 1);
-        for (std::size_t i = 0U; i < _n; ++i) {
-          if (_names[i].size() == len &&
-              (len == 0U || std::memcmp(_names[i].data(), data, len) == 0)) {
-            _ctx.p += 1U + len;
-            return static_cast<std::int32_t>(i);
-          }
+        const std::int32_t hit =
+            find_packed_enum_name(_packed_names, _n, data, len);
+        if (hit >= 0) [[likely]] {
+          _ctx.p += 1U + len;
+          return hit;
         }
       }
     }
@@ -2822,16 +2861,13 @@ std::int32_t mp_read_enum_name_index(MpReadCtx& _ctx,
   if (!mp_read_str_view(_ctx, sv)) [[unlikely]] {
     return -2;
   }
-  const std::size_t len = sv.size();
-  const char* const data = sv.data();
-  for (std::size_t i = 0U; i < _n; ++i) {
-    if (_names[i].size() == len &&
-        (len == 0U || std::memcmp(_names[i].data(), data, len) == 0)) {
-      return static_cast<std::int32_t>(i);
-    }
+  const std::int32_t hit =
+      find_packed_enum_name(_packed_names, _n, sv.data(), sv.size());
+  if (hit >= 0) {
+    return hit;
   }
   if (_names_only) {
-    mp_set_enum_names_only_err(_ctx, sv, _names, _n);
+    mp_set_enum_names_only_err(_ctx, sv, _packed_names, _n);
   } else if (_out_sv != nullptr) {
     *_out_sv = sv;
   }
@@ -2842,11 +2878,11 @@ RFL_COLD bool mp_parse_enum_signed_cold(MpReadCtx& _ctx,
                                         const std::string_view _sv,
                                         const std::int64_t _min_val,
                                         const std::int64_t _max_val,
-                                        const std::string_view* const _names,
+                                        const std::uint8_t* const _packed_names,
                                         const std::size_t _n,
                                         std::int64_t& _out) noexcept {
   if (_sv.empty()) {
-    mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+    mp_set_enum_names_only_err(_ctx, _sv, _packed_names, _n);
     return false;
   }
   std::size_t i = 0U;
@@ -2855,7 +2891,7 @@ RFL_COLD bool mp_parse_enum_signed_cold(MpReadCtx& _ctx,
     neg = true;
     i = 1U;
     if (i == _sv.size()) {
-      mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+      mp_set_enum_names_only_err(_ctx, _sv, _packed_names, _n);
       return false;
     }
   }
@@ -2867,12 +2903,12 @@ RFL_COLD bool mp_parse_enum_signed_cold(MpReadCtx& _ctx,
   for (; i < _sv.size(); ++i) {
     const unsigned char c = static_cast<unsigned char>(_sv[i]);
     if (c < '0' || c > '9') {
-      mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+      mp_set_enum_names_only_err(_ctx, _sv, _packed_names, _n);
       return false;
     }
     const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
     if (digit > limit || acc > (limit - digit) / 10ULL) {
-      mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+      mp_set_enum_names_only_err(_ctx, _sv, _packed_names, _n);
       return false;
     }
     acc = acc * 10ULL + digit;
@@ -2881,33 +2917,31 @@ RFL_COLD bool mp_parse_enum_signed_cold(MpReadCtx& _ctx,
       neg ? static_cast<std::int64_t>(0ULL - acc)
           : static_cast<std::int64_t>(acc);
   if (val < _min_val || val > _max_val) {
-    mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+    mp_set_enum_names_only_err(_ctx, _sv, _packed_names, _n);
     return false;
   }
   _out = val;
   return true;
 }
 
-RFL_COLD bool mp_parse_enum_unsigned_cold(MpReadCtx& _ctx,
-                                          const std::string_view _sv,
-                                          const std::uint64_t _max_val,
-                                          const std::string_view* const _names,
-                                          const std::size_t _n,
-                                          std::uint64_t& _out) noexcept {
+RFL_COLD bool mp_parse_enum_unsigned_cold(
+    MpReadCtx& _ctx, const std::string_view _sv, const std::uint64_t _max_val,
+    const std::uint8_t* const _packed_names, const std::size_t _n,
+    std::uint64_t& _out) noexcept {
   if (_sv.empty()) {
-    mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+    mp_set_enum_names_only_err(_ctx, _sv, _packed_names, _n);
     return false;
   }
   std::uint64_t acc = 0ULL;
   for (const char ch : _sv) {
     const unsigned char c = static_cast<unsigned char>(ch);
     if (c < '0' || c > '9') {
-      mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+      mp_set_enum_names_only_err(_ctx, _sv, _packed_names, _n);
       return false;
     }
     const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
     if (digit > _max_val || acc > (_max_val - digit) / 10ULL) {
-      mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+      mp_set_enum_names_only_err(_ctx, _sv, _packed_names, _n);
       return false;
     }
     acc = acc * 10ULL + digit;
