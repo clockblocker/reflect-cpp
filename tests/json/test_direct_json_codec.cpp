@@ -904,6 +904,91 @@ struct CandKDiagGenericAndBytes {
   int seq = 0;
 };
 
+struct CandLSceneItemEntry {
+  std::int64_t sceneItemId = 0;
+  std::size_t sceneItemIndex = 0;
+  bool sceneItemEnabled = true;
+  CandKTransform sceneItemTransform{};
+  CandKBlend sceneItemBlendMode = CandKBlend::NORMAL;
+  std::string sourceName;
+  rfl::Present<std::optional<std::string>> inputKind;
+  rfl::Present<std::optional<bool>> isGroup;
+};
+
+using CandLSceneItemBasic =
+    rfl::Pick<CandLSceneItemEntry, "sceneItemId", "sceneItemIndex">;
+
+struct CandLSourceFilterEntry {
+  bool filterEnabled = true;
+  std::size_t filterIndex = 0;
+  std::string filterKind;
+  std::string filterName;
+  rfl::json::Raw filterSettings = rfl::json::Raw::from_trusted_string("{}");
+  std::string trailingNotes;
+};
+
+using CandLSourceFilterDetail =
+    rfl::Omit<CandLSourceFilterEntry, "filterName">;
+
+struct CandLStatsCore {
+  double cpuUsage = 0.0;
+  double memoryUsage = 0.0;
+  double activeFps = 60.0;
+  std::uint32_t renderSkippedFrames = 0;
+  std::uint32_t renderTotalFrames = 100;
+};
+
+struct CandLStatsSession {
+  rfl::Present<std::optional<std::uint64_t>> incomingMessages;
+  rfl::Present<std::optional<std::uint64_t>> outgoingMessages;
+};
+
+using CandLStatsResponse = rfl::Extend<CandLStatsCore, CandLStatsSession>;
+
+struct CandLOmittableRawDto {
+  rfl::Omittable<int> code;
+  rfl::Omittable<std::string> label;
+  rfl::Omittable<rfl::json::Raw> payload;
+  rfl::Present<std::optional<rfl::json::Raw>> alwaysRaw;
+  std::optional<rfl::json::Raw> optRaw;
+};
+
+struct CandLThreeStateOmittable {
+  rfl::Omittable<std::optional<int>> tri;
+};
+
+struct CandLSnakeInner {
+  int inner_val = 7;
+};
+
+using CandLOutlinedNT =
+    rfl::NamedTuple<rfl::Field<"snake_key", CandLSnakeInner>,
+                    rfl::Field<"nums", std::vector<int>>,
+                    rfl::Field<"opt", std::optional<std::string>>,
+                    rfl::Field<"skipped", rfl::Skip<int>>>;
+
+static_assert(
+    rfl::json::internal::direct_max_serialized_bytes<
+        CandLSceneItemBasic, rfl::Processors<>>() > 0U);
+static_assert(
+    rfl::json::internal::direct_struct_flat_str_fixed_v<
+        CandLSceneItemEntry, rfl::Processors<>>() > 0U);
+static_assert(
+    rfl::json::internal::direct_struct_flat_str_fixed_v<
+        CandLSourceFilterEntry, rfl::Processors<>>() > 0U);
+static_assert(
+    rfl::json::internal::direct_struct_flat_str_fixed_v<
+        CandLSourceFilterDetail, rfl::Processors<>>() > 0U);
+static_assert(
+    rfl::json::internal::direct_struct_flat_str_fixed_v<
+        CandLStatsResponse, rfl::Processors<>>() > 0U);
+static_assert(
+    rfl::json::internal::direct_struct_flat_str_fixed_v<
+        CandLOmittableRawDto, rfl::Processors<>>() > 0U);
+static_assert(
+    rfl::json::internal::direct_struct_flat_str_fixed_v<
+        CandLThreeStateOmittable, rfl::Processors<>>() == 0U);
+
 }  // namespace test_direct_json_codec
 
 // ===========================================================================
@@ -4486,6 +4571,130 @@ TEST(json, direct_candidate_k_enum_fast_writer_and_diag_gc) {
         R"({"blob":"aGVsbG8=","payload":{"k":[1,2]},"seq":3})");
     ASSERT_TRUE(ok_gb.has_value()) << ok_gb.error().what();
     EXPECT_EQ(ok_gb->seq, 3);
+  }
+}
+
+TEST(json, direct_candidate_l_named_tuple_present_raw_fast_writers) {
+  // 1. rfl::Present<std::optional<...>> inside flat-string struct & vector,
+  // plus rfl::Pick bounded NamedTuple and std::vector<NamedTuple>.
+  {
+    std::vector<CandLSceneItemEntry> items;
+    std::vector<CandLSceneItemBasic> basics;
+    for (int i = 0; i < 4; ++i) {
+      CandLSceneItemEntry e{};
+      e.sceneItemId = 100 + i;
+      e.sceneItemIndex = static_cast<std::size_t>(i);
+      e.sceneItemEnabled = (i % 2 == 0);
+      e.sceneItemTransform.sourceWidth = 1920.0f;
+      e.sceneItemTransform.boundsType =
+          (i == 3) ? CandKBounds::SCALE_INNER : CandKBounds::NONE;
+      e.sceneItemBlendMode =
+          (i == 2) ? CandKBlend::ADDITIVE : CandKBlend::NORMAL;
+      e.sourceName =
+          (i == 1) ? "Line \"1\"\nTab\t2" : ("Src_" + std::to_string(i));
+      if (i % 2 == 0) {
+        e.inputKind = (i == 2) ? std::string("obs\"kind") : std::string("ffmpeg");
+        e.isGroup = (i == 2);
+      }
+      basics.emplace_back(e.sceneItemId, e.sceneItemIndex);
+      items.push_back(std::move(e));
+    }
+    EXPECT_EQ(rfl::json::write(items), write_via_dom(items));
+    EXPECT_EQ(rfl::json::write<rfl::NoOptionals>(items),
+              write_via_dom<rfl::NoOptionals>(items));
+    EXPECT_EQ(rfl::json::write(basics), write_via_dom(basics));
+    EXPECT_EQ(rfl::json::write(basics[0]), write_via_dom(basics[0]));
+    EXPECT_EQ(rfl::json::write<rfl::NoFieldNames>(basics[0]),
+              write_via_dom<rfl::NoFieldNames>(basics[0]));
+
+    std::string out(5000, 'x');
+    rfl::json::write(items, out);
+    EXPECT_EQ(out, write_via_dom(items));
+    std::string small_out(16, 'z');
+    rfl::json::write(basics, small_out);
+    EXPECT_EQ(small_out, write_via_dom(basics));
+  }
+
+  // 2. rfl::Merge flat-str NamedTuple with Present<optional<uint64_t>>.
+  {
+    const CandLStatsResponse s1(12.5, 512.25, 59.94, 3U, 9999U,
+                                std::optional<std::uint64_t>{42ULL},
+                                std::optional<std::uint64_t>{std::nullopt});
+    EXPECT_EQ(rfl::json::write(s1), write_via_dom(s1));
+    EXPECT_EQ(rfl::json::write<rfl::NoOptionals>(s1),
+              write_via_dom<rfl::NoOptionals>(s1));
+    std::string out(64, 'a');
+    rfl::json::write(s1, out);
+    EXPECT_EQ(out, write_via_dom(s1));
+  }
+
+  // 3. rfl::json::Raw inside flat-str struct & rfl::Omit NamedTuple,
+  // exercising string escape before & after Raw (_dyn_rem tracking) and
+  // pretty-printing.
+  {
+    CandLSourceFilterEntry f{};
+    f.filterEnabled = true;
+    f.filterIndex = 2;
+    f.filterKind = "color_\"escape\"\nfilter";
+    f.filterName = "MyFilter";
+    f.filterSettings =
+        rfl::json::Raw::from_trusted_string(R"({"gamma":1.5,"arr":[1,2,3]})");
+    f.trailingNotes = "after \"raw\"\tline";
+    EXPECT_EQ(rfl::json::write(f), write_via_dom(f));
+    EXPECT_EQ(rfl::json::write(f, rfl::json::pretty),
+              rfl::json::write(rfl::json::read<rfl::Generic>(write_via_dom(f)).value(),
+                               rfl::json::pretty));
+
+    const CandLSourceFilterDetail detail(f.filterEnabled, f.filterIndex,
+                                         f.filterKind, f.filterSettings,
+                                         f.trailingNotes);
+    EXPECT_EQ(rfl::json::write(detail), write_via_dom(detail));
+
+    // Default-constructed Raw ("null") and Omittable / Present<optional<Raw>>.
+    CandLOmittableRawDto empty_dto{};
+    EXPECT_EQ(rfl::json::write(empty_dto), write_via_dom(empty_dto));
+    EXPECT_EQ(rfl::json::write<rfl::NoOptionals>(empty_dto),
+              write_via_dom<rfl::NoOptionals>(empty_dto));
+
+    CandLOmittableRawDto full_dto{};
+    full_dto.code = 7;
+    full_dto.label = "esc\"str";
+    full_dto.payload = rfl::json::Raw::from_trusted_string(R"({"a":1})");
+    full_dto.alwaysRaw = rfl::json::Raw::from_trusted_string("[true]");
+    full_dto.optRaw = rfl::json::Raw{};  // "null"
+    EXPECT_EQ(rfl::json::write(full_dto), write_via_dom(full_dto));
+    EXPECT_EQ(rfl::json::write<rfl::NoOptionals>(full_dto),
+              write_via_dom<rfl::NoOptionals>(full_dto));
+
+    // 3-state Omittable<optional<int>> must preserve omitted vs null vs value.
+    CandLThreeStateOmittable t_omit{};
+    CandLThreeStateOmittable t_null{std::optional<int>{std::nullopt}};
+    CandLThreeStateOmittable t_val{std::optional<int>{9}};
+    EXPECT_EQ(rfl::json::write(t_omit), "{}");
+    EXPECT_EQ(rfl::json::write(t_null), R"({"tri":null})");
+    EXPECT_EQ(rfl::json::write(t_val), R"({"tri":9})");
+  }
+
+  // 4. Outlined NamedTuple (vector + optional + Skip), empty NamedTuple<>,
+  // and SnakeCaseToCamelCase on nested struct inside NamedTuple.
+  {
+    const CandLOutlinedNT nt1(CandLSnakeInner{11}, std::vector<int>{1, 2, 3},
+                              std::optional<std::string>{std::nullopt},
+                              rfl::Skip<int>{99});
+    EXPECT_EQ(rfl::json::write(nt1), write_via_dom(nt1));
+    EXPECT_EQ(rfl::json::write<rfl::NoOptionals>(nt1),
+              write_via_dom<rfl::NoOptionals>(nt1));
+    EXPECT_EQ(rfl::json::write<rfl::SnakeCaseToCamelCase>(nt1),
+              write_via_dom<rfl::SnakeCaseToCamelCase>(nt1));
+
+    const CandLOutlinedNT nt2(CandLSnakeInner{22}, std::vector<int>{},
+                              std::optional<std::string>{"hi"},
+                              rfl::Skip<int>{5});
+    EXPECT_EQ(rfl::json::write(nt2), write_via_dom(nt2));
+
+    const rfl::NamedTuple<> empty_nt{};
+    EXPECT_EQ(rfl::json::write(empty_nt), "{}");
+    EXPECT_EQ(rfl::json::write(empty_nt), write_via_dom(empty_nt));
   }
 }
 

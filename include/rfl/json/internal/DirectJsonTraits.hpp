@@ -24,6 +24,51 @@ inline constexpr bool is_json_raw_v =
 
 namespace direct = rfl::internal::direct;
 
+template <class T, class ProcessorsType>
+struct is_direct_named_tuple : std::false_type {};
+
+template <class... FieldTypes, class ProcessorsType>
+struct is_direct_named_tuple<NamedTuple<FieldTypes...>, ProcessorsType>
+    : std::bool_constant<
+          direct::is_direct_processor_pack_v<ProcessorsType> &&
+          !direct::has_effective_write_reflector_v<
+              NamedTuple<FieldTypes...>> &&
+          ((!std::is_pointer_v<
+                std::remove_cvref_t<
+                    typename std::remove_cvref_t<FieldTypes>::Type>> &&
+            !rfl::internal::is_extra_fields_v<
+                std::remove_cvref_t<
+                    typename std::remove_cvref_t<FieldTypes>::Type>> &&
+            !rfl::internal::is_flatten_field<
+                std::remove_cvref_t<
+                    typename std::remove_cvref_t<FieldTypes>::Type>>::value) &&
+           ...)> {};
+
+template <class T, class ProcessorsType>
+inline constexpr bool is_direct_named_tuple_v =
+    is_direct_named_tuple<std::remove_cvref_t<T>, ProcessorsType>::value;
+
+template <class T>
+struct direct_named_tuple_size : std::integral_constant<std::size_t, 0> {};
+
+template <class... FieldTypes>
+struct direct_named_tuple_size<NamedTuple<FieldTypes...>>
+    : std::integral_constant<std::size_t, sizeof...(FieldTypes)> {};
+
+template <class T>
+inline constexpr std::size_t direct_named_tuple_size_v =
+    direct_named_tuple_size<std::remove_cvref_t<T>>::value;
+
+template <class T, class ProcessorsType>
+inline constexpr bool is_direct_nonempty_named_tuple_v =
+    is_direct_named_tuple_v<T, ProcessorsType> &&
+    (direct_named_tuple_size_v<T> > 0U);
+
+template <class T, class ProcessorsType>
+inline constexpr bool is_direct_empty_named_tuple_v =
+    is_direct_named_tuple_v<T, ProcessorsType> &&
+    (direct_named_tuple_size_v<T> == 0U);
+
 // ---------------------------------------------------------------------------
 // Opt-in seam for optional legacy DOM Parser / user-dtor compat hooks
 // ---------------------------------------------------------------------------
@@ -62,6 +107,8 @@ inline constexpr bool is_direct_json_root_base_v = []() consteval {
                        direct::is_ref_v<U> || direct::is_filepath_v<U> ||
                        (!_is_write &&
                         direct::has_effective_read_reflector_v<U>) ||
+                       (_is_write &&
+                        is_direct_named_tuple_v<U, ProcessorsType>) ||
                        (_is_write &&
                         direct::has_effective_write_reflector_v<U>) ||
                        rfl::internal::has_reflection_type_v<U> ||

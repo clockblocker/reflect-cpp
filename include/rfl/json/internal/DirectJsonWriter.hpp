@@ -86,7 +86,7 @@ struct DirectJsonWriter {
     if constexpr (M::kMetaSkipWriteMask.template test_c<_i>()) {
       return;
     } else {
-      const auto& f = direct::get_slot<_i>(_refs);
+      const auto& f = fast_get_field<_i>(_refs);
       using CleanF = std::remove_cvref_t<decltype(f)>;
       if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
         for (const auto& [ek, ev] : f) {
@@ -154,10 +154,10 @@ struct DirectJsonWriter {
   RFL_ALWAYS_INLINE static void write_struct_fields_impl(DirectJsonBuf& _buf,
                                                          const S& _s) {
     using CleanS = std::remove_cvref_t<S>;
-    using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
+    using M = FastLayoutMeta<CleanS, ProcessorsType>;
     using Names = typename M::Names;
     constexpr std::size_t kN = M::kN;
-    const auto refs = direct::tie_flattened_fields(_s);
+    decltype(auto) refs = fast_tie_fields(_s);
     constexpr bool kFirstBakedOpen = !_has_prefix && M::kAlwaysEmitArr[0] &&
                                      is_simple_json_key(Names::names_[0]);
     bool comma = _has_prefix;
@@ -492,17 +492,18 @@ struct DirectJsonWriter {
         const ReflT& reflected = r;
         write_val(_buf, reflected);
       }
-    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType>) {
+    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> ||
+                         is_direct_nonempty_named_tuple_v<U, ProcessorsType>) {
       if constexpr (direct_struct_flat_str_fixed_v<U, ProcessorsType>() > 0) {
         DirectJsonFastWriters<ProcessorsType>::template write_struct_flat_str<
             U>(_buf, &_v);
-      } else if constexpr (rfl::internal::direct_flattened_field_count_v<U> <=
-                           3) {
+      } else if constexpr (FastLayoutMeta<U, ProcessorsType>::kN <= 3) {
         write_struct_fields_impl<false>(_buf, _v);
       } else {
         write_struct_outlined<U>(_buf, &_v);
       }
-    } else if constexpr (direct::is_direct_empty_struct_v<U>) {
+    } else if constexpr (direct::is_direct_empty_struct_v<U> ||
+                         is_direct_empty_named_tuple_v<U, ProcessorsType>) {
       _buf.ensure(2);
       _buf.ptr[0] = '{';
       _buf.ptr[1] = '}';
@@ -546,7 +547,9 @@ struct DirectJsonWriter {
           DirectJsonFastWriters<ProcessorsType>::write_bounded_raw(tmp, _obj,
                                                                    false);
       return std::string(tmp, static_cast<std::size_t>(end - tmp));
-    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> &&
+    } else if constexpr ((direct::is_direct_struct_base_v<U, ProcessorsType> ||
+                          is_direct_nonempty_named_tuple_v<U,
+                                                           ProcessorsType>) &&
                          !rfl::internal::has_reflection_type_v<U> &&
                          !direct::has_effective_write_reflector_v<U>) {
       if constexpr (direct_struct_flat_str_fixed_v<U, ProcessorsType>() > 0U) {
