@@ -2617,4 +2617,256 @@ TEST(MsgPackDirectTableTest, Pass6CompactDescsRawMoveAssignVecElemsAndEnumFallba
   }
 }
 
+enum class Pass7ContigEnum { Zero = 0, One = 1, Two = 2 };
+enum class Pass7LongNameEnum {
+  Short = 0,
+  VeryLongEnumeratorNameExceedingThirtyOneBytesForStr8Path = 7,
+};
+enum class Pass7U64Enum : std::uint64_t { Low = 1, High = 99 };
+enum class Pass7I64Enum : std::int64_t { Neg = -10, Pos = 10 };
+
+struct Pass7InnerRec {
+  int x = 0;
+};
+
+struct Pass7DimDto {
+  int a = 42;
+  int b = 99;
+  std::string tag{};
+  Pass7InnerRec inner{};
+};
+
+struct Pass7DimStrDefaultDto {
+  int a = 42;
+  std::string b = "default_b";
+  Pass7InnerRec inner{};
+};
+
+struct Pass7DefaultValDto {
+  int a = 0;
+  rfl::DefaultVal<int> port = 4455;
+  Pass7InnerRec inner{};
+};
+
+struct Pass7ExtraDto {
+  int a = 0;
+  Pass7InnerRec inner{};
+  rfl::ExtraFields<rfl::Generic> extra{};
+};
+
+using Pass7NonEmptyStr = rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+
+struct Pass7CreateInputLike {
+  std::optional<Pass7NonEmptyStr> sceneName{};
+  std::optional<Pass7NonEmptyStr> sceneUuid{};
+  Pass7NonEmptyStr inputName;
+  Pass7NonEmptyStr inputKind;
+  std::optional<rfl::msgpack::Raw> inputSettings{};
+  std::optional<bool> sceneItemEnabled{};
+};
+
+struct Pass7SlotsWithPtr {
+  Pass7NonEmptyStr name;
+  std::shared_ptr<int> optPtr;
+  std::optional<int> optInt{};
+};
+
+TEST(MsgPackDirectTableTest, Pass7EnumTableSlotsFillAndInPlaceDefaultReset) {
+  // 1. Out-of-line enum lookup: contiguous, non-contiguous, >31B str8 name,
+  //    signed/unsigned numeric fallback bounds, and EnumNamesOnly errors.
+  {
+    struct EnumBag {
+      Pass7ContigEnum c = Pass7ContigEnum::Zero;
+      Pass7LongNameEnum l = Pass7LongNameEnum::Short;
+      Pass7U64Enum u = Pass7U64Enum::Low;
+      Pass7I64Enum i = Pass7I64Enum::Pos;
+    };
+    const EnumBag in{
+        .c = Pass7ContigEnum::Two,
+        .l = Pass7LongNameEnum::
+            VeryLongEnumeratorNameExceedingThirtyOneBytesForStr8Path,
+        .u = Pass7U64Enum::High,
+        .i = Pass7I64Enum::Neg,
+    };
+    const auto wire = mp::write(in);
+    const auto dec_strict = mp::read<EnumBag, rfl::EnumNamesOnly>(wire);
+    ASSERT_TRUE(dec_strict.has_value()) << dec_strict.error().what();
+    EXPECT_EQ(dec_strict->c, Pass7ContigEnum::Two);
+    EXPECT_EQ(dec_strict->l,
+              Pass7LongNameEnum::
+                  VeryLongEnumeratorNameExceedingThirtyOneBytesForStr8Path);
+    EXPECT_EQ(dec_strict->u, Pass7U64Enum::High);
+    EXPECT_EQ(dec_strict->i, Pass7I64Enum::Neg);
+
+    // Numeric string fallbacks (INT64_MIN, UINT64_MAX, -0)
+    rfl::Generic::Object num_obj;
+    num_obj["c"] = std::string("-0");
+    num_obj["l"] = std::string("7");
+    num_obj["u"] = std::string("18446744073709551615");
+    num_obj["i"] = std::string("-9223372036854775808");
+    const auto num_wire = mp::write(rfl::Generic(num_obj));
+
+    const auto dec_num = mp::read<EnumBag>(num_wire);
+    ASSERT_TRUE(dec_num.has_value()) << dec_num.error().what();
+    EXPECT_EQ(dec_num->c, Pass7ContigEnum::Zero);
+    EXPECT_EQ(dec_num->l,
+              Pass7LongNameEnum::
+                  VeryLongEnumeratorNameExceedingThirtyOneBytesForStr8Path);
+    EXPECT_EQ(static_cast<std::uint64_t>(dec_num->u),
+              std::numeric_limits<std::uint64_t>::max());
+    EXPECT_EQ(static_cast<std::int64_t>(dec_num->i),
+              std::numeric_limits<std::int64_t>::min());
+
+    // EnumNamesOnly rejects numeric string with expected error format
+    const auto rej_strict = mp::read<EnumBag, rfl::EnumNamesOnly>(num_wire);
+    ASSERT_FALSE(rej_strict.has_value());
+    EXPECT_NE(rej_strict.error().what().find("Invalid enum value:"),
+              std::string::npos);
+
+    // Reject negative on uint64 enum, overflow, empty, leading '+', non-string
+    for (const std::string& bad :
+         {std::string(""), std::string("-"), std::string("+1"),
+          std::string(" 1"), std::string("1a"), std::string("-1"),
+          std::string("18446744073709551616")}) {
+      const auto bw = mp::write(bad);
+      EXPECT_FALSE(mp::read<Pass7U64Enum>(bw).has_value()) << "bad=" << bad;
+    }
+    EXPECT_FALSE(
+        mp::read<Pass7I64Enum>(mp::write(std::string("-9223372036854775809")))
+            .has_value());
+    EXPECT_FALSE(
+        mp::read<Pass7I64Enum>(mp::write(std::string("9223372036854775808")))
+            .has_value());
+    // Non-string wire type returns wire error (-2 path), not enum value error
+    const auto int_wire = mp::write(42);
+    const auto non_str = mp::read<Pass7ContigEnum>(int_wire);
+    ASSERT_FALSE(non_str.has_value());
+    EXPECT_EQ(non_str.error().what().find("Invalid enum value:"),
+              std::string::npos);
+  }
+
+  // 2. Unlocked in-place root path for DefaultIfMissing, DefaultVal, and
+  //    ExtraFields — including mid-parse msgpackr_records retry reset!
+  {
+    static_assert(mp::internal::use_direct_root_struct_in_place<
+                  Pass7DimDto, rfl::Processors<rfl::DefaultIfMissing>>());
+    static_assert(mp::internal::use_direct_root_struct_in_place<
+                  Pass7DefaultValDto, rfl::Processors<>>());
+    static_assert(mp::internal::use_direct_root_struct_in_place<
+                  Pass7ExtraDto, rfl::Processors<>>());
+    static_assert(!mp::internal::use_direct_root_struct_in_place<
+                  Pass7DimStrDefaultDto,
+                  rfl::Processors<rfl::DefaultIfMissing>>());
+
+    // Standard map with omitted fields
+    {
+      rfl::Generic::Object partial;
+      partial["a"] = std::int64_t{99};
+      const auto wire = mp::write(rfl::Generic(partial));
+      const auto dim = mp::read<Pass7DimDto, rfl::DefaultIfMissing>(wire);
+      ASSERT_TRUE(dim.has_value()) << dim.error().what();
+      EXPECT_EQ(dim->a, 99);
+      EXPECT_EQ(dim->b, 99);
+      EXPECT_TRUE(dim->tag.empty());
+
+      const auto dim_str =
+          mp::read<Pass7DimStrDefaultDto, rfl::DefaultIfMissing>(wire);
+      ASSERT_TRUE(dim_str.has_value()) << dim_str.error().what();
+      EXPECT_EQ(dim_str->a, 99);
+      EXPECT_EQ(dim_str->b, "default_b");
+
+      rfl::Generic::Object dv_partial;
+      dv_partial["a"] = std::int64_t{99};
+      rfl::Generic::Object dv_inner;
+      dv_inner["x"] = std::int64_t{3};
+      dv_partial["inner"] = rfl::Generic(dv_inner);
+      const auto dv =
+          mp::read<Pass7DefaultValDto>(mp::write(rfl::Generic(dv_partial)));
+      ASSERT_TRUE(dv.has_value()) << dv.error().what();
+      EXPECT_EQ(dv->a, 99);
+      EXPECT_EQ(dv->port.value(), 4455);
+      EXPECT_EQ(dv->inner.x, 3);
+    }
+
+    // Standard outer map whose nested `inner` field is a msgpackr record so
+    // `mp_read_struct_table` writes `a` + `extra["dyn"]` first, THEN hits
+    // `ctx.hit_msgpackr_record` on `inner` and triggers
+    // `reset_and_retie_in_place_thunk` before retrying on normalized bytes!
+    {
+      const auto rec_inner = mp::write(
+          Pass7InnerRec{.x = 77}, mp::WriteOptions{.msgpackr_records = true});
+      const auto raw_inner =
+          rfl::msgpack::Raw::from_trusted_bytes(rec_inner, true);
+      std::map<std::string, rfl::msgpack::Raw> hybrid;
+      hybrid.emplace("a", rfl::msgpack::Raw::from_trusted_bytes(mp::write(5)));
+      hybrid.emplace(
+          "dyn",
+          rfl::msgpack::Raw::from_trusted_bytes(mp::write(std::string("ok"))));
+      hybrid.emplace("inner", raw_inner);
+      const auto hybrid_wire = mp::write(hybrid);
+
+      const auto ex = mp::read<Pass7ExtraDto>(
+          hybrid_wire, mp::ReadOptions{.allow_msgpackr_records = true});
+      ASSERT_TRUE(ex.has_value()) << ex.error().what();
+      EXPECT_EQ(ex->a, 5);
+      EXPECT_EQ(ex->inner.x, 77);
+      ASSERT_EQ(ex->extra.size(), 1U);
+      EXPECT_EQ(ex->extra.at("dyn").to_string().value(), "ok");
+
+      const auto dim_rec = mp::read<Pass7DimDto, rfl::DefaultIfMissing>(
+          hybrid_wire, mp::ReadOptions{.allow_msgpackr_records = true});
+      ASSERT_TRUE(dim_rec.has_value()) << dim_rec.error().what();
+      EXPECT_EQ(dim_rec->a, 5);
+      EXPECT_EQ(dim_rec->b, 99);
+      EXPECT_EQ(dim_rec->inner.x, 77);
+
+      const auto dv_rec = mp::read<Pass7DefaultValDto>(
+          hybrid_wire, mp::ReadOptions{.allow_msgpackr_records = true});
+      ASSERT_TRUE(dv_rec.has_value()) << dv_rec.error().what();
+      EXPECT_EQ(dv_rec->a, 5);
+      EXPECT_EQ(dv_rec->port.value(), 4455);
+      EXPECT_EQ(dv_rec->inner.x, 77);
+    }
+  }
+
+  // 3. Slots-mode fill_unseen_mp_slots (both skipped and active) +
+  //    Validator::emplace_validated_fast + mp_fail_validator_cold
+  {
+    static_assert(!mp::internal::mp_struct_slots_need_fill<
+                  Pass7CreateInputLike, rfl::Processors<rfl::EnumNamesOnly>>());
+    static_assert(mp::internal::mp_struct_slots_need_fill<
+                  Pass7SlotsWithPtr, rfl::Processors<>>());
+
+    rfl::Generic::Object obj;
+    obj["inputName"] = std::string("Mic");
+    obj["inputKind"] = std::string("pulse");
+    const auto wire = mp::write(rfl::Generic(obj));
+    const auto dec = mp::read<Pass7CreateInputLike, rfl::EnumNamesOnly>(wire);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_FALSE(dec->sceneName.has_value());
+    EXPECT_FALSE(dec->sceneUuid.has_value());
+    EXPECT_EQ(dec->inputName.value(), "Mic");
+    EXPECT_EQ(dec->inputKind.value(), "pulse");
+    EXPECT_FALSE(dec->inputSettings.has_value());
+    EXPECT_FALSE(dec->sceneItemEnabled.has_value());
+
+    // Slots-mode with non-optional-wrapper defaultable field (`shared_ptr`)
+    rfl::Generic::Object ptr_obj;
+    ptr_obj["name"] = std::string("ok");
+    const auto dec_ptr =
+        mp::read<Pass7SlotsWithPtr>(mp::write(rfl::Generic(ptr_obj)));
+    ASSERT_TRUE(dec_ptr.has_value()) << dec_ptr.error().what();
+    EXPECT_EQ(dec_ptr->name.value(), "ok");
+    EXPECT_EQ(dec_ptr->optPtr, nullptr);
+    EXPECT_FALSE(dec_ptr->optInt.has_value());
+
+    // Invalid empty NonEmptyStr exercises mp_fail_validator_cold + mp_fail_err
+    obj["inputName"] = std::string("");
+    const auto bad_dec = mp::read<Pass7CreateInputLike, rfl::EnumNamesOnly>(
+        mp::write(rfl::Generic(obj)));
+    ASSERT_FALSE(bad_dec.has_value());
+    EXPECT_FALSE(bad_dec.error().what().empty());
+  }
+}
+
 }  // namespace test_rpc_msgpack

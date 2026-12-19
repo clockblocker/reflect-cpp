@@ -213,8 +213,7 @@ inline bool read_direct_codec_opt(MpReadCtx& _ctx, std::optional<U>& _out) {
     auto converted = DirectCodec<U>::from_raw(std::move(raw));
     if constexpr (direct::is_result_v<decltype(converted)>) {
       if (!converted) [[unlikely]] {
-        _ctx.err = std::move(converted).error();
-        return false;
+        return mp_fail_err(_ctx, std::move(converted).error());
       }
       _out.emplace(std::move(*converted));
     } else {
@@ -231,11 +230,10 @@ inline bool read_direct_codec_opt(MpReadCtx& _ctx, std::optional<U>& _out) {
       return apply();
 #if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
-      _ctx.err = Error(e.what());
-      return false;
+      return mp_fail_msg(_ctx, e.what());
     } catch (...) {
-      _ctx.err = Error("Unknown exception while constructing DirectCodec type.");
-      return false;
+      return mp_fail_msg(
+          _ctx, "Unknown exception while constructing DirectCodec type.");
     }
 #endif
   }
@@ -252,8 +250,7 @@ inline bool read_direct_codec_in_place(MpReadCtx& _ctx, U& _out) {
     auto converted = DirectCodec<U>::from_raw(std::move(raw));
     if constexpr (direct::is_result_v<decltype(converted)>) {
       if (!converted) [[unlikely]] {
-        _ctx.err = std::move(converted).error();
-        return false;
+        return mp_fail_err(_ctx, std::move(converted).error());
       }
       _out = std::move(*converted);
     } else {
@@ -270,13 +267,93 @@ inline bool read_direct_codec_in_place(MpReadCtx& _ctx, U& _out) {
       return apply();
 #if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
-      _ctx.err = Error(e.what());
-      return false;
+      return mp_fail_msg(_ctx, e.what());
     } catch (...) {
-      _ctx.err = Error("Unknown exception while constructing DirectCodec type.");
-      return false;
+      return mp_fail_msg(
+          _ctx, "Unknown exception while constructing DirectCodec type.");
     }
 #endif
+  }
+}
+
+template <class U, class Inner>
+RFL_COLD RFL_NOINLINE bool mp_fail_validator_cold(MpReadCtx& _ctx,
+                                                  Inner&& _val) noexcept {
+  auto res = U::from_value(std::move(_val));
+  return mp_fail_err(_ctx, std::move(res).error());
+}
+
+template <class CleanS, class F, std::size_t _i>
+consteval bool mp_slot_field_needs_fill() noexcept {
+  using M = direct::StructLayoutMeta<CleanS, Processors<>>;
+  using FT = std::remove_cvref_t<F>;
+  return static_cast<int>(_i) != M::kPosExtra &&
+         !M::kRequiredMask.template test_c<_i>() &&
+         !direct::is_optional_v<FT> && !direct::is_omittable_v<FT>;
+}
+
+template <class CleanS, class ProcessorsType>
+consteval bool mp_struct_slots_need_fill() noexcept {
+  using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
+  return []<class... Fs, std::size_t... _is>(
+             rfl::internal::MemberTypeList<Fs...>,
+             std::index_sequence<_is...>) consteval {
+    return (false || ... ||
+            (static_cast<int>(_is) != M::kPosExtra &&
+             !M::kRequiredMask.template test_c<_is>() &&
+             !direct::is_optional_v<std::remove_cvref_t<Fs>> &&
+             !direct::is_omittable_v<std::remove_cvref_t<Fs>>));
+  }(typename M::FlatList{}, std::make_index_sequence<M::kN>{});
+}
+
+template <class CleanS>
+inline bool fill_unseen_mp_slots(direct::DirectStructSlots<CleanS>& _slots) {
+  using M = direct::StructLayoutMeta<CleanS, Processors<>>;
+  constexpr std::size_t kN = M::kN;
+  constexpr bool kAnyMayFail =
+      []<class... Fs, std::size_t... _is>(
+          rfl::internal::MemberTypeList<Fs...>,
+          std::index_sequence<_is...>) consteval {
+        return (false || ... ||
+                (mp_slot_field_needs_fill<CleanS, Fs, _is>() &&
+                 !std::is_nothrow_default_constructible_v<
+                     std::remove_cvref_t<Fs>>));
+      }(typename M::FlatList{}, std::make_index_sequence<kN>{});
+  bool init_ok = true;
+  [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+    auto fill_one = [&]<std::size_t _i>() {
+      auto& sl = direct::get_slot<_i>(_slots);
+      using FT = typename std::remove_cvref_t<decltype(sl)>::value_type;
+      if constexpr (mp_slot_field_needs_fill<CleanS, FT, _i>()) {
+        if constexpr (std::is_nothrow_default_constructible_v<FT>) {
+          if (!sl.has_value()) {
+            sl.emplace();
+          }
+        } else if constexpr (std::is_default_constructible_v<FT>) {
+          if (init_ok && !sl.has_value()) {
+#if RFL_HAS_EXCEPTIONS
+            try {
+#endif
+              sl.emplace();
+#if RFL_HAS_EXCEPTIONS
+            } catch (...) {
+              init_ok = false;
+            }
+#endif
+          }
+        } else {
+          if (!sl.has_value()) {
+            init_ok = false;
+          }
+        }
+      }
+    };
+    (fill_one.template operator()<_is>(), ...);
+  }(std::make_index_sequence<kN>{});
+  if constexpr (kAnyMayFail) {
+    return init_ok;
+  } else {
+    return true;
   }
 }
 
@@ -297,7 +374,7 @@ RFL_NOINLINE bool read_struct_slots_into_raw(
     return false;
   }
   if constexpr (_fill_optional) {
-    if (!direct::fill_unseen_slots_by_struct_cold<CleanS>(flat_slots)) {
+    if (!fill_unseen_mp_slots<CleanS>(flat_slots)) [[unlikely]] {
       mp_set_default_opt_err(_ctx);
       return false;
     }
@@ -314,16 +391,17 @@ RFL_NOINLINE bool read_struct_slots_into_raw(
                 std::is_nothrow_move_constructible_v<std::remove_cvref_t<Fs>>);
       }(FlatList{});
   if constexpr (kNothrowReconstruct) {
-    direct::emplace_reconstructed_from_slots<CleanS>(raw_slot, flat_slots);
+    direct::emplace_reconstructed_from_slots<CleanS, true>(raw_slot,
+                                                           flat_slots);
   } else {
 #if RFL_HAS_EXCEPTIONS
     try {
 #endif
-      direct::emplace_reconstructed_from_slots<CleanS>(raw_slot, flat_slots);
+      direct::emplace_reconstructed_from_slots<CleanS, true>(raw_slot,
+                                                             flat_slots);
 #if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
-      _ctx.err = Error(e.what());
-      return false;
+      return mp_fail_msg(_ctx, e.what());
     } catch (...) {
       mp_set_default_opt_err(_ctx);
       return false;
@@ -426,8 +504,7 @@ RFL_NOINLINE bool read_named_tuple_slots_into_raw(
                                           std::make_index_sequence<kN>{});
 #if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
-      _ctx.err = Error(e.what());
-      return false;
+      return mp_fail_msg(_ctx, e.what());
     } catch (...) {
       mp_set_default_opt_err(_ctx);
       return false;
@@ -438,13 +515,34 @@ RFL_NOINLINE bool read_named_tuple_slots_into_raw(
 }
 
 template <class E>
-struct DirectMpEnumNames {
+struct DirectMpEnumTable {
   static constexpr auto kArr = rfl::get_enumerator_array<E>();
   static constexpr std::size_t kN = kArr.size();
   static constexpr std::array<std::string_view, kN> kNames = []() consteval {
     std::array<std::string_view, kN> out{};
     for (std::size_t i = 0U; i < kN; ++i) {
       out[i] = kArr[i].first;
+    }
+    return out;
+  }();
+  static constexpr bool kContiguousZero = []() consteval {
+    using RawT = std::underlying_type_t<E>;
+    for (std::size_t i = 0U; i < kN; ++i) {
+      if (static_cast<RawT>(kArr[i].second) != static_cast<RawT>(i)) {
+        return false;
+      }
+    }
+    return true;
+  }();
+};
+
+template <class E>
+struct DirectMpEnumValues {
+  static constexpr std::size_t kN = DirectMpEnumTable<E>::kN;
+  static constexpr std::array<E, kN> kValues = []() consteval {
+    std::array<E, kN> out{};
+    for (std::size_t i = 0U; i < kN; ++i) {
+      out[i] = DirectMpEnumTable<E>::kArr[i].second;
     }
     return out;
   }();
@@ -537,15 +635,13 @@ struct DirectMsgPackRead {
     leaf_opts.max_depth = std::max(1, _ctx.opts.max_depth - _ctx.depth);
     MsgPackDoc doc;
     if (auto err = parse_doc(slice, leaf_opts, doc, true)) {
-      _ctx.err = std::move(*err);
-      return false;
+      return mp_fail_err(_ctx, std::move(*err));
     }
     const Reader r{};
     auto res = parsing::Parser<Reader, Writer, U, ProcessorsType>::read(
         r, Reader::InputVarType{&doc, doc.root});
     if (!res) {
-      _ctx.err = std::move(res).error();
-      return false;
+      return mp_fail_err(_ctx, std::move(res).error());
     }
     _out.emplace(std::move(*res));
     return true;
@@ -969,9 +1065,11 @@ struct DirectMsgPackRead {
       MpReadCtx& _ctx, std::optional<CleanS>& _out,
       const std::string_view* _ignored_key = nullptr) {
     using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
+    constexpr bool kNeedFill =
+        mp_struct_slots_need_fill<CleanS, ProcessorsType>();
     if constexpr (std::is_move_constructible_v<CleanS>) {
       direct::ScopedDirectRawSlot<CleanS> raw_tmp;
-      if (!read_struct_slots_into_raw<CleanS, M::kHasOptionalFields>(
+      if (!read_struct_slots_into_raw<CleanS, kNeedFill>(
               _ctx, &ReadPlanHolder<CleanS, true>::kBundled.plan,
               raw_tmp.raw.ptr, _ignored_key)) {
         return false;
@@ -990,8 +1088,8 @@ struct DirectMsgPackRead {
                                 ptrs, _ignored_key)) {
         return false;
       }
-      if constexpr (M::kHasOptionalFields) {
-        if (!direct::fill_unseen_slots_by_struct_cold<CleanS>(flat_slots)) {
+      if constexpr (kNeedFill) {
+        if (!fill_unseen_mp_slots<CleanS>(flat_slots)) [[unlikely]] {
           mp_set_default_opt_err(_ctx);
           return false;
         }
@@ -1001,7 +1099,7 @@ struct DirectMsgPackRead {
             flat_slots);
         if (!ex.has_value()) ex.emplace();
       }
-      direct::emplace_reconstructed_from_slots<CleanS>(
+      direct::emplace_reconstructed_from_slots<CleanS, true>(
           _out,
           static_cast<direct::DirectFlatSlots<typename M::FlatList>&>(
               flat_slots));
@@ -1041,40 +1139,82 @@ struct DirectMsgPackRead {
       _out = static_cast<E>(raw);
       return true;
     } else {
-      std::string_view sv;
-      if (!mp_read_str_view(_ctx, sv)) return false;
       constexpr auto kEnumTransform =
           rfl::internal::enum_name_transform_v<ProcessorsType>;
       if constexpr (!rfl::internal::enums::is_flag_enum<E> &&
                     !rfl::internal::has_custom_enum_names_v<E,
-                                                            ProcessorsType>) {
-        if (const auto r = rfl::internal::enums::from_string<E>(sv); r)
-            [[likely]] {
-          _out = *r;
+                                                            ProcessorsType> &&
+                    kEnumTransform == rfl::EnumNameTransform::none) {
+        using ET = DirectMpEnumTable<E>;
+        const std::string_view* const names =
+            ET::kN > 0U ? ET::kNames.data() : nullptr;
+        std::string_view sv{};
+        const std::int32_t idx = mp_read_enum_name_index(
+            _ctx, names, ET::kN, kEnumNamesOnly,
+            kEnumNamesOnly ? nullptr : &sv);
+        if (idx >= 0) [[likely]] {
+          if constexpr (ET::kContiguousZero) {
+            _out = static_cast<E>(idx);
+          } else {
+            _out = DirectMpEnumValues<E>::kValues[static_cast<std::size_t>(
+                idx)];
+          }
           return true;
         }
-        if constexpr (kEnumNamesOnly &&
-                      kEnumTransform == rfl::EnumNameTransform::none) {
-          using EN = DirectMpEnumNames<E>;
-          mp_set_enum_names_only_err(
-              _ctx, sv, EN::kN > 0U ? EN::kNames.data() : nullptr, EN::kN);
+        if constexpr (kEnumNamesOnly) {
           return false;
         } else {
-          auto res = rfl::internal::string_to_enum_with_transform_noexcept<
-              E, kEnumNamesOnly, kEnumTransform>(sv);
-          if (!res) [[unlikely]] {
-            _ctx.err = std::move(res).error();
+          if (idx == -2) [[unlikely]] {
             return false;
           }
-          _out = *res;
-          return true;
+          using Underlying = std::underlying_type_t<E>;
+          using ParseType = std::conditional_t<
+              (sizeof(Underlying) < sizeof(int)), int,
+              std::conditional_t<
+                  std::is_signed_v<Underlying>,
+                  std::conditional_t<
+                      (sizeof(Underlying) <= sizeof(int)), int,
+                      std::conditional_t<(sizeof(Underlying) <= sizeof(long)),
+                                         long, long long>>,
+                  std::conditional_t<
+                      (sizeof(Underlying) <= sizeof(unsigned int)),
+                      unsigned int,
+                      std::conditional_t<
+                          (sizeof(Underlying) <= sizeof(unsigned long)),
+                          unsigned long, unsigned long long>>>>;
+          if constexpr (std::is_signed_v<ParseType>) {
+            std::int64_t val = 0;
+            if (!mp_parse_enum_signed_cold(
+                    _ctx, sv,
+                    static_cast<std::int64_t>(
+                        std::numeric_limits<ParseType>::min()),
+                    static_cast<std::int64_t>(
+                        std::numeric_limits<ParseType>::max()),
+                    names, ET::kN, val)) {
+              return false;
+            }
+            _out = static_cast<E>(static_cast<ParseType>(val));
+            return true;
+          } else {
+            std::uint64_t val = 0;
+            if (!mp_parse_enum_unsigned_cold(
+                    _ctx, sv,
+                    static_cast<std::uint64_t>(
+                        std::numeric_limits<ParseType>::max()),
+                    names, ET::kN, val)) {
+              return false;
+            }
+            _out = static_cast<E>(static_cast<ParseType>(val));
+            return true;
+          }
         }
       } else {
+        std::string_view sv;
+        if (!mp_read_str_view(_ctx, sv)) return false;
         auto res = rfl::internal::string_to_enum_with_transform_noexcept<
             E, kEnumNamesOnly, kEnumTransform>(sv);
         if (!res) [[unlikely]] {
-          _ctx.err = std::move(res).error();
-          return false;
+          return mp_fail_err(_ctx, std::move(res).error());
         }
         _out = *res;
         return true;
@@ -1093,8 +1233,7 @@ struct DirectMsgPackRead {
       auto converted = Reflector<U>::to(std::move(*tmp));
       if constexpr (direct::is_result_v<decltype(converted)>) {
         if (!converted) {
-          _ctx.err = std::move(converted).error();
-          return false;
+          return mp_fail_err(_ctx, std::move(converted).error());
         }
         _slot.emplace(std::move(*converted));
       } else {
@@ -1102,11 +1241,10 @@ struct DirectMsgPackRead {
       }
 #if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
-      _ctx.err = Error(e.what());
-      return false;
+      return mp_fail_msg(_ctx, e.what());
     } catch (...) {
-      _ctx.err = Error("Unknown exception while constructing reflected type.");
-      return false;
+      return mp_fail_msg(
+          _ctx, "Unknown exception while constructing reflected type.");
     }
 #endif
     return true;
@@ -1125,8 +1263,7 @@ struct DirectMsgPackRead {
         auto res = U::from_reflection(std::move(*tmp));
         if constexpr (direct::is_result_v<decltype(res)>) {
           if (!res) {
-            _ctx.err = std::move(res).error();
-            return false;
+            return mp_fail_err(_ctx, std::move(res).error());
           }
           _slot.emplace(std::move(*res));
         } else {
@@ -1137,11 +1274,10 @@ struct DirectMsgPackRead {
       }
 #if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
-      _ctx.err = Error(e.what());
-      return false;
+      return mp_fail_msg(_ctx, e.what());
     } catch (...) {
-      _ctx.err = Error("Unknown exception while constructing reflected type.");
-      return false;
+      return mp_fail_msg(
+          _ctx, "Unknown exception while constructing reflected type.");
     }
 #endif
     return true;
@@ -1699,26 +1835,42 @@ struct DirectMsgPackRead {
       }
     } else if constexpr (rfl::internal::is_validator_v<U>) {
       using Inner = typename U::ValueType;
-      if constexpr (direct::is_default_init_safe<Inner>()) {
+      if constexpr (requires(std::optional<U>& _s, Inner&& _v) {
+                      U::emplace_validated_fast(_s, std::move(_v));
+                    } && direct::is_default_init_safe<Inner>()) {
+        Inner val{};
+        if (!read_val_in_place(_ctx, val)) return false;
+        if (U::emplace_validated_fast(_out, std::move(val))) [[likely]] {
+          return true;
+        }
+        return mp_fail_validator_cold<U>(_ctx, std::move(val));
+      } else if constexpr (direct::is_default_init_safe<Inner>()) {
         Inner val{};
         if (!read_val_in_place(_ctx, val)) return false;
         auto res = U::from_value(std::move(val));
         if (!res) [[unlikely]] {
-          _ctx.err = std::move(res).error();
-          return false;
+          return mp_fail_err(_ctx, std::move(res).error());
         }
         _out.emplace(std::move(*res));
         return true;
       } else {
         std::optional<Inner> tmp;
         if (!read_val_opt(_ctx, tmp)) return false;
-        auto res = U::from_value(std::move(*tmp));
-        if (!res) [[unlikely]] {
-          _ctx.err = std::move(res).error();
-          return false;
+        if constexpr (requires(std::optional<U>& _s, Inner&& _v) {
+                        U::emplace_validated_fast(_s, std::move(_v));
+                      }) {
+          if (U::emplace_validated_fast(_out, std::move(*tmp))) [[likely]] {
+            return true;
+          }
+          return mp_fail_validator_cold<U>(_ctx, std::move(*tmp));
+        } else {
+          auto res = U::from_value(std::move(*tmp));
+          if (!res) [[unlikely]] {
+            return mp_fail_err(_ctx, std::move(res).error());
+          }
+          _out.emplace(std::move(*res));
+          return true;
         }
-        _out.emplace(std::move(*res));
-        return true;
       }
     } else if constexpr (rfl::internal::is_literal_v<U> &&
                          !rfl::internal::has_read_reflector<U>) {
@@ -1733,8 +1885,7 @@ struct DirectMsgPackRead {
         }
       }
       auto res = U::from_string(std::string(sv));
-      _ctx.err = std::move(res).error();
-      return false;
+      return mp_fail_err(_ctx, std::move(res).error());
     } else if constexpr (direct::is_pair_v<U> || direct::is_tuple_v<U> ||
                          direct::is_rfl_tuple_v<U>) {
       return read_tuple_opt(_ctx, _out);
@@ -1756,11 +1907,10 @@ struct DirectMsgPackRead {
             _out.emplace();
 #if RFL_HAS_EXCEPTIONS
           } catch (const std::exception& e) {
-            _ctx.err = Error(e.what());
-            return false;
+            return mp_fail_msg(_ctx, e.what());
           } catch (...) {
-            _ctx.err = Error("Unknown exception constructing default value.");
-            return false;
+            return mp_fail_msg(
+                _ctx, "Unknown exception constructing default value.");
           }
 #endif
         }

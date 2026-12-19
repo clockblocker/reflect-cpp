@@ -393,6 +393,7 @@ using MpReadSlotsIntoRawFn = bool (*)(MpReadCtx& _ctx,
                                       void* _raw_out,
                                       const std::string_view* _ignored_key);
 using MpResetOptFn = void (*)(void* _ptr) noexcept;
+using MpResetAndRetieFn = void (*)(void* _obj, void** _ptrs) noexcept;
 using MpExtraReadFn = bool (*)(MpReadCtx& _ctx, void* _extra_ptr,
                                std::string_view _key);
 using MpResetUnseenFn = void (*)(void* const* _ptrs,
@@ -499,6 +500,11 @@ RFL_API std::optional<Error> mp_read_root_struct_in_place(
     std::span<const std::byte> _bytes, const ReadOptions& _opts,
     const MpReadPlan* _plan, void* const* _ptrs) noexcept;
 
+RFL_API std::optional<Error> mp_read_root_struct_in_place_resettable(
+    std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const MpReadPlan* _plan, void** _ptrs, void* _obj,
+    MpResetAndRetieFn _reset_obj_fn) noexcept;
+
 RFL_API std::optional<Error> mp_read_root_node_struct_in_place(
     const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlan* _plan,
     void* const* _ptrs) noexcept;
@@ -512,6 +518,11 @@ RFL_API bool mp_read_root_struct_in_place_into_buf(
     std::span<const std::byte> _bytes, const ReadOptions& _opts,
     const MpReadPlan* _plan, void* const* _ptrs, void* _err_buf) noexcept;
 
+RFL_API bool mp_read_root_struct_in_place_resettable_into_buf(
+    std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const MpReadPlan* _plan, void** _ptrs, void* _err_buf, void* _obj,
+    MpResetAndRetieFn _reset_obj_fn) noexcept;
+
 RFL_API bool mp_read_root_node_struct_in_place_into_buf(
     const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlan* _plan,
     void* const* _ptrs, void* _err_buf) noexcept;
@@ -521,9 +532,31 @@ RFL_API RFL_COLD void mp_move_and_destroy_err_into(void* _dst,
 
 RFL_API RFL_COLD Error mp_null_ptr_error() noexcept;
 
+RFL_API RFL_COLD bool mp_fail_err(MpReadCtx& _ctx, Error&& _err) noexcept;
+
+RFL_API RFL_COLD bool mp_fail_msg(MpReadCtx& _ctx, const char* _msg) noexcept;
+
 RFL_API RFL_COLD void mp_set_enum_names_only_err(
     MpReadCtx& _ctx, std::string_view _sv, const std::string_view* _names,
     std::size_t _n) noexcept;
+
+/// Reads a MessagePack string and matches it against `_names[0.._n)`.
+/// Returns matched index `[0, _n)` on hit, `-2` on non-string/wire error
+/// (already recorded in `_ctx`), or `-1` on unmatched string (sets enum error
+/// when `_names_only` is true, or writes `*_out_sv` when false).
+RFL_API std::int32_t mp_read_enum_name_index(
+    MpReadCtx& _ctx, const std::string_view* _names, std::size_t _n,
+    bool _names_only, std::string_view* _out_sv) noexcept;
+
+RFL_API RFL_COLD bool mp_parse_enum_signed_cold(
+    MpReadCtx& _ctx, std::string_view _sv, std::int64_t _min_val,
+    std::int64_t _max_val, const std::string_view* _names, std::size_t _n,
+    std::int64_t& _out) noexcept;
+
+RFL_API RFL_COLD bool mp_parse_enum_unsigned_cold(
+    MpReadCtx& _ctx, std::string_view _sv, std::uint64_t _max_val,
+    const std::string_view* _names, std::size_t _n,
+    std::uint64_t& _out) noexcept;
 
 RFL_API RFL_COLD void mp_wrap_elem_err(MpReadCtx& _ctx,
                                        std::uint32_t _idx) noexcept;

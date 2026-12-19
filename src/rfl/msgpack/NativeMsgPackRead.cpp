@@ -2483,6 +2483,22 @@ std::optional<Error> mp_read_root_struct_in_place(
   return out;
 }
 
+std::optional<Error> mp_read_root_struct_in_place_resettable(
+    const std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const MpReadPlan* _plan, void** _ptrs, void* _obj,
+    const MpResetAndRetieFn _reset_obj_fn) noexcept {
+  alignas(Error) std::byte err_buf[sizeof(Error)];
+  if (mp_read_root_struct_in_place_resettable_into_buf(
+          _bytes, _opts, _plan, _ptrs, err_buf, _obj, _reset_obj_fn))
+      [[likely]] {
+    return std::nullopt;
+  }
+  Error* const src = std::launder(reinterpret_cast<Error*>(err_buf));
+  std::optional<Error> out(std::move(*src));
+  src->~Error();
+  return out;
+}
+
 namespace {
 
 RFL_COLD RFL_NOINLINE std::optional<Error> mp_read_root_node_norm_fallback(
@@ -2684,6 +2700,45 @@ bool mp_read_root_struct_in_place_into_buf(
   return false;
 }
 
+bool mp_read_root_struct_in_place_resettable_into_buf(
+    const std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const MpReadPlan* _plan, void** _ptrs, void* _err_buf, void* _obj,
+    const MpResetAndRetieFn _reset_obj_fn) noexcept {
+  if (_bytes.empty()) [[unlikely]] {
+    ::new (_err_buf) Error("Empty MessagePack input");
+    return false;
+  }
+  ReadOptions clamped = _opts;
+  clamped.max_depth = std::clamp(clamped.max_depth, 1, 1024);
+
+  MpReadCtx ctx{};
+  ctx.start = _bytes.data();
+  ctx.p = _bytes.data();
+  ctx.end = _bytes.data() + _bytes.size();
+  ctx.opts = clamped;
+  ctx.check_eof_at_depth0 = true;
+
+  if (mp_read_struct_table(ctx, _plan, _ptrs, nullptr)) [[likely]] {
+    return true;
+  }
+
+  if (ctx.hit_msgpackr_record) [[unlikely]] {
+    if (_reset_obj_fn != nullptr && _obj != nullptr) {
+      _reset_obj_fn(_obj, _ptrs);
+    }
+    if (auto err =
+            mp_read_root_struct_record_fallback(_bytes, clamped, _plan, _ptrs)) {
+      ::new (_err_buf) Error(std::move(*err));
+      return false;
+    }
+    return true;
+  }
+
+  ::new (_err_buf) Error(ctx.err ? std::move(*ctx.err)
+                                 : Error("Failed to parse MessagePack input."));
+  return false;
+}
+
 bool mp_read_root_node_struct_in_place_into_buf(
     const MsgPackDoc* _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
     void* const* _ptrs, void* _err_buf) noexcept {
@@ -2715,6 +2770,16 @@ RFL_COLD Error mp_null_ptr_error() noexcept {
   return Error("Null MessagePack buffer pointer.");
 }
 
+RFL_COLD bool mp_fail_err(MpReadCtx& _ctx, Error&& _err) noexcept {
+  _ctx.err = std::move(_err);
+  return false;
+}
+
+RFL_COLD bool mp_fail_msg(MpReadCtx& _ctx, const char* const _msg) noexcept {
+  _ctx.err = Error(_msg);
+  return false;
+}
+
 RFL_COLD void mp_set_enum_names_only_err(MpReadCtx& _ctx,
                                          const std::string_view _sv,
                                          const std::string_view* const _names,
@@ -2728,6 +2793,127 @@ RFL_COLD void mp_set_enum_names_only_err(MpReadCtx& _ctx,
   }
   msg += "].";
   _ctx.err = Error(std::move(msg));
+}
+
+std::int32_t mp_read_enum_name_index(MpReadCtx& _ctx,
+                                     const std::string_view* const _names,
+                                     const std::size_t _n,
+                                     const bool _names_only,
+                                     std::string_view* const _out_sv) noexcept {
+  // Fast inline fixstr path: exact byte-match against compile-time enum names
+  // guarantees valid UTF-8 and skips mp_read_str_view call + UTF-8 scan.
+  if (_ctx.p < _ctx.end) [[likely]] {
+    const auto b = static_cast<std::uint8_t>(*_ctx.p);
+    if ((b & 0xe0U) == 0xa0U) [[likely]] {
+      const std::size_t len = static_cast<std::size_t>(b & 0x1fU);
+      if (static_cast<std::size_t>(_ctx.end - _ctx.p) > len) [[likely]] {
+        const char* const data = reinterpret_cast<const char*>(_ctx.p + 1);
+        for (std::size_t i = 0U; i < _n; ++i) {
+          if (_names[i].size() == len &&
+              (len == 0U || std::memcmp(_names[i].data(), data, len) == 0)) {
+            _ctx.p += 1U + len;
+            return static_cast<std::int32_t>(i);
+          }
+        }
+      }
+    }
+  }
+  std::string_view sv;
+  if (!mp_read_str_view(_ctx, sv)) [[unlikely]] {
+    return -2;
+  }
+  const std::size_t len = sv.size();
+  const char* const data = sv.data();
+  for (std::size_t i = 0U; i < _n; ++i) {
+    if (_names[i].size() == len &&
+        (len == 0U || std::memcmp(_names[i].data(), data, len) == 0)) {
+      return static_cast<std::int32_t>(i);
+    }
+  }
+  if (_names_only) {
+    mp_set_enum_names_only_err(_ctx, sv, _names, _n);
+  } else if (_out_sv != nullptr) {
+    *_out_sv = sv;
+  }
+  return -1;
+}
+
+RFL_COLD bool mp_parse_enum_signed_cold(MpReadCtx& _ctx,
+                                        const std::string_view _sv,
+                                        const std::int64_t _min_val,
+                                        const std::int64_t _max_val,
+                                        const std::string_view* const _names,
+                                        const std::size_t _n,
+                                        std::int64_t& _out) noexcept {
+  if (_sv.empty()) {
+    mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+    return false;
+  }
+  std::size_t i = 0U;
+  bool neg = false;
+  if (_sv[0] == '-') {
+    neg = true;
+    i = 1U;
+    if (i == _sv.size()) {
+      mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+      return false;
+    }
+  }
+  const std::uint64_t limit =
+      neg ? static_cast<std::uint64_t>(0ULL -
+                                       static_cast<std::uint64_t>(_min_val))
+          : (_max_val >= 0 ? static_cast<std::uint64_t>(_max_val) : 0ULL);
+  std::uint64_t acc = 0ULL;
+  for (; i < _sv.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(_sv[i]);
+    if (c < '0' || c > '9') {
+      mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+      return false;
+    }
+    const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
+    if (digit > limit || acc > (limit - digit) / 10ULL) {
+      mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+      return false;
+    }
+    acc = acc * 10ULL + digit;
+  }
+  const std::int64_t val =
+      neg ? static_cast<std::int64_t>(0ULL - acc)
+          : static_cast<std::int64_t>(acc);
+  if (val < _min_val || val > _max_val) {
+    mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+    return false;
+  }
+  _out = val;
+  return true;
+}
+
+RFL_COLD bool mp_parse_enum_unsigned_cold(MpReadCtx& _ctx,
+                                          const std::string_view _sv,
+                                          const std::uint64_t _max_val,
+                                          const std::string_view* const _names,
+                                          const std::size_t _n,
+                                          std::uint64_t& _out) noexcept {
+  if (_sv.empty()) {
+    mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+    return false;
+  }
+  std::uint64_t acc = 0ULL;
+  for (const char ch : _sv) {
+    const unsigned char c = static_cast<unsigned char>(ch);
+    if (c < '0' || c > '9') {
+      mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+      return false;
+    }
+    const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
+    if (digit > _max_val || acc > (_max_val - digit) / 10ULL) {
+      mp_set_enum_names_only_err(_ctx, _sv, _names, _n);
+      return false;
+    }
+    acc = acc * 10ULL + digit;
+  }
+  _out = acc;
+  return true;
 }
 
 RFL_COLD void mp_wrap_elem_err(MpReadCtx& _ctx,
