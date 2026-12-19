@@ -4146,4 +4146,331 @@ TEST(MsgPackDirectTableTest,
   }
 }
 
+struct Pass12WireEnv {
+  std::uint8_t op = 0;
+  rfl::msgpack::Raw d;
+};
+
+struct Pass12Selector {
+  std::optional<Pass11NonEmptyStr> canvasUuid;
+  std::optional<Pass11NonEmptyStr> sceneName;
+  Pass11NonNegI64 sceneItemId;
+};
+
+struct Pass12BuiltinSlotsDto {
+  std::optional<Pass11NonEmptyStr> optStr;
+  Pass11NonEmptyStr reqStr;
+  Pass11NonNegI64 reqId;
+  std::optional<Pass11NonNegI64> optId;
+  rfl::Omittable<std::string> omitStr;
+  std::optional<rfl::msgpack::Raw> optRaw;
+  std::vector<std::string> tags;
+  std::vector<double> vals;
+  std::vector<std::vector<double>> levels;
+};
+
+struct Pass12FlattenedBuiltinSlotsDto {
+  rfl::Flatten<Pass12Selector> sel;
+  bool enabled = false;
+  rfl::Present<std::optional<std::string>> note;
+};
+
+struct Pass12DecoupledInPlaceDto {
+  rfl::Bytestring bin;
+  rfl::Generic any;
+  std::optional<rfl::Generic> optAny;
+  std::vector<bool> vb;
+  std::vector<std::int32_t> vi32;
+  std::vector<std::int64_t> vi64;
+  std::vector<std::uint32_t> vu32;
+  std::vector<std::uint64_t> vu64;
+  std::vector<float> vf32;
+};
+
+struct Pass12DecoupledSlotsDto {
+  Pass11NonEmptyStr label;
+  rfl::Bytestring bin;
+  rfl::Generic any;
+  std::optional<rfl::Generic> optAny;
+  std::vector<bool> vb;
+  std::vector<std::int32_t> vi32;
+  std::vector<std::int64_t> vi64;
+  std::vector<std::uint32_t> vu32;
+  std::vector<std::uint64_t> vu64;
+  std::vector<float> vf32;
+};
+
+TEST(MsgPackDirectTableTest, Pass12BuiltinSlotsRawInPlaceAndDecoupledKinds) {
+  namespace mp = rfl::msgpack::native;
+  using mp::internal::DirectMsgPackRead;
+
+  // 1. Raw-bearing structs now qualify for zero-copy in-place mode; pure-builtin
+  //    slots DTOs (flat & rfl::Flatten) qualify for mp_read_struct_slots_builtin.
+  static_assert(DirectMsgPackRead<rfl::Processors<>>::
+                    template kUseInPlaceStruct<Pass12WireEnv>);
+  static_assert(!DirectMsgPackRead<rfl::Processors<>>::
+                    template kUseInPlaceStruct<Pass12BuiltinSlotsDto>);
+  static_assert(
+      mp::internal::mp_can_use_builtin_raw_slots<Pass12BuiltinSlotsDto>());
+  static_assert(mp::internal::mp_can_use_builtin_raw_slots<
+                Pass12FlattenedBuiltinSlotsDto>());
+
+  // 2. WireEnvelope in-place round-trip (maps & msgpackr records)
+  for (const bool rec : {false, true}) {
+    const mp::WriteOptions wopts{.msgpackr_records = rec};
+    const mp::ReadOptions ropts{.allow_msgpackr_records = true};
+
+    auto payload_raw = rfl::msgpack::Raw::from_trusted_bytes(
+        mp::write(rfl::Generic::Object{}), false);
+    Pass12WireEnv env{1, payload_raw};
+    const auto wire = mp::write(env, wopts);
+    const auto dec = mp::read<Pass12WireEnv>(wire, ropts);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->op, 1U);
+    EXPECT_FALSE(dec->d.bytes().empty());
+
+    // Builtin slots DTO: full population + record fallback retry
+    Pass12BuiltinSlotsDto bdto{
+        .optStr = Pass11NonEmptyStr::from_value("opt-non-empty").value(),
+        .reqStr = Pass11NonEmptyStr::from_value("req-non-empty").value(),
+        .reqId = Pass11NonNegI64::from_value(42).value(),
+        .optId = Pass11NonNegI64::from_value(7).value(),
+        .omitStr = std::string("present-omit"),
+        .optRaw = payload_raw,
+        .tags = {"alpha", "beta-long-heap-string-exceeding-sso-threshold"},
+        .vals = {1.5, -2.25},
+        .levels = {{0.125, 0.25}, {0.5}},
+    };
+    const auto bwire = mp::write(bdto, wopts);
+    const auto bdec = mp::read<Pass12BuiltinSlotsDto>(bwire, ropts);
+    ASSERT_TRUE(bdec.has_value()) << bdec.error().what();
+    ASSERT_TRUE(bdec->optStr.has_value());
+    EXPECT_EQ(bdec->optStr->value(), "opt-non-empty");
+    EXPECT_EQ(bdec->reqStr.value(), "req-non-empty");
+    EXPECT_EQ(bdec->reqId.value(), 42);
+    ASSERT_TRUE(bdec->optId.has_value());
+    EXPECT_EQ(bdec->optId->value(), 7);
+    ASSERT_TRUE(bdec->omitStr.has_value());
+    EXPECT_EQ(*bdec->omitStr, "present-omit");
+    ASSERT_TRUE(bdec->optRaw.has_value());
+    EXPECT_EQ(bdec->tags.size(), 2U);
+    EXPECT_EQ(bdec->tags[1], "beta-long-heap-string-exceeding-sso-threshold");
+    EXPECT_EQ(bdec->vals.size(), 2U);
+    EXPECT_EQ(bdec->levels.size(), 2U);
+
+    // Mid-parse failure cleanup on builtin slots (partially populated heap
+    // strings/vectors/raw must be destroyed cleanly with zero leaks under ASan)
+    rfl::Generic::Object bad_slots;
+    bad_slots["optStr"] =
+        std::string("heap-allocated-string-exceeding-sso-buffer-12345");
+    bad_slots["reqStr"] =
+        std::string("another-heap-allocated-string-exceeding-sso-12345");
+    bad_slots["omitStr"] =
+        std::string("third-heap-allocated-string-exceeding-sso-12345");
+    bad_slots["tags"] = rfl::Generic::Array{
+        std::string("tag-heap-allocated-string-exceeding-sso-12345")};
+    bad_slots["reqId"] = std::int64_t{-5};  // fails Minimum<0> after heap allocs!
+    const auto bad_dec = mp::read<Pass12BuiltinSlotsDto>(
+        mp::write(rfl::Generic(bad_slots), wopts), ropts);
+    EXPECT_FALSE(bad_dec.has_value());
+
+    // rfl::Flatten builtin slots DTO (omitted & explicit-nil optionals)
+    rfl::Generic::Object flat_g;
+    flat_g["sceneName"] = std::string("Main Scene");
+    flat_g["canvasUuid"] = std::nullopt;
+    flat_g["sceneItemId"] = std::int64_t{19};
+    flat_g["enabled"] = true;
+    flat_g["note"] = std::nullopt;
+    const auto fdec = mp::read<Pass12FlattenedBuiltinSlotsDto>(
+        mp::write(rfl::Generic(flat_g), wopts), ropts);
+    ASSERT_TRUE(fdec.has_value()) << fdec.error().what();
+    EXPECT_FALSE(fdec->sel.value_.canvasUuid.has_value());
+    ASSERT_TRUE(fdec->sel.value_.sceneName.has_value());
+    EXPECT_EQ(fdec->sel.value_.sceneName->value(), "Main Scene");
+    EXPECT_EQ(fdec->sel.value_.sceneItemId.value(), 19);
+    EXPECT_TRUE(fdec->enabled);
+    EXPECT_FALSE(fdec->note.value_.has_value());
+
+    // Unwrapped NamedTuple slots with optional + omittable + NoOptionals
+    using NtSlots = rfl::NamedTuple<
+        rfl::Field<"req", Pass11NonEmptyStr>,
+        rfl::Field<"opt", std::optional<std::string>>,
+        rfl::Field<"omit", rfl::Omittable<int>>>;
+    rfl::Generic::Object nt_g;
+    nt_g["req"] = std::string("ok");
+    nt_g["opt"] = std::nullopt;
+    const auto nt_dec =
+        mp::read<NtSlots>(mp::write(rfl::Generic(nt_g), wopts), ropts);
+    ASSERT_TRUE(nt_dec.has_value()) << nt_dec.error().what();
+    EXPECT_EQ(rfl::get<"req">(*nt_dec).value(), "ok");
+    EXPECT_FALSE(rfl::get<"opt">(*nt_dec).has_value());
+    EXPECT_FALSE(rfl::get<"omit">(*nt_dec).has_value());
+
+    // 3. All 9 decoupled MpFieldKind types round-trip (in-place AND slots mode)
+    Pass12DecoupledInPlaceDto dip{
+        .bin = rfl::Bytestring{std::byte{0xde}, std::byte{0xad}, std::byte{0xbe},
+                               std::byte{0xef}},
+        .any = rfl::Generic(std::int64_t{-42}),
+        .optAny = rfl::Generic(std::string("generic-str")),
+        .vb = {true, false, true, true},
+        .vi32 = {-100, 0, 100000},
+        .vi64 = {std::numeric_limits<std::int64_t>::min(), 0,
+                 std::numeric_limits<std::int64_t>::max()},
+        .vu32 = {0U, 127U, 0xffffffffU},
+        .vu64 = {0ULL, std::numeric_limits<std::uint64_t>::max()},
+        .vf32 = {-1.5f, 0.0f, 3.25f},
+    };
+    const auto dip_dec =
+        mp::read<Pass12DecoupledInPlaceDto>(mp::write(dip, wopts), ropts);
+    ASSERT_TRUE(dip_dec.has_value()) << dip_dec.error().what();
+    EXPECT_EQ(dip_dec->bin, dip.bin);
+    EXPECT_EQ(dip_dec->any.to_int().value(), -42);
+    ASSERT_TRUE(dip_dec->optAny.has_value());
+    EXPECT_EQ(dip_dec->optAny->to_string().value(), "generic-str");
+    EXPECT_EQ(dip_dec->vb, dip.vb);
+    EXPECT_EQ(dip_dec->vi32, dip.vi32);
+    EXPECT_EQ(dip_dec->vi64, dip.vi64);
+    EXPECT_EQ(dip_dec->vu32, dip.vu32);
+    EXPECT_EQ(dip_dec->vu64, dip.vu64);
+    EXPECT_EQ(dip_dec->vf32, dip.vf32);
+
+    Pass12DecoupledSlotsDto dsl{
+        .label = Pass11NonEmptyStr::from_value("slots-decoupled").value(),
+        .bin = dip.bin,
+        .any = rfl::Generic(true),
+        .optAny = std::nullopt,
+        .vb = dip.vb,
+        .vi32 = dip.vi32,
+        .vi64 = dip.vi64,
+        .vu32 = dip.vu32,
+        .vu64 = dip.vu64,
+        .vf32 = dip.vf32,
+    };
+    const auto dsl_dec =
+        mp::read<Pass12DecoupledSlotsDto>(mp::write(dsl, wopts), ropts);
+    ASSERT_TRUE(dsl_dec.has_value()) << dsl_dec.error().what();
+    EXPECT_EQ(dsl_dec->label.value(), "slots-decoupled");
+    EXPECT_EQ(dsl_dec->bin, dsl.bin);
+    EXPECT_TRUE(dsl_dec->any.to_bool().value());
+    EXPECT_FALSE(dsl_dec->optAny.has_value());
+    EXPECT_EQ(dsl_dec->vb, dsl.vb);
+    EXPECT_EQ(dsl_dec->vi32, dsl.vi32);
+    EXPECT_EQ(dsl_dec->vi64, dsl.vi64);
+    EXPECT_EQ(dsl_dec->vu32, dsl.vu32);
+    EXPECT_EQ(dsl_dec->vu64, dsl.vu64);
+    EXPECT_EQ(dsl_dec->vf32, dsl.vf32);
+  }
+}
+
+TEST(MsgPackDirectTableTest, Pass12StreamingTranscodeBridgeParity) {
+  namespace mp = rfl::msgpack::native;
+
+  // 1. Lossless 64-bit integer, float .0 distinction, escapes, and UTF-8 parity
+  const std::string edge_json =
+      R"({"u64":18446744073709551615,"i64":-9223372036854775808,)"
+      R"("i32min":-2147483648,"i16min":-32768,"i8min":-128,"n32":-32,"n1":-1,)"
+      R"("z":0,"p127":127,"u8":255,"u16":65535,"u32":4294967295,)"
+      R"("f0":0.0,"fn0":-0.0,"f1":1.0,"f1920":1920.0,"ffrac":12.25,)"
+      R"("t":true,"f":false,"n":null,"empty_s":"","empty_a":[],"empty_o":{},)"
+      R"("esc":"a\"b\\c\bd\fe\nf\rg\th","utf8":"héllo🚀","k\"\\n":"v"})";
+  const auto enc_str = mp::from_json_to_string(edge_json);
+  ASSERT_TRUE(enc_str.has_value()) << enc_str.error().what();
+  const auto dec_str = mp::to_json_string(*enc_str);
+  ASSERT_TRUE(dec_str.has_value()) << dec_str.error().what();
+  EXPECT_EQ(*dec_str, edge_json);
+
+  // from_json_to_bytes + span overload match string overload byte-for-byte
+  const auto enc_bytes = mp::from_json_to_bytes(edge_json);
+  ASSERT_TRUE(enc_bytes.has_value()) << enc_bytes.error().what();
+  ASSERT_EQ(enc_bytes->size(), enc_str->size());
+  EXPECT_EQ(std::memcmp(enc_bytes->data(), enc_str->data(), enc_str->size()), 0);
+  const auto dec_span = mp::to_json_string(std::span<const std::byte>(*enc_bytes));
+  ASSERT_TRUE(dec_span.has_value()) << dec_span.error().what();
+  EXPECT_EQ(*dec_span, edge_json);
+
+  // 2. Special numeric rules: -0 -> fixint 0; float32 preserves .0; >UINT64_MAX -> double
+  const auto neg_zero = mp::from_json_to_bytes("-0");
+  ASSERT_TRUE(neg_zero.has_value());
+  ASSERT_EQ(neg_zero->size(), 1U);
+  EXPECT_EQ((*neg_zero)[0], std::byte{0x00});
+
+  const std::vector<std::byte> f32_one = {std::byte{0xca}, std::byte{0x3f},
+                                          std::byte{0x80}, std::byte{0x00},
+                                          std::byte{0x00}};
+  const auto f32_json = mp::to_json_string(f32_one);
+  ASSERT_TRUE(f32_json.has_value()) << f32_json.error().what();
+  EXPECT_EQ(*f32_json, "1.0");
+
+  const auto big_int = mp::from_json_to_bytes("18446744073709551616");
+  ASSERT_TRUE(big_int.has_value());
+  ASSERT_EQ(big_int->size(), 9U);
+  EXPECT_EQ((*big_int)[0], std::byte{0xcb});
+
+  // 3. Large containers (>15 items, >255 B strings, >4 KiB total exercising
+  //    DirectJsonBuf TLS/heap spill)
+  std::string big_json = "{\"items\":[";
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) big_json += ",";
+    big_json += "{\"idx\":" + std::to_string(i) + ",\"blob\":\"" +
+                std::string(300, static_cast<char>('a' + (i % 26))) + "\"}";
+  }
+  big_json += "]}";
+  const auto big_mp = mp::from_json_to_string(big_json);
+  ASSERT_TRUE(big_mp.has_value()) << big_mp.error().what();
+  const auto big_rt = mp::to_json_string(*big_mp);
+  ASSERT_TRUE(big_rt.has_value()) << big_rt.error().what();
+  EXPECT_EQ(*big_rt, big_json);
+
+  // 4. msgpackr records & ReadOptions overload (including 0x40..0x7f fixint check)
+  const std::string rec_json = R"({"a":64,"b":127,"c":"ok"})";
+  const auto rec_mp = mp::from_json_to_string(
+      rec_json, mp::WriteOptions{.msgpackr_records = true});
+  ASSERT_TRUE(rec_mp.has_value()) << rec_mp.error().what();
+  // Default streaming overload rejects msgpackr record extension
+  EXPECT_FALSE(mp::to_json_string(*rec_mp).has_value());
+  // ReadOptions overload with allow_msgpackr_records decodes it losslessly
+  const auto rec_rt = mp::to_json_string(
+      *rec_mp, mp::ReadOptions{.allow_msgpackr_records = true});
+  ASSERT_TRUE(rec_rt.has_value()) << rec_rt.error().what();
+  EXPECT_EQ(*rec_rt, rec_json);
+
+  // 5. Strict rejection parity (empty, trailing, 0xc1, bin, ext, non-str key,
+  //    bad UTF-8, NaN/Inf, OOM counts, exact depth boundary 128 vs 129)
+  EXPECT_FALSE(mp::to_json_string(std::string_view("")).has_value());
+  EXPECT_FALSE(mp::to_json_string(std::string_view("\x01\x02", 2)).has_value());
+  EXPECT_FALSE(mp::to_json_string(std::string_view("\xc1", 1)).has_value());
+  EXPECT_FALSE(mp::to_json_string(std::string_view("\xc4\x01\x00", 3)).has_value());
+  EXPECT_FALSE(mp::to_json_string(std::string_view("\xd4\x01\x00", 3)).has_value());
+  EXPECT_FALSE(mp::to_json_string(std::string_view("\x81\x01\x02", 3)).has_value());
+  EXPECT_FALSE(mp::to_json_string(std::string_view("\xa2\xff\xfe", 3)).has_value());
+  EXPECT_FALSE(
+      mp::to_json_string(std::string_view("\xa3\xed\xa0\x80", 4)).has_value());
+  EXPECT_FALSE(
+      mp::to_json_string(
+          std::string_view("\xcb\x7f\xf8\x00\x00\x00\x00\x00\x00", 9))
+          .has_value());
+  EXPECT_FALSE(
+      mp::to_json_string(std::string_view("\xca\x7f\x80\x00\x00", 5)).has_value());
+  EXPECT_FALSE(
+      mp::to_json_string(std::string_view("\xdd\xff\xff\xff\xff", 5)).has_value());
+  EXPECT_FALSE(
+      mp::to_json_string(std::string_view("\xdf\xff\xff\xff\xff", 5)).has_value());
+  EXPECT_FALSE(mp::from_json_to_string("").has_value());
+  EXPECT_FALSE(mp::from_json_to_string("1 2").has_value());
+  EXPECT_FALSE(mp::from_json_to_string("1e400").has_value());
+
+  // Exact depth boundary: 128 nested arrays succeed, 129 fail in BOTH directions
+  std::string d128_mp(128, '\x91');
+  d128_mp.push_back('\x01');
+  EXPECT_TRUE(mp::to_json_string(d128_mp, 128).has_value());
+  std::string d129_mp(129, '\x91');
+  d129_mp.push_back('\x01');
+  EXPECT_FALSE(mp::to_json_string(d129_mp, 128).has_value());
+
+  const std::string d128_j = std::string(128, '[') + "1" + std::string(128, ']');
+  const std::string d129_j = std::string(129, '[') + "1" + std::string(129, ']');
+  EXPECT_TRUE(mp::from_json_to_string(d128_j, 128).has_value());
+  EXPECT_FALSE(mp::from_json_to_string(d129_j, 128).has_value());
+}
+
 }  // namespace test_rpc_msgpack

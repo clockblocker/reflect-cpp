@@ -228,9 +228,7 @@ enum class MpFieldKind : std::uint8_t {
   F32,
   F64,
   String,
-  Bytestring,
   Raw,
-  Generic,
   OptBool,
   OptI8,
   OptI16,
@@ -244,7 +242,6 @@ enum class MpFieldKind : std::uint8_t {
   OptF64,
   OptString,
   OptRaw,
-  OptGeneric,
   OmitBool,
   OmitI32,
   OmitI64,
@@ -257,12 +254,6 @@ enum class MpFieldKind : std::uint8_t {
   PresOptI64,
   PresOptU64,
   PresOptString,
-  VecBool,
-  VecI32,
-  VecI64,
-  VecU32,
-  VecU64,
-  VecF32,
   VecF64,
   VecString,
   VecVecF64,
@@ -657,6 +648,11 @@ RFL_API RFL_COLD void mp_wrap_field_err(MpReadCtx& _ctx,
 /// success (`true`) or placement-constructing `Error` into `_raw_out` on
 /// failure (`false`), eliminating per-DTO `std::optional<T>`, `reset_opt_thunk`,
 /// `read_root_thunk`, and `std::optional<Error>` boilerplate at call sites.
+RFL_API bool mp_read_root_struct_slots_plain_into_err(
+    std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const std::byte* _plan_blob, const void* _packed_names, void* _raw_out,
+    MpReadSlotsIntoRawFn _slots_fn) noexcept;
+
 RFL_API bool mp_read_root_struct_slots_into_err(
     std::span<const std::byte> _bytes, const ReadOptions& _opts,
     const MpReadPlanRef* _plan, void* _raw_out,
@@ -665,6 +661,10 @@ RFL_API bool mp_read_root_struct_slots_into_err(
 RFL_API bool mp_read_root_node_struct_slots_into_err(
     const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlanRef* _plan,
     void* _raw_out, MpReadSlotsIntoRawFn _slots_fn) noexcept;
+
+RFL_API bool mp_read_struct_slots_builtin(
+    MpReadCtx& _ctx, const MpReadPlanRef* _plan, void* const* _ptrs,
+    const std::string_view* _ignored_key);
 
 RFL_API RFL_COLD void mp_set_default_opt_err(MpReadCtx& _ctx) noexcept;
 

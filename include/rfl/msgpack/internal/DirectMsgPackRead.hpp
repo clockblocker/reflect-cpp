@@ -119,10 +119,6 @@ consteval MpFieldKind mp_read_field_kind() noexcept {
     return MpFieldKind::F64;
   } else if constexpr (std::is_same_v<U, std::string>) {
     return MpFieldKind::String;
-  } else if constexpr (std::is_same_v<U, Bytestring>) {
-    return MpFieldKind::Bytestring;
-  } else if constexpr (std::is_same_v<U, Generic>) {
-    return MpFieldKind::Generic;
   } else if constexpr (std::is_same_v<U, std::optional<bool>>) {
     return MpFieldKind::OptBool;
   } else if constexpr (std::is_same_v<U, std::optional<std::int8_t>>) {
@@ -149,8 +145,6 @@ consteval MpFieldKind mp_read_field_kind() noexcept {
     return MpFieldKind::OptString;
   } else if constexpr (std::is_same_v<U, std::optional<rfl::msgpack::Raw>>) {
     return MpFieldKind::OptRaw;
-  } else if constexpr (std::is_same_v<U, std::optional<Generic>>) {
-    return MpFieldKind::OptGeneric;
   } else if constexpr (std::is_same_v<U, Omittable<bool>>) {
     return MpFieldKind::OmitBool;
   } else if constexpr (std::is_same_v<U, Omittable<std::int32_t>>) {
@@ -177,18 +171,6 @@ consteval MpFieldKind mp_read_field_kind() noexcept {
     return MpFieldKind::PresOptU64;
   } else if constexpr (std::is_same_v<U, Present<std::optional<std::string>>>) {
     return MpFieldKind::PresOptString;
-  } else if constexpr (std::is_same_v<U, std::vector<bool>>) {
-    return MpFieldKind::VecBool;
-  } else if constexpr (std::is_same_v<U, std::vector<std::int32_t>>) {
-    return MpFieldKind::VecI32;
-  } else if constexpr (std::is_same_v<U, std::vector<std::int64_t>>) {
-    return MpFieldKind::VecI64;
-  } else if constexpr (std::is_same_v<U, std::vector<std::uint32_t>>) {
-    return MpFieldKind::VecU32;
-  } else if constexpr (std::is_same_v<U, std::vector<std::uint64_t>>) {
-    return MpFieldKind::VecU64;
-  } else if constexpr (std::is_same_v<U, std::vector<float>>) {
-    return MpFieldKind::VecF32;
   } else if constexpr (std::is_same_v<U, std::vector<double>>) {
     return MpFieldKind::VecF64;
   } else if constexpr (std::is_same_v<U, std::vector<std::string>>) {
@@ -325,6 +307,283 @@ RFL_COLD RFL_NOINLINE bool mp_fail_validator_cold(MpReadCtx& _ctx,
   return mp_fail_err(_ctx, std::move(res).error());
 }
 
+template <class FieldT>
+inline constexpr bool mp_slot_is_unwrapped_v =
+    direct::is_optional_v<std::remove_cvref_t<FieldT>> ||
+    direct::is_omittable_v<std::remove_cvref_t<FieldT>>;
+
+template <class FieldT>
+using mp_slot_storage_t =
+    std::conditional_t<mp_slot_is_unwrapped_v<FieldT>,
+                       std::remove_cvref_t<FieldT>,
+                       std::optional<std::remove_cvref_t<FieldT>>>;
+
+template <std::size_t _i, class T>
+struct MpFlatSlotElem {
+  mp_slot_storage_t<T> value{};
+};
+
+template <class FlatList, class Seq>
+struct MpFlatSlotsImpl;
+
+template <class... Fs, std::size_t... _is>
+struct MpFlatSlotsImpl<rfl::internal::MemberTypeList<Fs...>,
+                       std::index_sequence<_is...>>
+    : MpFlatSlotElem<_is, Fs>... {
+  template <std::size_t _k>
+  RFL_ALWAYS_INLINE auto& get() noexcept {
+    using FT = rfl::internal::nth_element_t<_k, Fs...>;
+    return static_cast<MpFlatSlotElem<_k, FT>&>(*this).value;
+  }
+};
+
+template <class FlatList>
+struct MpFlatSlots;
+
+template <class... Fs>
+struct MpFlatSlots<rfl::internal::MemberTypeList<Fs...>>
+    : MpFlatSlotsImpl<rfl::internal::MemberTypeList<Fs...>,
+                      std::make_index_sequence<sizeof...(Fs)>> {};
+
+template <class CleanS>
+using MpDirectStructSlots =
+    MpFlatSlots<direct::flattened_field_type_list_t<CleanS>>;
+
+template <class T>
+RFL_NOINLINE T mp_move_wrapped_slot(std::optional<T>& _slot) noexcept {
+  T out(std::move(*_slot));
+  _slot.reset();
+  return out;
+}
+
+template <class T>
+RFL_NOINLINE T mp_move_unwrapped_slot(T& _slot) noexcept {
+  T out(std::move(_slot));
+  _slot.reset();
+  return out;
+}
+
+template <class T>
+RFL_NOINLINE T mp_take_destroy_wrapped_slot(void* _p) noexcept {
+  auto* const sl = std::launder(static_cast<std::optional<T>*>(_p));
+  T out(std::move(**sl));
+  sl->~optional();
+  return out;
+}
+
+template <class T>
+RFL_NOINLINE T mp_take_destroy_unwrapped_slot(void* _p) noexcept {
+  auto* const sl = std::launder(static_cast<T*>(_p));
+  T out(std::move(*sl));
+  sl->~T();
+  return out;
+}
+
+template <class FieldT, class SlotT>
+RFL_ALWAYS_INLINE FieldT mp_extract_typed_slot(SlotT& _sl) noexcept(
+    std::is_nothrow_move_constructible_v<FieldT>) {
+  if constexpr (mp_slot_is_unwrapped_v<FieldT>) {
+    if constexpr (!std::is_trivially_copyable_v<FieldT> &&
+                  std::is_nothrow_move_constructible_v<FieldT>) {
+      return mp_move_unwrapped_slot<FieldT>(_sl);
+    } else {
+      return std::move(_sl);
+    }
+  } else {
+    if constexpr (!std::is_trivially_copyable_v<FieldT> &&
+                  std::is_nothrow_move_constructible_v<FieldT>) {
+      return mp_move_wrapped_slot<FieldT>(_sl);
+    } else {
+      return std::move(*_sl);
+    }
+  }
+}
+
+template <class FieldT>
+RFL_ALWAYS_INLINE FieldT mp_extract_destroy_raw_slot(void* _p) noexcept {
+  using SlotT = mp_slot_storage_t<FieldT>;
+  if constexpr (mp_slot_is_unwrapped_v<FieldT>) {
+    if constexpr (std::is_trivially_copyable_v<FieldT>) {
+      auto* const sl = std::launder(static_cast<SlotT*>(_p));
+      FieldT out(*sl);
+      sl->~SlotT();
+      return out;
+    } else {
+      return mp_take_destroy_unwrapped_slot<FieldT>(_p);
+    }
+  } else {
+    if constexpr (std::is_trivially_copyable_v<FieldT>) {
+      auto* const sl = std::launder(static_cast<SlotT*>(_p));
+      FieldT out(**sl);
+      sl->~SlotT();
+      return out;
+    } else {
+      return mp_take_destroy_wrapped_slot<FieldT>(_p);
+    }
+  }
+}
+
+template <class S, std::size_t _offset, class SlotsT>
+RFL_ALWAYS_INLINE S mp_reconstruct_from_slots(SlotsT& _slots);
+
+template <class Sub, std::size_t _offset, class SlotsT>
+struct MpReconstructSubFromSlots {
+  SlotsT& slots_;
+  RFL_ALWAYS_INLINE Sub operator()() const {
+    return mp_reconstruct_from_slots<Sub, _offset>(slots_);
+  }
+};
+
+template <class FieldT, std::size_t _offset, class SlotsT>
+RFL_ALWAYS_INLINE std::remove_cvref_t<FieldT> mp_reconstruct_one_member(
+    SlotsT& _slots) {
+  using U = std::remove_cvref_t<FieldT>;
+  if constexpr (rfl::internal::is_flatten_field<U>::value) {
+    using Sub = std::remove_cvref_t<typename U::Type>;
+    return U::emplace_from(MpReconstructSubFromSlots<Sub, _offset, SlotsT>{
+        _slots});
+  } else {
+    return mp_extract_typed_slot<U>(_slots.template get<_offset>());
+  }
+}
+
+template <class S, std::size_t _offset, class SlotsT, class... Ms,
+          std::size_t... _is>
+RFL_ALWAYS_INLINE S mp_reconstruct_from_slots_impl(
+    SlotsT& _slots, rfl::internal::MemberTypeList<Ms...>,
+    std::index_sequence<_is...>) {
+  constexpr auto kOffsets =
+      direct::compute_member_slot_offsets(rfl::internal::MemberTypeList<Ms...>{});
+  return S{mp_reconstruct_one_member<Ms, _offset + kOffsets[_is]>(_slots)...};
+}
+
+template <class S, std::size_t _offset, class SlotsT>
+RFL_ALWAYS_INLINE S mp_reconstruct_from_slots(SlotsT& _slots) {
+  using CleanS = std::remove_cvref_t<S>;
+  using Members = rfl::internal::member_type_list_t<CleanS>;
+  return mp_reconstruct_from_slots_impl<CleanS, _offset>(
+      _slots, Members{},
+      std::make_index_sequence<rfl::num_fields<CleanS>>{});
+}
+
+template <class S, std::size_t _offset>
+RFL_ALWAYS_INLINE S mp_reconstruct_from_raw_slots(void* const* _ptrs) noexcept;
+
+template <class Sub, std::size_t _offset>
+struct MpReconstructSubFromRawSlots {
+  void* const* ptrs_;
+  RFL_ALWAYS_INLINE Sub operator()() const noexcept {
+    return mp_reconstruct_from_raw_slots<Sub, _offset>(ptrs_);
+  }
+};
+
+template <class FieldT, std::size_t _offset>
+RFL_ALWAYS_INLINE std::remove_cvref_t<FieldT> mp_reconstruct_one_raw_member(
+    void* const* _ptrs) noexcept {
+  using U = std::remove_cvref_t<FieldT>;
+  if constexpr (rfl::internal::is_flatten_field<U>::value) {
+    using Sub = std::remove_cvref_t<typename U::Type>;
+    return U::emplace_from(MpReconstructSubFromRawSlots<Sub, _offset>{_ptrs});
+  } else {
+    return mp_extract_destroy_raw_slot<U>(_ptrs[_offset]);
+  }
+}
+
+template <class S, std::size_t _offset, class... Ms, std::size_t... _is>
+RFL_ALWAYS_INLINE S mp_reconstruct_from_raw_slots_impl(
+    void* const* _ptrs, rfl::internal::MemberTypeList<Ms...>,
+    std::index_sequence<_is...>) noexcept {
+  constexpr auto kOffsets =
+      direct::compute_member_slot_offsets(rfl::internal::MemberTypeList<Ms...>{});
+  return S{mp_reconstruct_one_raw_member<Ms, _offset + kOffsets[_is]>(_ptrs)...};
+}
+
+template <class S, std::size_t _offset>
+RFL_ALWAYS_INLINE S mp_reconstruct_from_raw_slots(void* const* _ptrs) noexcept {
+  using CleanS = std::remove_cvref_t<S>;
+  using Members = rfl::internal::member_type_list_t<CleanS>;
+  return mp_reconstruct_from_raw_slots_impl<CleanS, _offset>(
+      _ptrs, Members{},
+      std::make_index_sequence<rfl::num_fields<CleanS>>{});
+}
+
+template <class S>
+consteval bool mp_raw_reconstruct_is_nothrow() noexcept;
+
+template <class FieldT>
+consteval bool mp_raw_member_is_nothrow() noexcept {
+  using U = std::remove_cvref_t<FieldT>;
+  if constexpr (rfl::internal::is_flatten_field<U>::value) {
+    using Sub = std::remove_cvref_t<typename U::Type>;
+    return mp_raw_reconstruct_is_nothrow<Sub>();
+  } else {
+    return std::is_nothrow_move_constructible_v<U>;
+  }
+}
+
+template <class S>
+consteval bool mp_raw_reconstruct_is_nothrow() noexcept {
+  using CleanS = std::remove_cvref_t<S>;
+  using Members = rfl::internal::member_type_list_t<CleanS>;
+  return []<class... Ms>(rfl::internal::MemberTypeList<Ms...>) consteval {
+    return (true && ... && mp_raw_member_is_nothrow<Ms>());
+  }(Members{});
+}
+
+template <class FlatList>
+struct MpRawSlotLayout;
+
+template <class... Fs>
+struct MpRawSlotLayout<rfl::internal::MemberTypeList<Fs...>> {
+  static constexpr std::size_t kN = sizeof...(Fs);
+  struct Info {
+    std::array<std::size_t, kN> offsets{};
+    std::size_t total_bytes = 1U;
+    std::size_t max_align = 1U;
+  };
+  static constexpr Info kInfo = []() consteval {
+    Info out{};
+    std::size_t pos = 0U;
+    std::size_t idx = 0U;
+    auto add = [&]<class F>() {
+      using SlotT = mp_slot_storage_t<F>;
+      constexpr std::size_t a = alignof(SlotT);
+      if (a > out.max_align) out.max_align = a;
+      pos = (pos + (a - 1U)) & ~(a - 1U);
+      out.offsets[idx++] = pos;
+      pos += sizeof(SlotT);
+    };
+    (add.template operator()<Fs>(), ...);
+    out.total_bytes = pos > 0U ? pos : 1U;
+    return out;
+  }();
+};
+
+template <class CleanS>
+consteval bool mp_can_use_builtin_raw_slots() noexcept {
+  using FlatList = direct::flattened_field_type_list_t<CleanS>;
+  if constexpr (direct::extra_fields_info<FlatList>::pos_ >= 0) {
+    return false;
+  } else if constexpr (!mp_raw_reconstruct_is_nothrow<CleanS>()) {
+    return false;
+  } else {
+    return []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+      auto ok_one = []<class F>() consteval {
+        using CleanF = std::remove_cvref_t<F>;
+        if constexpr (direct::is_skip_deserialization_v<CleanF> ||
+                      rfl::internal::is_extra_fields_v<CleanF>) {
+          return false;
+        } else {
+          constexpr MpFieldKind k = mp_read_field_kind<CleanF, true>();
+          return k != MpFieldKind::Custom && k != MpFieldKind::SkipField &&
+                 k != MpFieldKind::ExtraFields;
+        }
+      };
+      return (true && ... && ok_one.template operator()<Fs>());
+    }(FlatList{});
+  }
+}
+
 template <class CleanS, class F, std::size_t _i>
 consteval bool mp_slot_field_needs_fill() noexcept {
   using M = direct::StructLayoutMeta<CleanS, Processors<>>;
@@ -349,7 +608,7 @@ consteval bool mp_struct_slots_need_fill() noexcept {
 }
 
 template <class CleanS>
-inline bool fill_unseen_mp_slots(direct::DirectStructSlots<CleanS>& _slots) {
+inline bool fill_unseen_mp_slots(MpDirectStructSlots<CleanS>& _slots) {
   using M = direct::StructLayoutMeta<CleanS, Processors<>>;
   constexpr std::size_t kN = M::kN;
   constexpr bool kAnyMayFail =
@@ -362,11 +621,12 @@ inline bool fill_unseen_mp_slots(direct::DirectStructSlots<CleanS>& _slots) {
                      std::remove_cvref_t<Fs>>));
       }(typename M::FlatList{}, std::make_index_sequence<kN>{});
   bool init_ok = true;
-  [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+  [&]<class... Fs, std::size_t... _is>(rfl::internal::MemberTypeList<Fs...>,
+                                       std::index_sequence<_is...>) {
     auto fill_one = [&]<std::size_t _i>() {
-      auto& sl = direct::get_slot<_i>(_slots);
-      using FT = typename std::remove_cvref_t<decltype(sl)>::value_type;
+      using FT = std::remove_cvref_t<rfl::internal::nth_element_t<_i, Fs...>>;
       if constexpr (mp_slot_field_needs_fill<CleanS, FT, _i>()) {
+        auto& sl = _slots.template get<_i>();
         if constexpr (std::is_nothrow_default_constructible_v<FT>) {
           if (!sl.has_value()) {
             sl.emplace();
@@ -391,7 +651,7 @@ inline bool fill_unseen_mp_slots(direct::DirectStructSlots<CleanS>& _slots) {
       }
     };
     (fill_one.template operator()<_is>(), ...);
-  }(std::make_index_sequence<kN>{});
+  }(typename M::FlatList{}, std::make_index_sequence<kN>{});
   if constexpr (kAnyMayFail) {
     return init_ok;
   } else {
@@ -407,62 +667,70 @@ RFL_NOINLINE bool read_struct_slots_into_raw(
   constexpr std::size_t kN =
       rfl::internal::direct_flattened_field_count_v<CleanS>;
   constexpr int kPosExtra = direct::extra_fields_info<FlatList>::pos_;
-  direct::DirectStructSlots<CleanS> flat_slots;
-  void* ptrs[kN];
-  [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-    ((ptrs[_is] = std::addressof(direct::get_slot<_is>(flat_slots))), ...);
-  }(std::make_index_sequence<kN>{});
-  const bool ok =
-      _ignored_key
-          ? mp_read_struct_table_ignored(_ctx, _plan->blob, _plan->packed_names,
-                                         ptrs, _plan->custom, _plan->aux,
-                                         _ignored_key)
-          : mp_read_struct_table(_ctx, _plan->blob, _plan->packed_names, ptrs,
-                                 _plan->custom, _plan->aux);
-  if (!ok) {
-    return false;
-  }
-  if constexpr (_fill_optional) {
-    if (!fill_unseen_mp_slots<CleanS>(flat_slots)) [[unlikely]] {
-      mp_set_default_opt_err(_ctx);
+  if constexpr (!_fill_optional && mp_can_use_builtin_raw_slots<CleanS>()) {
+    using Layout = MpRawSlotLayout<FlatList>;
+    alignas(Layout::kInfo.max_align) std::byte storage[Layout::kInfo.total_bytes];
+    void* ptrs[kN];
+    [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+      ((ptrs[_is] = storage + Layout::kInfo.offsets[_is]), ...);
+    }(std::make_index_sequence<kN>{});
+    if (!mp_read_struct_slots_builtin(_ctx, _plan, ptrs, _ignored_key)) {
       return false;
     }
-  }
-  if constexpr (kPosExtra >= 0) {
-    auto& ex =
-        direct::get_slot<static_cast<std::size_t>(kPosExtra)>(flat_slots);
-    if (!ex.has_value()) ex.emplace();
-  }
-  direct::DirectRawSlot<CleanS> raw_slot{_raw_out, false};
-  constexpr bool kNothrowReconstruct =
-      []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
-        return (true && ... &&
-                std::is_nothrow_move_constructible_v<std::remove_cvref_t<Fs>>);
-      }(FlatList{});
-  if constexpr (kNothrowReconstruct) {
-    direct::emplace_reconstructed_from_slots<CleanS, true>(raw_slot,
-                                                           flat_slots);
+    ::new (_raw_out) CleanS(mp_reconstruct_from_raw_slots<CleanS, 0>(ptrs));
+    return true;
   } else {
-#if RFL_HAS_EXCEPTIONS
-    try {
-#endif
-      direct::emplace_reconstructed_from_slots<CleanS, true>(raw_slot,
-                                                             flat_slots);
-#if RFL_HAS_EXCEPTIONS
-    } catch (const std::exception& e) {
-      return mp_fail_msg(_ctx, e.what());
-    } catch (...) {
-      mp_set_default_opt_err(_ctx);
+    MpDirectStructSlots<CleanS> flat_slots;
+    void* ptrs[kN];
+    [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+      ((ptrs[_is] = std::addressof(flat_slots.template get<_is>())), ...);
+    }(std::make_index_sequence<kN>{});
+    const bool ok =
+        _ignored_key
+            ? mp_read_struct_table_ignored(_ctx, _plan->blob,
+                                           _plan->packed_names, ptrs,
+                                           _plan->custom, _plan->aux,
+                                           _ignored_key)
+            : mp_read_struct_table(_ctx, _plan->blob, _plan->packed_names, ptrs,
+                                   _plan->custom, _plan->aux);
+    if (!ok) {
       return false;
     }
+    if constexpr (_fill_optional) {
+      if (!fill_unseen_mp_slots<CleanS>(flat_slots)) [[unlikely]] {
+        mp_set_default_opt_err(_ctx);
+        return false;
+      }
+    }
+    if constexpr (kPosExtra >= 0) {
+      auto& ex = flat_slots.template get<static_cast<std::size_t>(kPosExtra)>();
+      if (!ex.has_value()) ex.emplace();
+    }
+    constexpr bool kNothrowReconstruct =
+        mp_raw_reconstruct_is_nothrow<CleanS>();
+    if constexpr (kNothrowReconstruct) {
+      ::new (_raw_out) CleanS(mp_reconstruct_from_slots<CleanS, 0>(flat_slots));
+    } else {
+#if RFL_HAS_EXCEPTIONS
+      try {
 #endif
+        ::new (_raw_out)
+            CleanS(mp_reconstruct_from_slots<CleanS, 0>(flat_slots));
+#if RFL_HAS_EXCEPTIONS
+      } catch (const std::exception& e) {
+        return mp_fail_msg(_ctx, e.what());
+      } catch (...) {
+        mp_set_default_opt_err(_ctx);
+        return false;
+      }
+#endif
+    }
+    return true;
   }
-  return true;
 }
 
 template <class NT>
-struct DirectNamedTupleSlots
-    : direct::DirectFlatSlots<named_tuple_value_list_t<NT>> {};
+struct DirectNamedTupleSlots : MpFlatSlots<named_tuple_value_list_t<NT>> {};
 
 template <class NT>
 RFL_COLD inline bool fill_unseen_named_tuple_slots_cold(
@@ -470,13 +738,15 @@ RFL_COLD inline bool fill_unseen_named_tuple_slots_cold(
   constexpr std::size_t kN = NT::size();
   constexpr int kPosExtra = NT::pos_extra_fields();
   bool init_ok = true;
-  [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+  [&]<class... Fs, std::size_t... _is>(rfl::internal::MemberTypeList<Fs...>,
+                                       std::index_sequence<_is...>) {
     auto fill_one = [&]<std::size_t _i>() {
       if (!init_ok) return;
-      if constexpr (static_cast<int>(_i) != kPosExtra) {
+      using FT = std::remove_cvref_t<rfl::internal::nth_element_t<_i, Fs...>>;
+      if constexpr (static_cast<int>(_i) != kPosExtra &&
+                    !mp_slot_is_unwrapped_v<FT>) {
         auto& sl = _nt_slots.template get<_i>();
         if (!sl.has_value()) {
-          using FT = typename std::remove_cvref_t<decltype(sl)>::value_type;
           if constexpr (std::is_default_constructible_v<FT>) {
 #if RFL_HAS_EXCEPTIONS
             try {
@@ -494,7 +764,7 @@ RFL_COLD inline bool fill_unseen_named_tuple_slots_cold(
       }
     };
     (fill_one.template operator()<_is>(), ...);
-  }(std::make_index_sequence<kN>{});
+  }(named_tuple_value_list_t<NT>{}, std::make_index_sequence<kN>{});
   return init_ok;
 }
 
@@ -506,10 +776,14 @@ RFL_ALWAYS_INLINE void emplace_named_tuple_from_slots_impl(
   if constexpr (sizeof...(FieldTypes) == 1U) {
     ::new (_raw_out) rfl::NamedTuple<FieldTypes...>(
         std::remove_cvref_t<FieldTypes>(
-            std::move(*_nt_slots.template get<_is>()))...);
+            mp_extract_typed_slot<
+                std::remove_cvref_t<typename std::remove_cvref_t<
+                    FieldTypes>::Type>>(_nt_slots.template get<_is>()))...);
   } else {
-    ::new (_raw_out)
-        rfl::NamedTuple<FieldTypes...>(std::move(*_nt_slots.template get<_is>())...);
+    ::new (_raw_out) rfl::NamedTuple<FieldTypes...>(
+        mp_extract_typed_slot<
+            std::remove_cvref_t<typename std::remove_cvref_t<
+                FieldTypes>::Type>>(_nt_slots.template get<_is>())...);
   }
 }
 
@@ -639,6 +913,54 @@ struct MpFreshEmptyGuard {
 // Table-Driven Zero-DOM Direct MessagePack Reader
 // ---------------------------------------------------------------------------
 
+template <class T>
+consteval bool mp_is_default_init_safe() noexcept {
+  using RawT = std::remove_reference_t<T>;
+  if constexpr (std::is_const_v<RawT> || std::is_volatile_v<RawT> ||
+                std::is_reference_v<T> ||
+                std::is_array_v<std::remove_cv_t<RawT>>) {
+    return false;
+  } else {
+    using U = std::remove_cv_t<RawT>;
+    if constexpr (std::is_same_v<U, rfl::msgpack::Raw>) {
+      return true;
+    } else if constexpr (direct::is_default_init_safe<U>()) {
+      return true;
+    } else if constexpr (!std::is_nothrow_default_constructible_v<U> ||
+                         direct::has_effective_read_reflector_v<U> ||
+                         rfl::internal::is_validator_v<U> ||
+                         direct::is_ref_v<U> || direct::is_box_v<U> ||
+                         direct::is_skip_v<U> || has_direct_codec_read_v<U> ||
+                         Reader::template has_custom_constructor<U>) {
+      return false;
+    } else if constexpr (direct::is_wrapper_v<U>) {
+      return mp_is_default_init_safe<
+          typename direct::is_wrapper<U>::inner_type>();
+    } else if constexpr (direct::is_present_v<U>) {
+      return mp_is_default_init_safe<typename U::Type>();
+    } else if constexpr (rfl::internal::is_flatten_field<U>::value) {
+      return mp_is_default_init_safe<typename U::Type>();
+    } else if constexpr (direct::is_array_v<U>) {
+      return mp_is_default_init_safe<
+          typename direct::is_array<U>::element_type>();
+    } else if constexpr (direct::is_rfl_array_v<U>) {
+      return mp_is_default_init_safe<typename U::StdArrayType>();
+    } else if constexpr (direct::is_direct_plain_struct_base_v<U,
+                                                               Processors<>>) {
+      using FlatList = direct::flattened_field_type_list_t<U>;
+      return std::is_nothrow_default_constructible_v<U> &&
+             !direct::flat_list_member_checks<FlatList>::has_const_field &&
+             []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+               return (true && ... && mp_is_default_init_safe<Fs>());
+             }(FlatList{});
+    } else if constexpr (direct::is_zero_field_aggregate_v<U>) {
+      return std::is_nothrow_default_constructible_v<U>;
+    } else {
+      return false;
+    }
+  }
+}
+
 template <class ProcessorsType>
 struct DirectMsgPackRead {
   static constexpr bool kAllRequired =
@@ -673,7 +995,7 @@ struct DirectMsgPackRead {
       if constexpr (M::kDefaultIfMissing || M::kHasDefaultVal) {
         return true;
       } else {
-        return direct::is_default_init_safe<CleanS>();
+        return mp_is_default_init_safe<CleanS>();
       }
     }
   }();
@@ -790,7 +1112,7 @@ struct DirectMsgPackRead {
     using FieldCanonPs =
         direct_mp_reader_field_processors_t<CleanF, ProcessorsType>;
     using FR = DirectMsgPackRead<FieldCanonPs>;
-    if constexpr (_slots_mode) {
+    if constexpr (_slots_mode && !mp_slot_is_unwrapped_v<CleanF>) {
       return &FR::template read_custom_opt_fn<CleanF>;
     } else if constexpr (FR::template kIsDirectStruct<CleanF> &&
                          FR::template kUseInPlaceStruct<CleanF>) {
@@ -1400,10 +1722,10 @@ struct DirectMsgPackRead {
       _out.emplace(std::move(*raw_tmp));
       return true;
     } else {
-      direct::DirectStructSlots<CleanS> flat_slots;
+      MpDirectStructSlots<CleanS> flat_slots;
       void* ptrs[M::kN];
       [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-        ((ptrs[_is] = std::addressof(direct::get_slot<_is>(flat_slots))), ...);
+        ((ptrs[_is] = std::addressof(flat_slots.template get<_is>())), ...);
       }(std::make_index_sequence<M::kN>{});
       const bool ok =
           _ignored_key
@@ -1423,14 +1745,21 @@ struct DirectMsgPackRead {
         }
       }
       if constexpr (M::kPosExtra >= 0) {
-        auto& ex = direct::get_slot<static_cast<std::size_t>(M::kPosExtra)>(
-            flat_slots);
+        auto& ex =
+            flat_slots.template get<static_cast<std::size_t>(M::kPosExtra)>();
         if (!ex.has_value()) ex.emplace();
       }
-      direct::emplace_reconstructed_from_slots<CleanS, true>(
-          _out,
-          static_cast<direct::DirectFlatSlots<typename M::FlatList>&>(
-              flat_slots));
+      struct EmplaceHelper {
+        MpDirectStructSlots<CleanS>& slots_ref;
+        RFL_ALWAYS_INLINE operator CleanS() const {
+          return mp_reconstruct_from_slots<CleanS, 0>(slots_ref);
+        }
+      };
+      if constexpr (requires { _out.emplace(EmplaceHelper{flat_slots}); }) {
+        _out.emplace(EmplaceHelper{flat_slots});
+      } else {
+        _out.emplace(mp_reconstruct_from_slots<CleanS, 0>(flat_slots));
+      }
       return true;
     }
   }
@@ -1946,7 +2275,7 @@ struct DirectMsgPackRead {
         _out.clear();
         _out.reserve(count);
         for (std::uint32_t i = 0; i < count; ++i) {
-          if constexpr (direct::is_default_init_safe<E>()) {
+          if constexpr (mp_is_default_init_safe<E>()) {
             _out.emplace_back();
             const MpFreshEmptyGuard fg(_ctx.fresh_empty,
                                        fresh_empty_flag(_out.back()));
@@ -2277,7 +2606,7 @@ struct DirectMsgPackRead {
       }
       _out.emplace();
       return true;
-    } else if constexpr (direct::is_default_init_safe<U>()) {
+    } else if constexpr (mp_is_default_init_safe<U>()) {
       auto& v = _out.emplace();
       const MpFreshEmptyGuard fg(_ctx.fresh_empty, fresh_empty_flag(v));
       return read_val_in_place(_ctx, v);

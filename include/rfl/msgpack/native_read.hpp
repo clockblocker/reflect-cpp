@@ -139,7 +139,7 @@ RFL_NOINLINE Result<T> read_direct_span_in_place(
 }
 
 template <class T, class ReaderPs>
-RFL_NOINLINE Result<T> read_direct_span_slots(
+RFL_ALWAYS_INLINE Result<T> read_direct_span_slots(
     const std::span<const std::byte> _bytes,
     const ReadOptions& _opts) noexcept {
   using R = DirectMsgPackRead<ReaderPs>;
@@ -147,18 +147,32 @@ RFL_NOINLINE Result<T> read_direct_span_slots(
   Result<T> res = Builder::make_uninit<T>();
   bool ok = false;
   if constexpr (use_direct_root_struct_slots<T, ReaderPs>()) {
+    using Holder = typename R::template ReadPlanHolder<T, true>;
     constexpr bool kNeedFill = mp_struct_slots_need_fill<T, ReaderPs>();
-    const MpReadPlanRef plan_ref =
-        R::template ReadPlanHolder<T, true>::plan_ref();
-    ok = mp_read_root_struct_slots_into_err(
-        _bytes, _opts, &plan_ref, Builder::raw_storage(res),
-        &read_struct_slots_into_raw<T, kNeedFill>);
+    if constexpr (!Holder::kHasCustom && !Holder::kHasAuxStruct) {
+      ok = mp_read_root_struct_slots_plain_into_err(
+          _bytes, _opts, Holder::kPlanBlob.data(), Holder::packed_names_ptr(),
+          Builder::raw_storage(res), &read_struct_slots_into_raw<T, kNeedFill>);
+    } else {
+      const MpReadPlanRef plan_ref = Holder::plan_ref();
+      ok = mp_read_root_struct_slots_into_err(
+          _bytes, _opts, &plan_ref, Builder::raw_storage(res),
+          &read_struct_slots_into_raw<T, kNeedFill>);
+    }
   } else {
     using NTPlan = typename R::template NamedTupleReadPlanHolder<T>;
-    const MpReadPlanRef plan_ref = NTPlan::plan_ref();
-    ok = mp_read_root_struct_slots_into_err(
-        _bytes, _opts, &plan_ref, Builder::raw_storage(res),
-        &read_named_tuple_slots_into_raw<T, NTPlan::kHasOptionalFields>);
+    if constexpr (!NTPlan::kHasCustom && !NTPlan::kHasAuxStruct) {
+      ok = mp_read_root_struct_slots_plain_into_err(
+          _bytes, _opts, NTPlan::kPlanBlob.data(),
+          static_cast<const void*>(NTPlan::kPackedNames.data),
+          Builder::raw_storage(res),
+          &read_named_tuple_slots_into_raw<T, NTPlan::kHasOptionalFields>);
+    } else {
+      const MpReadPlanRef plan_ref = NTPlan::plan_ref();
+      ok = mp_read_root_struct_slots_into_err(
+          _bytes, _opts, &plan_ref, Builder::raw_storage(res),
+          &read_named_tuple_slots_into_raw<T, NTPlan::kHasOptionalFields>);
+    }
   }
   if (ok) [[likely]] {
     Builder::mark_value(res);

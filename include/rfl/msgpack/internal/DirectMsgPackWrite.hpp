@@ -138,12 +138,8 @@ consteval MpFieldKind mp_write_field_kind() noexcept {
     return MpFieldKind::F64;
   } else if constexpr (std::is_same_v<U, std::string>) {
     return MpFieldKind::String;
-  } else if constexpr (std::is_same_v<U, Bytestring>) {
-    return MpFieldKind::Bytestring;
   } else if constexpr (std::is_same_v<U, rfl::msgpack::Raw>) {
     return MpFieldKind::Raw;
-  } else if constexpr (std::is_same_v<U, Generic>) {
-    return MpFieldKind::Generic;
   } else if constexpr (std::is_same_v<U, std::optional<bool>>) {
     return MpFieldKind::OptBool;
   } else if constexpr (std::is_same_v<U, std::optional<std::int8_t>>) {
@@ -170,8 +166,6 @@ consteval MpFieldKind mp_write_field_kind() noexcept {
     return MpFieldKind::OptString;
   } else if constexpr (std::is_same_v<U, std::optional<rfl::msgpack::Raw>>) {
     return MpFieldKind::OptRaw;
-  } else if constexpr (std::is_same_v<U, std::optional<Generic>>) {
-    return MpFieldKind::OptGeneric;
   } else if constexpr (std::is_same_v<U, Omittable<bool>>) {
     return MpFieldKind::OmitBool;
   } else if constexpr (std::is_same_v<U, Omittable<std::int32_t>>) {
@@ -198,18 +192,6 @@ consteval MpFieldKind mp_write_field_kind() noexcept {
     return MpFieldKind::PresOptU64;
   } else if constexpr (std::is_same_v<U, Present<std::optional<std::string>>>) {
     return MpFieldKind::PresOptString;
-  } else if constexpr (std::is_same_v<U, std::vector<bool>>) {
-    return MpFieldKind::VecBool;
-  } else if constexpr (std::is_same_v<U, std::vector<std::int32_t>>) {
-    return MpFieldKind::VecI32;
-  } else if constexpr (std::is_same_v<U, std::vector<std::int64_t>>) {
-    return MpFieldKind::VecI64;
-  } else if constexpr (std::is_same_v<U, std::vector<std::uint32_t>>) {
-    return MpFieldKind::VecU32;
-  } else if constexpr (std::is_same_v<U, std::vector<std::uint64_t>>) {
-    return MpFieldKind::VecU64;
-  } else if constexpr (std::is_same_v<U, std::vector<float>>) {
-    return MpFieldKind::VecF32;
   } else if constexpr (std::is_same_v<U, std::vector<double>>) {
     return MpFieldKind::VecF64;
   } else if constexpr (std::is_same_v<U, std::vector<std::string>>) {
@@ -379,7 +361,6 @@ consteval std::uint32_t mp_field_max_fixed_val_bytes(
     case MpFieldKind::PresOptString:
     case MpFieldKind::OptRaw:
     case MpFieldKind::OmitRaw:
-    case MpFieldKind::OptGeneric:
       return 1U;
     case MpFieldKind::I8:
     case MpFieldKind::U8:

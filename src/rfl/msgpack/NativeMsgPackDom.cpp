@@ -103,8 +103,8 @@ RFL_COLD RFL_NOINLINE std::optional<Error> dom_err_str(std::string&& _msg) {
   return Error(std::move(_msg));
 }
 
-void buf_write_ext(DirectMsgPackBuf& _buf, const std::int8_t _type,
-                   const std::span<const std::byte> _data) {
+RFL_COLD void buf_write_ext(DirectMsgPackBuf& _buf, const std::int8_t _type,
+                            const std::span<const std::byte> _data) {
   const std::size_t n = _data.size();
   const auto t = static_cast<std::byte>(static_cast<std::uint8_t>(_type));
   std::byte hdr[6];
@@ -146,6 +146,16 @@ void buf_write_ext(DirectMsgPackBuf& _buf, const std::int8_t _type,
   }
 }
 
+template <class T>
+RFL_COLD void append_tail(std::vector<T>& _dst, const std::vector<T>& _src,
+                          const std::size_t _base) {
+  const std::size_t n = _src.size() - _base;
+  if (n == 0U) return;
+  const std::size_t old_sz = _dst.size();
+  _dst.resize(old_sz + n);
+  std::memcpy(_dst.data() + old_sz, _src.data() + _base, n * sizeof(T));
+}
+
 struct RecordDefEntry {
   std::uint32_t key_offset = 0;
   std::uint32_t key_count = 0;
@@ -163,15 +173,15 @@ struct DocParser {
   std::vector<std::uint32_t> arr_scratch{};
   std::vector<MapEntry> map_scratch{};
 
-  void push_leaf_node(const std::size_t _start, MsgPackNode _node,
-                      std::uint32_t& _out_idx) {
+  RFL_COLD void push_leaf_node(const std::size_t _start, MsgPackNode _node,
+                               std::uint32_t& _out_idx) {
     _node.raw_offset = static_cast<std::uint32_t>(_start);
     _node.raw_length = static_cast<std::uint32_t>(pos - _start);
     _out_idx = static_cast<std::uint32_t>(doc->nodes.size());
     doc->nodes.push_back(_node);
   }
 
-  std::optional<Error> parse_str_node(std::uint32_t& _out_idx) {
+  RFL_COLD std::optional<Error> parse_str_node(std::uint32_t& _out_idx) {
     if (pos >= buf.size()) {
       return dom_err("Unexpected end of MessagePack input while reading string");
     }
@@ -201,8 +211,8 @@ struct DocParser {
     return std::nullopt;
   }
 
-  std::optional<Error> parse_record_keys(std::uint32_t& _out_pool_off,
-                                         std::uint32_t& _out_count) {
+  RFL_COLD std::optional<Error> parse_record_keys(std::uint32_t& _out_pool_off,
+                                                  std::uint32_t& _out_count) {
     std::uint32_t count = 0;
     std::string err;
     const auto st = scan_array_header_common(buf, pos, count, err);
@@ -227,19 +237,15 @@ struct DocParser {
     }
     _out_pool_off = static_cast<std::uint32_t>(doc->record_key_pool.size());
     _out_count = count;
-    doc->record_key_pool.insert(
-        doc->record_key_pool.end(),
-        arr_scratch.begin() + static_cast<std::ptrdiff_t>(base),
-        arr_scratch.end());
+    append_tail(doc->record_key_pool, arr_scratch, base);
     arr_scratch.resize(base);
     return std::nullopt;
   }
 
-  std::optional<Error> parse_record_values(const std::size_t _start_off,
-                                           const std::uint32_t _key_off,
-                                           const std::uint32_t _key_count,
-                                           const int _depth,
-                                           std::uint32_t& _out_idx) {
+  RFL_COLD std::optional<Error> parse_record_values(
+      const std::size_t _start_off, const std::uint32_t _key_off,
+      const std::uint32_t _key_count, const int _depth,
+      std::uint32_t& _out_idx) {
     if (_depth >= opts.max_depth) {
       return dom_err("Maximum MessagePack nesting depth exceeded");
     }
@@ -257,10 +263,7 @@ struct DocParser {
     }
     const std::uint32_t map_off =
         static_cast<std::uint32_t>(doc->map_entries.size());
-    doc->map_entries.insert(
-        doc->map_entries.end(),
-        map_scratch.begin() + static_cast<std::ptrdiff_t>(base),
-        map_scratch.end());
+    append_tail(doc->map_entries, map_scratch, base);
     map_scratch.resize(base);
     MsgPackNode node{};
     node.kind = NodeKind::Map;
@@ -269,9 +272,10 @@ struct DocParser {
     return std::nullopt;
   }
 
-  std::optional<Error> parse_array(const std::size_t _start_off,
-                                   const std::uint32_t _count, const int _depth,
-                                   std::uint32_t& _out_idx) {
+  RFL_COLD std::optional<Error> parse_array(const std::size_t _start_off,
+                                            const std::uint32_t _count,
+                                            const int _depth,
+                                            std::uint32_t& _out_idx) {
     if (_depth >= opts.max_depth) {
       return dom_err("Maximum MessagePack nesting depth exceeded");
     }
@@ -289,10 +293,7 @@ struct DocParser {
     }
     const std::uint32_t off =
         static_cast<std::uint32_t>(doc->array_items.size());
-    doc->array_items.insert(
-        doc->array_items.end(),
-        arr_scratch.begin() + static_cast<std::ptrdiff_t>(base),
-        arr_scratch.end());
+    append_tail(doc->array_items, arr_scratch, base);
     arr_scratch.resize(base);
     MsgPackNode node{};
     node.kind = NodeKind::Array;
@@ -301,9 +302,10 @@ struct DocParser {
     return std::nullopt;
   }
 
-  std::optional<Error> parse_map(const std::size_t _start_off,
-                                 const std::uint32_t _count, const int _depth,
-                                 std::uint32_t& _out_idx) {
+  RFL_COLD std::optional<Error> parse_map(const std::size_t _start_off,
+                                          const std::uint32_t _count,
+                                          const int _depth,
+                                          std::uint32_t& _out_idx) {
     if (_depth >= opts.max_depth) {
       return dom_err("Maximum MessagePack nesting depth exceeded");
     }
@@ -331,10 +333,7 @@ struct DocParser {
     }
     const std::uint32_t off =
         static_cast<std::uint32_t>(doc->map_entries.size());
-    doc->map_entries.insert(
-        doc->map_entries.end(),
-        map_scratch.begin() + static_cast<std::ptrdiff_t>(base),
-        map_scratch.end());
+    append_tail(doc->map_entries, map_scratch, base);
     map_scratch.resize(base);
     MsgPackNode node{};
     node.kind = NodeKind::Map;
@@ -343,7 +342,8 @@ struct DocParser {
     return std::nullopt;
   }
 
-  std::optional<Error> parse_node(const int _depth, std::uint32_t& _out_idx) {
+  RFL_COLD std::optional<Error> parse_node(const int _depth,
+                                           std::uint32_t& _out_idx) {
     if (pos >= buf.size()) {
       return dom_err("Unexpected end of MessagePack input");
     }
@@ -717,10 +717,11 @@ struct DocParser {
 
 }  // namespace
 
-std::optional<Error> parse_doc(const std::span<const std::byte> _buf,
-                               const ReadOptions& _opts, MsgPackDoc& _doc,
-                               const bool _require_full_consumption,
-                               std::size_t* _consumed) {
+RFL_COLD std::optional<Error> parse_doc(const std::span<const std::byte> _buf,
+                                        const ReadOptions& _opts,
+                                        MsgPackDoc& _doc,
+                                        const bool _require_full_consumption,
+                                        std::size_t* _consumed) {
   if (_buf.empty()) {
     return dom_err("Empty MessagePack input");
   }
@@ -753,8 +754,9 @@ std::optional<Error> parse_doc(const std::span<const std::byte> _buf,
   return std::nullopt;
 }
 
-void write_node_to_direct_buf(const MsgPackDoc& _doc, const std::uint32_t _idx,
-                              DirectMsgPackBuf& _buf) {
+RFL_COLD void write_node_to_direct_buf(const MsgPackDoc& _doc,
+                                       const std::uint32_t _idx,
+                                       DirectMsgPackBuf& _buf) {
   const auto& n = _doc.node(_idx);
   const bool rec = _buf.msgpackr_records;
   switch (n.kind) {
@@ -839,16 +841,17 @@ void write_node_to_direct_buf(const MsgPackDoc& _doc, const std::uint32_t _idx,
   }
 }
 
-void write_node_to_buf(const MsgPackDoc& _doc, const std::uint32_t _idx,
-                       std::vector<std::byte>& _out,
-                       const WriteOptions& _opts) {
+RFL_COLD void write_node_to_buf(const MsgPackDoc& _doc,
+                                const std::uint32_t _idx,
+                                std::vector<std::byte>& _out,
+                                const WriteOptions& _opts) {
   DirectMsgPackBuf buf(_opts.msgpackr_records);
   write_node_to_direct_buf(_doc, _idx, buf);
   buf.append_to_vector(_out);
 }
 
-Result<Generic> node_to_generic(const MsgPackDoc& _doc,
-                                const std::uint32_t _idx) noexcept {
+RFL_COLD Result<Generic> node_to_generic(const MsgPackDoc& _doc,
+                                         const std::uint32_t _idx) noexcept {
   const auto& n = _doc.node(_idx);
   switch (n.kind) {
     case NodeKind::Nil:

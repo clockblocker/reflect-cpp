@@ -11,7 +11,6 @@
 #include <variant>
 #include <vector>
 
-#include "rfl/Bytestring.hpp"
 #include "rfl/Generic.hpp"
 #include "rfl/Omittable.hpp"
 #include "rfl/Present.hpp"
@@ -353,8 +352,6 @@ RFL_NOINLINE bool mp_field_is_empty(
       return !static_cast<const std::optional<std::string>*>(_ptr)->has_value();
     case MpFieldKind::OptRaw:
       return !static_cast<const std::optional<Raw>*>(_ptr)->has_value();
-    case MpFieldKind::OptGeneric:
-      return !static_cast<const std::optional<Generic>*>(_ptr)->has_value();
     case MpFieldKind::OmitBool:
       return !static_cast<const Omittable<bool>*>(_ptr)->has_value();
     case MpFieldKind::OmitI32:
@@ -386,7 +383,7 @@ RFL_NOINLINE bool mp_field_is_empty(
   }
 }
 
-RFL_NOINLINE void mp_write_field_value_records(
+RFL_COLD RFL_NOINLINE void mp_write_field_value_records(
     DirectMsgPackBuf& _buf, const MpWriteFieldDesc& _fd,
     const MpWriteCustomOps* const _custom_ops, const void* _ptr) {
   if (_ptr == nullptr ||
@@ -467,20 +464,12 @@ RFL_NOINLINE void mp_write_field_value_records(
       _buf.write_str(s.data(), s.size());
       return;
     }
-    case MpFieldKind::Bytestring: {
-      const auto& b = *static_cast<const Bytestring*>(_ptr);
-      _buf.write_bin(b.data(), b.size());
-      return;
-    }
     case MpFieldKind::Raw: {
       const auto& r = *static_cast<const Raw*>(_ptr);
       _buf.write_raw_bytes(r.bytes().data(), r.bytes().size(),
                            r.is_record_encoded());
       return;
     }
-    case MpFieldKind::Generic:
-      write_generic_to_direct_buf(*static_cast<const Generic*>(_ptr), _buf);
-      return;
     case MpFieldKind::OptBool: {
       const auto& o = *static_cast<const std::optional<bool>*>(_ptr);
       if (o.has_value())
@@ -586,14 +575,6 @@ RFL_NOINLINE void mp_write_field_value_records(
         _buf.write_nil();
       return;
     }
-    case MpFieldKind::OptGeneric: {
-      const auto& o = *static_cast<const std::optional<Generic>*>(_ptr);
-      if (o.has_value())
-        write_generic_to_direct_buf(*o, _buf);
-      else
-        _buf.write_nil();
-      return;
-    }
     case MpFieldKind::OmitBool: {
       const auto& o = *static_cast<const Omittable<bool>*>(_ptr);
       if (o.has_value())
@@ -695,34 +676,6 @@ RFL_NOINLINE void mp_write_field_value_records(
         _buf.write_str(o->data(), o->size());
       else
         _buf.write_nil();
-      return;
-    }
-    case MpFieldKind::VecBool:
-      mp_write_vec_bool(_buf, *static_cast<const std::vector<bool>*>(_ptr));
-      return;
-    case MpFieldKind::VecI32: {
-      const auto& v = *static_cast<const std::vector<std::int32_t>*>(_ptr);
-      mp_write_vec_i32(_buf, v.data(), v.size());
-      return;
-    }
-    case MpFieldKind::VecI64: {
-      const auto& v = *static_cast<const std::vector<std::int64_t>*>(_ptr);
-      mp_write_vec_i64(_buf, v.data(), v.size());
-      return;
-    }
-    case MpFieldKind::VecU32: {
-      const auto& v = *static_cast<const std::vector<std::uint32_t>*>(_ptr);
-      mp_write_vec_u32(_buf, v.data(), v.size());
-      return;
-    }
-    case MpFieldKind::VecU64: {
-      const auto& v = *static_cast<const std::vector<std::uint64_t>*>(_ptr);
-      mp_write_vec_u64(_buf, v.data(), v.size());
-      return;
-    }
-    case MpFieldKind::VecF32: {
-      const auto& v = *static_cast<const std::vector<float>*>(_ptr);
-      mp_write_vec_f32(_buf, v.data(), v.size());
       return;
     }
     case MpFieldKind::VecF64: {
@@ -1166,43 +1119,41 @@ void DirectMsgPackBuf::append_to_string(std::string& _out) const {
 // Direct Generic Writer (zero MsgPackDoc dependency)
 // ---------------------------------------------------------------------------
 
-void write_generic_to_direct_buf(const Generic& _g, DirectMsgPackBuf& _buf) {
-  std::visit(
-      [&]<class T>(const T& _v) {
-        if constexpr (std::same_as<T, std::nullopt_t>) {
-          _buf.write_nil();
-        } else if constexpr (std::same_as<T, bool>) {
-          _buf.write_bool(_v);
-        } else if constexpr (std::same_as<T, std::int64_t>) {
-          _buf.write_int(_v);
-        } else if constexpr (std::same_as<T, double>) {
-          _buf.write_float64(_v);
-        } else if constexpr (std::same_as<T, std::string>) {
-          _buf.write_str(_v.data(), _v.size());
-        } else if constexpr (std::same_as<T, Generic::Array>) {
-          _buf.write_array_header(_v.size());
-          for (const auto& elem : _v) {
-            write_generic_to_direct_buf(elem, _buf);
-          }
-        } else if constexpr (std::same_as<T, Generic::Object>) {
-          if (_buf.msgpackr_records) {
-            _buf.write_record_prefix(_v.size());
-            for (const auto& [k, _] : _v) {
-              _buf.write_str(k.data(), k.size());
-            }
-            for (const auto& [_, val] : _v) {
-              write_generic_to_direct_buf(val, _buf);
-            }
-          } else {
-            _buf.write_map_header(_v.size());
-            for (const auto& [k, val] : _v) {
-              _buf.write_str(k.data(), k.size());
-              write_generic_to_direct_buf(val, _buf);
-            }
-          }
-        }
-      },
-      _g.variant());
+RFL_COLD void write_generic_to_direct_buf(const Generic& _g,
+                                          DirectMsgPackBuf& _buf) {
+  const auto& v = _g.variant();
+  if (std::holds_alternative<std::nullopt_t>(v)) {
+    _buf.write_nil();
+  } else if (const auto* b = std::get_if<bool>(&v)) {
+    _buf.write_bool(*b);
+  } else if (const auto* i = std::get_if<std::int64_t>(&v)) {
+    _buf.write_int(*i);
+  } else if (const auto* d = std::get_if<double>(&v)) {
+    _buf.write_float64(*d);
+  } else if (const auto* s = std::get_if<std::string>(&v)) {
+    _buf.write_str(s->data(), s->size());
+  } else if (const auto* arr = std::get_if<Generic::Array>(&v)) {
+    _buf.write_array_header(arr->size());
+    for (const auto& elem : *arr) {
+      write_generic_to_direct_buf(elem, _buf);
+    }
+  } else if (const auto* obj = std::get_if<Generic::Object>(&v)) {
+    if (_buf.msgpackr_records) {
+      _buf.write_record_prefix(obj->size());
+      for (const auto& [k, _] : *obj) {
+        _buf.write_str(k.data(), k.size());
+      }
+      for (const auto& [_, val] : *obj) {
+        write_generic_to_direct_buf(val, _buf);
+      }
+    } else {
+      _buf.write_map_header(obj->size());
+      for (const auto& [k, val] : *obj) {
+        _buf.write_str(k.data(), k.size());
+        write_generic_to_direct_buf(val, _buf);
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,8 +1178,8 @@ void mp_write_vec_f64(DirectMsgPackBuf& _buf, const double* _data,
   }
 }
 
-void mp_write_vec_f32(DirectMsgPackBuf& _buf, const float* _data,
-                      const std::size_t _n) {
+RFL_COLD void mp_write_vec_f32(DirectMsgPackBuf& _buf, const float* _data,
+                               const std::size_t _n) {
   _buf.write_array_header(_n);
   if (_n == 0U) return;
   if (_n <= (std::numeric_limits<std::size_t>::max)() / 5U) [[likely]] {
@@ -1245,32 +1196,36 @@ void mp_write_vec_f32(DirectMsgPackBuf& _buf, const float* _data,
   }
 }
 
-void mp_write_vec_i32(DirectMsgPackBuf& _buf, const std::int32_t* _data,
-                      const std::size_t _n) {
+RFL_COLD void mp_write_vec_i32(DirectMsgPackBuf& _buf,
+                               const std::int32_t* _data,
+                               const std::size_t _n) {
   _buf.write_array_header(_n);
   for (std::size_t i = 0; i < _n; ++i) {
     _buf.write_int(_data[i]);
   }
 }
 
-void mp_write_vec_i64(DirectMsgPackBuf& _buf, const std::int64_t* _data,
-                      const std::size_t _n) {
+RFL_COLD void mp_write_vec_i64(DirectMsgPackBuf& _buf,
+                               const std::int64_t* _data,
+                               const std::size_t _n) {
   _buf.write_array_header(_n);
   for (std::size_t i = 0; i < _n; ++i) {
     _buf.write_int(_data[i]);
   }
 }
 
-void mp_write_vec_u32(DirectMsgPackBuf& _buf, const std::uint32_t* _data,
-                      const std::size_t _n) {
+RFL_COLD void mp_write_vec_u32(DirectMsgPackBuf& _buf,
+                               const std::uint32_t* _data,
+                               const std::size_t _n) {
   _buf.write_array_header(_n);
   for (std::size_t i = 0; i < _n; ++i) {
     _buf.write_uint(_data[i]);
   }
 }
 
-void mp_write_vec_u64(DirectMsgPackBuf& _buf, const std::uint64_t* _data,
-                      const std::size_t _n) {
+RFL_COLD void mp_write_vec_u64(DirectMsgPackBuf& _buf,
+                               const std::uint64_t* _data,
+                               const std::size_t _n) {
   _buf.write_array_header(_n);
   for (std::size_t i = 0; i < _n; ++i) {
     _buf.write_uint(_data[i]);
@@ -1285,7 +1240,8 @@ void mp_write_vec_str(DirectMsgPackBuf& _buf, const std::string* _data,
   }
 }
 
-void mp_write_vec_bool(DirectMsgPackBuf& _buf, const std::vector<bool>& _v) {
+RFL_COLD void mp_write_vec_bool(DirectMsgPackBuf& _buf,
+                                const std::vector<bool>& _v) {
   const std::size_t n = _v.size();
   _buf.write_array_header(n);
   if (n == 0U) return;
@@ -1297,8 +1253,9 @@ void mp_write_vec_bool(DirectMsgPackBuf& _buf, const std::vector<bool>& _v) {
   _buf.ptr = p;
 }
 
-void mp_write_vec_arr_f32(DirectMsgPackBuf& _buf, const float* _data,
-                          const std::size_t _outer, const std::size_t _inner) {
+RFL_COLD void mp_write_vec_arr_f32(DirectMsgPackBuf& _buf, const float* _data,
+                                   const std::size_t _outer,
+                                   const std::size_t _inner) {
   _buf.write_array_header(_outer);
   if (_outer == 0U) return;
   const std::size_t inner_hdr =
@@ -1724,57 +1681,6 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const std::byte* _plan_blob,
         sp = &(*o);
         goto write_str;
       }
-      case MpFieldKind::OptGeneric: {
-        const auto& o = *static_cast<const std::optional<Generic>*>(fp);
-        if (!o.has_value()) goto write_nil;
-        _buf.ptr = p;
-        write_generic_to_direct_buf(*o, _buf);
-        goto sync_and_check;
-      }
-      case MpFieldKind::Bytestring: {
-        _buf.ptr = p;
-        const auto& b = *static_cast<const Bytestring*>(fp);
-        _buf.write_bin(b.data(), b.size());
-        goto sync_and_check;
-      }
-      case MpFieldKind::Generic:
-        _buf.ptr = p;
-        write_generic_to_direct_buf(*static_cast<const Generic*>(fp), _buf);
-        goto sync_and_check;
-      case MpFieldKind::VecBool:
-        _buf.ptr = p;
-        mp_write_vec_bool(_buf, *static_cast<const std::vector<bool>*>(fp));
-        goto sync_and_check;
-      case MpFieldKind::VecI32: {
-        _buf.ptr = p;
-        const auto& v = *static_cast<const std::vector<std::int32_t>*>(fp);
-        mp_write_vec_i32(_buf, v.data(), v.size());
-        goto sync_and_check;
-      }
-      case MpFieldKind::VecI64: {
-        _buf.ptr = p;
-        const auto& v = *static_cast<const std::vector<std::int64_t>*>(fp);
-        mp_write_vec_i64(_buf, v.data(), v.size());
-        goto sync_and_check;
-      }
-      case MpFieldKind::VecU32: {
-        _buf.ptr = p;
-        const auto& v = *static_cast<const std::vector<std::uint32_t>*>(fp);
-        mp_write_vec_u32(_buf, v.data(), v.size());
-        goto sync_and_check;
-      }
-      case MpFieldKind::VecU64: {
-        _buf.ptr = p;
-        const auto& v = *static_cast<const std::vector<std::uint64_t>*>(fp);
-        mp_write_vec_u64(_buf, v.data(), v.size());
-        goto sync_and_check;
-      }
-      case MpFieldKind::VecF32: {
-        _buf.ptr = p;
-        const auto& v = *static_cast<const std::vector<float>*>(fp);
-        mp_write_vec_f32(_buf, v.data(), v.size());
-        goto sync_and_check;
-      }
       case MpFieldKind::VecF64: {
         _buf.ptr = p;
         const auto& v = *static_cast<const std::vector<double>*>(fp);
@@ -1895,8 +1801,8 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const std::byte* _plan_blob,
   }
 }
 
-void mp_write_tagged_empty(DirectMsgPackBuf& _buf,
-                           const MpTaggedPrefix* _prefix) {
+RFL_COLD void mp_write_tagged_empty(DirectMsgPackBuf& _buf,
+                                    const MpTaggedPrefix* _prefix) {
   if (!_buf.msgpackr_records) {
     _buf.write_map_header(1U);
   } else {
@@ -1944,8 +1850,9 @@ void mp_write_root_into_str(const void* _obj, const MpWriteCustomFn _fn,
   buf.append_to_string(_out);
 }
 
-void write_generic_to_buf(const Generic& _g, std::vector<std::byte>& _out,
-                          const WriteOptions& _opts) {
+RFL_COLD void write_generic_to_buf(const Generic& _g,
+                                   std::vector<std::byte>& _out,
+                                   const WriteOptions& _opts) {
   DirectMsgPackBuf buf(_opts.msgpackr_records);
   write_generic_to_direct_buf(_g, buf);
   buf.append_to_vector(_out);
