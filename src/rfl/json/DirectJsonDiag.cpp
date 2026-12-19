@@ -2108,10 +2108,6 @@ RFL_COLD DirectDiagFn resolve_diag_field_fn(
       return &diag_u64_cold;
     case DirectDiagFieldKind::String:
       return &diag_string_cold;
-    case DirectDiagFieldKind::Bytestring:
-      return &diag_bytestring_cold;
-    case DirectDiagFieldKind::Generic:
-      return &diag_generic_cold;
     case DirectDiagFieldKind::OptRaw:
       return &diag_opt_raw_cold;
     case DirectDiagFieldKind::OptString:

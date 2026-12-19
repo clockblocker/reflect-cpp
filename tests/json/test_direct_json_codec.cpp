@@ -868,6 +868,42 @@ struct CandJBDerivedValidators {
   int b = 0;
 };
 
+enum class CandKBounds { NONE = 0, STRETCH = 1, SCALE_INNER = 2 };
+enum class CandKBlend : std::uint8_t { NORMAL = 0, ADDITIVE = 1, SUBTRACT = 2 };
+
+struct CandKTransform {
+  float sourceWidth = 0.0f;
+  float sourceHeight = 0.0f;
+  float width = 0.0f;
+  float height = 0.0f;
+  float positionX = 0.0f;
+  float positionY = 0.0f;
+  float rotation = 0.0f;
+  float scaleX = 1.0f;
+  float scaleY = 1.0f;
+  float boundsWidth = 0.0f;
+  float boundsHeight = 0.0f;
+  std::uint32_t alignment = 0U;
+  CandKBounds boundsType = CandKBounds::NONE;
+  int cropLeft = 0;
+  bool cropToBounds = false;
+};
+
+struct CandKSceneItemEntry {
+  int sceneItemId = 0;
+  std::string sourceName;
+  CandKBlend blendMode = CandKBlend::NORMAL;
+  std::optional<CandKBounds> optBounds;
+  CandKTransform transform{};
+  bool enabled = true;
+};
+
+struct CandKDiagGenericAndBytes {
+  rfl::Bytestring blob;
+  rfl::Generic payload;
+  int seq = 0;
+};
+
 }  // namespace test_direct_json_codec
 
 // ===========================================================================
@@ -4349,6 +4385,107 @@ TEST(json, direct_candidate_jb_root_driver_and_known_validators) {
     ASSERT_FALSE(bad_space.has_value());
     EXPECT_NE(bad_space.error().what().find("without spaces"),
               std::string::npos);
+  }
+}
+
+TEST(json, direct_candidate_k_enum_fast_writer_and_diag_gc) {
+  // 1. Bounded struct with >=6 fields including floats + non-flag string enum
+  // (exercises write_bounded_struct_outlined + enum fast writer, both in-range
+  // and out-of-range enum values).
+  {
+    CandKTransform tr{};
+    tr.sourceWidth = 1920.0f;
+    tr.sourceHeight = 1080.0f;
+    tr.positionX = 12.5f;
+    tr.rotation = -45.25f;
+    tr.alignment = 5U;
+    tr.boundsType = CandKBounds::SCALE_INNER;
+    tr.cropLeft = -3;
+    tr.cropToBounds = true;
+
+    const std::string direct_js = rfl::json::write(tr);
+    EXPECT_EQ(direct_js, write_via_dom(tr));
+    const auto back = rfl::json::read<CandKTransform>(direct_js);
+    ASSERT_TRUE(back.has_value()) << back.error().what();
+    EXPECT_EQ(back->boundsType, CandKBounds::SCALE_INNER);
+    EXPECT_EQ(back->cropLeft, -3);
+    EXPECT_TRUE(back->cropToBounds);
+
+    // Out-of-range enum value must serialize as quoted integer identically to
+    // DOM writer.
+    tr.boundsType = static_cast<CandKBounds>(99);
+    EXPECT_EQ(rfl::json::write(tr), write_via_dom(tr));
+
+    // UnderlyingEnums processor still writes bare integer.
+    tr.boundsType = CandKBounds::STRETCH;
+    EXPECT_EQ(rfl::json::write<rfl::UnderlyingEnums>(tr),
+              write_via_dom<rfl::UnderlyingEnums>(tr));
+
+    // Non-finite float handling via write_non_finite_double_raw.
+    CandKTransform nan_tr = tr;
+    nan_tr.positionX = std::numeric_limits<float>::quiet_NaN();
+    const std::string nan_allowed =
+        rfl::json::write(nan_tr, rfl::json::allow_inf_and_nan);
+    EXPECT_NE(nan_allowed.find("NaN"), std::string::npos);
+#if RFL_HAS_EXCEPTIONS
+    EXPECT_THROW((void)rfl::json::write(nan_tr), std::runtime_error);
+#endif
+  }
+
+  // 2. Flat-string parent struct + vector of entries embedding outlined bounded
+  // transform + optional enum (engaged and nullopt, default and NoOptionals),
+  // including out-of-range unsigned-underlying enum fallback.
+  {
+    std::vector<CandKSceneItemEntry> items;
+    for (int i = 0; i < 4; ++i) {
+      CandKSceneItemEntry e{};
+      e.sceneItemId = i + 1;
+      e.sourceName = (i == 2) ? "Cam \"A\"\n1" : ("Source_" + std::to_string(i));
+      e.blendMode = (i == 3)
+                        ? static_cast<CandKBlend>(200)
+                        : ((i % 2 == 0) ? CandKBlend::NORMAL
+                                        : CandKBlend::ADDITIVE);
+      if (i % 2 == 1) e.optBounds = CandKBounds::STRETCH;
+      e.transform.sourceWidth = 1280.0f;
+      e.transform.boundsType =
+          (i == 3) ? static_cast<CandKBounds>(-7) : CandKBounds::NONE;
+      e.enabled = (i != 1);
+      items.push_back(std::move(e));
+    }
+    EXPECT_EQ(rfl::json::write(items), write_via_dom(items));
+    EXPECT_EQ(rfl::json::write<rfl::NoOptionals>(items),
+              write_via_dom<rfl::NoOptionals>(items));
+
+    // Reused output string write_into spill + shrink exercise.
+    std::string out(5000, 'x');
+    rfl::json::write(items, out);
+    EXPECT_EQ(out, write_via_dom(items));
+  }
+
+  // 3. Bytestring & Generic diagnostics still report exact field errors via
+  // CustomBase (after removing them from resolve_diag_field_fn's hard switch).
+  {
+    const auto bad_b64 = rfl::json::read<CandKDiagGenericAndBytes>(
+        R"({"blob":123,"payload":{"ok":true},"seq":1})");
+    ASSERT_FALSE(bad_b64.has_value());
+    EXPECT_NE(bad_b64.error().what().find("blob"), std::string::npos);
+    EXPECT_NE(bad_b64.error().what().find("Base64"), std::string::npos);
+
+    const auto bad_b64_chars = rfl::json::read<CandKDiagGenericAndBytes>(
+        R"({"blob":"not valid base64!!!","payload":1,"seq":2})");
+    ASSERT_FALSE(bad_b64_chars.has_value());
+    EXPECT_NE(bad_b64_chars.error().what().find("blob"), std::string::npos);
+
+    const auto missing_generic = rfl::json::read<CandKDiagGenericAndBytes>(
+        R"({"blob":"aGVsbG8=","seq":3})");
+    ASSERT_FALSE(missing_generic.has_value());
+    EXPECT_NE(missing_generic.error().what().find("payload"),
+              std::string::npos);
+
+    const auto ok_gb = rfl::json::read<CandKDiagGenericAndBytes>(
+        R"({"blob":"aGVsbG8=","payload":{"k":[1,2]},"seq":3})");
+    ASSERT_TRUE(ok_gb.has_value()) << ok_gb.error().what();
+    EXPECT_EQ(ok_gb->seq, 3);
   }
 }
 

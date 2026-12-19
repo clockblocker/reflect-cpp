@@ -87,20 +87,18 @@ enum class DirectDiagFieldKind : std::uint8_t {
   U32 = 11,
   U64 = 12,
   String = 13,
-  Bytestring = 14,
-  Generic = 15,
-  OptRaw = 16,
-  OptString = 17,
-  OptBool = 18,
-  OptDouble = 19,
-  OptI32 = 20,
-  OptI64 = 21,
-  OptU32 = 22,
-  OptU64 = 23,
-  NonEmptyString = 24,
-  OptNonEmptyString = 25,
-  NonNegI64 = 26,
-  OptNonNegI64 = 27,
+  OptRaw = 14,
+  OptString = 15,
+  OptBool = 16,
+  OptDouble = 17,
+  OptI32 = 18,
+  OptI64 = 19,
+  OptU32 = 20,
+  OptU64 = 21,
+  NonEmptyString = 22,
+  OptNonEmptyString = 23,
+  NonNegI64 = 24,
+  OptNonNegI64 = 25,
   CustomBase = 0x80U,
 };
 
@@ -1033,10 +1031,6 @@ struct DirectJsonDiag {
       } else if constexpr (std::is_same_v<U, std::string> ||
                            direct::is_filepath_v<U>) {
         return DirectDiagFieldKind::String;
-      } else if constexpr (std::is_same_v<U, Bytestring>) {
-        return DirectDiagFieldKind::Bytestring;
-      } else if constexpr (std::is_same_v<U, Generic>) {
-        return DirectDiagFieldKind::Generic;
       } else if constexpr ((rfl::internal::DirectKnownValidatorTrait<U>::value ==
                                 rfl::internal::DirectKnownValidatorKind::
                                     NonEmptyString ||

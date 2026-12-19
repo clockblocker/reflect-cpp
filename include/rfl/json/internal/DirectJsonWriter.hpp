@@ -548,9 +548,7 @@ struct DirectJsonWriter {
       return std::string(tmp, static_cast<std::size_t>(end - tmp));
     } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> &&
                          !rfl::internal::has_reflection_type_v<U> &&
-                         !direct::has_effective_write_reflector_v<U> &&
-                         direct_max_serialized_bytes<U, ProcessorsType>() ==
-                             0U) {
+                         !direct::has_effective_write_reflector_v<U>) {
       if constexpr (direct_struct_flat_str_fixed_v<U, ProcessorsType>() > 0U) {
         return write_direct_to_string_driver(
             &DirectJsonFastWriters<ProcessorsType>::
