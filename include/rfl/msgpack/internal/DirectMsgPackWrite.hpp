@@ -524,13 +524,14 @@ struct DirectMsgPackWrite {
             std::index_sequence<_is...>) consteval {
           struct Entry {
             std::uint32_t key_offset = 0;
-            std::uint16_t key_size = 0;
+            std::size_t key_size = 0;
             MpFieldKind kind = MpFieldKind::Custom;
             std::uint8_t flags = 0;
             bool skip_completely = false;
           };
           std::array<Entry, kN> arr{};
-          std::uint32_t blob_off = 0;
+          std::size_t blob_off = 0;
+          bool key_overflow = false;
           (([&]() {
              using CleanF = std::remove_cvref_t<Fs>;
              if constexpr (M::kMetaSkipWriteMask.template test_c<_is>()) {
@@ -553,11 +554,18 @@ struct DirectMsgPackWrite {
                  arr[_is].kind = MpFieldKind::SkipField;
                  arr[_is].skip_completely = true;
                } else {
-                 const std::size_t ksz =
-                     mp_encoded_str_size(Names::names_[_is].size());
-                 arr[_is].key_offset = blob_off;
-                 arr[_is].key_size = static_cast<std::uint16_t>(ksz);
-                 blob_off += static_cast<std::uint32_t>(ksz);
+                 const std::size_t name_len = Names::names_[_is].size();
+                 const std::size_t ksz = mp_encoded_str_size(name_len);
+                 constexpr std::size_t kU32Max =
+                     (std::numeric_limits<std::uint32_t>::max)();
+                 if (name_len > kU32Max || ksz > kU32Max ||
+                     blob_off > kU32Max - ksz) {
+                   key_overflow = true;
+                 } else {
+                   arr[_is].key_offset = static_cast<std::uint32_t>(blob_off);
+                   arr[_is].key_size = ksz;
+                   blob_off += ksz;
+                 }
                  if constexpr (kIsSkipSer) {
                    arr[_is].kind = MpFieldKind::SkipField;
                    arr[_is].flags = kMpWriteAlwaysEmit | kMpWriteNullInstead;
@@ -579,13 +587,17 @@ struct DirectMsgPackWrite {
             std::uint32_t max_fixed_bytes = 0;
             std::uint16_t fixed_emit_count = 0;
             bool all_fixed_emit = true;
+            bool size_overflow = false;
           };
           Result r{};
           r.entries = arr;
-          r.total_key_bytes = blob_off;
+          r.total_key_bytes = static_cast<std::uint32_t>(blob_off);
           r.all_fixed_emit = (kPosExtra < 0);
+          r.size_overflow = key_overflow;
           std::uint16_t cnt = 0;
-          std::uint32_t max_fixed = 0;
+          std::size_t max_fixed = 0;
+          constexpr std::size_t kU32Max =
+              (std::numeric_limits<std::uint32_t>::max)();
           for (std::size_t i = 0; i < kN; ++i) {
             if (arr[i].skip_completely ||
                 arr[i].kind == MpFieldKind::ExtraFields) {
@@ -596,15 +608,24 @@ struct DirectMsgPackWrite {
             if ((arr[i].flags & kMpWriteNullablePtr) != 0U && val_fixed < 1U) {
               val_fixed = 1U;
             }
-            max_fixed += static_cast<std::uint32_t>(arr[i].key_size) + val_fixed;
+            const std::size_t add = arr[i].key_size + val_fixed;
+            if (add > kU32Max - 64U || max_fixed > (kU32Max - 64U) - add) {
+              r.size_overflow = true;
+            } else {
+              max_fixed += add;
+            }
             if ((arr[i].flags & kMpWriteAlwaysEmit) == 0U) {
               r.all_fixed_emit = false;
             }
           }
-          r.max_fixed_bytes = max_fixed;
+          r.max_fixed_bytes = static_cast<std::uint32_t>(max_fixed);
           r.fixed_emit_count = cnt;
           return r;
         }(FlatList{}, std::make_index_sequence<kN>{});
+
+    static_assert(!kFieldInfo.size_overflow,
+                  "Direct MessagePack struct key/plan byte size exceeds "
+                  "32-bit MessagePack limits.");
 
     static constexpr bool kAnyPtrAdjust =
         []<class... Fs, std::size_t... _is>(
@@ -676,7 +697,9 @@ struct DirectMsgPackWrite {
              const auto& e = kFieldInfo.entries[_is];
              MpWriteFieldDesc d{};
              d.key_offset = e.key_offset;
-             d.key_size = e.key_size;
+             d.key_size = (e.key_size >= kMpWriteWideKeySize)
+                              ? kMpWriteWideKeySize
+                              : static_cast<std::uint16_t>(e.key_size);
              d.kind = e.kind;
              d.flags = e.flags;
              if constexpr (kFieldInfo.entries[_is].kind ==
@@ -715,13 +738,14 @@ struct DirectMsgPackWrite {
             std::index_sequence<_is...>) consteval {
           struct Entry {
             std::uint32_t key_offset = 0;
-            std::uint16_t key_size = 0;
+            std::size_t key_size = 0;
             MpFieldKind kind = MpFieldKind::Custom;
             std::uint8_t flags = 0;
             bool skip_completely = false;
           };
           std::array<Entry, kN> arr{};
-          std::uint32_t blob_off = 0;
+          std::size_t blob_off = 0;
+          bool key_overflow = false;
           (([&]() {
              using CleanF = std::remove_cvref_t<Fs>;
              if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
@@ -739,10 +763,18 @@ struct DirectMsgPackWrite {
                  arr[_is].kind = MpFieldKind::SkipField;
                  arr[_is].skip_completely = true;
                } else {
-                 const std::size_t ksz = mp_encoded_str_size(kNames[_is].size());
-                 arr[_is].key_offset = blob_off;
-                 arr[_is].key_size = static_cast<std::uint16_t>(ksz);
-                 blob_off += static_cast<std::uint32_t>(ksz);
+                 const std::size_t name_len = kNames[_is].size();
+                 const std::size_t ksz = mp_encoded_str_size(name_len);
+                 constexpr std::size_t kU32Max =
+                     (std::numeric_limits<std::uint32_t>::max)();
+                 if (name_len > kU32Max || ksz > kU32Max ||
+                     blob_off > kU32Max - ksz) {
+                   key_overflow = true;
+                 } else {
+                   arr[_is].key_offset = static_cast<std::uint32_t>(blob_off);
+                   arr[_is].key_size = ksz;
+                   blob_off += ksz;
+                 }
                  if constexpr (kIsSkipSer) {
                    arr[_is].kind = MpFieldKind::SkipField;
                    arr[_is].flags = kMpWriteAlwaysEmit | kMpWriteNullInstead;
@@ -764,13 +796,17 @@ struct DirectMsgPackWrite {
             std::uint32_t max_fixed_bytes = 0;
             std::uint16_t fixed_emit_count = 0;
             bool all_fixed_emit = true;
+            bool size_overflow = false;
           };
           Result r{};
           r.entries = arr;
-          r.total_key_bytes = blob_off;
+          r.total_key_bytes = static_cast<std::uint32_t>(blob_off);
           r.all_fixed_emit = (kPosExtra < 0);
+          r.size_overflow = key_overflow;
           std::uint16_t cnt = 0;
-          std::uint32_t max_fixed = 0;
+          std::size_t max_fixed = 0;
+          constexpr std::size_t kU32Max =
+              (std::numeric_limits<std::uint32_t>::max)();
           for (std::size_t i = 0; i < kN; ++i) {
             if (arr[i].skip_completely ||
                 arr[i].kind == MpFieldKind::ExtraFields) {
@@ -781,15 +817,24 @@ struct DirectMsgPackWrite {
             if ((arr[i].flags & kMpWriteNullablePtr) != 0U && val_fixed < 1U) {
               val_fixed = 1U;
             }
-            max_fixed += static_cast<std::uint32_t>(arr[i].key_size) + val_fixed;
+            const std::size_t add = arr[i].key_size + val_fixed;
+            if (add > kU32Max - 64U || max_fixed > (kU32Max - 64U) - add) {
+              r.size_overflow = true;
+            } else {
+              max_fixed += add;
+            }
             if ((arr[i].flags & kMpWriteAlwaysEmit) == 0U) {
               r.all_fixed_emit = false;
             }
           }
-          r.max_fixed_bytes = max_fixed;
+          r.max_fixed_bytes = static_cast<std::uint32_t>(max_fixed);
           r.fixed_emit_count = cnt;
           return r;
         }(ValueList{}, std::make_index_sequence<kN>{});
+
+    static_assert(!kFieldInfo.size_overflow,
+                  "Direct MessagePack NamedTuple key/plan byte size exceeds "
+                  "32-bit MessagePack limits.");
 
     static constexpr std::size_t kBlobCap =
         kFieldInfo.total_key_bytes > 0U ? kFieldInfo.total_key_bytes : 1U;
@@ -851,7 +896,9 @@ struct DirectMsgPackWrite {
              const auto& e = kFieldInfo.entries[_is];
              MpWriteFieldDesc d{};
              d.key_offset = e.key_offset;
-             d.key_size = e.key_size;
+             d.key_size = (e.key_size >= kMpWriteWideKeySize)
+                              ? kMpWriteWideKeySize
+                              : static_cast<std::uint16_t>(e.key_size);
              d.kind = e.kind;
              d.flags = e.flags;
              if constexpr (kFieldInfo.entries[_is].kind ==
@@ -968,6 +1015,14 @@ struct DirectMsgPackWrite {
           make_packed_mp_str<kDisc.size()>(kDisc);
       static constexpr auto kPackedTag =
           make_packed_mp_str<kTagName.size()>(kTagName);
+      static_assert(
+          kDisc.size() <= (std::numeric_limits<std::uint32_t>::max)() &&
+              kTagName.size() <= (std::numeric_limits<std::uint32_t>::max)() &&
+              kPackedDisc.kSize <=
+                  (std::numeric_limits<std::uint32_t>::max)() &&
+              kPackedTag.kSize <= (std::numeric_limits<std::uint32_t>::max)(),
+          "Direct MessagePack tagged union discriminator/tag exceeds 32-bit "
+          "MessagePack limits.");
       static constexpr MpTaggedPrefix kPrefix{
           kPackedDisc.data.data(),
           static_cast<std::uint32_t>(kPackedDisc.kSize),

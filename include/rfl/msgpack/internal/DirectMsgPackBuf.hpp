@@ -271,6 +271,13 @@ inline constexpr std::uint8_t kMpWriteAlwaysEmit = 0x01U;
 inline constexpr std::uint8_t kMpWriteNullInstead = 0x02U;
 inline constexpr std::uint8_t kMpWriteNullablePtr = 0x04U;
 
+/// Sentinel stored in `MpWriteFieldDesc::key_size` when a field's encoded
+/// MessagePack key length is `>= 0xFFFF` bytes (name length `>= 65532`).
+/// Runtime writers decode the exact byte length from the self-delimited
+/// MessagePack `str16`/`str32` header in `keys_blob`, keeping ordinary DTOs
+/// compact with zero extra descriptor bytes.
+inline constexpr std::uint16_t kMpWriteWideKeySize = 0xFFFFU;
+
 using MpWriteCustomFn = void (*)(DirectMsgPackBuf& _buf, const void* _ptr);
 using MpIsEmptyFn = bool (*)(const void* _ptr);
 using MpExtraCountFn = std::size_t (*)(const void* _extra_ptr);

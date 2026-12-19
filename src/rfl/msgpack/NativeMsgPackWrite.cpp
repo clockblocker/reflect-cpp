@@ -183,6 +183,30 @@ RFL_ALWAYS_INLINE std::byte* put_map_header_at(std::byte* _p,
   return _p + 5;
 }
 
+RFL_COLD RFL_NOINLINE std::size_t mp_decode_wide_key_size(
+    const std::byte* const _p) noexcept {
+  const auto b = static_cast<std::uint8_t>(_p[0]);
+  if (b == 0xdaU) {
+    return 3U + static_cast<std::size_t>(load_be16(_p + 1));
+  }
+  if (b == 0xdbU) {
+    return 5U + static_cast<std::size_t>(load_be32(_p + 1));
+  }
+  if (b == 0xd9U) {
+    return 2U + static_cast<std::size_t>(static_cast<std::uint8_t>(_p[1]));
+  }
+  return 1U + static_cast<std::size_t>(b & 0x1fU);
+}
+
+RFL_ALWAYS_INLINE std::size_t mp_resolve_key_size(
+    const std::uint16_t _stored_size,
+    const std::byte* const _key_ptr) noexcept {
+  if (_stored_size != kMpWriteWideKeySize) [[likely]] {
+    return _stored_size;
+  }
+  return mp_decode_wide_key_size(_key_ptr);
+}
+
 RFL_ALWAYS_INLINE std::byte* copy_key_fast(std::byte* _dst,
                                            const std::byte* _src,
                                            const std::size_t _len) noexcept {
@@ -758,7 +782,8 @@ RFL_COLD RFL_NOINLINE void mp_write_struct_records(
       const std::size_t bit = static_cast<std::size_t>(std::countr_zero(m));
       m &= (m - 1ULL);
       const std::size_t i = (w << 6) | bit;
-      _buf.append_bytes(keys_blob + fields[i].key_offset, fields[i].key_size);
+      const std::byte* const kp = keys_blob + fields[i].key_offset;
+      _buf.append_bytes(kp, mp_resolve_key_size(fields[i].key_size, kp));
     }
   }
   if (pos_extra >= 0 && extra_ops && extra_ops->extra_keys_fn) {
@@ -1360,7 +1385,8 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
     }
     const auto& fd = fields[i];
     if (fd.key_size == 0U) continue;
-    p = copy_key_fast(p, keys_blob + fd.key_offset, fd.key_size);
+    const std::byte* const kp = keys_blob + fd.key_offset;
+    p = copy_key_fast(p, kp, mp_resolve_key_size(fd.key_size, kp));
     if ((fd.flags & kMpWriteNullInstead) != 0U) [[unlikely]] {
       if (fd.kind == MpFieldKind::SkipField || _ptrs[i] == nullptr) {
         *p++ = std::byte{0xc0};

@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <variant>
 #include <rfl.hpp>
+#include <rfl/WireMetadata.hpp>
 #include <rfl/msgpack/Raw.hpp>
 #include <rfl/msgpack/native.hpp>
 #include <rfl/msgpack/transcode.hpp>
@@ -3060,6 +3061,220 @@ TEST(MsgPackDirectTableTest, Pass8PackedEnumDedupCustomAndWriteUnwrap) {
     EXPECT_EQ(gen_nulls->get("requiredName").value().to_string().value(),
               "OnlyReq");
     EXPECT_EQ(gen_nulls->get("port").value().to_int().value(), 4455);
+  }
+}
+
+template <std::size_t _kLen>
+struct WideKeyFixedDto {
+  int value = 0;
+  int tail = 0;
+};
+
+struct WideKeyCondDto {
+  std::string prefix;
+  std::optional<int> wide;
+  int tail = 0;
+};
+
+struct WideKeyAggDto {
+  int first = 0;
+  int second = 0;
+  int tail = 0;
+};
+
+struct WideKeyExtraDto {
+  int id = 0;
+  rfl::ExtraFields<int> extra;
+};
+
+template <std::size_t _kLen, char _kCh>
+inline constexpr std::array<char, _kLen> kWideKeyChars = []() consteval {
+  std::array<char, _kLen> arr{};
+  arr.fill(_kCh);
+  return arr;
+}();
+
+}  // namespace test_rpc_msgpack
+
+namespace rfl {
+
+template <std::size_t _kLen>
+struct WireMetadata<test_rpc_msgpack::WideKeyFixedDto<_kLen>> {
+  static constexpr FieldWireMeta fields[1] = {
+      {.name = "value",
+       .rename = std::string_view(
+           test_rpc_msgpack::kWideKeyChars<_kLen, 'k'>.data(), _kLen)},
+  };
+};
+
+template <>
+struct WireMetadata<test_rpc_msgpack::WideKeyCondDto> {
+  static constexpr FieldWireMeta fields[] = {
+      {.name = "wide",
+       .rename = std::string_view(
+           test_rpc_msgpack::kWideKeyChars<65533U, 'w'>.data(), 65533U)},
+  };
+};
+
+template <>
+struct WireMetadata<test_rpc_msgpack::WideKeyAggDto> {
+  static constexpr FieldWireMeta fields[] = {
+      {.name = "first",
+       .rename = std::string_view(
+           test_rpc_msgpack::kWideKeyChars<40000U, 'a'>.data(), 40000U)},
+      {.name = "second",
+       .rename = std::string_view(
+           test_rpc_msgpack::kWideKeyChars<40000U, 'b'>.data(), 40000U)},
+  };
+};
+
+}  // namespace rfl
+
+namespace test_rpc_msgpack {
+
+TEST(MsgPackDirectTableTest, WideFieldKeysMapAndRecordsParity) {
+  namespace mp = rfl::msgpack::native;
+
+  auto make_expected_key = [](const std::size_t _len,
+                              const char _ch) -> std::string {
+    std::string out;
+    if (_len <= 31U) {
+      out.push_back(static_cast<char>(0xa0U | _len));
+    } else if (_len <= 0xffU) {
+      out.push_back(static_cast<char>(0xd9U));
+      out.push_back(static_cast<char>(_len));
+    } else if (_len <= 0xffffU) {
+      out.push_back(static_cast<char>(0xdaU));
+      out.push_back(static_cast<char>((_len >> 8U) & 0xffU));
+      out.push_back(static_cast<char>(_len & 0xffU));
+    } else {
+      out.push_back(static_cast<char>(0xdbU));
+      out.push_back(static_cast<char>((_len >> 24U) & 0xffU));
+      out.push_back(static_cast<char>((_len >> 16U) & 0xffU));
+      out.push_back(static_cast<char>((_len >> 8U) & 0xffU));
+      out.push_back(static_cast<char>(_len & 0xffU));
+    }
+    out.append(_len, _ch);
+    return out;
+  };
+
+  // 1. Fixed-emit structs across the uint16_t encoded-key boundary:
+  //    65532 (encoded 65535 -> wide sentinel), 65533 (encoded 65536 -> would
+  //    wrap to 0 without wide sentinel), 65536 (str32, encoded 65541).
+  auto check_fixed = [&]<std::size_t _kLen>() {
+    using Dto = WideKeyFixedDto<_kLen>;
+    using WHolder = mp::internal::DirectMsgPackWrite<
+        rfl::Processors<>>::template PlanHolder<Dto>;
+    static_assert(WHolder::kBundled.descs[0].key_size ==
+                  mp::internal::kMpWriteWideKeySize);
+    static_assert(WHolder::kBundled.descs[1].key_size == 5U);
+
+    const std::string enc_k = make_expected_key(_kLen, 'k');
+    for (const bool records : {false, true}) {
+      std::string want;
+      if (records) {
+        want.append("\xd4\x72\x40\x92", 4U);
+        want.append(enc_k);
+        want.append("\xa4tail\x2a\x07", 7U);
+      } else {
+        want.push_back(static_cast<char>(0x82U));
+        want.append(enc_k);
+        want.append("\x2a\xa4tail\x07", 7U);
+      }
+
+      std::string got;
+      mp::write_into(Dto{42, 7}, got,
+                     mp::WriteOptions{.msgpackr_records = records});
+      ASSERT_EQ(got.size(), want.size()) << "len=" << _kLen << " rec=" << records;
+      EXPECT_EQ(got, want) << "len=" << _kLen << " rec=" << records;
+
+      const auto rt = mp::read<Dto>(
+          std::string_view(got), mp::ReadOptions{.allow_msgpackr_records = true});
+      ASSERT_TRUE(rt.has_value()) << rt.error().what();
+      EXPECT_EQ(rt->value, 42);
+      EXPECT_EQ(rt->tail, 7);
+    }
+  };
+  check_fixed.template operator()<65532U>();
+  check_fixed.template operator()<65533U>();
+  check_fixed.template operator()<65536U>();
+
+  // 2. Conditional-emit struct (!all_fixed_emit) with dynamic string prefix
+  //    preceding an optional 65533-byte key (engaged + omitted), maps & records
+  {
+    const std::string enc_w = make_expected_key(65533U, 'w');
+    for (const bool records : {false, true}) {
+      const mp::WriteOptions wopts{.msgpackr_records = records};
+      const mp::ReadOptions ropts{.allow_msgpackr_records = true};
+
+      WideKeyCondDto full{std::string(5000U, 'p'), 19, 88};
+      std::string wire_full;
+      mp::write_into(full, wire_full, wopts);
+      EXPECT_NE(wire_full.find(enc_w), std::string::npos) << "rec=" << records;
+      const auto dec_full =
+          mp::read<WideKeyCondDto>(std::string_view(wire_full), ropts);
+      ASSERT_TRUE(dec_full.has_value()) << dec_full.error().what();
+      EXPECT_EQ(dec_full->prefix, full.prefix);
+      EXPECT_EQ(dec_full->wide, 19);
+      EXPECT_EQ(dec_full->tail, 88);
+
+      // Omitted wide optional: wide key must NOT appear on wire
+      WideKeyCondDto sparse{"hi", std::nullopt, 5};
+      std::string got_sparse;
+      mp::write_into(sparse, got_sparse, wopts);
+      EXPECT_LT(got_sparse.size(), 64U);
+      const auto dec_sparse =
+          mp::read<WideKeyCondDto>(std::string_view(got_sparse), ropts);
+      ASSERT_TRUE(dec_sparse.has_value()) << dec_sparse.error().what();
+      EXPECT_EQ(dec_sparse->prefix, "hi");
+      EXPECT_FALSE(dec_sparse->wide.has_value());
+      EXPECT_EQ(dec_sparse->tail, 5);
+    }
+  }
+
+  // 3. Aggregate total_key_bytes > 65535 across multiple sub-64KiB keys
+  {
+    using WHolder = mp::internal::DirectMsgPackWrite<
+        rfl::Processors<>>::template PlanHolder<WideKeyAggDto>;
+    static_assert(WHolder::kBundled.plan.all_keys_size == 80011U);
+    for (const bool records : {false, true}) {
+      const auto wire = mp::write(WideKeyAggDto{11, 22, 33},
+                                  mp::WriteOptions{.msgpackr_records = records});
+      const auto dec = mp::read<WideKeyAggDto>(
+          wire, mp::ReadOptions{.allow_msgpackr_records = true});
+      ASSERT_TRUE(dec.has_value()) << dec.error().what();
+      EXPECT_EQ(dec->first, 11);
+      EXPECT_EQ(dec->second, 22);
+      EXPECT_EQ(dec->tail, 33);
+    }
+  }
+
+  // 4. Dynamic maps & ExtraFields with 65536-byte keys (maps + records)
+  {
+    const std::string k65536(65536U, 'z');
+    for (const bool records : {false, true}) {
+      const mp::WriteOptions wopts{.msgpackr_records = records};
+      const mp::ReadOptions ropts{.allow_msgpackr_records = true};
+
+      std::map<std::string, int> dyn;
+      dyn[k65536] = 123;
+      dyn["short"] = 456;
+      const auto dyn_wire = mp::write(dyn, wopts);
+      const auto dyn_dec =
+          mp::read<std::map<std::string, int>>(dyn_wire, ropts);
+      ASSERT_TRUE(dyn_dec.has_value()) << dyn_dec.error().what();
+      EXPECT_EQ(dyn_dec->at(k65536), 123);
+      EXPECT_EQ(dyn_dec->at("short"), 456);
+
+      WideKeyExtraDto ex;
+      ex.id = 9;
+      ex.extra[k65536] = 77;
+      const auto ex_wire = mp::write(ex, wopts);
+      const auto ex_dec = mp::read<WideKeyExtraDto>(ex_wire, ropts);
+      ASSERT_TRUE(ex_dec.has_value()) << ex_dec.error().what();
+      EXPECT_EQ(ex_dec->id, 9);
+      EXPECT_EQ(ex_dec->extra.get(k65536).value(), 77);
+    }
   }
 }
 
