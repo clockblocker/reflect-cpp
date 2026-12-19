@@ -198,8 +198,25 @@ RFL_COLD RFL_NOINLINE std::size_t mp_decode_wide_key_size(
   return 1U + static_cast<std::size_t>(b & 0x1fU);
 }
 
+RFL_ALWAYS_INLINE std::uint8_t load_u8_at(const std::byte* const _p) noexcept {
+  return static_cast<std::uint8_t>(*_p);
+}
+
+RFL_ALWAYS_INLINE std::uint32_t load_u32_at(const std::byte* const _p) noexcept {
+  std::uint32_t v = 0;
+  std::memcpy(&v, _p, sizeof(v));
+  return v;
+}
+
+RFL_ALWAYS_INLINE MpWriteFieldDesc load_write_desc(
+    const std::byte* const _fields_raw, const std::size_t _i) noexcept {
+  MpWriteFieldDesc fd{};
+  std::memcpy(&fd, _fields_raw + _i * sizeof(MpWriteFieldDesc), sizeof(fd));
+  return fd;
+}
+
 RFL_ALWAYS_INLINE std::size_t mp_resolve_key_size(
-    const std::uint16_t _stored_size,
+    const std::uint8_t _stored_size,
     const std::byte* const _key_ptr) noexcept {
   if (_stored_size != kMpWriteWideKeySize) [[likely]] {
     return _stored_size;
@@ -291,11 +308,10 @@ RFL_COLD RFL_NOINLINE std::byte* write_raw_in_reg_slow(
   return _buf.ptr;
 }
 
-bool mp_field_is_empty(const MpWriteFieldDesc& _fd, const void* _ptr) {
-  if ((_fd.flags & kMpWriteNullablePtr) != 0U) {
-    return _ptr == nullptr;
-  }
-  switch (_fd.kind) {
+RFL_COLD RFL_NOINLINE bool mp_field_is_empty(
+    const MpFieldKind _kind, const std::uint8_t _custom_idx,
+    const MpWriteCustomOps* const _custom_ops, const void* _ptr) {
+  switch (_kind) {
     case MpFieldKind::SkipField:
       return true;
     case MpFieldKind::OptBool:
@@ -354,16 +370,19 @@ bool mp_field_is_empty(const MpWriteFieldDesc& _fd, const void* _ptr) {
     case MpFieldKind::PresOptU64:
     case MpFieldKind::PresOptString:
       return false;
-    case MpFieldKind::Custom:
-      return _fd.is_empty_fn ? _fd.is_empty_fn(_ptr) : false;
+    case MpFieldKind::Custom: {
+      const auto fn =
+          _custom_ops ? _custom_ops[_custom_idx].is_empty_fn : nullptr;
+      return fn ? fn(_ptr) : false;
+    }
     default:
       return false;
   }
 }
 
-RFL_NOINLINE void mp_write_field_value_records(DirectMsgPackBuf& _buf,
-                                               const MpWriteFieldDesc& _fd,
-                                               const void* _ptr) {
+RFL_NOINLINE void mp_write_field_value_records(
+    DirectMsgPackBuf& _buf, const MpWriteFieldDesc& _fd,
+    const MpWriteCustomOps* const _custom_ops, const void* _ptr) {
   if (_ptr == nullptr ||
       ((_fd.flags & kMpWriteNullInstead) != 0U &&
        _fd.kind == MpFieldKind::SkipField)) [[unlikely]] {
@@ -720,7 +739,7 @@ RFL_NOINLINE void mp_write_field_value_records(DirectMsgPackBuf& _buf,
       return;
     }
     case MpFieldKind::Custom:
-      _fd.write_fn(_buf, _ptr);
+      _custom_ops[_fd.custom_idx].write_fn(_buf, _ptr);
       return;
     case MpFieldKind::SkipField:
     case MpFieldKind::ExtraFields:
@@ -729,28 +748,34 @@ RFL_NOINLINE void mp_write_field_value_records(DirectMsgPackBuf& _buf,
 }
 
 RFL_COLD RFL_NOINLINE void mp_write_struct_records(
-    DirectMsgPackBuf& _buf, const MpWritePlan* _plan, const void* const* _ptrs,
-    const MpTaggedPrefix* _prefix) {
-  const std::size_t n = _plan->num_fields;
-  const MpWriteFieldDesc* const fields = _plan->fields_ptr();
-  const std::byte* const keys_blob = _plan->keys_ptr();
-  const MpWriteExtraOps* const extra_ops = _plan->extra_ops_ptr();
+    DirectMsgPackBuf& _buf, const std::byte* _plan_blob,
+    const void* const* _ptrs, const MpWriteCustomArg _custom,
+    const MpWriteExtraOps* _extra_ops, const MpTaggedPrefix* _prefix) {
+  MpWritePlan plan{};
+  std::memcpy(&plan, _plan_blob, sizeof(plan));
+  const MpWriteCustomOps single_ops{
+      plan.has_custom == 2U ? _custom.single_fn : nullptr, nullptr};
+  const MpWriteCustomOps* const custom_ops =
+      plan.has_custom == 2U ? &single_ops : _custom.ops;
+  const std::size_t n = plan.num_fields;
+  const std::byte* const fields_raw = _plan_blob + sizeof(MpWritePlan);
+  const std::byte* const keys_blob = fields_raw + n * sizeof(MpWriteFieldDesc);
   const std::size_t prefix_count = _prefix ? 1U : 0U;
 
-  if (_plan->all_fixed_emit) {
-    const std::size_t total = prefix_count + _plan->fixed_emit_count;
+  if (plan.all_fixed_emit != 0U) {
+    const std::size_t total = prefix_count + plan.fixed_emit_count;
     _buf.write_record_prefix(total);
     if (_prefix) {
       _buf.append_bytes(_prefix->key_bytes, _prefix->key_size);
     }
-    _buf.append_bytes(keys_blob, _plan->all_keys_size);
+    _buf.append_bytes(keys_blob, plan.all_keys_size);
     if (_prefix) {
       _buf.append_bytes(_prefix->val_bytes, _prefix->val_size);
     }
     for (std::size_t i = 0; i < n; ++i) {
-      const auto& fd = fields[i];
+      const MpWriteFieldDesc fd = load_write_desc(fields_raw, i);
       if (fd.key_size == 0U) continue;
-      mp_write_field_value_records(_buf, fd, _ptrs[i]);
+      mp_write_field_value_records(_buf, fd, custom_ops, _ptrs[i]);
     }
     return;
   }
@@ -758,18 +783,24 @@ RFL_COLD RFL_NOINLINE void mp_write_struct_records(
   std::uint64_t emit_mask[2] = {0ULL, 0ULL};
   std::size_t emit_count = prefix_count;
   for (std::size_t i = 0; i < n; ++i) {
-    const auto& fd = fields[i];
+    const MpWriteFieldDesc fd = load_write_desc(fields_raw, i);
     if (fd.kind == MpFieldKind::ExtraFields || fd.key_size == 0U) continue;
-    const bool should_emit = ((fd.flags & kMpWriteAlwaysEmit) != 0U) ||
-                             !mp_field_is_empty(fd, _ptrs[i]);
+    bool should_emit = false;
+    if ((fd.flags & kMpWriteAlwaysEmit) != 0U) {
+      should_emit = true;
+    } else if ((fd.flags & kMpWriteNullablePtr) != 0U) {
+      should_emit = (_ptrs[i] != nullptr);
+    } else {
+      should_emit = !mp_field_is_empty(fd.kind, fd.custom_idx, custom_ops, _ptrs[i]);
+    }
     if (should_emit) {
       emit_mask[i >> 6] |= (std::uint64_t{1} << (i & 63U));
       ++emit_count;
     }
   }
-  const int pos_extra = _plan->pos_extra;
-  if (pos_extra >= 0 && extra_ops && extra_ops->extra_count_fn) {
-    emit_count += extra_ops->extra_count_fn(_ptrs[pos_extra]);
+  const int pos_extra = plan.pos_extra;
+  if (pos_extra >= 0 && _extra_ops && _extra_ops->extra_count_fn) {
+    emit_count += _extra_ops->extra_count_fn(_ptrs[pos_extra]);
   }
 
   _buf.write_record_prefix(emit_count);
@@ -782,12 +813,13 @@ RFL_COLD RFL_NOINLINE void mp_write_struct_records(
       const std::size_t bit = static_cast<std::size_t>(std::countr_zero(m));
       m &= (m - 1ULL);
       const std::size_t i = (w << 6) | bit;
-      const std::byte* const kp = keys_blob + fields[i].key_offset;
-      _buf.append_bytes(kp, mp_resolve_key_size(fields[i].key_size, kp));
+      const MpWriteFieldDesc fd = load_write_desc(fields_raw, i);
+      const std::byte* const kp = keys_blob + fd.key_offset;
+      _buf.append_bytes(kp, mp_resolve_key_size(fd.key_size, kp));
     }
   }
-  if (pos_extra >= 0 && extra_ops && extra_ops->extra_keys_fn) {
-    extra_ops->extra_keys_fn(_buf, _ptrs[pos_extra]);
+  if (pos_extra >= 0 && _extra_ops && _extra_ops->extra_keys_fn) {
+    _extra_ops->extra_keys_fn(_buf, _ptrs[pos_extra]);
   }
   if (_prefix) {
     _buf.append_bytes(_prefix->val_bytes, _prefix->val_size);
@@ -798,11 +830,12 @@ RFL_COLD RFL_NOINLINE void mp_write_struct_records(
       const std::size_t bit = static_cast<std::size_t>(std::countr_zero(m));
       m &= (m - 1ULL);
       const std::size_t i = (w << 6) | bit;
-      mp_write_field_value_records(_buf, fields[i], _ptrs[i]);
+      const MpWriteFieldDesc fd = load_write_desc(fields_raw, i);
+      mp_write_field_value_records(_buf, fd, custom_ops, _ptrs[i]);
     }
   }
-  if (pos_extra >= 0 && extra_ops && extra_ops->extra_vals_fn) {
-    extra_ops->extra_vals_fn(_buf, _ptrs[pos_extra]);
+  if (pos_extra >= 0 && _extra_ops && _extra_ops->extra_vals_fn) {
+    _extra_ops->extra_vals_fn(_buf, _ptrs[pos_extra]);
   }
 }
 
@@ -1330,37 +1363,54 @@ void mp_write_vec_arr_f64(DirectMsgPackBuf& _buf, const double* _data,
 // Table-Driven Struct Writer (Single-Loop Standard Map + Outlined Records)
 // ---------------------------------------------------------------------------
 
-void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
+void mp_write_struct_table(DirectMsgPackBuf& _buf, const std::byte* _plan_blob,
                            const void* const* _ptrs,
+                           const MpWriteCustomArg _custom,
+                           const MpWriteExtraOps* _extra_ops,
                            const MpTaggedPrefix* _prefix) {
   if (_buf.msgpackr_records) [[unlikely]] {
-    mp_write_struct_records(_buf, _plan, _ptrs, _prefix);
+    mp_write_struct_records(_buf, _plan_blob, _ptrs, _custom, _extra_ops,
+                            _prefix);
     return;
   }
 
-  const std::size_t n = _plan->num_fields;
-  const MpWriteFieldDesc* const fields = _plan->fields_ptr();
-  const std::byte* const keys_blob = _plan->keys_ptr();
-  const MpWriteExtraOps* const extra_ops = _plan->extra_ops_ptr();
+  MpWritePlan plan{};
+  std::memcpy(&plan, _plan_blob, sizeof(plan));
+  const std::size_t n = plan.num_fields;
+  const std::byte* const fields_raw = _plan_blob + sizeof(MpWritePlan);
+  const std::byte* const keys_blob = fields_raw + n * sizeof(MpWriteFieldDesc);
+  const int pos_extra = plan.pos_extra;
+  const MpWriteExtraOps* const extra_ops = _extra_ops;
   const std::size_t prefix_count = _prefix ? 1U : 0U;
-  const bool all_fixed = _plan->all_fixed_emit;
-  const int pos_extra = _plan->pos_extra;
+  const bool all_fixed = (plan.all_fixed_emit != 0U);
 
   std::uint64_t emit_mask[2] = {0ULL, 0ULL};
-  std::size_t emit_count = prefix_count + _plan->fixed_emit_count;
+  std::size_t emit_count = prefix_count + plan.fixed_emit_count;
   if (!all_fixed) {
     emit_count = prefix_count;
     for (std::size_t i = 0; i < n; ++i) {
-      const auto& fd = fields[i];
-      if (fd.kind == MpFieldKind::ExtraFields || fd.key_size == 0U) continue;
-      const bool should_emit = ((fd.flags & kMpWriteAlwaysEmit) != 0U) ||
-                               !mp_field_is_empty(fd, _ptrs[i]);
+      const std::byte* const fdp = fields_raw + i * sizeof(MpWriteFieldDesc);
+      const std::uint8_t ksz = load_u8_at(fdp + 4U);
+      if (ksz == 0U) continue;
+      const std::uint8_t flags = load_u8_at(fdp + 6U);
+      bool should_emit = false;
+      if ((flags & kMpWriteAlwaysEmit) != 0U) {
+        should_emit = true;
+      } else if ((flags & kMpWriteNullablePtr) != 0U) {
+        should_emit = (_ptrs[i] != nullptr);
+      } else [[unlikely]] {
+        const MpWriteCustomOps* const custom_ops =
+            plan.has_custom == 2U ? nullptr : _custom.ops;
+        should_emit = !mp_field_is_empty(
+            static_cast<MpFieldKind>(load_u8_at(fdp + 5U)),
+            load_u8_at(fdp + 7U), custom_ops, _ptrs[i]);
+      }
       if (should_emit) {
         emit_mask[i >> 6] |= (std::uint64_t{1} << (i & 63U));
         ++emit_count;
       }
     }
-    if (pos_extra >= 0 && extra_ops && extra_ops->extra_count_fn) {
+    if (extra_ops && extra_ops->extra_count_fn) [[unlikely]] {
       emit_count += extra_ops->extra_count_fn(_ptrs[pos_extra]);
     }
   }
@@ -1370,7 +1420,7 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
                  static_cast<std::size_t>(_prefix->val_size))
               : 0U;
   const std::size_t reserve_fixed =
-      static_cast<std::size_t>(_plan->max_fixed_bytes) + 16U;
+      static_cast<std::size_t>(plan.max_fixed_bytes) + 16U;
   _buf.ensure(5U + prefix_bytes + reserve_fixed);
   std::byte* p = put_map_header_at(_buf.ptr, emit_count);
   if (_prefix) [[unlikely]] {
@@ -1383,12 +1433,15 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
         ((emit_mask[i >> 6] & (std::uint64_t{1} << (i & 63U))) == 0ULL)) {
       continue;
     }
-    const auto& fd = fields[i];
-    if (fd.key_size == 0U) continue;
-    const std::byte* const kp = keys_blob + fd.key_offset;
-    p = copy_key_fast(p, kp, mp_resolve_key_size(fd.key_size, kp));
-    if ((fd.flags & kMpWriteNullInstead) != 0U) [[unlikely]] {
-      if (fd.kind == MpFieldKind::SkipField || _ptrs[i] == nullptr) {
+    const std::byte* const fdp = fields_raw + i * sizeof(MpWriteFieldDesc);
+    const std::uint8_t ksz_raw = load_u8_at(fdp + 4U);
+    if (ksz_raw == 0U) continue;
+    const std::byte* const kp = keys_blob + load_u32_at(fdp);
+    p = copy_key_fast(p, kp, mp_resolve_key_size(ksz_raw, kp));
+    const auto kind = static_cast<MpFieldKind>(load_u8_at(fdp + 5U));
+    const std::uint8_t flags = load_u8_at(fdp + 6U);
+    if ((flags & kMpWriteNullInstead) != 0U) [[unlikely]] {
+      if (kind == MpFieldKind::SkipField || _ptrs[i] == nullptr) {
         *p++ = std::byte{0xc0};
         continue;
       }
@@ -1400,7 +1453,7 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
     const std::string* sp = nullptr;
     const Raw* rp = nullptr;
 
-    switch (fd.kind) {
+    switch (kind) {
       case MpFieldKind::Bool: {
         bool v = false;
         std::memcpy(&v, fp, sizeof(v));
@@ -1700,7 +1753,11 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
       }
       case MpFieldKind::Custom:
         _buf.ptr = p;
-        fd.write_fn(_buf, fp);
+        if (plan.has_custom == 2U) {
+          _custom.single_fn(_buf, fp);
+        } else {
+          _custom.ops[load_u8_at(fdp + 7U)].write_fn(_buf, fp);
+        }
         goto sync_and_check;
       case MpFieldKind::SkipField:
       case MpFieldKind::ExtraFields:
@@ -1752,7 +1809,7 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const MpWritePlan* _plan,
   }
 
   _buf.ptr = p;
-  if (!all_fixed && pos_extra >= 0 && extra_ops && extra_ops->extra_pairs_fn) {
+  if (!all_fixed && extra_ops && extra_ops->extra_pairs_fn) [[unlikely]] {
     extra_ops->extra_pairs_fn(_buf, _ptrs[pos_extra]);
   }
 }

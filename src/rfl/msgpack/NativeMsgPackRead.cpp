@@ -158,6 +158,23 @@ RFL_NOINLINE bool rd_str_validated(MpReadCtx& _ctx,
   return true;
 }
 
+RFL_ALWAYS_INLINE bool rd_str_validated_fast(MpReadCtx& _ctx,
+                                             std::string_view& _out) noexcept {
+  if (!_ctx.opts.validate_utf8 && _ctx.p < _ctx.end) [[likely]] {
+    const std::byte* const p0 = _ctx.p;
+    const std::uint8_t b = load_u8(p0);
+    if ((b & 0xe0U) == 0xa0U) [[likely]] {
+      const std::size_t len = b & 0x1fU;
+      if (static_cast<std::size_t>(_ctx.end - (p0 + 1)) >= len) [[likely]] {
+        _out = std::string_view(reinterpret_cast<const char*>(p0 + 1), len);
+        _ctx.p = p0 + 1 + len;
+        return true;
+      }
+    }
+  }
+  return rd_str_validated(_ctx, _out);
+}
+
 RFL_COLD RFL_NOINLINE bool rd_bool_slow(MpReadCtx& _ctx) noexcept {
   if (_ctx.p >= _ctx.end) {
     return set_ctx_err(_ctx, "Unexpected end of MessagePack input");
@@ -624,6 +641,23 @@ RFL_NOINLINE bool rd_map_header_raw(MpReadCtx& _ctx,
   return true;
 }
 
+RFL_ALWAYS_INLINE bool rd_map_header_fast(MpReadCtx& _ctx,
+                                          std::uint32_t& _count) noexcept {
+  if (_ctx.p < _ctx.end && _ctx.depth < _ctx.opts.max_depth) [[likely]] {
+    const std::byte* const p0 = _ctx.p;
+    const std::uint8_t b = load_u8(p0);
+    if ((b & 0xf0U) == 0x80U) [[likely]] {
+      const std::uint32_t cnt = b & 0x0fU;
+      if (cnt <= static_cast<std::size_t>(_ctx.end - (p0 + 1)) / 2U) [[likely]] {
+        _ctx.p = p0 + 1;
+        _count = cnt;
+        return true;
+      }
+    }
+  }
+  return rd_map_header_raw(_ctx, _count);
+}
+
 RFL_ALWAYS_INLINE bool skip_scalar_inline(MpReadCtx& _ctx) {
   if (_ctx.p >= _ctx.end) [[unlikely]] {
     return set_ctx_err(_ctx, "Unexpected end of MessagePack input");
@@ -980,12 +1014,12 @@ bool mp_read_f64(MpReadCtx& _ctx, double& _out) {
 }
 
 bool mp_read_str_view(MpReadCtx& _ctx, std::string_view& _out) {
-  return rd_str_validated(_ctx, _out);
+  return rd_str_validated_fast(_ctx, _out);
 }
 
 bool mp_read_string(MpReadCtx& _ctx, std::string& _out) {
   std::string_view sv;
-  if (!rd_str_validated(_ctx, sv)) return false;
+  if (!rd_str_validated_fast(_ctx, sv)) return false;
   _out.assign(sv.data(), sv.size());
   return true;
 }
@@ -2125,7 +2159,7 @@ RFL_COLD RFL_NOINLINE bool collect_missing_field_errs(
 }
 
 RFL_COLD RFL_NOINLINE void mp_reset_unseen_opt_fields(
-    const MpReadPlan* _plan, const MpReadFieldDesc* const _fields,
+    const MpReadPlan* const _plan, const MpReadFieldDesc* const _fields,
     void* const* _ptrs, const std::uint64_t _rst0, const std::uint64_t _rst1) {
   std::uint64_t custom_rst[2] = {0ULL, 0ULL};
   const std::uint64_t words[2] = {_rst0, _rst1};
@@ -2210,9 +2244,8 @@ RFL_COLD RFL_NOINLINE void mp_reset_unseen_opt_fields(
     }
   }
   if ((custom_rst[0] | custom_rst[1]) != 0ULL) {
-    if (const MpReadAuxOps* const aux = _plan->aux_ops_ptr();
-        aux && aux->reset_unseen_fn) {
-      aux->reset_unseen_fn(_ptrs, custom_rst);
+    if (const MpResetUnseenFn fn = _plan->reset_unseen_fn()) {
+      fn(_ptrs, custom_rst);
     }
   }
 }
@@ -2284,7 +2317,7 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
                           const std::string_view* _ignored_key) {
   const bool check_eof = (_ctx.depth == 0) && _ctx.check_eof_at_depth0;
   std::uint32_t count = 0;
-  if (!rd_map_header_raw(_ctx, count)) return false;
+  if (!rd_map_header_fast(_ctx, count)) return false;
   DepthGuard dg(_ctx.depth);
 
   std::uint64_t seen[2] = {0ULL, 0ULL};
@@ -2297,9 +2330,9 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
   const bool validate_utf8 = _ctx.opts.validate_utf8;
   const int pos_extra = _plan->pos_extra;
   const MpReadFieldDesc* const fields = _plan->fields_ptr();
-  const MpReadCustomFn* const custom_fns = _plan->custom_fns_ptr();
   const std::string_view* const names = _plan->names_ptr();
   const void* const hash_table = _plan->hash_table_ptr();
+  const MpReadCustomFn* const custom_fns = _plan->custom_fns_ptr();
 
   for (std::uint32_t elem = 0; elem < count; ++elem) {
     std::string_view key_sv;
@@ -2353,8 +2386,8 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
     } else if (_ignored_key && key_sv == *_ignored_key) {
       if (!mp_skip_value(_ctx)) return false;
     } else if (pos_extra >= 0) {
-      if (const MpReadAuxOps* const aux = _plan->aux_ops_ptr();
-          aux && aux->extra_read_fn) {
+      const MpReadAuxOps* const aux = _plan->aux_ops_ptr();
+      if (aux && aux->extra_read_fn) {
         const std::byte* const val_start = _ctx.p;
         if (!aux->extra_read_fn(_ctx, _ptrs[pos_extra], key_sv)) [[unlikely]] {
           if (!record_field_err_and_skip(_ctx, key_sv, val_start, fail_fast,
@@ -2380,8 +2413,10 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
     }
   }
 
-  const std::uint64_t miss0 = _plan->required_mask[0] & ~seen[0];
-  const std::uint64_t miss1 = _plan->required_mask[1] & ~seen[1];
+  const MpReadAuxOps* const aux = _plan->aux_ops_ptr();
+  const std::uint64_t miss0 = _plan->required_mask & ~seen[0];
+  const std::uint64_t miss1 =
+      (aux != nullptr) ? (aux->required_mask_hi & ~seen[1]) : 0ULL;
   if ((miss0 | miss1) != 0ULL) [[unlikely]] {
     if (!collect_missing_field_errs(_ctx, names, miss0, miss1, fail_fast,
                                     errs)) {
@@ -2395,8 +2430,9 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
   }
 
   if (!slots_mode) {
-    const std::uint64_t rst0 = _plan->resettable_mask[0] & ~seen[0];
-    const std::uint64_t rst1 = _plan->resettable_mask[1] & ~seen[1];
+    const std::uint64_t rst0 = _plan->resettable_mask & ~seen[0];
+    const std::uint64_t rst1 =
+        (aux != nullptr) ? (aux->resettable_mask_hi & ~seen[1]) : 0ULL;
     if ((rst0 | rst1) != 0ULL) [[unlikely]] {
       mp_reset_unseen_opt_fields(_plan, fields, _ptrs, rst0, rst1);
     }

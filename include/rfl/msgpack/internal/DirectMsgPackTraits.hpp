@@ -135,32 +135,47 @@ struct MpListMayContainEnum<_depth, rfl::internal::MemberTypeList<Ts...>,
       (false || ... || mp_type_may_contain_enum<Ts, _depth, Visited...>());
 };
 
+template <class T>
+inline constexpr bool mp_fast_leaf_no_enum_v = []() consteval {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (std::is_arithmetic_v<U> || std::is_same_v<U, std::string> ||
+                std::is_same_v<U, rfl::msgpack::Raw> ||
+                std::is_same_v<U, Generic> || direct::is_bytestring_v<U> ||
+                direct::is_vectorstring_v<U> || direct::is_filepath_v<U> ||
+                rfl::internal::is_literal_v<U>) {
+    return true;
+  } else if constexpr (direct::is_optional_v<U> || direct::is_omittable_v<U> ||
+                       direct::is_present_v<U> || direct::is_wrapper_v<U> ||
+                       rfl::internal::is_validator_v<U>) {
+    using C = std::remove_cvref_t<direct::single_child_t<U>>;
+    return std::is_arithmetic_v<C> || std::is_same_v<C, std::string> ||
+           std::is_same_v<C, rfl::msgpack::Raw> || std::is_same_v<C, Generic>;
+  } else {
+    return false;
+  }
+}();
+
 template <class T, int _depth, class... Visited>
 consteval bool mp_type_may_contain_enum() noexcept {
   using U = std::remove_cvref_t<T>;
-  if constexpr (_depth >= 8) {
-    return true;
-  } else if constexpr ((std::is_same_v<U, Visited> || ...)) {
+  if constexpr (mp_fast_leaf_no_enum_v<U>) {
     return false;
   } else if constexpr (std::is_enum_v<U>) {
     return true;
+  } else if constexpr (_depth >= 8) {
+    return true;
+  } else if constexpr ((std::is_same_v<U, Visited> || ...)) {
+    return false;
   } else if constexpr (!requires { sizeof(U); }) {
     return true;
   } else if constexpr (direct::is_skip_v<U>) {
     if constexpr (U::skip_deserialization_ && U::skip_serialization_) {
       return false;
     } else {
-      return mp_type_may_contain_enum<typename U::Type, _depth + 1, Visited...,
-                                      U>();
+      return mp_type_may_contain_enum<typename U::Type, _depth + 1,
+                                      Visited...>();
     }
-  } else if constexpr (std::is_same_v<U, rfl::msgpack::Raw> ||
-                       std::is_same_v<U, Generic> ||
-                       rfl::internal::is_basic_type_v<U> ||
-                       direct::is_bytestring_v<U> ||
-                       direct::is_vectorstring_v<U> ||
-                       direct::is_filepath_v<U> ||
-                       rfl::internal::is_literal_v<U> ||
-                       direct::is_direct_empty_struct_v<U> ||
+  } else if constexpr (direct::is_direct_empty_struct_v<U> ||
                        is_direct_mp_empty_named_tuple_v<U>) {
     return false;
   } else if constexpr (has_direct_codec_enabled_v<U>) {
@@ -187,7 +202,7 @@ consteval bool mp_type_may_contain_enum() noexcept {
                        direct::is_direct_str_map_v<U> || direct::is_array_v<U> ||
                        direct::is_rfl_array_v<U>) {
     return mp_type_may_contain_enum<direct::single_child_t<U>, _depth + 1,
-                                    Visited..., U>();
+                                    Visited...>();
   } else if constexpr (rfl::internal::has_reflection_type_v<U>) {
     return true;
   } else if constexpr (direct::is_pair_v<U> || direct::is_tuple_v<U> ||
@@ -278,6 +293,10 @@ consteval bool mp_write_type_is_processor_independent() noexcept {
   }
 }
 
+template <class T>
+inline constexpr bool mp_type_may_contain_enum_v =
+    mp_type_may_contain_enum<std::remove_cvref_t<T>, 0>();
+
 template <class T, class CanonPs, class NoEnumPs,
           bool _has_enum_proc = !std::is_same_v<CanonPs, NoEnumPs>>
 struct direct_mp_enum_canon_processors {
@@ -287,28 +306,66 @@ struct direct_mp_enum_canon_processors {
 template <class T, class CanonPs, class NoEnumPs>
 struct direct_mp_enum_canon_processors<T, CanonPs, NoEnumPs, true> {
   using type =
-      std::conditional_t<mp_type_may_contain_enum<T>(), CanonPs, NoEnumPs>;
+      std::conditional_t<mp_type_may_contain_enum_v<T>, CanonPs, NoEnumPs>;
 };
 
 template <class T, class ProcessorsType>
-using direct_mp_reader_field_processors_t = std::conditional_t<
-    mp_read_type_is_processor_independent<T>(), Processors<>,
-    typename direct_mp_enum_canon_processors<
-        T, direct::canonical_direct_reader_processors_t<ProcessorsType>,
-        direct::canonical_direct_reader_processors_no_enum_t<
-            ProcessorsType>>::type>;
+struct direct_mp_reader_field_processors_impl {
+  static consteval auto compute() noexcept {
+    if constexpr (mp_read_type_is_processor_independent<T>()) {
+      return std::type_identity<Processors<>>{};
+    } else {
+      using CanonPs =
+          direct::canonical_direct_reader_processors_t<ProcessorsType>;
+      using NoEnumPs =
+          direct::canonical_direct_reader_processors_no_enum_t<ProcessorsType>;
+      return std::type_identity<
+          typename direct_mp_enum_canon_processors<T, CanonPs,
+                                                   NoEnumPs>::type>{};
+    }
+  }
+  using type = typename decltype(compute())::type;
+};
+
+template <class T>
+struct direct_mp_reader_field_processors_impl<T, Processors<>> {
+  using type = Processors<>;
+};
+
+template <class T, class ProcessorsType>
+using direct_mp_reader_field_processors_t =
+    typename direct_mp_reader_field_processors_impl<T, ProcessorsType>::type;
 
 template <class T, class... Ps>
 using direct_mp_reader_processors_t =
     direct_mp_reader_field_processors_t<T, Processors<Ps...>>;
 
 template <class T, class ProcessorsType>
-using direct_mp_writer_field_processors_t = std::conditional_t<
-    mp_write_type_is_processor_independent<T>(), Processors<>,
-    typename direct_mp_enum_canon_processors<
-        T, direct::canonical_direct_writer_processors_t<ProcessorsType>,
-        direct::canonical_direct_writer_processors_no_enum_t<
-            ProcessorsType>>::type>;
+struct direct_mp_writer_field_processors_impl {
+  static consteval auto compute() noexcept {
+    if constexpr (mp_write_type_is_processor_independent<T>()) {
+      return std::type_identity<Processors<>>{};
+    } else {
+      using CanonPs =
+          direct::canonical_direct_writer_processors_t<ProcessorsType>;
+      using NoEnumPs =
+          direct::canonical_direct_writer_processors_no_enum_t<ProcessorsType>;
+      return std::type_identity<
+          typename direct_mp_enum_canon_processors<T, CanonPs,
+                                                   NoEnumPs>::type>{};
+    }
+  }
+  using type = typename decltype(compute())::type;
+};
+
+template <class T>
+struct direct_mp_writer_field_processors_impl<T, Processors<>> {
+  using type = Processors<>;
+};
+
+template <class T, class ProcessorsType>
+using direct_mp_writer_field_processors_t =
+    typename direct_mp_writer_field_processors_impl<T, ProcessorsType>::type;
 
 template <class T, class... Ps>
 using direct_mp_writer_processors_t =

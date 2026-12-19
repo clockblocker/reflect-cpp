@@ -272,25 +272,45 @@ inline constexpr std::uint8_t kMpWriteNullInstead = 0x02U;
 inline constexpr std::uint8_t kMpWriteNullablePtr = 0x04U;
 
 /// Sentinel stored in `MpWriteFieldDesc::key_size` when a field's encoded
-/// MessagePack key length is `>= 0xFFFF` bytes (name length `>= 65532`).
+/// MessagePack key length is `>= 0xFF` bytes (name length `>= 253`).
 /// Runtime writers decode the exact byte length from the self-delimited
-/// MessagePack `str16`/`str32` header in `keys_blob`, keeping ordinary DTOs
-/// compact with zero extra descriptor bytes.
-inline constexpr std::uint16_t kMpWriteWideKeySize = 0xFFFFU;
+/// MessagePack `str8`/`str16`/`str32` header in `keys_blob`, keeping ordinary
+/// DTOs compact with an aligned 8-byte descriptor and O(1) key offset.
+inline constexpr std::uint8_t kMpWriteWideKeySize = 0xFFU;
 
 using MpWriteCustomFn = void (*)(DirectMsgPackBuf& _buf, const void* _ptr);
 using MpIsEmptyFn = bool (*)(const void* _ptr);
 using MpExtraCountFn = std::size_t (*)(const void* _extra_ptr);
 using MpExtraWriteFn = void (*)(DirectMsgPackBuf& _buf, const void* _extra_ptr);
 
-struct MpWriteFieldDesc {
-  std::uint32_t key_offset = 0;
-  std::uint16_t key_size = 0;
-  MpFieldKind kind = MpFieldKind::Custom;
-  std::uint8_t flags = 0;
+struct MpWriteCustomOps {
   MpWriteCustomFn write_fn = nullptr;
   MpIsEmptyFn is_empty_fn = nullptr;
 };
+
+union MpWriteCustomArg {
+  const MpWriteCustomOps* ops;
+  MpWriteCustomFn single_fn;
+  constexpr MpWriteCustomArg() noexcept : ops(nullptr) {}
+  constexpr explicit MpWriteCustomArg(const MpWriteCustomOps* _ops) noexcept
+      : ops(_ops) {}
+  constexpr explicit MpWriteCustomArg(const MpWriteCustomFn _fn) noexcept
+      : single_fn(_fn) {}
+};
+static_assert(sizeof(MpWriteCustomArg) == sizeof(void*));
+
+struct MpWriteFieldDesc {
+  std::uint32_t key_offset = 0;
+  std::uint8_t key_size = 0;
+  MpFieldKind kind = MpFieldKind::Custom;
+  std::uint8_t flags = 0;
+  std::uint8_t custom_idx = 0;
+};
+static_assert(sizeof(MpWriteFieldDesc) == 8U);
+static_assert(std::has_unique_object_representations_v<MpWriteFieldDesc>);
+
+template <class T>
+inline constexpr char kMpTypeTag = 0;
 
 struct MpTaggedPrefix {
   const std::byte* key_bytes = nullptr;
@@ -307,36 +327,22 @@ struct MpWriteExtraOps {
 };
 
 struct MpWritePlan {
-  std::uint32_t fields_offset = 0;
-  std::uint32_t keys_offset = 0;
   std::uint32_t all_keys_size = 0;
   std::uint32_t max_fixed_bytes = 0;
-  std::uint32_t extra_offset = 0;
   std::uint16_t num_fields = 0;
   std::uint16_t fixed_emit_count = 0;
   std::int16_t pos_extra = -1;
-  bool all_fixed_emit = false;
-
-  RFL_ALWAYS_INLINE const MpWriteFieldDesc* fields_ptr() const noexcept {
-    return reinterpret_cast<const MpWriteFieldDesc*>(
-        reinterpret_cast<const std::byte*>(this) + fields_offset);
-  }
-
-  RFL_ALWAYS_INLINE const std::byte* keys_ptr() const noexcept {
-    return reinterpret_cast<const std::byte*>(this) + keys_offset;
-  }
-
-  RFL_ALWAYS_INLINE const MpWriteExtraOps* extra_ops_ptr() const noexcept {
-    return extra_offset != 0U
-               ? reinterpret_cast<const MpWriteExtraOps*>(
-                     reinterpret_cast<const std::byte*>(this) + extra_offset)
-               : nullptr;
-  }
+  std::uint8_t all_fixed_emit = 0;
+  std::uint8_t has_custom = 0;
 };
+static_assert(sizeof(MpWritePlan) == 16U);
+static_assert(std::has_unique_object_representations_v<MpWritePlan>);
 
 RFL_API void mp_write_struct_table(DirectMsgPackBuf& _buf,
-                                   const MpWritePlan* _plan,
+                                   const std::byte* _plan_blob,
                                    const void* const* _ptrs,
+                                   MpWriteCustomArg _custom = {},
+                                   const MpWriteExtraOps* _extra_ops = nullptr,
                                    const MpTaggedPrefix* _prefix = nullptr);
 
 RFL_API void mp_write_tagged_empty(DirectMsgPackBuf& _buf,
@@ -395,10 +401,11 @@ struct MpReadCtx {
   std::optional<Error> err{};
 };
 
+struct MpReadPlan;
+
 using MpReadCustomFn = bool (*)(MpReadCtx& _ctx, void* _ptr);
 using MpReadSlotsIntoRawFn = bool (*)(MpReadCtx& _ctx,
-                                      const struct MpReadPlan* _plan,
-                                      void* _raw_out,
+                                      const MpReadPlan* _plan, void* _raw_out,
                                       const std::string_view* _ignored_key);
 using MpResetOptFn = void (*)(void* _ptr) noexcept;
 using MpResetAndRetieFn = void (*)(void* _obj, void** _ptrs) noexcept;
@@ -419,88 +426,90 @@ inline constexpr std::uint8_t kMpReadPlanNoExtraFields = 0x04U;
 inline constexpr std::uint8_t kMpReadPlanFailFast = 0x08U;
 inline constexpr std::uint8_t kMpReadPlanHasDefaultOrDim = 0x10U;
 inline constexpr std::uint8_t kMpReadPlanSlotsMode = 0x20U;
+inline constexpr std::uint8_t kMpReadPlanDirectResetFn = 0x40U;
 
 struct MpReadAuxOps {
   MpExtraReadFn extra_read_fn = nullptr;
   MpResetUnseenFn reset_unseen_fn = nullptr;
+  std::uint64_t required_mask_hi = 0ULL;
+  std::uint64_t resettable_mask_hi = 0ULL;
 };
 
 struct MpReadPlan {
+  const MpReadFieldDesc* fields = nullptr;
   const std::string_view* names = nullptr;
   const void* hash_table = nullptr;
-  std::uint64_t required_mask[2] = {0ULL, 0ULL};
-  std::uint64_t resettable_mask[2] = {0ULL, 0ULL};
-  std::uint16_t fields_offset = 0;
-  std::uint16_t custom_offset = 0;
-  std::uint16_t names_offset = 0;
-  std::uint16_t hash_offset = 0;
-  std::uint16_t aux_offset = 0;
+  const MpReadCustomFn* custom_fns = nullptr;
+  union AuxRef {
+    const MpReadAuxOps* ptr;
+    MpResetUnseenFn reset_fn;
+    constexpr AuxRef() noexcept : ptr(nullptr) {}
+    constexpr explicit AuxRef(const MpReadAuxOps* _p) noexcept : ptr(_p) {}
+    constexpr explicit AuxRef(const MpResetUnseenFn _fn) noexcept
+        : reset_fn(_fn) {}
+  } aux{};
+  std::uint64_t required_mask = 0ULL;
+  std::uint64_t resettable_mask = 0ULL;
   std::uint16_t hash_mask = 0;
   std::uint8_t num_fields = 0;
   std::int8_t pos_extra = -1;
   std::uint8_t flags = 0;
 
-  RFL_ALWAYS_INLINE const MpReadFieldDesc* fields_ptr() const noexcept {
-    return reinterpret_cast<const MpReadFieldDesc*>(
-        reinterpret_cast<const std::byte*>(this) + fields_offset);
+  RFL_ALWAYS_INLINE constexpr const MpReadFieldDesc* fields_ptr()
+      const noexcept {
+    return fields;
   }
 
-  RFL_ALWAYS_INLINE const MpReadCustomFn* custom_fns_ptr() const noexcept {
-    return custom_offset != 0U
-               ? reinterpret_cast<const MpReadCustomFn*>(
-                     reinterpret_cast<const std::byte*>(this) + custom_offset)
-               : nullptr;
+  RFL_ALWAYS_INLINE constexpr const MpReadCustomFn* custom_fns_ptr()
+      const noexcept {
+    return custom_fns;
   }
 
-  RFL_ALWAYS_INLINE const MpReadAuxOps* aux_ops_ptr() const noexcept {
-    return aux_offset != 0U
-               ? reinterpret_cast<const MpReadAuxOps*>(
-                     reinterpret_cast<const std::byte*>(this) + aux_offset)
-               : nullptr;
+  RFL_ALWAYS_INLINE constexpr const MpReadAuxOps* aux_ops_ptr() const noexcept {
+    return (flags & kMpReadPlanDirectResetFn) != 0U ? nullptr : aux.ptr;
   }
 
-  RFL_ALWAYS_INLINE const std::string_view* names_ptr() const noexcept {
-    return names != nullptr
-               ? names
-               : reinterpret_cast<const std::string_view*>(
-                     reinterpret_cast<const std::byte*>(this) + names_offset);
+  RFL_ALWAYS_INLINE constexpr MpResetUnseenFn reset_unseen_fn() const noexcept {
+    if ((flags & kMpReadPlanDirectResetFn) != 0U) {
+      return aux.reset_fn;
+    }
+    return aux.ptr != nullptr ? aux.ptr->reset_unseen_fn : nullptr;
   }
 
-  RFL_ALWAYS_INLINE const void* hash_table_ptr() const noexcept {
-    return hash_table != nullptr
-               ? hash_table
-               : (hash_offset != 0U
-                      ? static_cast<const void*>(
-                            reinterpret_cast<const std::byte*>(this) +
-                            hash_offset)
-                      : nullptr);
+  RFL_ALWAYS_INLINE constexpr const std::string_view* names_ptr()
+      const noexcept {
+    return names;
   }
 
-  RFL_ALWAYS_INLINE bool use_word_hash() const noexcept {
+  RFL_ALWAYS_INLINE constexpr const void* hash_table_ptr() const noexcept {
+    return hash_table;
+  }
+
+  RFL_ALWAYS_INLINE constexpr bool use_word_hash() const noexcept {
     return (flags & kMpReadPlanUseWordHash) != 0U;
   }
 
-  RFL_ALWAYS_INLINE bool all_names_ascii() const noexcept {
+  RFL_ALWAYS_INLINE constexpr bool all_names_ascii() const noexcept {
     return (flags & kMpReadPlanAllNamesAscii) != 0U;
   }
 
-  RFL_ALWAYS_INLINE bool no_extra_fields() const noexcept {
+  RFL_ALWAYS_INLINE constexpr bool no_extra_fields() const noexcept {
     return (flags & kMpReadPlanNoExtraFields) != 0U;
   }
 
-  RFL_ALWAYS_INLINE bool fail_fast() const noexcept {
+  RFL_ALWAYS_INLINE constexpr bool fail_fast() const noexcept {
     return (flags & kMpReadPlanFailFast) != 0U;
   }
 
-  RFL_ALWAYS_INLINE bool has_default_or_dim() const noexcept {
+  RFL_ALWAYS_INLINE constexpr bool has_default_or_dim() const noexcept {
     return (flags & kMpReadPlanHasDefaultOrDim) != 0U;
   }
 
-  RFL_ALWAYS_INLINE bool slots_mode() const noexcept {
+  RFL_ALWAYS_INLINE constexpr bool slots_mode() const noexcept {
     return (flags & kMpReadPlanSlotsMode) != 0U;
   }
 };
-static_assert(sizeof(MpReadPlan) <= 64U);
+static_assert(sizeof(MpReadPlan) == 64U);
 
 // Type-erased root read entrypoints (single out-of-line framing + msgpackr
 // record normalization fallback, eliminating ~3.6 KB/DTO of template bloat).

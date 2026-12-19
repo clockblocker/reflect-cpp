@@ -2899,9 +2899,13 @@ TEST(MsgPackDirectTableTest, Pass8PackedEnumDedupCustomAndWriteUnwrap) {
   using mp::internal::kMpWriteNullablePtr;
   using mp::internal::MpFieldKind;
   using mp::internal::MpReadPlan;
+  using mp::internal::MpWriteFieldDesc;
+  using mp::internal::MpWritePlan;
 
-  // 1. Compact MpReadPlan & pure-.rodata packed enum table
-  static_assert(sizeof(MpReadPlan) <= 64U);
+  // 1. Compact MpReadPlan / MpWritePlan / MpWriteFieldDesc & pure-.rodata packed enum table
+  static_assert(sizeof(MpReadPlan) == 64U);
+  static_assert(sizeof(MpWritePlan) == 16U);
+  static_assert(sizeof(MpWriteFieldDesc) == 8U);
   static_assert(DirectMpEnumTable<Pass7ContigEnum>::kN == 3U);
   static_assert(
       std::is_same_v<decltype(DirectMpEnumTable<Pass7ContigEnum>::kPackedNames),
@@ -2934,37 +2938,34 @@ TEST(MsgPackDirectTableTest, Pass8PackedEnumDedupCustomAndWriteUnwrap) {
     static_assert(InPlaceHolder::kFieldLayout.num_custom < 14U);
   }
 
-  // 3. DirectMsgPackWrite wrapper unwrapping + kMpWriteNullablePtr
+  // 3. DirectMsgPackWrite wrapper unwrapping + kMpWriteNullablePtr + compact 6B desc
   {
     using WHolder = DirectMsgPackWrite<rfl::Processors<>>::template PlanHolder<
         Pass8DedupAndUnwrapDto>;
-    constexpr auto& d = WHolder::kBundled.descs;
-    // sceneName (optional<NonEmptyStr>) -> String | NullablePtr, 0 fn ptrs
+    constexpr auto& d = WHolder::kFieldInfo.entries;
+    static_assert(WHolder::kFieldInfo.num_custom == 1U);
+    // sceneName (optional<NonEmptyStr>) -> String | NullablePtr, built-in (0 custom ops)
     static_assert(d[0].kind == MpFieldKind::String);
     static_assert((d[0].flags & kMpWriteNullablePtr) != 0U);
-    static_assert(d[0].write_fn == nullptr && d[0].is_empty_fn == nullptr);
-    // width (optional<PosVal>) -> F64 | NullablePtr, 0 fn ptrs
+    // width (optional<PosVal>) -> F64 | NullablePtr
     static_assert(d[2].kind == MpFieldKind::F64);
     static_assert((d[2].flags & kMpWriteNullablePtr) != 0U);
-    static_assert(d[2].write_fn == nullptr && d[2].is_empty_fn == nullptr);
-    // cropL (optional<CropVal>) -> I32 | NullablePtr, 0 fn ptrs
+    // cropL (optional<CropVal>) -> I32 | NullablePtr
     static_assert(d[4].kind == MpFieldKind::I32);
     static_assert((d[4].flags & kMpWriteNullablePtr) != 0U);
-    static_assert(d[4].write_fn == nullptr && d[4].is_empty_fn == nullptr);
-    // mode (optional<Enum>) -> Custom | NullablePtr, write_fn only, no is_empty_fn
+    // mode (optional<Enum>) -> Custom | NullablePtr, single write_fn only (0 kCustomOps table!)
     static_assert(d[6].kind == MpFieldKind::Custom);
     static_assert((d[6].flags & kMpWriteNullablePtr) != 0U);
-    static_assert(d[6].write_fn ==
-                      &DirectMsgPackWrite<rfl::Processors<>>::
-                          template write_custom_field_fn<Pass7ContigEnum> &&
-                  d[6].is_empty_fn == nullptr);
-    // requiredName (NonEmptyStr) -> String, 0 fn ptrs
+    static_assert(WHolder::kUseSingleWriteFn);
+    static_assert(WHolder::kSingleWriteFn ==
+                  &DirectMsgPackWrite<rfl::Processors<>>::
+                      template write_custom_field_fn<Pass7ContigEnum>);
+    static_assert(WHolder::custom_arg().single_fn == WHolder::kSingleWriteFn);
+    // requiredName (NonEmptyStr) -> String
     static_assert(d[7].kind == MpFieldKind::String);
     static_assert((d[7].flags & kMpWriteNullablePtr) == 0U);
-    static_assert(d[7].write_fn == nullptr && d[7].is_empty_fn == nullptr);
-    // port (DefaultVal<int>) -> I32, 0 fn ptrs
+    // port (DefaultVal<int>) -> I32
     static_assert(d[8].kind == MpFieldKind::I32);
-    static_assert(d[8].write_fn == nullptr && d[8].is_empty_fn == nullptr);
     // presentTag (Present<optional<NonEmptyStr>>) -> String | AlwaysEmit | NullablePtr
     static_assert(d[9].kind == MpFieldKind::String);
     static_assert((d[9].flags & kMpWriteAlwaysEmit) != 0U);
@@ -2978,9 +2979,8 @@ TEST(MsgPackDirectTableTest, Pass8PackedEnumDedupCustomAndWriteUnwrap) {
     // sptrCrop (shared_ptr<CropVal>) -> I32 | NullablePtr
     static_assert(d[12].kind == MpFieldKind::I32);
     static_assert((d[12].flags & kMpWriteNullablePtr) != 0U);
-    // renamed (Rename<..., NonEmptyStr>) -> String, 0 fn ptrs
+    // renamed (Rename<..., NonEmptyStr>) -> String
     static_assert(d[13].kind == MpFieldKind::String);
-    static_assert(d[13].write_fn == nullptr && d[13].is_empty_fn == nullptr);
   }
 
   // Round-trip: engaged + sparse, standard + msgpackr_records + NoOptionals
@@ -3064,6 +3064,251 @@ TEST(MsgPackDirectTableTest, Pass8PackedEnumDedupCustomAndWriteUnwrap) {
   }
 }
 
+struct Pass9WriteDedupDto {
+  Pass7ContigEnum primary = Pass7ContigEnum::Zero;
+  std::optional<Pass7ContigEnum> secondary;
+  std::optional<Pass7ContigEnum> tertiary;
+  int count = 0;
+  std::string label;
+};
+
+struct Pass9ThrowingCtorGuard {
+  static inline int fail_on_call = 0;
+  static inline int calls = 0;
+  int v = 42;
+  Pass9ThrowingCtorGuard() {
+    ++calls;
+    if (fail_on_call > 0 && calls == fail_on_call) {
+      throw std::runtime_error("pass9_ctor_boom");
+    }
+  }
+};
+
+struct Pass9ThrowingDefaultDto {
+  Pass7NonEmptyStr name{"default_name"};
+  rfl::DefaultVal<int> port = 7777;
+  Pass9ThrowingCtorGuard guard;
+  std::optional<std::string> tag;
+};
+
+struct Pass9WideMap16Dto {
+  int f0 = 0;
+  int f1 = 1;
+  int f2 = 2;
+  int f3 = 3;
+  int f4 = 4;
+  int f5 = 5;
+  int f6 = 6;
+  int f7 = 7;
+  int f8 = 8;
+  int f9 = 9;
+  int f10 = 10;
+  int f11 = 11;
+  int f12 = 12;
+  int f13 = 13;
+  int f14 = 14;
+  int f15 = 15;
+  std::string f16 = "s16";
+};
+
+struct Pass9InlineSingleCustomDto {
+  int id = 0;
+  Pass7ContigEnum primary = Pass7ContigEnum::Zero;
+  Pass7ContigEnum secondary = Pass7ContigEnum::One;
+  std::string label;
+};
+
+struct Pass9Over64FieldsDto {
+  int f00 = 0, f01 = 0, f02 = 0, f03 = 0, f04 = 0, f05 = 0, f06 = 0, f07 = 0;
+  int f08 = 0, f09 = 0, f10 = 0, f11 = 0, f12 = 0, f13 = 0, f14 = 0, f15 = 0;
+  int f16 = 0, f17 = 0, f18 = 0, f19 = 0, f20 = 0, f21 = 0, f22 = 0, f23 = 0;
+  int f24 = 0, f25 = 0, f26 = 0, f27 = 0, f28 = 0, f29 = 0, f30 = 0, f31 = 0;
+  int f32 = 0, f33 = 0, f34 = 0, f35 = 0, f36 = 0, f37 = 0, f38 = 0, f39 = 0;
+  int f40 = 0, f41 = 0, f42 = 0, f43 = 0, f44 = 0, f45 = 0, f46 = 0, f47 = 0;
+  int f48 = 0, f49 = 0, f50 = 0, f51 = 0, f52 = 0, f53 = 0, f54 = 0, f55 = 0;
+  int f56 = 0, f57 = 0, f58 = 0, f59 = 0, f60 = 0, f61 = 0, f62 = 0, f63 = 0;
+  int f64 = 0;
+  std::optional<int> f65 = std::nullopt;
+};
+
+TEST(MsgPackDirectTableTest, Pass9ZeroStackViewPackedBlobAndInlineReadPlan) {
+  namespace mp = rfl::msgpack::native;
+  using mp::internal::DirectMsgPackRead;
+  using mp::internal::DirectMsgPackWrite;
+  using mp::internal::kMpReadPlanDirectResetFn;
+  using mp::internal::MpReadPlan;
+  using mp::internal::MpWriteFieldDesc;
+  using mp::internal::MpWritePlan;
+
+  // 1. Compact zero-offsetof plan structs, bit_cast packed write blob,
+  //    single-fn write fast path, single-COMDAT constinit kBundled read plan
+  static_assert(sizeof(MpReadPlan) == 64U);
+  static_assert(sizeof(MpWritePlan) == 16U);
+  static_assert(sizeof(MpWriteFieldDesc) == 8U);
+  static_assert(std::has_unique_object_representations_v<MpWritePlan>);
+  static_assert(std::has_unique_object_representations_v<MpWriteFieldDesc>);
+
+  using WDedupHolder = DirectMsgPackWrite<rfl::Processors<>>::template PlanHolder<
+      Pass9WriteDedupDto>;
+  static_assert(WDedupHolder::kFieldInfo.num_custom == 1U);
+  static_assert(WDedupHolder::kFieldInfo.entries[0].custom_idx ==
+                WDedupHolder::kFieldInfo.entries[1].custom_idx);
+  static_assert(WDedupHolder::kFieldInfo.entries[1].custom_idx ==
+                WDedupHolder::kFieldInfo.entries[2].custom_idx);
+  static_assert(WDedupHolder::kUseSingleWriteFn);
+  static_assert(WDedupHolder::kSingleWriteFn ==
+                &DirectMsgPackWrite<rfl::Processors<>>::
+                    template write_custom_field_fn<Pass7ContigEnum>);
+  static_assert(WDedupHolder::custom_arg().single_fn ==
+                WDedupHolder::kSingleWriteFn);
+  static_assert(WDedupHolder::kPlanBlob.size() ==
+                sizeof(MpWritePlan) + 5U * sizeof(MpWriteFieldDesc) +
+                    WDedupHolder::kFieldInfo.total_key_bytes);
+  static_assert(WDedupHolder::extra_ops_ptr() == nullptr);
+
+  // Single-COMDAT constinit kBundled with genuine typed subobject pointers
+  using RInlineHolder = DirectMsgPackRead<rfl::Processors<>>::
+      template ReadPlanHolder<Pass9InlineSingleCustomDto, false>;
+  static_assert(RInlineHolder::kFieldLayout.num_custom == 1U);
+  EXPECT_EQ(RInlineHolder::kBundled.plan.fields_ptr(),
+            RInlineHolder::kBundled.descs);
+  EXPECT_EQ(RInlineHolder::kBundled.plan.custom_fns_ptr(),
+            RInlineHolder::kBundled.custom_fns);
+  EXPECT_EQ(RInlineHolder::kBundled.plan.aux_ops_ptr(), nullptr);
+
+  // <= 64 fields with optional custom resettable (in-place): direct reset_fn in MpReadPlan::aux
+  using RDirectResetHolder = DirectMsgPackRead<rfl::Processors<>>::
+      template ReadPlanHolder<Pass9WriteDedupDto, false>;
+  static_assert(RDirectResetHolder::kDirectResetFn);
+  static_assert(!RDirectResetHolder::kHasAuxStruct);
+  EXPECT_NE(RDirectResetHolder::kBundled.plan.flags & kMpReadPlanDirectResetFn,
+            0U);
+  EXPECT_EQ(RDirectResetHolder::kBundled.plan.aux_ops_ptr(), nullptr);
+  EXPECT_NE(RDirectResetHolder::kBundled.plan.reset_unseen_fn(), nullptr);
+
+  // > 4 fields: out-of-line descs inside single kBundled COMDAT
+  using RWideHolder = DirectMsgPackRead<rfl::Processors<>>::
+      template ReadPlanHolder<Pass9WideMap16Dto, false>;
+  EXPECT_EQ(RWideHolder::kBundled.plan.fields_ptr(),
+            RWideHolder::kBundled.descs);
+  EXPECT_EQ(RWideHolder::kBundled.plan.custom_fns_ptr(), nullptr);
+  EXPECT_EQ(RWideHolder::kBundled.plan.aux_ops_ptr(), nullptr);
+
+  // > 64 fields: hi required/resettable masks live in kBundled.aux_ops
+  using ROver64Holder = DirectMsgPackRead<rfl::Processors<>>::
+      template ReadPlanHolder<Pass9Over64FieldsDto, false>;
+  EXPECT_EQ(ROver64Holder::kBundled.plan.aux_ops_ptr(),
+            &ROver64Holder::kBundled.aux_ops);
+  EXPECT_EQ(ROver64Holder::kBundled.aux_ops.required_mask_hi, 1ULL);
+  EXPECT_EQ(ROver64Holder::kBundled.aux_ops.resettable_mask_hi, 2ULL);
+
+  // 2. Round-trip write dedup, inline single-custom, map16 (>15 fields), & >64 fields
+  {
+    Pass9WriteDedupDto in{Pass7ContigEnum::One, Pass7ContigEnum::Two,
+                          std::nullopt, 7, "ok"};
+    for (const bool rec : {false, true}) {
+      const auto wire = mp::write(in, mp::WriteOptions{.msgpackr_records = rec});
+      const auto out = mp::read<Pass9WriteDedupDto>(
+          wire, mp::ReadOptions{.allow_msgpackr_records = true});
+      ASSERT_TRUE(out.has_value()) << out.error().what();
+      EXPECT_EQ(out->primary, Pass7ContigEnum::One);
+      EXPECT_EQ(out->secondary, Pass7ContigEnum::Two);
+      EXPECT_FALSE(out->tertiary.has_value());
+      EXPECT_EQ(out->count, 7);
+      EXPECT_EQ(out->label, "ok");
+    }
+
+    Pass9InlineSingleCustomDto inl{5, Pass7ContigEnum::Two,
+                                   Pass7ContigEnum::Zero, "inl"};
+    for (const bool rec : {false, true}) {
+      const auto wire =
+          mp::write(inl, mp::WriteOptions{.msgpackr_records = rec});
+      const auto out = mp::read<Pass9InlineSingleCustomDto>(
+          wire, mp::ReadOptions{.allow_msgpackr_records = true});
+      ASSERT_TRUE(out.has_value()) << out.error().what();
+      EXPECT_EQ(out->id, 5);
+      EXPECT_EQ(out->primary, Pass7ContigEnum::Two);
+      EXPECT_EQ(out->secondary, Pass7ContigEnum::Zero);
+      EXPECT_EQ(out->label, "inl");
+    }
+
+    Pass9WideMap16Dto wide;
+    wide.f0 = 100;
+    wide.f15 = 115;
+    wide.f16 = "seventeen";
+    for (const bool rec : {false, true}) {
+      const auto wire =
+          mp::write(wide, mp::WriteOptions{.msgpackr_records = rec});
+      const auto out = mp::read<Pass9WideMap16Dto>(
+          wire, mp::ReadOptions{.allow_msgpackr_records = true});
+      ASSERT_TRUE(out.has_value()) << out.error().what();
+      EXPECT_EQ(out->f0, 100);
+      EXPECT_EQ(out->f15, 115);
+      EXPECT_EQ(out->f16, "seventeen");
+    }
+
+    // >64 fields: round-trip + missing required f64 detection + unseen f65 reset
+    Pass9Over64FieldsDto over64;
+    over64.f00 = 10;
+    over64.f63 = 630;
+    over64.f64 = 640;
+    over64.f65 = 650;
+    const auto wire64_full = mp::write(over64);
+    const auto dec64_full = mp::read<Pass9Over64FieldsDto>(wire64_full);
+    ASSERT_TRUE(dec64_full.has_value()) << dec64_full.error().what();
+    EXPECT_EQ(dec64_full->f00, 10);
+    EXPECT_EQ(dec64_full->f63, 630);
+    EXPECT_EQ(dec64_full->f64, 640);
+    EXPECT_EQ(dec64_full->f65, 650);
+
+    over64.f65 = std::nullopt;
+    const auto wire64_no65 = mp::write(over64);
+    const auto dec64_no65 = mp::read<Pass9Over64FieldsDto>(wire64_no65);
+    ASSERT_TRUE(dec64_no65.has_value()) << dec64_no65.error().what();
+    EXPECT_EQ(dec64_no65->f64, 640);
+    EXPECT_FALSE(dec64_no65->f65.has_value());
+
+    // Drop required f64 -> must fail missing-field check via aux->required_mask_hi
+    auto gen64 = mp::read<rfl::Generic::Object>(wire64_no65);
+    ASSERT_TRUE(gen64.has_value());
+    rfl::Generic::Object pruned;
+    for (const auto& [k, v] : *gen64) {
+      if (k != "f64") pruned[k] = v;
+    }
+    const auto miss64 =
+        mp::read<Pass9Over64FieldsDto>(mp::write(rfl::Generic(pruned)));
+    ASSERT_FALSE(miss64.has_value());
+    EXPECT_NE(miss64.error().what().find("f64"), std::string::npos)
+        << miss64.error().what();
+  }
+
+  // 3. Throwing-default-constructible struct stays off in-place root path
+  //    (zero try/catch bloat on ordinary DTOs) and still round-trips cleanly
+  static_assert(!std::is_nothrow_default_constructible_v<Pass9ThrowingDefaultDto>);
+  static_assert(!mp::internal::use_direct_root_struct_in_place<
+                Pass9ThrowingDefaultDto, rfl::Processors<>>());
+  {
+    Pass9ThrowingCtorGuard::fail_on_call = 0;
+    Pass9ThrowingCtorGuard::calls = 0;
+    Pass9ThrowingDefaultDto in;
+    in.name = Pass7NonEmptyStr("hello");
+    in.port = 9090;
+    in.guard.v = 99;
+    in.tag = "t1";
+
+    for (const bool rec : {false, true}) {
+      const auto wire = mp::write(in, mp::WriteOptions{.msgpackr_records = rec});
+      const auto out = mp::read<Pass9ThrowingDefaultDto>(
+          wire, mp::ReadOptions{.allow_msgpackr_records = true});
+      ASSERT_TRUE(out.has_value()) << out.error().what();
+      EXPECT_EQ(out->name.value(), "hello");
+      EXPECT_EQ(out->port.value(), 9090);
+      EXPECT_EQ(out->guard.v, 99);
+      EXPECT_EQ(out->tag, "t1");
+    }
+  }
+}
+
 template <std::size_t _kLen>
 struct WideKeyFixedDto {
   int value = 0;
@@ -3138,36 +3383,37 @@ TEST(MsgPackDirectTableTest, WideFieldKeysMapAndRecordsParity) {
   auto make_expected_key = [](const std::size_t _len,
                               const char _ch) -> std::string {
     std::string out;
-    if (_len <= 31U) {
-      out.push_back(static_cast<char>(0xa0U | _len));
-    } else if (_len <= 0xffU) {
+    if (_len <= 255U) {
       out.push_back(static_cast<char>(0xd9U));
-      out.push_back(static_cast<char>(_len));
-    } else if (_len <= 0xffffU) {
+      out.push_back(static_cast<char>(_len & 0xffU));
+    } else if (_len <= 65535U) {
       out.push_back(static_cast<char>(0xdaU));
-      out.push_back(static_cast<char>((_len >> 8U) & 0xffU));
+      out.push_back(static_cast<char>((_len >> 8) & 0xffU));
       out.push_back(static_cast<char>(_len & 0xffU));
     } else {
       out.push_back(static_cast<char>(0xdbU));
-      out.push_back(static_cast<char>((_len >> 24U) & 0xffU));
-      out.push_back(static_cast<char>((_len >> 16U) & 0xffU));
-      out.push_back(static_cast<char>((_len >> 8U) & 0xffU));
+      out.push_back(static_cast<char>((_len >> 24) & 0xffU));
+      out.push_back(static_cast<char>((_len >> 16) & 0xffU));
+      out.push_back(static_cast<char>((_len >> 8) & 0xffU));
       out.push_back(static_cast<char>(_len & 0xffU));
     }
     out.append(_len, _ch);
     return out;
   };
 
-  // 1. Fixed-emit structs across the uint16_t encoded-key boundary:
-  //    65532 (encoded 65535 -> wide sentinel), 65533 (encoded 65536 -> would
-  //    wrap to 0 without wide sentinel), 65536 (str32, encoded 65541).
+  // 1. Fixed-emit structs across uint8_t (252, 253, 255, 256) and uint16_t
+  //    (65532, 65533, 65536) boundaries in both map and msgpackr_records modes
   auto check_fixed = [&]<std::size_t _kLen>() {
     using Dto = WideKeyFixedDto<_kLen>;
     using WHolder = mp::internal::DirectMsgPackWrite<
         rfl::Processors<>>::template PlanHolder<Dto>;
-    static_assert(WHolder::kBundled.descs[0].key_size ==
-                  mp::internal::kMpWriteWideKeySize);
-    static_assert(WHolder::kBundled.descs[1].key_size == 5U);
+    if constexpr (_kLen >= 253U) {
+      static_assert(WHolder::kFieldInfo.entries[0].key_size >=
+                    mp::internal::kMpWriteWideKeySize);
+    } else {
+      static_assert(WHolder::kFieldInfo.entries[0].key_size == _kLen + 2U);
+    }
+    static_assert(WHolder::kFieldInfo.entries[1].key_size == 5U);
 
     const std::string enc_k = make_expected_key(_kLen, 'k');
     for (const bool records : {false, true}) {
@@ -3195,6 +3441,10 @@ TEST(MsgPackDirectTableTest, WideFieldKeysMapAndRecordsParity) {
       EXPECT_EQ(rt->tail, 7);
     }
   };
+  check_fixed.template operator()<252U>();
+  check_fixed.template operator()<253U>();
+  check_fixed.template operator()<255U>();
+  check_fixed.template operator()<256U>();
   check_fixed.template operator()<65532U>();
   check_fixed.template operator()<65533U>();
   check_fixed.template operator()<65536U>();
@@ -3236,7 +3486,7 @@ TEST(MsgPackDirectTableTest, WideFieldKeysMapAndRecordsParity) {
   {
     using WHolder = mp::internal::DirectMsgPackWrite<
         rfl::Processors<>>::template PlanHolder<WideKeyAggDto>;
-    static_assert(WHolder::kBundled.plan.all_keys_size == 80011U);
+    static_assert(WHolder::kFieldInfo.total_key_bytes == 80011U);
     for (const bool records : {false, true}) {
       const auto wire = mp::write(WideKeyAggDto{11, 22, 33},
                                   mp::WriteOptions{.msgpackr_records = records});
