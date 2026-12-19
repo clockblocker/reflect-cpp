@@ -17,6 +17,7 @@
 #include "rfl/Generic.hpp"
 #include "rfl/Omittable.hpp"
 #include "rfl/Present.hpp"
+#include "rfl/internal/PackedFieldNames.hpp"
 #include "rfl/internal/always_inline.hpp"
 #include "rfl/internal/cold.hpp"
 #include "rfl/internal/direct/KeyHash.hpp"
@@ -1084,6 +1085,7 @@ bool mp_read_generic(MpReadCtx& _ctx, Generic& _out) {
     if (!rd_map_header_raw(_ctx, cnt)) return false;
     DepthGuard dg(_ctx.depth);
     Generic::Object obj;
+    if (cnt > 0U) obj.reserve(cnt);
     for (std::uint32_t i = 0; i < cnt; ++i) {
       std::string_view ksv;
       bool was_str = false;
@@ -1428,40 +1430,66 @@ bool mp_read_vec_vec_f64(MpReadCtx& _ctx,
 
 namespace {
 
-RFL_ALWAYS_INLINE int mp_match_key(const MpReadPlan* _plan,
-                                   const std::string_view* const _names,
-                                   const void* const _hash_table,
-                                   const std::string_view _ksv,
-                                   const std::uint32_t _elem_hint) noexcept {
+RFL_COLD RFL_NOINLINE int mp_match_key_wide(
+    const MpReadPlan* _plan, const char* const _offs, const char* const _blob,
+    const std::string_view _ksv) noexcept {
+  const std::size_t n = _plan->num_fields;
+  const int pos_extra = _plan->pos_extra;
+  for (std::size_t i = 0; i < n; ++i) {
+    if (static_cast<int>(i) == pos_extra) continue;
+    const std::size_t s =
+        rfl::internal::packed_names_detail::load_u32_le(_offs + i * 4U);
+    const std::size_t e =
+        rfl::internal::packed_names_detail::load_u32_le(_offs + (i + 1U) * 4U);
+    if (_ksv == std::string_view(_blob + s, e - s)) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+RFL_NOINLINE int mp_match_key_oob(const MpReadPlan* _plan,
+                                  const char* const _offs,
+                                  const char* const _blob,
+                                  const char* const _key_ptr,
+                                  const std::size_t _key_len) noexcept {
+  const std::string_view ksv(_key_ptr, _key_len);
+  if (_plan->wide_names()) [[unlikely]] {
+    return mp_match_key_wide(_plan, _offs, _blob, ksv);
+  }
   const std::size_t n = _plan->num_fields;
   const int pos_extra = _plan->pos_extra;
 
-  if (_elem_hint < n && static_cast<int>(_elem_hint) != pos_extra) {
-    const std::string_view expected = _names[_elem_hint];
-    if (_ksv.size() == expected.size() &&
-        rfl::internal::direct::fast_key_eq(_ksv.data(), expected.data(),
-                                           expected.size())) {
-      return static_cast<int>(_elem_hint);
+  auto narrow_eq = [&](const std::size_t _i) noexcept -> bool {
+    std::size_t s = 0U;
+    std::size_t exp_len = 0U;
+    if constexpr (std::endian::native == std::endian::little) {
+      std::uint32_t pair = 0U;
+      std::memcpy(&pair, _offs + _i * 2U, sizeof(pair));
+      s = pair & 0xFFFFU;
+      exp_len = (pair >> 16U) - s;
+    } else {
+      s = rfl::internal::packed_names_detail::load_u16_le(_offs + _i * 2U);
+      exp_len = rfl::internal::packed_names_detail::load_u16_le(
+                    _offs + (_i + 1U) * 2U) -
+                s;
     }
-  }
+    return _key_len == exp_len &&
+           rfl::internal::direct::fast_key_eq(_key_ptr, _blob + s, _key_len);
+  };
 
-  if (_hash_table != nullptr) {
+  if (const void* const hash_table = _plan->hash_table_ptr()) {
     const std::uint32_t h =
-        _plan->use_word_hash() ? rfl::internal::direct::word_key_hash(_ksv)
-                               : rfl::internal::direct::fnv1a_32(_ksv);
+        _plan->use_word_hash() ? rfl::internal::direct::word_key_hash(ksv)
+                               : rfl::internal::direct::fnv1a_32(ksv);
     const std::uint8_t tag = static_cast<std::uint8_t>(h >> 24);
-    const auto* const tbl = static_cast<const std::uint8_t*>(_hash_table);
+    const auto* const tbl = static_cast<const std::uint8_t*>(hash_table);
     std::size_t slot = static_cast<std::size_t>(h) & _plan->hash_mask;
     for (;;) {
       const std::uint8_t idx = tbl[slot * 2U];
       if (idx == 0xFFU) return -1;
-      if (tbl[slot * 2U + 1U] == tag) [[likely]] {
-        const std::string_view kn = _names[idx];
-        if (_ksv.size() == kn.size() &&
-            rfl::internal::direct::fast_key_eq(_ksv.data(), kn.data(),
-                                               kn.size())) {
-          return static_cast<int>(idx);
-        }
+      if (tbl[slot * 2U + 1U] == tag && narrow_eq(idx)) [[likely]] {
+        return static_cast<int>(idx);
       }
       slot = (slot + 1U) & _plan->hash_mask;
     }
@@ -1469,11 +1497,7 @@ RFL_ALWAYS_INLINE int mp_match_key(const MpReadPlan* _plan,
 
   for (std::size_t i = 0; i < n; ++i) {
     if (static_cast<int>(i) == pos_extra) continue;
-    const std::string_view kn = _names[i];
-    if (_ksv.size() == kn.size() &&
-        rfl::internal::direct::fast_key_eq(_ksv.data(), kn.data(), kn.size())) {
-      return static_cast<int>(i);
-    }
+    if (narrow_eq(i)) return static_cast<int>(i);
   }
   return -1;
 }
@@ -2137,9 +2161,11 @@ RFL_COLD RFL_NOINLINE bool record_field_err_and_skip(
 }
 
 RFL_COLD RFL_NOINLINE bool collect_missing_field_errs(
-    MpReadCtx& _ctx, const std::string_view* const _names,
+    MpReadCtx& _ctx, const void* const _packed_names,
     const std::uint64_t _miss0, const std::uint64_t _miss1,
     const bool _fail_fast, std::vector<Error>& _errs) {
+  const auto names =
+      rfl::internal::PackedFieldNamesView::decode(_packed_names);
   const std::uint64_t mwords[2] = {_miss0, _miss1};
   for (std::size_t w = 0; w < 2U; ++w) {
     std::uint64_t m = mwords[w];
@@ -2147,7 +2173,7 @@ RFL_COLD RFL_NOINLINE bool collect_missing_field_errs(
       const std::size_t bit = static_cast<std::size_t>(std::countr_zero(m));
       m &= (m - 1ULL);
       const std::size_t i = (w << 6) | bit;
-      Error merr = parsing::make_field_not_found_error(_names[i]);
+      Error merr = parsing::make_field_not_found_error(names.at(i));
       if (_fail_fast) {
         _ctx.err = std::move(merr);
         return false;
@@ -2325,39 +2351,88 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
 
   const bool slots_mode = _plan->slots_mode();
   const bool fail_fast = _plan->fail_fast();
-  const bool no_extra = _plan->no_extra_fields();
-  const bool all_ascii = _plan->all_names_ascii();
   const bool validate_utf8 = _ctx.opts.validate_utf8;
+  const bool wide_names = _plan->wide_names();
   const int pos_extra = _plan->pos_extra;
+  const std::uint32_t n_in_order =
+      wide_names ? 0U
+                 : (pos_extra >= 0 ? static_cast<std::uint32_t>(pos_extra)
+                                   : static_cast<std::uint32_t>(_plan->num_fields));
   const MpReadFieldDesc* const fields = _plan->fields_ptr();
-  const std::string_view* const names = _plan->names_ptr();
-  const void* const hash_table = _plan->hash_table_ptr();
+  const char* const names_offs =
+      static_cast<const char*>(_plan->packed_names_ptr()) +
+      rfl::internal::kPackedNamesHeaderBytes;
+  const char* const names_blob =
+      names_offs + (static_cast<std::size_t>(_plan->num_fields) + 1U) *
+                       (wide_names ? 4U : 2U);
   const MpReadCustomFn* const custom_fns = _plan->custom_fns_ptr();
 
   for (std::uint32_t elem = 0; elem < count; ++elem) {
-    std::string_view key_sv;
-    bool was_str = false;
-    if (!rd_str_raw(_ctx, key_sv, was_str)) [[unlikely]] {
-      if (_ctx.hit_msgpackr_record) return false;
-      if (!_ctx.err) {
-        _ctx.err = Error("Key in element " + std::to_string(elem) +
-                         " was not a string.");
+    const char* key_ptr = nullptr;
+    std::size_t key_len = 0U;
+    if (_ctx.p < _ctx.end) [[likely]] {
+      const std::byte* const p0 = _ctx.p;
+      const std::uint8_t b = load_u8(p0);
+      if ((b & 0xe0U) == 0xa0U) [[likely]] {
+        const std::size_t len = b & 0x1fU;
+        if (static_cast<std::size_t>(_ctx.end - (p0 + 1)) >= len) [[likely]] {
+          key_ptr = reinterpret_cast<const char*>(p0 + 1);
+          key_len = len;
+          _ctx.p = p0 + 1 + len;
+        }
       }
-      return false;
+    }
+    if (key_ptr == nullptr) [[unlikely]] {
+      std::string_view tmp_sv;
+      bool was_str = false;
+      if (!rd_str_slow(_ctx, tmp_sv, was_str)) {
+        if (_ctx.hit_msgpackr_record) return false;
+        if (!_ctx.err) {
+          _ctx.err = Error("Key in element " + std::to_string(elem) +
+                           " was not a string.");
+        }
+        return false;
+      }
+      key_ptr = tmp_sv.data();
+      key_len = tmp_sv.size();
     }
 
     if (peek_is_undefined(_ctx)) [[unlikely]] {
-      if (validate_utf8 && !is_valid_utf8_ptr(key_sv.data(), key_sv.size())) {
+      if (validate_utf8 && !is_valid_utf8_ptr(key_ptr, key_len)) {
         return set_ctx_err(_ctx, "Invalid UTF-8 in MessagePack string");
       }
       _ctx.p += 3;
       continue;
     }
 
-    const int idx = mp_match_key(_plan, names, hash_table, key_sv, elem);
+    int idx = -1;
+    if (elem < n_in_order) [[likely]] {
+      std::size_t s = 0U;
+      std::size_t exp_len = 0U;
+      if constexpr (std::endian::native == std::endian::little) {
+        std::uint32_t pair = 0U;
+        std::memcpy(&pair, names_offs + elem * 2U, sizeof(pair));
+        s = pair & 0xFFFFU;
+        exp_len = (pair >> 16U) - s;
+      } else {
+        s = rfl::internal::packed_names_detail::load_u16_le(names_offs +
+                                                            elem * 2U);
+        exp_len = rfl::internal::packed_names_detail::load_u16_le(
+                      names_offs + (elem + 1U) * 2U) -
+                  s;
+      }
+      if (key_len == exp_len &&
+          rfl::internal::direct::fast_key_eq(key_ptr, names_blob + s, key_len))
+          [[likely]] {
+        idx = static_cast<int>(elem);
+      }
+    }
+    if (idx < 0) [[unlikely]] {
+      idx = mp_match_key_oob(_plan, names_offs, names_blob, key_ptr, key_len);
+    }
 
-    if (validate_utf8 && (idx < 0 || !all_ascii)) [[unlikely]] {
-      if (!is_valid_utf8_ptr(key_sv.data(), key_sv.size())) {
+    if (validate_utf8 && (idx < 0 || !_plan->all_names_ascii())) [[unlikely]] {
+      if (!is_valid_utf8_ptr(key_ptr, key_len)) {
         return set_ctx_err(_ctx, "Invalid UTF-8 in MessagePack string");
       }
     }
@@ -2378,16 +2453,20 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
       const std::byte* const val_start = _ctx.p;
       if (!mp_read_field_value(_ctx, fd, custom_fns, _ptrs[u], slots_mode))
           [[unlikely]] {
-        if (!record_field_err_and_skip(_ctx, names[u], val_start, fail_fast,
+        const std::string_view fname =
+            rfl::internal::packed_field_name(_plan->packed_names_ptr(), u);
+        if (!record_field_err_and_skip(_ctx, fname, val_start, fail_fast,
                                        errs)) {
           return false;
         }
       }
-    } else if (_ignored_key && key_sv == *_ignored_key) {
+    } else if (_ignored_key &&
+               std::string_view(key_ptr, key_len) == *_ignored_key) {
       if (!mp_skip_value(_ctx)) return false;
     } else if (pos_extra >= 0) {
       const MpReadAuxOps* const aux = _plan->aux_ops_ptr();
       if (aux && aux->extra_read_fn) {
+        const std::string_view key_sv(key_ptr, key_len);
         const std::byte* const val_start = _ctx.p;
         if (!aux->extra_read_fn(_ctx, _ptrs[pos_extra], key_sv)) [[unlikely]] {
           if (!record_field_err_and_skip(_ctx, key_sv, val_start, fail_fast,
@@ -2398,8 +2477,9 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
       } else {
         if (!mp_skip_value(_ctx)) return false;
       }
-    } else if (no_extra) [[unlikely]] {
+    } else if (_plan->no_extra_fields()) [[unlikely]] {
       if (!mp_skip_value(_ctx)) return false;
+      const std::string_view key_sv(key_ptr, key_len);
       Error uerr = _plan->has_default_or_dim()
                        ? parsing::make_unused_field_with_default_error(key_sv)
                        : parsing::make_unused_field_error(key_sv);
@@ -2418,8 +2498,8 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
   const std::uint64_t miss1 =
       (aux != nullptr) ? (aux->required_mask_hi & ~seen[1]) : 0ULL;
   if ((miss0 | miss1) != 0ULL) [[unlikely]] {
-    if (!collect_missing_field_errs(_ctx, names, miss0, miss1, fail_fast,
-                                    errs)) {
+    if (!collect_missing_field_errs(_ctx, _plan->packed_names_ptr(), miss0,
+                                    miss1, fail_fast, errs)) {
       return false;
     }
   }

@@ -3528,4 +3528,177 @@ TEST(MsgPackDirectTableTest, WideFieldKeysMapAndRecordsParity) {
   }
 }
 
+struct Pass10FastOptAndPackedDto {
+  std::string name;
+  std::optional<double> optF64;
+  std::optional<std::string> optStr;
+  std::optional<std::int32_t> optI32;
+  std::optional<bool> optBool;
+  std::optional<std::int64_t> optI64;
+  std::optional<std::uint32_t> optU32;
+  std::optional<std::uint64_t> optU64;
+  std::vector<std::vector<double>> levels;
+};
+
+struct Pass10MiddleExtraDto {
+  int head = 0;
+  rfl::ExtraFields<int> extra;
+  int tail = 0;
+};
+
+TEST(MsgPackDirectTableTest, Pass10PackedNamesOobAndFastOptWrite) {
+  namespace mp = rfl::msgpack::native;
+  using mp::internal::DirectMsgPackRead;
+  using mp::internal::DirectMsgPackWrite;
+  using mp::internal::MpFieldKind;
+
+  // 1. PackedFieldNames adoption in MpReadPlan (narrow + wide + NamedTuple)
+  using WSimpleHolder = DirectMsgPackWrite<rfl::Processors<>>::
+      template PlanHolder<Pass10FastOptAndPackedDto>;
+  static_assert(WSimpleHolder::kFieldInfo.num_custom == 0U);
+  static_assert(WSimpleHolder::kFieldInfo.entries[8].kind ==
+                MpFieldKind::VecVecF64);
+
+  using RSimpleHolder = DirectMsgPackRead<rfl::Processors<>>::
+      template ReadPlanHolder<Pass10FastOptAndPackedDto, false>;
+  static_assert(RSimpleHolder::kFieldLayout.num_custom == 0U);
+  EXPECT_EQ(RSimpleHolder::kBundled.plan.packed_names_ptr(),
+            static_cast<const void*>(
+                rfl::internal::DirectPackedFieldNames<
+                    typename RSimpleHolder::Names>::kData.data));
+  EXPECT_FALSE(RSimpleHolder::kBundled.plan.wide_names());
+
+  using RWideNamesHolder = DirectMsgPackRead<rfl::Processors<>>::
+      template ReadPlanHolder<WideKeyAggDto, false>;
+  EXPECT_TRUE(RWideNamesHolder::kBundled.plan.wide_names());
+
+  using TestNT =
+      rfl::NamedTuple<rfl::Field<"alpha", int>, rfl::Field<"beta", std::string>,
+                      rfl::Field<"gamma", double>>;
+  using RNTHolder = DirectMsgPackRead<rfl::Processors<>>::
+      template NamedTupleReadPlanHolder<TestNT>;
+  EXPECT_EQ(RNTHolder::kBundled.plan.packed_names_ptr(),
+            static_cast<const void*>(RNTHolder::kBundled.packed_names.data));
+  EXPECT_FALSE(RNTHolder::kBundled.plan.wide_names());
+
+  // 2. Full + sparse + NoOptionals + reversed-key OOB round-trip (maps & records)
+  for (const bool rec : {false, true}) {
+    const mp::WriteOptions wopts{.msgpackr_records = rec};
+    const mp::ReadOptions ropts{.allow_msgpackr_records = true};
+
+    Pass10FastOptAndPackedDto full;
+    full.name = "Mic/Aux";
+    full.optF64 = 1920.5;
+    full.optStr = "cam";
+    full.optI32 = -17;
+    full.optBool = true;
+    full.optI64 = -9000000000LL;
+    full.optU32 = 4000000000U;
+    full.optU64 = 18000000000000000000ULL;
+    full.levels = {{0.1, 0.2, 0.3}, {0.4, 0.5, 0.6}, {0.7, 0.8, 0.9}};
+
+    const auto wire = mp::write(full, wopts);
+    const auto dec = mp::read<Pass10FastOptAndPackedDto>(wire, ropts);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->name, "Mic/Aux");
+    EXPECT_EQ(dec->optF64, 1920.5);
+    EXPECT_EQ(dec->optStr, "cam");
+    EXPECT_EQ(dec->optI32, -17);
+    EXPECT_EQ(dec->optBool, true);
+    EXPECT_EQ(dec->optI64, -9000000000LL);
+    EXPECT_EQ(dec->optU32, 4000000000U);
+    EXPECT_EQ(dec->optU64, 18000000000000000000ULL);
+    EXPECT_EQ(dec->levels, full.levels);
+
+    // Sparse + >15 VecVecF64 fallback path (both outer > 15 and inner > 15)
+    Pass10FastOptAndPackedDto sparse;
+    sparse.name = "WideLevels";
+    sparse.levels.resize(18U, std::vector<double>(2U, 0.25));
+    sparse.levels[0] = std::vector<double>(20U, 0.75);
+    const auto swire = mp::write(sparse, wopts);
+    const auto sdec = mp::read<Pass10FastOptAndPackedDto>(swire, ropts);
+    ASSERT_TRUE(sdec.has_value()) << sdec.error().what();
+    EXPECT_EQ(sdec->name, "WideLevels");
+    EXPECT_FALSE(sdec->optF64.has_value());
+    EXPECT_FALSE(sdec->optStr.has_value());
+    EXPECT_FALSE(sdec->optI32.has_value());
+    EXPECT_FALSE(sdec->optBool.has_value());
+    EXPECT_FALSE(sdec->optI64.has_value());
+    EXPECT_FALSE(sdec->optU32.has_value());
+    EXPECT_FALSE(sdec->optU64.has_value());
+    EXPECT_EQ(sdec->levels, sparse.levels);
+
+    // NoOptionals emits explicit nil for empty Opt* fields
+    const auto nwire = mp::write<rfl::NoOptionals>(sparse, wopts);
+    const auto ngen = mp::read<rfl::Generic::Object>(nwire, ropts);
+    ASSERT_TRUE(ngen.has_value()) << ngen.error().what();
+    EXPECT_TRUE(ngen->get("optF64").value().is_null());
+    EXPECT_TRUE(ngen->get("optStr").value().is_null());
+    const auto ndec = mp::read<Pass10FastOptAndPackedDto>(nwire, ropts);
+    ASSERT_TRUE(ndec.has_value()) << ndec.error().what();
+    EXPECT_FALSE(ndec->optF64.has_value());
+    EXPECT_FALSE(ndec->optStr.has_value());
+  }
+
+  // 3. Reversed-order keys (exercises mp_match_key_oob hash + linear paths)
+  {
+    rfl::Generic::Object rev;
+    rev["levels"] = rfl::Generic::Array{};
+    rev["optU32"] = std::int64_t{99};
+    rev["optI64"] = std::int64_t{-55};
+    rev["optBool"] = false;
+    rev["optI32"] = std::int64_t{7};
+    rev["optStr"] = std::string("rev");
+    rev["optF64"] = 3.25;
+    rev["unknownExtra"] = std::string("ignored");
+    rev["name"] = std::string("Reversed");
+    const auto rdec =
+        mp::read<Pass10FastOptAndPackedDto>(mp::write(rfl::Generic(rev)));
+    ASSERT_TRUE(rdec.has_value()) << rdec.error().what();
+    EXPECT_EQ(rdec->name, "Reversed");
+    EXPECT_EQ(rdec->optF64, 3.25);
+    EXPECT_EQ(rdec->optStr, "rev");
+    EXPECT_EQ(rdec->optI32, 7);
+    EXPECT_EQ(rdec->optBool, false);
+    EXPECT_EQ(rdec->optI64, -55);
+    EXPECT_EQ(rdec->optU32, 99U);
+    EXPECT_TRUE(rdec->levels.empty());
+
+    // Reversed NamedTuple (linear OOB scan <= 4 fields)
+    rfl::Generic::Object nt_rev;
+    nt_rev["gamma"] = 2.5;
+    nt_rev["beta"] = std::string("hi");
+    nt_rev["alpha"] = std::int64_t{11};
+    const auto nt_dec = mp::read<TestNT>(mp::write(rfl::Generic(nt_rev)));
+    ASSERT_TRUE(nt_dec.has_value()) << nt_dec.error().what();
+    EXPECT_EQ(rfl::get<"alpha">(*nt_dec), 11);
+    EXPECT_EQ(rfl::get<"beta">(*nt_dec), "hi");
+    EXPECT_DOUBLE_EQ(rfl::get<"gamma">(*nt_dec), 2.5);
+
+    // ExtraFields in the middle (n_in_order stops at pos_extra; tail matched via OOB)
+    Pass10MiddleExtraDto mid;
+    mid.head = 10;
+    mid.tail = 20;
+    mid.extra["dyn1"] = 30;
+    mid.extra["dyn2"] = 40;
+    const auto mid_dec = mp::read<Pass10MiddleExtraDto>(mp::write(mid));
+    ASSERT_TRUE(mid_dec.has_value()) << mid_dec.error().what();
+    EXPECT_EQ(mid_dec->head, 10);
+    EXPECT_EQ(mid_dec->tail, 20);
+    EXPECT_EQ(mid_dec->extra.get("dyn1").value(), 30);
+    EXPECT_EQ(mid_dec->extra.get("dyn2").value(), 40);
+
+    // Missing required field reports packed field name accurately
+    rfl::Generic::Object missing;
+    missing["optF64"] = 1.0;
+    const auto miss_dec =
+        mp::read<Pass10FastOptAndPackedDto>(mp::write(rfl::Generic(missing)));
+    ASSERT_FALSE(miss_dec.has_value());
+    EXPECT_NE(miss_dec.error().what().find("name"), std::string::npos)
+        << miss_dec.error().what();
+    EXPECT_NE(miss_dec.error().what().find("levels"), std::string::npos)
+        << miss_dec.error().what();
+  }
+}
+
 }  // namespace test_rpc_msgpack

@@ -427,6 +427,7 @@ inline constexpr std::uint8_t kMpReadPlanFailFast = 0x08U;
 inline constexpr std::uint8_t kMpReadPlanHasDefaultOrDim = 0x10U;
 inline constexpr std::uint8_t kMpReadPlanSlotsMode = 0x20U;
 inline constexpr std::uint8_t kMpReadPlanDirectResetFn = 0x40U;
+inline constexpr std::uint8_t kMpReadPlanWideNames = 0x80U;
 
 struct MpReadAuxOps {
   MpExtraReadFn extra_read_fn = nullptr;
@@ -437,7 +438,7 @@ struct MpReadAuxOps {
 
 struct MpReadPlan {
   const MpReadFieldDesc* fields = nullptr;
-  const std::string_view* names = nullptr;
+  const void* packed_names = nullptr;
   const void* hash_table = nullptr;
   const MpReadCustomFn* custom_fns = nullptr;
   union AuxRef {
@@ -476,9 +477,8 @@ struct MpReadPlan {
     return aux.ptr != nullptr ? aux.ptr->reset_unseen_fn : nullptr;
   }
 
-  RFL_ALWAYS_INLINE constexpr const std::string_view* names_ptr()
-      const noexcept {
-    return names;
+  RFL_ALWAYS_INLINE constexpr const void* packed_names_ptr() const noexcept {
+    return packed_names;
   }
 
   RFL_ALWAYS_INLINE constexpr const void* hash_table_ptr() const noexcept {
@@ -507,6 +507,10 @@ struct MpReadPlan {
 
   RFL_ALWAYS_INLINE constexpr bool slots_mode() const noexcept {
     return (flags & kMpReadPlanSlotsMode) != 0U;
+  }
+
+  RFL_ALWAYS_INLINE constexpr bool wide_names() const noexcept {
+    return (flags & kMpReadPlanWideNames) != 0U;
   }
 };
 static_assert(sizeof(MpReadPlan) == 64U);

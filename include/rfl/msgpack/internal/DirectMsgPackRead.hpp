@@ -29,6 +29,7 @@
 #include "../../Vectorstring.hpp"
 #include "../../enums.hpp"
 #include "../../internal/HasFromReflectionMethod.hpp"
+#include "../../internal/PackedFieldNames.hpp"
 #include "../../internal/cold.hpp"
 #include "../../internal/default_if_missing_v.hpp"
 #include "../../internal/default_tag.hpp"
@@ -580,9 +581,11 @@ struct MpReadBundleAux {
 template <>
 struct MpReadBundleAux<false> {};
 
-template <std::size_t _kN>
-struct MpReadBundleNames {
-  std::string_view names[_kN]{};
+template <std::size_t _kN, std::size_t _kBlobBytes>
+struct MpReadBundlePackedNames {
+  rfl::internal::PackedFieldNamesStorage<_kN, _kBlobBytes,
+                                         (_kBlobBytes > 65535U)>
+      packed_names{};
 };
 
 template <bool _kActive, std::size_t _kNumCustom>
@@ -867,7 +870,8 @@ struct DirectMsgPackRead {
         out.descs[i] = kFieldLayout.descs[i];
       }
       out.plan.fields = kBundled.descs;
-      out.plan.names = Names::names_.data();
+      out.plan.packed_names =
+          rfl::internal::DirectPackedFieldNames<Names>::kData.data;
       out.plan.hash_table =
           KeyTbl::kUseHashTable
               ? static_cast<const void*>(KeyTbl::kHashTable.data())
@@ -909,7 +913,10 @@ struct DirectMsgPackRead {
                ? kMpReadPlanHasDefaultOrDim
                : 0U) |
           (_slots_mode ? kMpReadPlanSlotsMode : 0U) |
-          (kDirectResetFn ? kMpReadPlanDirectResetFn : 0U));
+          (kDirectResetFn ? kMpReadPlanDirectResetFn : 0U) |
+          (rfl::internal::DirectPackedFieldNames<Names>::kWide
+               ? kMpReadPlanWideNames
+               : 0U));
       return out;
     }
   };
@@ -1052,11 +1059,18 @@ struct DirectMsgPackRead {
 
     static constexpr bool kHasCustomArr = (kFieldLayout.num_custom > 0U);
     static constexpr bool kHasAuxStruct = (kPosExtra >= 0) || (kN > 64U);
+    static constexpr std::size_t kNamesBlobBytes = []() consteval {
+      std::size_t total = 0U;
+      for (std::size_t i = 0U; i < kN; ++i) {
+        total += kNames[i].size();
+      }
+      return total;
+    }();
 
     struct Bundled
         : MpReadBundleHead,
           MpReadBundleAux<kHasAuxStruct>,
-          MpReadBundleNames<kN>,
+          MpReadBundlePackedNames<kN, kNamesBlobBytes>,
           MpReadBundleCustom<kHasCustomArr, kFieldLayout.num_custom>,
           MpReadBundleDescs<true, kN>,
           MpReadBundleHash<kUseHashTable, kTableCap> {};
@@ -1065,12 +1079,14 @@ struct DirectMsgPackRead {
 
     static consteval Bundled build_bundled() {
       Bundled out{};
+      out.packed_names =
+          rfl::internal::make_packed_field_names<kN, kNamesBlobBytes>(
+              [](const std::size_t _i) constexpr { return kNames[_i]; });
       for (std::size_t i = 0; i < kN; ++i) {
-        out.names[i] = kNames[i];
         out.descs[i] = kFieldLayout.descs[i];
       }
       out.plan.fields = kBundled.descs;
-      out.plan.names = kBundled.names;
+      out.plan.packed_names = kBundled.packed_names.data;
       if constexpr (kUseHashTable) {
         for (std::size_t i = 0; i < kN; ++i) {
           if (static_cast<int>(i) == kPosExtra) continue;
@@ -1111,7 +1127,8 @@ struct DirectMsgPackRead {
           (kUseWordHash ? kMpReadPlanUseWordHash : 0U) |
           (kAllNamesAscii ? kMpReadPlanAllNamesAscii : 0U) |
           (kNoExtraFields ? kMpReadPlanNoExtraFields : 0U) |
-          (kFailFast ? kMpReadPlanFailFast : 0U) | kMpReadPlanSlotsMode);
+          (kFailFast ? kMpReadPlanFailFast : 0U) | kMpReadPlanSlotsMode |
+          ((kNamesBlobBytes > 65535U) ? kMpReadPlanWideNames : 0U));
       return out;
     }
   };
