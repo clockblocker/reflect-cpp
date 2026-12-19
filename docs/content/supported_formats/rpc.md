@@ -288,12 +288,25 @@ Verify at startup that every procedure in a contract `rfl::rpc::Group<...>` has
 a registered handler:
 
 ```cpp
-using Api = rfl::rpc::Group<AddProc, CountStream>;
+using UsersGroup = rfl::rpc::Group<AddProc>;
+using StreamsGroup = rfl::rpc::Group<CountStream>;
+
+// Nested groups flatten automatically in Group<...> and MergeGroups<...>:
+using Api = rfl::rpc::Group<UsersGroup, StreamsGroup>;
 
 auto names = router.methods();                 // sorted registered method names
 bool ok = router.has_method("Add");            // O(1) lookup
 bool complete = router.has_all<Api>();         // true iff all procedures exist
 auto missing = router.missing_methods<Api>();  // static-lifetime string_views
+
+// Compile-time traits and procedure iteration:
+static_assert(rfl::rpc::ProcedureTraits<AddProc>::name() == "Add");
+static_assert(!rfl::rpc::ProcedureTraits<AddProc>::is_stream);
+rfl::rpc::for_each_procedure<Api>([](auto proc_tag) {
+  using Traits = typename decltype(proc_tag)::Traits;
+  const rfl::rpc::ProcedureInfo info = proc_tag;  // non-templated runtime view
+  // Traits::Payload, Traits::Success, Traits::Chunk, Traits::Errors
+});
 ```
 
 ## Structured validation & compile-time field paths (`<rfl/rpc/Validation.hpp>`)
@@ -385,3 +398,61 @@ const std::string schema = rfl::rpc::to_schema<
   `encode_notification` write compact envelopes directly into a stack-backed
   `DirectJsonBuf` in a single pass with no intermediate DOM (streaming typed
   request/notification payloads directly into the same buffer).
+
+## Replaceable Serialization & Native MessagePack (`<rfl/rpc/msgpack.hpp>`, `<rfl/rpc/effect_msgpack.hpp>`)
+
+`rfl::rpc::BasicRouter<Format, WirePs...>` decouples procedure contracts,
+middleware, validation, and dispatch from the wire encoding (`rfl::rpc::Router<WirePs...>`
+is an alias for `BasicRouter<rfl::rpc::JsonFormat, WirePs...>`).
+
+To serve the exact same `Procedure` / `StreamProcedure` / `Outcome` handlers
+over binary MessagePack without any JSON text round-trip or external
+`msgpack-c` dependency (`REFLECTCPP_MSGPACK=OFF`), opt in with
+`<rfl/rpc/msgpack.hpp>` and `<rfl/rpc/effect_msgpack.hpp>`:
+
+```cpp
+#include <rfl/rpc.hpp>
+#include <rfl/rpc/msgpack.hpp>
+#include <rfl/rpc/effect_msgpack.hpp>
+
+template <class RouterT>
+RouterT make_router() {
+  RouterT router;
+  router.template add<AddProc>([](const AddRequest& req) -> AddProc::OutcomeType {
+    return AddSuccess{.sum = req.left + req.right};
+  });
+  return router;
+}
+
+using BinaryRouter =
+    rfl::rpc::MsgPackRouter<rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>;
+const auto router = make_router<BinaryRouter>();
+
+rfl::rpc::effect::msgpack::StreamDecoder decoder;
+auto frames = decoder.feed_and_dispatch(
+    incoming_bytes, router, [](const std::vector<std::byte>& reply_frame) {
+      socket.write(reply_frame);
+    });
+```
+
+- **Incremental streaming framing (`StreamDecoder`):** handles arbitrarily
+  split chunks (including 1-byte reads across multi-byte UTF-8 and record
+  headers) and coalesced multi-frame buffers, bounding per-frame and retained
+  pending bytes via `StreamOptions::max_buffer_size` and nesting depth via
+  `StreamOptions::max_depth`.
+- **Stream backpressure & `Ack` pacing:** `StreamDecoder` handles framing and
+  dispatch only—it does not delay or pace outgoing stream chunks (so HTTP and
+  non-ACKing peers are never stalled). Full-duplex socket transports serving
+  backpressured Effect `RpcClient` streams should wire `router.on_ack(...)` and
+  `router.on_interrupt(...)` to pace chunk and terminal `Exit` emission per
+  `RequestId`.
+- **Standard maps & `msgpackr` record-mode compatibility:**
+  `StreamOptions::record_mode` defaults to `RecordMode::Auto`, replying with
+  standard RFC MessagePack maps to standard-map peers (`useRecords: false`) and
+  with self-contained `msgpackr` record extensions (`0xd4 0x72 0x40`, encoding
+  integers `64..127` as `0xcc <u8>`) to record-enabled peers (`useRecords:
+  true`, the default of Effect's `RpcSerialization.layerMsgPack`). Use
+  `RecordMode::StandardMaps` or `RecordMode::Records` to pin either mode.
+- **Lossless dynamic binary payloads:** use `rfl::msgpack::Raw` for dynamic
+  MessagePack subtrees alongside `rfl::msgpack::native::read` / `write`.
+

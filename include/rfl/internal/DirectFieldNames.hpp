@@ -10,6 +10,7 @@
 #include "../Metadata.hpp"
 #include "../Processors.hpp"
 #include "../num_fields.hpp"
+#include "PackedFieldNames.hpp"
 #include "bind_to_tuple.hpp"
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
 #include "cpp20/FieldNameCache.hpp"
@@ -393,11 +394,11 @@ struct DirectFieldNames {
       direct_field_names::extract_flattened_name_views<CleanT>();
 
   static_assert(
-      !metadata_has_field_wire_traits_v<CleanT> ||
+      !metadata_needs_wire_processing_v<CleanT> ||
           metadata_validate_wire_trait_names<CleanT>(raw_views_),
-      "rfl::Metadata<T>::fields specifies a wire trait "
-      "(rename/default_if_missing/skip_read/skip_write) for an unknown "
-      "field name.");
+      "rfl::WireMetadata<T>::fields / rfl::Metadata<T>::fields specifies a "
+      "wire trait (rename/default_if_missing/skip_read/skip_write) for an "
+      "unknown field name.");
 
   static constexpr auto meta_flags_ = []() constexpr {
     if constexpr (metadata_has_wire_traits_v<CleanT>) {
@@ -532,12 +533,29 @@ struct DirectFieldNames {
   }
 
  public:
+  static constexpr std::size_t packed_blob_bytes_ =
+      lengths_meta_.total_buf_size >= size_
+          ? (lengths_meta_.total_buf_size - size_)
+          : 0U;
   static constexpr auto names_ = make_names();
   static constexpr auto meta_default_if_missing_ =
       meta_flags_.default_if_missing;
   static constexpr auto meta_skip_read_ = meta_flags_.skip_read;
   static constexpr auto meta_skip_write_ = meta_flags_.skip_write;
   static_assert(has_unique_names(), "Duplicate field names are not allowed.");
+};
+
+/// On-demand pure-`.rodata` packed field-name table. Kept out of
+/// `DirectFieldNames<T>` so write-only / schema / embedded-ReadPlan structs
+/// never instantiate or evaluate packed storage at compile time.
+template <class _Names>
+struct DirectPackedFieldNames {
+  static constexpr std::size_t kN = _Names::size_;
+  static constexpr std::size_t kBlobBytes = _Names::packed_blob_bytes_;
+  static constexpr bool kWide = (kBlobBytes > 65535U);
+  static constexpr PackedFieldNamesStorage<kN, kBlobBytes, kWide> kData =
+      make_packed_field_names<kN, kBlobBytes>(
+          [](const std::size_t _i) constexpr { return _Names::names_[_i]; });
 };
 
 #ifdef __clang__

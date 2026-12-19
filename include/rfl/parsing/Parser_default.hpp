@@ -2,6 +2,7 @@
 #define RFL_PARSING_PARSER_DEFAULT_HPP_
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <map>
 #include <span>
@@ -10,6 +11,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "../Documentation.hpp"
 #include "../Generic.hpp"
 #include "../Metadata.hpp"
 #include "../Processors.hpp"
@@ -21,6 +23,7 @@
 #include "../internal/cold.hpp"
 #include "../internal/default_if_missing_v.hpp"
 #include "../internal/exceptions.hpp"
+#include "../internal/flattened_field_docs.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
@@ -90,7 +93,105 @@
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "tagged_union_wrapper_no_ptr.hpp"
 
+namespace rfl {
+template <class C, class... Cs>
+struct AllOf;
+}  // namespace rfl
+
 namespace rfl::parsing {
+
+namespace validator_schema_detail {
+
+template <class V, class ReflectionType>
+concept HasSchemaTypeHook2Def =
+    requires(std::map<std::string, schema::Type>* _defs) {
+      {
+        V::template to_schema_type<ReflectionType, schema::Type>(_defs)
+      } -> std::same_as<schema::Type>;
+    };
+
+template <class V, class ReflectionType>
+concept HasSchemaTypeHook1Def =
+    requires(std::map<std::string, schema::Type>* _defs) {
+      {
+        V::template to_schema_type<ReflectionType>(_defs)
+      } -> std::same_as<schema::Type>;
+    };
+
+template <class V, class ReflectionType>
+concept HasSchemaTypeHook2 = requires {
+  {
+    V::template to_schema_type<ReflectionType, schema::Type>()
+  } -> std::same_as<schema::Type>;
+};
+
+template <class V, class ReflectionType>
+concept HasSchemaTypeHook1 = requires {
+  {
+    V::template to_schema_type<ReflectionType>()
+  } -> std::same_as<schema::Type>;
+};
+
+template <class V, class ReflectionType>
+concept HasDirectSchemaTypeHook =
+    HasSchemaTypeHook2Def<V, ReflectionType> ||
+    HasSchemaTypeHook1Def<V, ReflectionType> ||
+    HasSchemaTypeHook2<V, ReflectionType> ||
+    HasSchemaTypeHook1<V, ReflectionType>;
+
+template <class V, class ReflectionType>
+schema::Type invoke_direct_schema_type_hook(
+    std::map<std::string, schema::Type>* _definitions) {
+  if constexpr (HasSchemaTypeHook2Def<V, ReflectionType>) {
+    return V::template to_schema_type<ReflectionType, schema::Type>(
+        _definitions);
+  } else if constexpr (HasSchemaTypeHook1Def<V, ReflectionType>) {
+    return V::template to_schema_type<ReflectionType>(_definitions);
+  } else if constexpr (HasSchemaTypeHook2<V, ReflectionType>) {
+    return V::template to_schema_type<ReflectionType, schema::Type>();
+  } else {
+    return V::template to_schema_type<ReflectionType>();
+  }
+}
+
+template <class V, class ReflectionType>
+struct ValidatorSchemaTypeTraits {
+  static constexpr std::size_t count =
+      HasDirectSchemaTypeHook<V, ReflectionType> ? 1 : 0;
+
+  static schema::Type invoke(
+      std::map<std::string, schema::Type>* _definitions) {
+    return invoke_direct_schema_type_hook<V, ReflectionType>(_definitions);
+  }
+};
+
+template <class ReflectionType, class Head, class... Tail>
+schema::Type invoke_first_schema_type_hook(
+    std::map<std::string, schema::Type>* _definitions) {
+  if constexpr (ValidatorSchemaTypeTraits<Head, ReflectionType>::count > 0) {
+    return ValidatorSchemaTypeTraits<Head, ReflectionType>::invoke(
+        _definitions);
+  } else if constexpr (sizeof...(Tail) > 0) {
+    return invoke_first_schema_type_hook<ReflectionType, Tail...>(_definitions);
+  } else {
+    return schema::Type{schema::Type::Any{}};
+  }
+}
+
+template <class ReflectionType, class C, class... Cs>
+struct ValidatorSchemaTypeTraits<rfl::AllOf<C, Cs...>, ReflectionType> {
+  static constexpr std::size_t count =
+      (ValidatorSchemaTypeTraits<C, ReflectionType>::count + ... +
+       ValidatorSchemaTypeTraits<Cs, ReflectionType>::count);
+
+  static schema::Type invoke(
+      std::map<std::string, schema::Type>* _definitions) {
+    return invoke_first_schema_type_hook<ReflectionType, C, Cs...>(
+        _definitions);
+  }
+};
+
+}  // namespace validator_schema_detail
 
 template <class X>
 struct fallback_generic_reader {
@@ -867,14 +968,15 @@ struct Parser {
   static schema::Type make_reference(
       std::map<std::string, schema::Type>* _definitions) {
     using Type = schema::Type;
-    const auto name = make_type_name<U>();
-    const auto& key = definition_key<U>(name);
+    const auto name = make_type_name<U, ProcessorsType>();
+    const auto& key = definition_key<U, ProcessorsType>(name);
 
     if (_definitions->find(key) == _definitions->end()) {
       (*_definitions)[key] =
           Type{Type::Integer{}};  // Placeholder to avoid infinite loop.
 
       using MetaType = unwrap_tagged_union_wrapper_t<U>;
+      using DocPolicy = internal::doc_policy_t<ProcessorsType>;
 
       if constexpr (internal::has_reflection_type_v<U>) {
         (*_definitions)[key] =
@@ -894,11 +996,21 @@ struct Parser {
         // the wrapper that holds the alternative by value instead.
         using DefaultsType = tagged_union_wrapper_no_ptr_t<U>;
 
-        std::span<const FieldMeta> field_meta;
+        constexpr bool kHasDirectDocs =
+            internal::has_any_doc_lookup_v<MetaType, DocPolicy>;
+        constexpr bool kHasFlattenDocs =
+            internal::has_flattened_substruct_docs_v<MetaType, DocPolicy>;
+        using FlattenOwner =
+            std::conditional_t<kHasFlattenDocs, MetaType, void>;
+
+        internal::FieldDocLookup doc_lookup;
         std::span<const std::string_view> raw_names_span;
-        if constexpr (internal::has_field_metadata_v<MetaType>) {
-          field_meta = internal::get_field_metadata<MetaType>();
-          if constexpr (!std::is_same_v<ProcessorsType, Processors<>> ||
+        if constexpr (kHasDirectDocs) {
+          internal::assert_valid_constexpr_catalog_docs<MetaType, DocPolicy>();
+          doc_lookup = internal::make_field_doc_lookup<MetaType, DocPolicy>();
+        }
+        if constexpr (kHasDirectDocs || kHasFlattenDocs) {
+          if constexpr (!internal::all_marker_processors_v<ProcessorsType> ||
                         internal::metadata_has_field_renames_v<MetaType>) {
             using RawNT = internal::ptr_named_tuple_t<U>;
             if constexpr (RawNT::size() > 0 &&
@@ -920,6 +1032,19 @@ struct Parser {
             }
           }
         }
+        constexpr std::size_t kFlattenOffset = []() consteval -> std::size_t {
+          if constexpr (!kHasFlattenDocs ||
+                        internal::all_marker_processors_v<ProcessorsType>) {
+            return 0;
+          } else {
+            using RawNT = internal::ptr_named_tuple_t<U>;
+            constexpr std::size_t kPrefix =
+                NamedTupleType::size() >= RawNT::size()
+                    ? (NamedTupleType::size() - RawNT::size())
+                    : 0;
+            return kPrefix + internal::metadata_field_offset_v<U>;
+          }
+        }();
         using SchemaMetaTraits = typename LazySchemaMetaTraits<
             U, NamedTupleType,
             internal::metadata_has_wire_traits_v<MetaType>>::type;
@@ -939,20 +1064,22 @@ struct Parser {
           auto view =
               ProcessorsType::template process<DefaultsType>(to_view(defaults));
           (*_definitions)[key] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::template to_schema<
-                  decltype(view), SchemaMetaTraits>(
-                  _definitions, &view, field_meta, raw_names_span);
+              Parser<R, W, NamedTupleType, ProcessorsType>::
+                  template to_schema_with_docs<decltype(view), SchemaMetaTraits,
+                                               FlattenOwner, kFlattenOffset>(
+                      _definitions, &view, doc_lookup, raw_names_span);
         } else {
           (*_definitions)[key] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::template to_schema<
-                  void, SchemaMetaTraits>(_definitions,
-                                          static_cast<void*>(nullptr),
-                                          field_meta, raw_names_span);
+              Parser<R, W, NamedTupleType, ProcessorsType>::
+                  template to_schema_with_docs<void, SchemaMetaTraits,
+                                               FlattenOwner, kFlattenOffset>(
+                      _definitions, static_cast<void*>(nullptr), doc_lookup,
+                      raw_names_span);
         }
       }
 
-      if constexpr (internal::has_struct_description_v<MetaType>) {
-        auto desc = internal::get_struct_description<MetaType>();
+      if constexpr (has_struct_doc_v<MetaType, DocPolicy>) {
+        auto desc = struct_doc<MetaType, DocPolicy>();
         if (!desc.empty()) {
           (*_definitions)[key] = schema::wrap_description(
               std::move((*_definitions)[key]), std::move(desc));
@@ -968,10 +1095,23 @@ struct Parser {
     using Type = schema::Type;
     using ReflectionType = std::remove_cvref_t<typename U::ReflectionType>;
     using ValidationType = std::remove_cvref_t<typename U::ValidationType>;
+    using HookTraits =
+        validator_schema_detail::ValidatorSchemaTypeTraits<ValidationType,
+                                                           ReflectionType>;
+    static_assert(
+        HookTraits::count <= 1,
+        "At most one validator in rfl::AllOf / rfl::Validator may define "
+        "to_schema_type().");
+    auto base_type = [&]() -> Type {
+      if constexpr (HookTraits::count == 1) {
+        return HookTraits::invoke(_definitions);
+      } else {
+        return Parser<R, W, ReflectionType, ProcessorsType>::to_schema(
+            _definitions);
+      }
+    }();
     return Type{Type::Validated{
-        .type_ = Ref<Type>::make(
-            Parser<R, W, ReflectionType, ProcessorsType>::to_schema(
-                _definitions)),
+        .type_ = Ref<Type>::make(std::move(base_type)),
         .validation_ = ValidationType::template to_schema<ReflectionType>()}};
   }
 
@@ -1012,6 +1152,7 @@ struct Parser {
              internal::metadata_target_t<T>>) ||
             requires { T{}; },
         "A struct with rfl::DefaultVal fields or "
+        "rfl::WireMetadata<T>::default_if_missing / "
         "rfl::Metadata<T>::default_if_missing = true must be "
         "default-constructible, because the default values come "
         "from a default-constructed instance.");
@@ -1060,7 +1201,7 @@ struct Parser {
             : ((internal::metadata_struct_default_if_missing_v<MetaTarget> ||
                 internal::metadata_has_field_defaults_v<MetaTarget> ||
                 internal::metadata_has_field_skip_read_v<MetaTarget>)
-                   ? "rfl::Metadata<T> enables default values"
+                   ? "rfl::WireMetadata<T> / rfl::Metadata<T> enables default values"
                    : "it is read with rfl::DefaultIfMissing");
     return Error(
         "Could not default-construct " + type_name_t<T>().str() +

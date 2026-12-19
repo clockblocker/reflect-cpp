@@ -45,3 +45,15 @@ using TableOrColumnName = rfl::Validator<
     rfl::AnyOf<rfl::PatternValidator<R"(^[A-Z]+(?:_[A-Z]+)*$)", "TableName">,
                rfl::PatternValidator<R"(^[a-z]+(?:_[a-z]+)*$)", "ColumnName">>>;
 ```
+
+## Introspecting validator constraints
+
+Every built-in validator exposes its compile-time threshold or nested constraint types without narrowing integer bounds to `int`:
+
+- Comparison validators (`rfl::Minimum<V>`, `rfl::Maximum<V>`, `rfl::ExclusiveMinimum<V>`, `rfl::ExclusiveMaximum<V>`, `rfl::EqualTo<V>`, `rfl::NotEqualTo<V>`): `ValueType` and `static constexpr ValueType value`.
+- Size/length validators (`rfl::Size<V>`, `rfl::CodePoints<V>`): `using Validator = V`.
+- Composite validators (`rfl::AllOf<Cs...>`, `rfl::AnyOf<Cs...>`, `rfl::OneOf<Cs...>`): `using Constraints = std::tuple<Cs...>`.
+- Pattern validators (`rfl::PatternValidator<Regex, Name>`): `static constexpr std::string_view pattern` and `name`.
+- `rfl::Validator<T, V, Vs...>`: `ValueType`, `ValidationType`, and `Constraints`.
+
+For runtime or `constexpr` exporters, `<rfl/introspect.hpp>` also provides `rfl::extract_constraints<T>()` (returning a lossless `rfl::FieldConstraints` summary — also embedded in `rfl::FieldInfo::constraints`) and `rfl::describe_constraints<T>()` (returning a full recursive `rfl::ConstraintNode` tree for arbitrary nested `AnyOf` / `OneOf` / `AllOf` / `Size` / `CodePoints` compositions).

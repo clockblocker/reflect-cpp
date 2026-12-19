@@ -88,6 +88,11 @@ RFL_API RFL_COLD void record_definitive_error(
 RFL_API RFL_COLD void record_definitive_error_msg(const char* _msg) noexcept;
 RFL_API RFL_COLD void wrap_definitive_field_error(
     std::string_view _field_name) noexcept;
+RFL_API RFL_COLD void save_definitive_error_cold(DirectReaderTls& _tls,
+                                                 void* _buf) noexcept;
+RFL_API RFL_COLD void restore_definitive_error_cold(DirectReaderTls& _tls,
+                                                    void* _buf,
+                                                    bool _has_prev) noexcept;
 
 RFL_COLD inline std::nullptr_t signal_direct_bailout() noexcept {
   direct_reader_bailout_flag() = true;
@@ -118,16 +123,22 @@ struct DirectBailoutGuard {
   }
 };
 
-/// RAII scope guard for root `try_read_str` calls isolating bailout,
+/// RAII scope guard for root direct JSON reads isolating bailout,
 /// variant-probe depth, and definitive conversion error state across reentrant
-/// reads.
+/// reads without inlining `std::optional<Error>` ctor/assign/dtor into every
+/// monomorphized reader.
 struct DirectRootStateGuard {
   DirectReaderTls& tls;
   bool prev_bailout;
   bool prev_depth_exceeded;
   bool prev_allow_inf_nan;
+  bool has_prev_definitive = false;
   unsigned int prev_probe_depth;
-  std::optional<rfl::internal::Error> prev_definitive_error;
+  alignas(rfl::internal::Error) unsigned char
+      prev_definitive_buf[sizeof(rfl::internal::Error)];
+
+  DirectRootStateGuard(const DirectRootStateGuard&) = delete;
+  DirectRootStateGuard& operator=(const DirectRootStateGuard&) = delete;
 
   RFL_ALWAYS_INLINE explicit DirectRootStateGuard(
       const bool _strict_inf_nan = false) noexcept
@@ -135,20 +146,25 @@ struct DirectRootStateGuard {
         prev_bailout(tls.bailout),
         prev_depth_exceeded(tls.depth_exceeded),
         prev_allow_inf_nan(tls.allow_inf_and_nan),
-        prev_probe_depth(tls.variant_probe_depth),
-        prev_definitive_error(std::move(tls.definitive_error)) {
+        prev_probe_depth(tls.variant_probe_depth) {
     tls.bailout = false;
     tls.depth_exceeded = false;
     if (_strict_inf_nan) tls.allow_inf_and_nan = false;
     tls.variant_probe_depth = 0;
-    tls.definitive_error.reset();
+    if (tls.definitive_error.has_value()) [[unlikely]] {
+      has_prev_definitive = true;
+      save_definitive_error_cold(tls, prev_definitive_buf);
+    }
   }
   RFL_ALWAYS_INLINE ~DirectRootStateGuard() noexcept {
     tls.bailout = prev_bailout;
     tls.depth_exceeded = prev_depth_exceeded;
     tls.allow_inf_and_nan = prev_allow_inf_nan;
     tls.variant_probe_depth = prev_probe_depth;
-    tls.definitive_error = std::move(prev_definitive_error);
+    if (has_prev_definitive || tls.definitive_error.has_value()) [[unlikely]] {
+      restore_definitive_error_cold(tls, prev_definitive_buf,
+                                    has_prev_definitive);
+    }
   }
 };
 

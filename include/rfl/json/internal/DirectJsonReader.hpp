@@ -19,6 +19,7 @@
 #include "../../Tuple.hpp"
 #include "../../atomic/is_atomic.hpp"
 #include "../../enums.hpp"
+#include "../../internal/FastBuiltinValidator.hpp"
 #include "../../internal/HasFromReflectionMethod.hpp"
 #include "../../internal/always_inline.hpp"
 #include "../../internal/bind_to_tuple.hpp"
@@ -64,9 +65,193 @@ namespace rfl::json::internal {
 RFL_API const char* read_raw_json_slow(const char* _p, const char* _end,
                                        std::string& _out);
 
+/// Fast-path canonical `rfl::json::Raw` reader with transparent fallback to
+/// `read_raw_json_slow` (defined in `src/rfl/json/Raw.cpp`).
+RFL_API const char* read_raw_json_fast(const char* _p, const char* _end,
+                                       int _depth, std::string& _out);
+
 // ---------------------------------------------------------------------------
 // Direct Monomorphized Reader (Zero-DOM single-pass reader)
 // ---------------------------------------------------------------------------
+
+template <class ProcessorsType>
+struct DirectJsonReader;
+
+template <class ProcessorsType, class FieldT>
+const char* tbl_read_val(const char* _p, const char* _end, void* _field_ptr,
+                         int _depth);
+
+template <class ProcessorsType, class FieldT>
+const char* tbl_read_opt(const char* _p, const char* _end, void* _field_ptr,
+                         int _depth);
+
+template <class FieldList, std::size_t _i>
+struct direct_json_nth_member;
+
+template <class... Fields, std::size_t _i>
+struct direct_json_nth_member<rfl::internal::MemberTypeList<Fields...>, _i> {
+  using type = rfl::internal::nth_element_t<_i, Fields...>;
+};
+
+template <class FieldList, std::size_t _i>
+using direct_json_nth_member_t =
+    typename direct_json_nth_member<FieldList, _i>::type;
+
+template <class FieldT, class ProcessorsType>
+using direct_json_table_field_processors_t = std::conditional_t<
+    DirectJsonLegacyHooks<>::template has_read_hook_v<
+        FieldT,
+        std::conditional_t<
+            json_type_may_contain_enum<FieldT>(), ProcessorsType,
+            rfl::internal::direct::canonical_direct_reader_processors_no_enum_t<
+                ProcessorsType>>>,
+    ProcessorsType,
+    std::conditional_t<
+        json_type_may_contain_enum<FieldT>(), ProcessorsType,
+        rfl::internal::direct::canonical_direct_reader_processors_no_enum_t<
+            ProcessorsType>>>;
+
+template <class T, bool _allow_aliased_int>
+consteval DirectJsonFieldKind direct_json_table_prim_base_kind() noexcept {
+  using Raw = std::remove_reference_t<T>;
+  if constexpr (std::is_const_v<Raw> || std::is_volatile_v<Raw>) {
+    return DirectJsonFieldKind::Custom;
+  } else if constexpr (is_json_raw_v<Raw>) {
+    return DirectJsonFieldKind::BaseRaw;
+  } else if constexpr (Reader::template has_custom_constructor<Raw> ||
+                       rfl::internal::direct::has_effective_read_reflector_v<
+                           Raw>) {
+    return DirectJsonFieldKind::Custom;
+  } else if constexpr (std::is_same_v<Raw, bool>) {
+    return DirectJsonFieldKind::BaseBool;
+  } else if constexpr (std::is_same_v<Raw, std::string>) {
+    return DirectJsonFieldKind::BaseString;
+  } else if constexpr (std::is_same_v<Raw, double>) {
+    return DirectJsonFieldKind::BaseF64;
+  } else if constexpr (std::is_same_v<Raw, float>) {
+    return DirectJsonFieldKind::BaseF32;
+  } else if constexpr (std::is_same_v<Raw, std::int8_t>) {
+    return DirectJsonFieldKind::BaseI8;
+  } else if constexpr (std::is_same_v<Raw, std::int16_t>) {
+    return DirectJsonFieldKind::BaseI16;
+  } else if constexpr (std::is_same_v<Raw, std::int32_t>) {
+    return DirectJsonFieldKind::BaseI32;
+  } else if constexpr (std::is_same_v<Raw, std::int64_t>) {
+    return DirectJsonFieldKind::BaseI64;
+  } else if constexpr (std::is_same_v<Raw, std::uint8_t>) {
+    return DirectJsonFieldKind::BaseU8;
+  } else if constexpr (std::is_same_v<Raw, std::uint16_t>) {
+    return DirectJsonFieldKind::BaseU16;
+  } else if constexpr (std::is_same_v<Raw, std::uint32_t>) {
+    return DirectJsonFieldKind::BaseU32;
+  } else if constexpr (std::is_same_v<Raw, std::uint64_t>) {
+    return DirectJsonFieldKind::BaseU64;
+  } else if constexpr (rfl::internal::DirectKnownValidatorTrait<Raw>::value ==
+                           rfl::internal::DirectKnownValidatorKind::
+                               NonEmptyString &&
+                       !Reader::template has_custom_constructor<std::string> &&
+                       !rfl::internal::direct::has_effective_read_reflector_v<
+                           std::string>) {
+    return DirectJsonFieldKind::BaseNonEmptyString;
+  } else if constexpr (rfl::internal::DirectKnownValidatorTrait<Raw>::value ==
+                           rfl::internal::DirectKnownValidatorKind::NonNegI64 &&
+                       !Reader::template has_custom_constructor<std::int64_t> &&
+                       !rfl::internal::direct::has_effective_read_reflector_v<
+                           std::int64_t>) {
+    return DirectJsonFieldKind::BaseNonNegI64;
+  } else if constexpr (_allow_aliased_int && std::is_integral_v<Raw> &&
+                       !std::is_same_v<Raw, bool>) {
+    if constexpr (std::is_signed_v<Raw>) {
+      if constexpr (sizeof(Raw) == 1U) return DirectJsonFieldKind::BaseI8;
+      if constexpr (sizeof(Raw) == 2U) return DirectJsonFieldKind::BaseI16;
+      if constexpr (sizeof(Raw) == 4U) return DirectJsonFieldKind::BaseI32;
+      if constexpr (sizeof(Raw) == 8U) return DirectJsonFieldKind::BaseI64;
+    } else {
+      if constexpr (sizeof(Raw) == 1U) return DirectJsonFieldKind::BaseU8;
+      if constexpr (sizeof(Raw) == 2U) return DirectJsonFieldKind::BaseU16;
+      if constexpr (sizeof(Raw) == 4U) return DirectJsonFieldKind::BaseU32;
+      if constexpr (sizeof(Raw) == 8U) return DirectJsonFieldKind::BaseU64;
+    }
+    return DirectJsonFieldKind::Custom;
+  } else {
+    return DirectJsonFieldKind::Custom;
+  }
+}
+
+template <class T>
+consteval bool direct_json_can_peel_inplace_wrapper() noexcept {
+  using Raw = std::remove_reference_t<T>;
+  if constexpr (std::is_const_v<Raw> || std::is_volatile_v<Raw>) {
+    return false;
+  } else if constexpr (is_json_raw_v<Raw> ||
+                       Reader::template has_custom_constructor<Raw> ||
+                       rfl::internal::direct::has_effective_read_reflector_v<
+                           Raw>) {
+    return false;
+  } else {
+    return rfl::internal::direct::is_wrapper_v<Raw> ||
+           rfl::internal::direct::is_present_v<Raw> ||
+           (rfl::internal::direct::is_skip_v<Raw> &&
+            !rfl::internal::direct::is_skip_deserialization_v<Raw>);
+  }
+}
+
+template <class T, bool _peel = direct_json_can_peel_inplace_wrapper<T>()>
+struct direct_json_peel_inplace_field {
+  using type = std::remove_reference_t<T>;
+};
+
+template <class T>
+struct direct_json_peel_inplace_field<T, true>
+    : direct_json_peel_inplace_field<decltype(std::declval<
+                                              std::remove_reference_t<T>&>()
+                                                  .value())> {};
+
+template <class T>
+using direct_json_peel_inplace_field_t =
+    typename direct_json_peel_inplace_field<T>::type;
+
+template <class T>
+consteval bool direct_json_is_table_omittable_prim() noexcept {
+  using Raw = std::remove_reference_t<T>;
+  if constexpr (std::is_const_v<Raw> || std::is_volatile_v<Raw> ||
+                !rfl::internal::direct::is_omittable_v<Raw> ||
+                Reader::template has_custom_constructor<Raw> ||
+                rfl::internal::direct::has_effective_read_reflector_v<Raw>) {
+    return false;
+  } else {
+    return direct_json_table_prim_base_kind<typename Raw::Type, false>() !=
+           DirectJsonFieldKind::Custom;
+  }
+}
+
+template <class FieldT>
+RFL_ALWAYS_INLINE void* direct_json_table_inplace_field_ptr(
+    FieldT& _ref) noexcept {
+  if constexpr (direct_json_can_peel_inplace_wrapper<FieldT>()) {
+    return direct_json_table_inplace_field_ptr(_ref.value());
+  } else if constexpr (direct_json_is_table_omittable_prim<FieldT>()) {
+    return static_cast<void*>(std::addressof(_ref.optional()));
+  } else {
+    return const_cast<void*>(static_cast<const void*>(std::addressof(_ref)));
+  }
+}
+
+template <class T>
+RFL_ALWAYS_INLINE void fill_direct_json_table_inplace_ptrs(
+    T& _t, void** const _out, std::size_t& _pos) noexcept {
+  rfl::internal::apply_to_fields(_t, [_out, &_pos](auto&... _refs) noexcept {
+    auto fill_one = [_out, &_pos](auto& _ref) noexcept {
+      using U = std::remove_cvref_t<decltype(_ref)>;
+      if constexpr (rfl::internal::is_flatten_field<U>::value) {
+        fill_direct_json_table_inplace_ptrs(_ref.value_, _out, _pos);
+      } else {
+        _out[_pos++] = direct_json_table_inplace_field_ptr(_ref);
+      }
+    };
+    (fill_one(_refs), ...);
+  });
+}
 
 template <class ProcessorsType>
 struct DirectJsonReader {
@@ -219,133 +404,55 @@ struct DirectJsonReader {
           _out = *r;
           return p;
         }
-        if constexpr (kEnumNamesOnly) return nullptr;
-      }
-      auto res = rfl::internal::string_to_enum_with_transform_noexcept<
-          E, kEnumNamesOnly, kEnumTransform>(sv);
-      if (!res) [[unlikely]]
-        return nullptr;
-      _out = *res;
-      return p;
-    }
-  }
-
-  /// Scans a JSON value that is already in exact canonical compact RFC 8259
-  /// form: no structural whitespace, ASCII strings (with standard non-`\u`/`\/`
-  /// escapes), <= 300-digit integers (no `-0`, floats, or exponents), `true`,
-  /// `false`, `null`, and compact arrays/objects. Returns `nullptr` to fall
-  /// back to iterative zero-DOM `read_raw_json_slow` on any non-canonical,
-  /// deeply nested, or malformed input.
-  static const char* scan_raw_canonical_string(
-      const char* p, const char* const _end) noexcept {
-    if (p >= _end || *p != '"') return nullptr;
-    ++p;
-    while (p < _end) {
-      p = find_json_str_special(p, _end);
-      if (p >= _end) return nullptr;
-      if (*p == '"') return p + 1;
-      if (*p == '\\') {
-        ++p;
-        if (p >= _end) return nullptr;
-        switch (*p) {
-          case '"':
-          case '\\':
-          case 'b':
-          case 'f':
-          case 'n':
-          case 'r':
-          case 't':
-            ++p;
-            continue;
-          default:
-            // `\/` and `\uXXXX` are canonicalized by `read_raw_json_slow`.
+        if constexpr (kEnumNamesOnly) {
+          return nullptr;
+        } else {
+          auto res = rfl::internal::string_to_enum_with_transform_noexcept<
+              E, false, kEnumTransform>(sv);
+          if (!res) [[unlikely]]
             return nullptr;
+          _out = *res;
+          return p;
         }
+      } else {
+        auto res = rfl::internal::string_to_enum_with_transform_noexcept<
+            E, kEnumNamesOnly, kEnumTransform>(sv);
+        if (!res) [[unlikely]]
+          return nullptr;
+        _out = *res;
+        return p;
       }
-      // Control (< 0x20) or non-ASCII (>= 0x80): validate UTF-8 in slow path.
-      return nullptr;
     }
-    return nullptr;
   }
 
-  static const char* scan_raw_canonical_fast(const char* p,
-                                             const char* const _end,
-                                             const int _depth) noexcept {
-    if (p >= _end || _depth >= kMaxReadDepth) return nullptr;
-    const char c = *p;
-    if (c == '"') {
-      return scan_raw_canonical_string(p, _end);
+  template <class Inner>
+  RFL_NOINLINE static const char* read_optional_nondefault(
+      const char* p, const char* const _end, std::optional<Inner>& _out,
+      const int _depth) {
+    if (static_cast<std::size_t>(_end - p) >= 4 &&
+        std::memcmp(p, "null", 4) == 0) {
+      _out.reset();
+      return p + 4;
     }
-    if (c == '{') {
-      ++p;
-      if (p < _end && *p == '}') return p + 1;
-      while (p < _end) {
-        p = scan_raw_canonical_string(p, _end);
-        if (!p || p >= _end || *p != ':') return nullptr;
-        p = scan_raw_canonical_fast(p + 1, _end, _depth + 1);
-        if (!p || p >= _end) return nullptr;
-        if (*p == ',') {
-          ++p;
-          continue;
-        }
-        return *p == '}' ? p + 1 : nullptr;
-      }
+    return read_val_opt(p, _end, _out, _depth);
+  }
+
+  template <class Inner>
+  RFL_NOINLINE static const char* read_optional_nondefault_slot(
+      const char* p, const char* const _end,
+      std::optional<std::optional<Inner>>& _slot, const int _depth) {
+    if (static_cast<std::size_t>(_end - p) >= 4 &&
+        std::memcmp(p, "null", 4) == 0) {
+      _slot.emplace(std::nullopt);
+      return p + 4;
+    }
+    _slot.emplace();
+    p = read_val_opt(p, _end, *_slot, _depth);
+    if (!p) [[unlikely]] {
+      _slot.reset();
       return nullptr;
     }
-    if (c == '[') {
-      ++p;
-      if (p < _end && *p == ']') return p + 1;
-      while (p < _end) {
-        p = scan_raw_canonical_fast(p, _end, _depth + 1);
-        if (!p || p >= _end) return nullptr;
-        if (*p == ',') {
-          ++p;
-          continue;
-        }
-        return *p == ']' ? p + 1 : nullptr;
-      }
-      return nullptr;
-    }
-    if ((c >= '0' && c <= '9') || c == '-') {
-      const char* q = p;
-      const bool neg = (*q == '-');
-      if (neg) {
-        ++q;
-        if (q >= _end) return nullptr;
-      }
-      if (*q == '0') {
-        if (neg) return nullptr;  // `-0` canonicalized by `read_raw_json_slow`
-        ++q;
-        if (q < _end && *q >= '0' && *q <= '9') return nullptr;
-      } else if (*q >= '1' && *q <= '9') {
-        const char* const digits = q++;
-        while (q < _end && *q >= '0' && *q <= '9') ++q;
-        if (static_cast<std::size_t>(q - digits) > 300U) return nullptr;
-      } else {
-        return nullptr;
-      }
-      if (q < _end && (*q == '.' || *q == 'e' || *q == 'E')) return nullptr;
-      return q;
-    }
-    if (c == 't') {
-      return (static_cast<std::size_t>(_end - p) >= 4 &&
-              std::memcmp(p, "true", 4) == 0)
-                 ? p + 4
-                 : nullptr;
-    }
-    if (c == 'f') {
-      return (static_cast<std::size_t>(_end - p) >= 5 &&
-              std::memcmp(p, "false", 5) == 0)
-                 ? p + 5
-                 : nullptr;
-    }
-    if (c == 'n') {
-      return (static_cast<std::size_t>(_end - p) >= 4 &&
-              std::memcmp(p, "null", 4) == 0)
-                 ? p + 4
-                 : nullptr;
-    }
-    return nullptr;
+    return p;
   }
 
   /// Reads a value directly into an already-constructed safe target `_out`.
@@ -356,14 +463,8 @@ struct DirectJsonReader {
     if constexpr (std::is_const_v<std::remove_reference_t<T>>) {
       return signal_direct_bailout();
     } else if constexpr (is_json_raw_v<U>) {
-      if (const char* const q = scan_raw_canonical_fast(p, _end, _depth))
-          [[likely]] {
-        _out = U::from_trusted_string(
-            std::string(p, static_cast<std::size_t>(q - p)));
-        return q;
-      }
       std::string raw_out;
-      const char* const q = read_raw_json_slow(p, _end, raw_out);
+      const char* const q = read_raw_json_fast(p, _end, _depth, raw_out);
       if (!q) [[unlikely]]
         return nullptr;
       _out = U::from_trusted_string(std::move(raw_out));
@@ -413,23 +514,26 @@ struct DirectJsonReader {
     } else if constexpr (std::is_same_v<U, Generic>) {
       return stream_read_generic_value(p, _end, _out, _depth);
     } else if constexpr (direct::is_optional_v<U>) {
-      if (static_cast<std::size_t>(_end - p) >= 4 &&
-          std::memcmp(p, "null", 4) == 0) {
-        _out.reset();
-        return p + 4;
-      }
       using RawInner = typename U::value_type;
       using Inner = std::remove_cv_t<RawInner>;
-      if constexpr (std::is_const_v<RawInner>) {
-        std::optional<Inner> tmp;
-        p = read_val_opt(p, _end, tmp, _depth);
-        if (!p) return nullptr;
-        _out.emplace(std::move(*tmp));
-        return p;
-      } else if constexpr (direct::is_default_init_safe<Inner>()) {
-        return read_val_fresh(p, _end, _out.emplace(), _depth);
+      if constexpr (!std::is_const_v<RawInner> &&
+                    !direct::is_default_init_safe<Inner>()) {
+        return read_optional_nondefault(p, _end, _out, _depth);
       } else {
-        return read_val_opt(p, _end, _out, _depth);
+        if (static_cast<std::size_t>(_end - p) >= 4 &&
+            std::memcmp(p, "null", 4) == 0) {
+          _out.reset();
+          return p + 4;
+        }
+        if constexpr (std::is_const_v<RawInner>) {
+          std::optional<Inner> tmp;
+          p = read_val_opt(p, _end, tmp, _depth);
+          if (!p) return nullptr;
+          _out.emplace(std::move(*tmp));
+          return p;
+        } else {
+          return read_val_fresh(p, _end, _out.emplace(), _depth);
+        }
       }
     } else if constexpr (direct::is_omittable_v<U>) {
       // Key is present on the wire: read strictly as Inner (do NOT accept null
@@ -445,11 +549,7 @@ struct DirectJsonReader {
       } else if constexpr (direct::is_default_init_safe<Inner>()) {
         return read_val_fresh(p, _end, _out.emplace(), _depth);
       } else {
-        std::optional<Inner> tmp;
-        p = read_val_opt(p, _end, tmp, _depth);
-        if (!p) return nullptr;
-        _out.emplace(std::move(*tmp));
-        return p;
+        return read_val_opt(p, _end, _out.optional(), _depth);
       }
     } else if constexpr (direct::is_unique_ptr_v<U> ||
                          direct::is_shared_ptr_v<U>) {
@@ -523,25 +623,63 @@ struct DirectJsonReader {
       return read_val(p, _end, _out.value(), _depth);
     } else if constexpr (rfl::internal::is_literal_v<U> &&
                          !rfl::internal::has_read_reflector<U>) {
-      std::string_view sv;
-      std::string scratch;
-      p = scan_string_view_or_unescape(p, _end, sv, scratch);
-      if (!p) [[unlikely]]
-        return nullptr;
-      if constexpr (direct::DirectLiteralStrings<U>::count_ == 0) {
-        return nullptr;
-      } else {
-        for (std::size_t i = 0; i < direct::DirectLiteralStrings<U>::count_;
-             ++i) {
-          if (direct::DirectLiteralStrings<U>::names_[i] == sv) {
-            auto res = U::from_value(static_cast<typename U::ValueType>(i));
-            if (!res) [[unlikely]]
-              return nullptr;
-            _out = *res;
-            return p;
-          }
+      constexpr bool kFastSingleLit = []() consteval {
+        if constexpr (direct::single_literal_info<U>::is_single_literal) {
+          return is_simple_json_key(
+              direct::single_literal_info<U>::kName.string_view());
+        } else {
+          return false;
         }
-        return nullptr;
+      }();
+      if constexpr (kFastSingleLit) {
+        constexpr std::string_view kLit =
+            direct::single_literal_info<U>::kName.string_view();
+        constexpr std::size_t kQLen = kLit.size() + 2U;
+        static constexpr auto kQuoted = []() consteval {
+          constexpr std::string_view lit =
+              direct::single_literal_info<U>::kName.string_view();
+          std::array<char, lit.size() + 2U> buf{};
+          buf[0] = '"';
+          for (std::size_t i = 0; i < lit.size(); ++i) buf[i + 1U] = lit[i];
+          buf[lit.size() + 1U] = '"';
+          return buf;
+        }();
+        if (static_cast<std::size_t>(_end - p) >= kQLen &&
+            std::memcmp(p, kQuoted.data(), kQLen) == 0) [[likely]] {
+          _out = U::template from_value<0>();
+          return p + kQLen;
+        }
+        if (p >= _end || *p != '"') [[unlikely]] {
+          return nullptr;
+        }
+        std::string_view sv;
+        std::string scratch;
+        p = scan_string_view_or_unescape(p, _end, sv, scratch);
+        if (!p || sv != kLit) [[unlikely]]
+          return nullptr;
+        _out = U::template from_value<0>();
+        return p;
+      } else {
+        std::string_view sv;
+        std::string scratch;
+        p = scan_string_view_or_unescape(p, _end, sv, scratch);
+        if (!p) [[unlikely]]
+          return nullptr;
+        if constexpr (direct::DirectLiteralStrings<U>::count_ == 0) {
+          return nullptr;
+        } else {
+          for (std::size_t i = 0; i < direct::DirectLiteralStrings<U>::count_;
+               ++i) {
+            if (direct::DirectLiteralStrings<U>::names_[i] == sv) {
+              auto res = U::from_value(static_cast<typename U::ValueType>(i));
+              if (!res) [[unlikely]]
+                return nullptr;
+              _out = *res;
+              return p;
+            }
+          }
+          return nullptr;
+        }
       }
     } else if constexpr (direct::is_filepath_v<U>) {
       std::string tmp;
@@ -593,8 +731,8 @@ struct DirectJsonReader {
       if constexpr (kInplaceSafe) {
         return read_struct<true, U>(p, _end, _out, _depth);
       } else if constexpr (std::is_move_assignable_v<U>) {
-        std::optional<U> tmp;
-        p = read_struct<false, U>(p, _end, tmp, _depth);
+        direct::ScopedDirectRawSlot<U> tmp;
+        p = read_struct<false, U>(p, _end, tmp.raw, _depth);
         if (!p) return nullptr;
 #if RFL_HAS_EXCEPTIONS
         try {
@@ -635,8 +773,25 @@ struct DirectJsonReader {
     }
   }
 
+  /// Computes the `_fresh_default` flag for a freshly default-constructed
+  /// struct `_obj`: always `true` when defaults should be preserved or no
+  /// resettable fields exist, otherwise observes runtime emptiness right after
+  /// construction (constant-folded to `true` on ordinary empty defaults while
+  /// remaining exact for `std::is_constant_evaluated()` runtime initializers).
+  template <class U>
+  RFL_ALWAYS_INLINE static bool fresh_default_flag(const U& _obj) noexcept {
+    using M = StructMeta<U>;
+    if constexpr (M::kDefaultIfMissing || M::kHasDefaultVal ||
+                  !M::kResettableMask.any()) {
+      return true;
+    } else {
+      return !direct::any_resettable_field_nonempty(_obj);
+    }
+  }
+
   /// Like `read_val`, but marks freshly default-constructed struct targets with
-  /// `_fresh_default = true` so nested-default restoration is skipped cleanly.
+  /// `_fresh_default` so nested-default restoration and redundant empty-field
+  /// resets are skipped cleanly.
   template <class T>
   RFL_ALWAYS_INLINE static const char* read_val_fresh(const char* p,
                                                       const char* const _end,
@@ -650,7 +805,7 @@ struct DirectJsonReader {
                         direct::flattened_field_type_list_t<U>>::
                         has_const_field) {
         return read_struct<true, U>(p, _end, _out, _depth, nullptr, nullptr,
-                                    /*_fresh_default=*/true);
+                                    fresh_default_flag(_out));
       }
     }
     return read_val(p, _end, _out, _depth);
@@ -668,14 +823,8 @@ struct DirectJsonReader {
                                   std::optional<T>& _slot, const int _depth) {
     using U = std::remove_cvref_t<T>;
     if constexpr (is_json_raw_v<U>) {
-      if (const char* const q = scan_raw_canonical_fast(p, _end, _depth))
-          [[likely]] {
-        _slot.emplace(U::from_trusted_string(
-            std::string(p, static_cast<std::size_t>(q - p))));
-        return q;
-      }
       std::string raw_out;
-      const char* const q = read_raw_json_slow(p, _end, raw_out);
+      const char* const q = read_raw_json_fast(p, _end, _depth, raw_out);
       if (!q) [[unlikely]]
         return nullptr;
       _slot.emplace(U::from_trusted_string(std::move(raw_out)));
@@ -684,6 +833,60 @@ struct DirectJsonReader {
       return read_fallback_slice_opt(p, _end, _slot, _depth);
     } else if constexpr (direct::has_effective_read_reflector_v<U>) {
       return read_via_reflector_opt(p, _end, _slot, _depth);
+    } else if constexpr (direct::is_optional_v<U>) {
+      using RawInner = typename U::value_type;
+      using Inner = std::remove_cv_t<RawInner>;
+      if constexpr (!std::is_const_v<RawInner> &&
+                    !direct::is_default_init_safe<Inner>()) {
+        return read_optional_nondefault_slot(p, _end, _slot, _depth);
+      } else {
+        if (static_cast<std::size_t>(_end - p) >= 4 &&
+            std::memcmp(p, "null", 4) == 0) {
+          _slot.emplace(std::nullopt);
+          return p + 4;
+        }
+        _slot.emplace();
+        if constexpr (std::is_const_v<RawInner>) {
+          std::optional<Inner> tmp;
+          p = read_val_opt(p, _end, tmp, _depth);
+          if (!p) [[unlikely]] {
+            _slot.reset();
+            return nullptr;
+          }
+          _slot->emplace(std::move(*tmp));
+          return p;
+        } else {
+          p = read_val_fresh(p, _end, _slot->emplace(), _depth);
+          if (!p) [[unlikely]] {
+            _slot.reset();
+            return nullptr;
+          }
+          return p;
+        }
+      }
+    } else if constexpr (direct::is_omittable_v<U>) {
+      using RawInner = typename U::Type;
+      using Inner = std::remove_cv_t<RawInner>;
+      _slot.emplace();
+      if constexpr (std::is_const_v<RawInner>) {
+        std::optional<Inner> tmp;
+        p = read_val_opt(p, _end, tmp, _depth);
+        if (!p) [[unlikely]] {
+          _slot.reset();
+          return nullptr;
+        }
+        _slot->emplace(std::move(*tmp));
+        return p;
+      } else if constexpr (direct::is_default_init_safe<Inner>()) {
+        p = read_val_fresh(p, _end, _slot->emplace(), _depth);
+      } else {
+        p = read_val_opt(p, _end, _slot->optional(), _depth);
+      }
+      if (!p) [[unlikely]] {
+        _slot.reset();
+        return nullptr;
+      }
+      return p;
     } else if constexpr (direct::is_default_init_safe<U>()) {
       if constexpr (is_direct_struct_v<U, ProcessorsType>) {
         if (p >= _end || *p != '{') [[unlikely]]
@@ -736,14 +939,62 @@ struct DirectJsonReader {
       return p;
     } else if constexpr (rfl::internal::is_validator_v<U>) {
       using Inner = std::remove_cvref_t<typename U::ReflectionType>;
-      std::optional<Inner> inner;
-      p = read_val_opt(p, _end, inner, _depth);
-      if (!p) return nullptr;
-      auto res = U::from_value(std::move(*inner));
-      if (!res) [[unlikely]]
-        return nullptr;
-      _slot.emplace(std::move(*res));
-      return p;
+      if constexpr (requires(std::optional<U>& _s, Inner&& _v) {
+                      U::emplace_validated_fast(_s, std::move(_v));
+                    }) {
+        if constexpr (!Reader::template has_custom_constructor<Inner> &&
+                      !direct::has_effective_read_reflector_v<Inner> &&
+                      (std::is_floating_point_v<Inner> ||
+                       std::is_same_v<Inner, bool> ||
+                       std::is_integral_v<Inner> ||
+                       std::is_same_v<Inner, std::string>)) {
+          Inner inner{};
+          if constexpr (std::is_same_v<Inner, double>) {
+            p = scan_f64_hot(p, _end, inner);
+          } else if constexpr (std::is_floating_point_v<Inner>) {
+            double d = 0.0;
+            p = scan_f64_hot(p, _end, d);
+            if (!p) [[unlikely]]
+              return nullptr;
+            inner = static_cast<Inner>(d);
+          } else if constexpr (std::is_same_v<Inner, bool>) {
+            p = scan_bool_fast(p, _end, inner);
+          } else if constexpr (std::is_integral_v<Inner>) {
+            p = read_int_direct(p, _end, inner);
+          } else {
+            p = scan_string_into_fast(p, _end, inner);
+          }
+          if (!p) [[unlikely]]
+            return nullptr;
+          if (!U::emplace_validated_fast(_slot, std::move(inner))) [[unlikely]]
+            return nullptr;
+          return p;
+        } else if constexpr (direct::is_default_init_safe<Inner>()) {
+          Inner inner{};
+          p = read_val_fresh(p, _end, inner, _depth);
+          if (!p) [[unlikely]]
+            return nullptr;
+          if (!U::emplace_validated_fast(_slot, std::move(inner))) [[unlikely]]
+            return nullptr;
+          return p;
+        } else {
+          std::optional<Inner> inner;
+          p = read_val_opt(p, _end, inner, _depth);
+          if (!p) return nullptr;
+          if (!U::emplace_validated_fast(_slot, std::move(*inner))) [[unlikely]]
+            return nullptr;
+          return p;
+        }
+      } else {
+        std::optional<Inner> inner;
+        p = read_val_opt(p, _end, inner, _depth);
+        if (!p) return nullptr;
+        auto res = U::from_value(std::move(*inner));
+        if (!res) [[unlikely]]
+          return nullptr;
+        _slot.emplace(std::move(*res));
+        return p;
+      }
     } else if constexpr (direct::is_box_v<U> || direct::is_ref_v<U>) {
       using Inner = std::remove_cv_t<direct::single_child_t<U>>;
       if constexpr (rfl::atomic::is_atomic_v<Inner>) {
@@ -809,7 +1060,11 @@ struct DirectJsonReader {
     } else if constexpr (direct::is_rfl_variant_v<U>) {
       return read_variant_impl<true, false, U>(p, _end, _slot, _depth);
     } else if constexpr (is_direct_struct_v<U, ProcessorsType>) {
-      return read_struct<false, U>(p, _end, _slot, _depth);
+      direct::ScopedDirectRawSlot<U> tmp;
+      p = read_struct<false, U>(p, _end, tmp.raw, _depth);
+      if (!p) return nullptr;
+      _slot.emplace(std::move(*tmp));
+      return p;
     } else {
       return read_fallback_slice_opt(p, _end, _slot, _depth);
     }
@@ -1069,7 +1324,7 @@ struct DirectJsonReader {
       return p + 1;
     } else {
       std::conditional_t<_inplace, int, std::array<std::optional<E>, kN>>
-          slots{};
+          elem_slots{};
       for (std::size_t i = 0U; i < kN; ++i) {
         if (i > 0U) {
           p = skip_ws_fast(p, _end);
@@ -1084,7 +1339,7 @@ struct DirectJsonReader {
             p = read_val(p, _end, _out[i], _depth + 1);
           }
         } else {
-          p = read_val_opt(p, _end, slots[i], _depth + 1);
+          p = read_val_opt(p, _end, elem_slots[i], _depth + 1);
         }
         if (!p) [[unlikely]]
           return nullptr;
@@ -1095,9 +1350,9 @@ struct DirectJsonReader {
       if constexpr (!_inplace) {
         [&]<std::size_t... _is>(std::index_sequence<_is...>) {
           if constexpr (direct::is_rfl_array_v<ArrT>) {
-            _out.emplace(InnerArr{std::move(*slots[_is])...});
+            _out.emplace(InnerArr{std::move(*elem_slots[_is])...});
           } else {
-            _out.emplace(ArrT{std::move(*slots[_is])...});
+            _out.emplace(ArrT{std::move(*elem_slots[_is])...});
           }
         }(std::make_index_sequence<kN>{});
       }
@@ -1158,7 +1413,7 @@ struct DirectJsonReader {
           }(std::make_index_sequence<kSize>{});
         }
       };
-      auto slots = make_slots();
+      auto elem_slots = make_slots();
 
       auto fill_tail = [&]<std::size_t _from>() -> bool {
         return [&]<std::size_t... _is>(std::index_sequence<_is...>) {
@@ -1193,7 +1448,7 @@ struct DirectJsonReader {
                 return false;
               }
             } else {
-              auto& s = std::get<_j>(slots);
+              auto& s = std::get<_j>(elem_slots);
               using E =
                   typename std::remove_reference_t<decltype(s)>::value_type;
               if constexpr (std::is_default_constructible_v<E>) {
@@ -1219,7 +1474,7 @@ struct DirectJsonReader {
       auto commit_opt = [&]() {
         if constexpr (!_inplace) {
           [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-            _out.emplace(std::move(*std::get<_is>(slots))...);
+            _out.emplace(std::move(*std::get<_is>(elem_slots))...);
           }(std::make_index_sequence<kSize>{});
         }
       };
@@ -1260,7 +1515,7 @@ struct DirectJsonReader {
             p = read_val(p, _end, std::get<_i>(_out), _depth + 1);
           }
         } else {
-          p = read_val_opt(p, _end, std::get<_i>(slots), _depth + 1);
+          p = read_val_opt(p, _end, std::get<_i>(elem_slots), _depth + 1);
         }
         if (!p) [[unlikely]]
           ok = false;
@@ -1402,62 +1657,438 @@ struct DirectJsonReader {
                                      Base::kSkipDeserMask.any()>();
   };
 
-  struct EmptyKeyScratch {};
-
-  struct DirectFastErrBasic {
-    std::uint64_t missing_mask = 0;
-  };
-
   using DirectFastErr = std::conditional_t<kNoExtraFields, DirectFastErrNoExtra,
                                            DirectFastErrBasic>;
 
-  RFL_COLD static const char* handle_escaped_key_cold(
-      const char* const _ksp, const char* const _end, const char* const _kstart,
-      int (*const _match_key)(std::string_view) noexcept,
-      const std::string_view* const _ignore_key, bool& _ignored_key_seen,
-      [[maybe_unused]] DirectFastErr* const _fast_err_out, const int _depth,
-      int& _idx_out, bool& _handled_out,
-      [[maybe_unused]] bool& _early_abort_out) {
-    std::string esc_key;
-    const char* p = scan_string_slow(_ksp, _end, _kstart, esc_key);
-    if (!p) [[unlikely]]
-      return nullptr;
-    p = skip_ws_fast(p, _end);
-    if (p >= _end || *p != ':') [[unlikely]]
-      return nullptr;
-    p = skip_ws_fast(p + 1, _end);
-    _idx_out = _match_key(esc_key);
-    if (_idx_out >= 0) {
-      _handled_out = false;
-      return p;
+  template <bool _inplace, class CleanS>
+  static const char* read_struct_extra_cb(const std::string_view _ksv,
+                                          const char* _p,
+                                          const char* const _end,
+                                          void* const _storage,
+                                          const int _depth) {
+    using M = StructMeta<CleanS>;
+    using StorageT = std::conditional_t<
+        _inplace, direct::DirectFieldPtrs<typename M::FlatList, false>,
+        direct::DirectStructSlots<CleanS>>;
+    constexpr auto kPos = static_cast<std::size_t>(M::kPosExtra);
+    auto& storage = *static_cast<StorageT*>(_storage);
+    auto& extra = [&]() -> auto& {
+      if constexpr (_inplace)
+        return direct::get_slot<kPos>(storage);
+      else
+        return *direct::get_slot<kPos>(storage);
+    }();
+    using RawExtraV = typename std::remove_cvref_t<decltype(extra)>::Type;
+    using ExtraV = std::remove_cvref_t<RawExtraV>;
+    if constexpr (_inplace && direct::is_default_init_safe<RawExtraV>()) {
+      extra.insert(std::as_const(_ksv), ExtraV{});
+      return read_val(_p, _end, extra.back_value(), _depth);
+    } else {
+      std::optional<ExtraV> ev;
+      _p = read_val_opt(_p, _end, ev, _depth);
+      if (!_p) [[unlikely]]
+        return nullptr;
+      extra.insert(std::as_const(_ksv), std::move(*ev));
+      return _p;
     }
-    _handled_out = true;
-    if (_ignore_key && !_ignored_key_seen && esc_key == *_ignore_key) {
-      _ignored_key_seen = true;
-      return skip_json_value_fast(p, _end, _depth);
-    }
-    if constexpr (kNoExtraFields) {
-      if (!_fast_err_out) return nullptr;
-      _fast_err_out->record_unused_owned_cold(std::move(esc_key));
-      if constexpr (kFailFast) {
-        _early_abort_out = true;
-        return _end;
-      }
-      return skip_json_value_fast(p, _end, _depth);
-    }
-    return skip_json_value_fast(p, _end, _depth);
   }
 
+  template <bool _inplace, class CleanS, std::size_t _k, class StorageT>
+  RFL_ALWAYS_INLINE static const char* read_one_struct_field(
+      const char* p, const char* const _end, StorageT& _storage,
+      const int _depth) {
+    using M = StructMeta<CleanS>;
+    if constexpr (_k < M::kN && static_cast<int>(_k) != M::kPosExtra) {
+      if constexpr (M::kMetaSkipReadMask.template test_c<_k>()) {
+        return skip_json_value_fast(p, _end, _depth);
+      } else if constexpr (_inplace) {
+        return read_val(p, _end, direct::get_slot<_k>(_storage), _depth);
+      } else {
+        return read_val_opt(p, _end, direct::get_slot<_k>(_storage), _depth);
+      }
+    } else {
+      return nullptr;
+    }
+  }
+
+  template <bool _inplace, class CleanS, std::size_t _begin,
+            std::size_t _end_idx>
+  struct WideFieldDispatcher {
+    template <class StorageT>
+    static const char* run(const int _idx, const char* p,
+                           const char* const _end, StorageT& _storage,
+                           const int _depth) {
+      constexpr std::size_t kSpan = _end_idx - _begin;
+      if constexpr (kSpan > 16U) {
+        constexpr std::size_t kMid = _begin + (kSpan / 2U);
+        return (_idx < static_cast<int>(kMid))
+                   ? WideFieldDispatcher<_inplace, CleanS, _begin, kMid>::run(
+                         _idx, p, _end, _storage, _depth)
+                   : WideFieldDispatcher<_inplace, CleanS, kMid, _end_idx>::run(
+                         _idx, p, _end, _storage, _depth);
+      } else {
+        switch (_idx - static_cast<int>(_begin)) {
+          case 0:
+            return read_one_struct_field<_inplace, CleanS, _begin + 0U>(
+                p, _end, _storage, _depth);
+          case 1:
+            return read_one_struct_field<_inplace, CleanS, _begin + 1U>(
+                p, _end, _storage, _depth);
+          case 2:
+            return read_one_struct_field<_inplace, CleanS, _begin + 2U>(
+                p, _end, _storage, _depth);
+          case 3:
+            return read_one_struct_field<_inplace, CleanS, _begin + 3U>(
+                p, _end, _storage, _depth);
+          case 4:
+            return read_one_struct_field<_inplace, CleanS, _begin + 4U>(
+                p, _end, _storage, _depth);
+          case 5:
+            return read_one_struct_field<_inplace, CleanS, _begin + 5U>(
+                p, _end, _storage, _depth);
+          case 6:
+            return read_one_struct_field<_inplace, CleanS, _begin + 6U>(
+                p, _end, _storage, _depth);
+          case 7:
+            return read_one_struct_field<_inplace, CleanS, _begin + 7U>(
+                p, _end, _storage, _depth);
+          case 8:
+            return read_one_struct_field<_inplace, CleanS, _begin + 8U>(
+                p, _end, _storage, _depth);
+          case 9:
+            return read_one_struct_field<_inplace, CleanS, _begin + 9U>(
+                p, _end, _storage, _depth);
+          case 10:
+            return read_one_struct_field<_inplace, CleanS, _begin + 10U>(
+                p, _end, _storage, _depth);
+          case 11:
+            return read_one_struct_field<_inplace, CleanS, _begin + 11U>(
+                p, _end, _storage, _depth);
+          case 12:
+            return read_one_struct_field<_inplace, CleanS, _begin + 12U>(
+                p, _end, _storage, _depth);
+          case 13:
+            return read_one_struct_field<_inplace, CleanS, _begin + 13U>(
+                p, _end, _storage, _depth);
+          case 14:
+            return read_one_struct_field<_inplace, CleanS, _begin + 14U>(
+                p, _end, _storage, _depth);
+          case 15:
+            return read_one_struct_field<_inplace, CleanS, _begin + 15U>(
+                p, _end, _storage, _depth);
+          default:
+            return nullptr;
+        }
+      }
+    }
+  };
+
+  template <bool _inplace, class CleanS>
+  static consteval DirectReadExtraFn struct_extra_cb_or_null() noexcept {
+    if constexpr (StructMeta<CleanS>::kPosExtra >= 0) {
+      return &read_struct_extra_cb<_inplace, CleanS>;
+    } else {
+      return nullptr;
+    }
+  }
+
+  // Class-scope slow-key descriptor (avoids long function-local mangled names,
+  // deduplicates `_inplace = true/false` whenever `kPosExtra < 0`, and leaves
+  // `packed_names`/`hash_table` null so callers pass typed pointers with 0 PIE
+  // relocations).
+  template <class CleanS, bool _slot_extra>
+  struct StructSlowDescHolder {
+    using M = StructMeta<CleanS>;
+    static constexpr std::uint8_t kSlowFlags =
+        (kNoExtraFields ? kDirectSlowNoExtraFields : 0U) |
+        (kFailFast ? kDirectSlowFailFast : 0U);
+    static consteval DirectStructSlowDesc make_desc() noexcept {
+      using KL = typename M::KeyLookup;
+      return DirectStructSlowDesc{
+          rfl::internal::direct::StructKeyMatchDesc{
+              nullptr,
+              nullptr,
+              static_cast<std::uint16_t>(M::kN),
+              static_cast<std::uint16_t>(KL::kUseHashTable ? KL::kTableMask
+                                                           : 0U),
+              static_cast<std::int16_t>(M::kPosExtra),
+              KL::kUseWordHash,
+          },
+          struct_extra_cb_or_null<!_slot_extra, CleanS>(),
+          kSlowFlags,
+      };
+    }
+    static constexpr DirectStructSlowDesc kDesc = make_desc();
+  };
+
+  template <bool _inplace, class CleanS, std::size_t _i>
+  static consteval std::string_view table_single_literal_name() noexcept {
+    if constexpr (!_inplace) {
+      return {};
+    } else {
+      using M = StructMeta<CleanS>;
+      if constexpr (M::kMetaSkipReadMask.template test_c<_i>()) {
+        return {};
+      } else {
+        using RawF = direct_json_nth_member_t<typename M::FlatList, _i>;
+        using P = direct_json_peel_inplace_field_t<RawF>;
+        if constexpr (!std::is_const_v<P> && !std::is_volatile_v<P> &&
+                      !Reader::template has_custom_constructor<P> &&
+                      !direct::has_effective_read_reflector_v<P> &&
+                      direct::single_literal_info<P>::is_single_literal) {
+          constexpr std::string_view kName =
+              direct::single_literal_info<P>::kName.string_view();
+          if constexpr (is_simple_json_key(kName) && kName.size() + 2U <= 255U) {
+            return kName;
+          } else {
+            return {};
+          }
+        } else {
+          return {};
+        }
+      }
+    }
+  }
+
+  template <bool _inplace, class CleanS, std::size_t _i, std::uint16_t _lit_off,
+            std::uint8_t _lit_len>
+  static consteval DirectJsonReadFieldDesc make_read_field_desc() noexcept {
+    using M = StructMeta<CleanS>;
+    using KL = typename M::KeyLookup;
+    using RawF = direct_json_nth_member_t<typename M::FlatList, _i>;
+    const std::uint16_t key_off =
+        KL::kUseCursorTable ? KL::kMeta.off[_i] : std::uint16_t{0};
+    const std::uint16_t key_len =
+        KL::kUseCursorTable ? KL::kMeta.len[_i] : std::uint16_t{0};
+
+    if constexpr (M::kMetaSkipReadMask.template test_c<_i>()) {
+      return DirectJsonReadFieldDesc{
+          nullptr, key_off, key_len, DirectJsonFieldKind::Skip, 0U, 0U};
+    } else if constexpr (_inplace) {
+      if constexpr (_lit_len != 0U) {
+        return DirectJsonReadFieldDesc{nullptr,
+                                       key_off,
+                                       key_len,
+                                       DirectJsonFieldKind::SingleLiteral,
+                                       _lit_len,
+                                       _lit_off};
+      } else {
+        using P = direct_json_peel_inplace_field_t<RawF>;
+        constexpr auto kBase = direct_json_table_prim_base_kind<P, true>();
+        if constexpr (kBase != DirectJsonFieldKind::Custom) {
+          return make_json_prim_field_desc(
+              key_off, key_len, DirectJsonFieldKind::ModeInPlace, kBase);
+        } else if constexpr (!std::is_const_v<P> && !std::is_volatile_v<P> &&
+                             !Reader::template has_custom_constructor<P> &&
+                             !direct::has_effective_read_reflector_v<P>) {
+          if constexpr (direct::is_optional_v<P>) {
+            constexpr auto kOptBase =
+                direct_json_table_prim_base_kind<typename P::value_type,
+                                                 false>();
+            if constexpr (kOptBase != DirectJsonFieldKind::Custom) {
+              return make_json_prim_field_desc(
+                  key_off, key_len, DirectJsonFieldKind::ModeOpt, kOptBase);
+            }
+          } else if constexpr (direct_json_is_table_omittable_prim<P>()) {
+            constexpr auto kOmitBase =
+                direct_json_table_prim_base_kind<typename P::Type, false>();
+            return make_json_prim_field_desc(
+                key_off, key_len, DirectJsonFieldKind::ModeSlot, kOmitBase);
+          }
+          using FieldProc =
+              direct_json_table_field_processors_t<P, ProcessorsType>;
+          return DirectJsonReadFieldDesc{&tbl_read_val<FieldProc, P>,
+                                         key_off,
+                                         key_len,
+                                         DirectJsonFieldKind::Custom,
+                                         0U,
+                                         0U};
+        } else {
+          using FieldProc =
+              direct_json_table_field_processors_t<P, ProcessorsType>;
+          return DirectJsonReadFieldDesc{&tbl_read_val<FieldProc, P>,
+                                         key_off,
+                                         key_len,
+                                         DirectJsonFieldKind::Custom,
+                                         0U,
+                                         0U};
+        }
+      }
+    } else {
+      using U = std::remove_cvref_t<RawF>;
+      constexpr auto kBase = direct_json_table_prim_base_kind<U, false>();
+      if constexpr (kBase != DirectJsonFieldKind::Custom) {
+        return make_json_prim_field_desc(
+            key_off, key_len, DirectJsonFieldKind::ModeSlot, kBase);
+      } else if constexpr (!Reader::template has_custom_constructor<U> &&
+                           !direct::has_effective_read_reflector_v<U> &&
+                           direct::is_optional_v<U>) {
+        constexpr auto kOptBase =
+            direct_json_table_prim_base_kind<typename U::value_type, false>();
+        if constexpr (kOptBase != DirectJsonFieldKind::Custom) {
+          return make_json_prim_field_desc(
+              key_off, key_len, DirectJsonFieldKind::ModeSlotOpt, kOptBase);
+        } else {
+          using FieldProc =
+              direct_json_table_field_processors_t<U, ProcessorsType>;
+          return DirectJsonReadFieldDesc{&tbl_read_opt<FieldProc, U>,
+                                         key_off,
+                                         key_len,
+                                         DirectJsonFieldKind::Custom,
+                                         0U,
+                                         0U};
+        }
+      } else {
+        using FieldProc =
+            direct_json_table_field_processors_t<U, ProcessorsType>;
+        return DirectJsonReadFieldDesc{&tbl_read_opt<FieldProc, U>,
+                                       key_off,
+                                       key_len,
+                                       DirectJsonFieldKind::Custom,
+                                       0U,
+                                       0U};
+      }
+    }
+  }
+
+  template <bool _inplace, class CleanS, std::size_t _kBlobBytes,
+            const auto& _lit_layout, std::size_t... _is>
+  static consteval DirectJsonReadPlanStorage<sizeof...(_is), _kBlobBytes>
+  make_read_plan_storage(std::index_sequence<_is...>) noexcept {
+    using M = StructMeta<CleanS>;
+    using KL = typename M::KeyLookup;
+    constexpr bool kEmbedNames =
+        KL::kUseCursorTable && !KL::kSkipDeserMask.any();
+    constexpr std::uint8_t kSlowFlags =
+        (kNoExtraFields ? kDirectSlowNoExtraFields : 0U) |
+        (kFailFast ? kDirectSlowFailFast : 0U);
+    constexpr std::uint8_t kPlanFlags =
+        (KL::kUseCursorTable ? kDirectPlanUseCursor : 0U) |
+        (M::kHasOptionalFields ? kDirectPlanHasOptional : 0U) |
+        (kNoExtraFields ? kDirectPlanNoExtraFields : 0U) |
+        (kFailFast ? kDirectPlanFailFast : 0U) |
+        (kEmbedNames ? kDirectPlanEmbedNames : 0U);
+    constexpr rfl::internal::direct::StructKeyMatchDesc kPlanKeyMatch{
+        kEmbedNames
+            ? nullptr
+            : rfl::internal::DirectPackedFieldNames<typename M::Names>::kData
+                  .raw(),
+        KL::kUseHashTable ? KL::kHashTable.data() : nullptr,
+        static_cast<std::uint16_t>(sizeof...(_is)),
+        static_cast<std::uint16_t>(KL::kUseHashTable ? KL::kTableMask : 0U),
+        static_cast<std::int16_t>(M::kPosExtra),
+        KL::kUseWordHash,
+    };
+    DirectJsonReadPlanStorage<sizeof...(_is), _kBlobBytes> out{
+        DirectJsonReadStructPlan{
+            DirectStructSlowDesc{
+                kPlanKeyMatch,
+                nullptr,
+                kSlowFlags,
+            },
+            M::kRequiredMask.lo_word(),
+            static_cast<std::uint16_t>(sizeof...(_is)),
+            kPlanFlags,
+            {},
+        },
+        {make_read_field_desc<_inplace, CleanS, _is, _lit_layout.off[_is],
+                              _lit_layout.len[_is]>()...},
+        {},
+    };
+    std::size_t pos = 0;
+    if constexpr (KL::kUseCursorTable) {
+      for (std::size_t i = 0; i < sizeof...(_is); ++i) {
+        if (KL::kMeta.len[i] == 0U) continue;
+        out.key_blob[pos++] = '"';
+        for (const char c : M::Names::names_[i]) out.key_blob[pos++] = c;
+        out.key_blob[pos++] = '"';
+        out.key_blob[pos++] = ':';
+      }
+    }
+    if constexpr (_inplace) {
+      auto write_lit = [&]<std::size_t _i>() consteval {
+        if constexpr (_lit_layout.len[_i] != 0U) {
+          constexpr std::string_view sv =
+              table_single_literal_name<_inplace, CleanS, _i>();
+          std::size_t lpos = _lit_layout.off[_i];
+          out.key_blob[lpos++] = '"';
+          for (const char c : sv) out.key_blob[lpos++] = c;
+          out.key_blob[lpos++] = '"';
+        }
+      };
+      (write_lit.template operator()<_is>(), ...);
+    }
+    return out;
+  }
+
+  // Single packed constinit COMDAT plan bundle per struct (zero `_ZGV` init
+  // guards under Clang and GCC; replaces separate slow_desc/kKeyColon/kFields/
+  // kPlan symbols with one contiguous `.data.rel.ro` object).
+  template <class CleanS, bool _inplace>
+  struct ReadPlan {
+    using M = StructMeta<CleanS>;
+    using KL = typename M::KeyLookup;
+    static constexpr std::size_t kN = M::kN;
+    struct LitLayout {
+      std::array<std::uint16_t, kN> off{};
+      std::array<std::uint8_t, kN> len{};
+      std::size_t total_bytes = 0U;
+    };
+    static constexpr std::size_t kKeyBytes =
+        KL::kUseCursorTable ? KL::kKeyColonTotalBytes : 0U;
+    static constexpr LitLayout kLitLayout = []() consteval {
+      LitLayout out{};
+      if constexpr (_inplace) {
+        std::size_t cur = kKeyBytes;
+        [&]<std::size_t... _is>(std::index_sequence<_is...>) consteval {
+          auto add_one = [&]<std::size_t _i>() consteval {
+            constexpr std::string_view sv =
+                table_single_literal_name<_inplace, CleanS, _i>();
+            if constexpr (!sv.empty()) {
+              const std::size_t qlen = sv.size() + 2U;
+              if (cur <= 65535U && cur + qlen <= 65535U) {
+                out.off[_i] = static_cast<std::uint16_t>(cur);
+                out.len[_i] = static_cast<std::uint8_t>(qlen);
+                cur += qlen;
+              }
+            }
+          };
+          (add_one.template operator()<_is>(), ...);
+        }(std::make_index_sequence<kN>{});
+        out.total_bytes = cur - kKeyBytes;
+      }
+      return out;
+    }();
+    static constexpr std::size_t kBlobBytes =
+        (kKeyBytes + kLitLayout.total_bytes > 0U)
+            ? (kKeyBytes + kLitLayout.total_bytes + 8U)
+            : 1U;
+    static constexpr DirectJsonReadPlanStorage<kN, kBlobBytes> kData =
+        make_read_plan_storage<_inplace, CleanS, kBlobBytes, kLitLayout>(
+            std::make_index_sequence<kN>{});
+  };
+
   /// Unified struct field parser (handles both `_inplace == true` into `S&`
-  /// and `_inplace == false` into `std::optional<S>&` without default-init).
+  /// and `_inplace == false` into `DirectRawSlot<S>&` without default-init).
+  /// Passes target as `void*` so dependent `std::conditional_t<...>` does not
+  /// bloat every mangled symbol in `.strtab` / `.shstrtab`.
   /// Starts at `p` right after `{` (ws skipped).
-  template <bool _inplace, class S, class Target>
+  template <bool _inplace, class S>
   RFL_NOINLINE static const char* read_struct_fields(
-      const char* p, const char* const _end, Target& _target, const int _depth,
-      const std::string_view* const _ignore_key = nullptr,
-      DirectFastErr* const _fast_err_out = nullptr,
+      const char* p, const char* const _end, void* const _target_raw,
+      const int _depth, const std::string_view* const _ignore_key = nullptr,
+      DirectFastErrBasic* const _fast_err_out = nullptr,
       const bool _fresh_default = false) {
     using CleanS = std::remove_cvref_t<S>;
+    auto get_target = [&]() -> decltype(auto) {
+      if constexpr (_inplace) {
+        return *static_cast<CleanS*>(_target_raw);
+      } else {
+        return direct::DirectRawSlotRef<CleanS>{
+            *static_cast<direct::DirectRawSlotBase*>(_target_raw)};
+      }
+    };
+    decltype(auto) _target = get_target();
     using M = StructMeta<CleanS>;
     constexpr std::size_t kN = M::kN;
     using MaskT = typename M::MaskT;
@@ -1475,14 +2106,165 @@ struct DirectJsonReader {
         return nullptr;
       }
 #endif
-      p = read_struct_fields<true, CleanS>(p, _end, *_target, _depth,
-                                           _ignore_key, _fast_err_out,
-                                           /*_fresh_default=*/true);
+      struct UnwindResetGuard {
+        direct::DirectRawSlotRef<CleanS>& target_ref;
+        bool active = true;
+        ~UnwindResetGuard() noexcept {
+          if (active) target_ref.reset();
+        }
+      } reset_guard{_target};
+      p = read_struct_fields<true, CleanS>(
+          p, _end, static_cast<void*>(std::addressof(*_target)), _depth,
+          _ignore_key, _fast_err_out, /*_fresh_default=*/true);
       if (!p) [[unlikely]] {
-        _target.reset();
         return nullptr;
       }
+      reset_guard.active = false;
       return p;
+    } else if constexpr (kN >= 4U && kN <= 64U && M::kPosExtra < 0 &&
+                         !(!_inplace &&
+                           (M::kDefaultIfMissing || M::kHasDefaultVal) &&
+                           kHasConstField)) {
+      const void* const plan = &ReadPlan<CleanS, _inplace>::kData;
+      auto has_deferred_err = [&]() noexcept -> bool {
+        if (!_fast_err_out) return false;
+        if (_fast_err_out->missing_mask != 0ULL) return true;
+        if constexpr (kNoExtraFields) {
+          if (static_cast<DirectFastErrNoExtra*>(_fast_err_out)->has_unused_key)
+            return true;
+        }
+        return false;
+      };
+      if constexpr (_inplace) {
+        DirectJsonTableReadResult res{};
+        if constexpr (M::kLeafStraightLine) {
+          if (p >= _end) [[unlikely]] {
+            return nullptr;
+          }
+          if (*p == '}') {
+            void* field_ptrs[kN];
+            std::size_t pos = 0;
+            fill_direct_json_table_inplace_ptrs(_target, field_ptrs, pos);
+            const DirectJsonTableExt ext{_ignore_key, 0ULL, 0U, true, true};
+            res = read_json_struct_table_ext(p + 1, _end, plan, field_ptrs,
+                                             _depth, _fast_err_out, &ext);
+          } else {
+            MaskT seen{};
+            bool finished_obj = false;
+            std::size_t next_idx = 0;
+            p = read_leaf_struct_seq<DirectJsonReader, CleanS>(
+                p, _end, _target, seen, next_idx, finished_obj, _depth);
+            if (!p) [[unlikely]] {
+              return nullptr;
+            }
+            if (finished_obj && next_idx == kN) [[likely]] {
+              return p;
+            }
+            void* field_ptrs[kN];
+            std::size_t pos = 0;
+            fill_direct_json_table_inplace_ptrs(_target, field_ptrs, pos);
+            const DirectJsonTableExt ext{_ignore_key, seen.lo_word(), next_idx,
+                                         true, finished_obj};
+            res = read_json_struct_table_ext(p, _end, plan, field_ptrs, _depth,
+                                             _fast_err_out, &ext);
+          }
+        } else {
+          void* field_ptrs[kN];
+          std::size_t pos = 0;
+          fill_direct_json_table_inplace_ptrs(_target, field_ptrs, pos);
+          if (_ignore_key) [[unlikely]] {
+            const DirectJsonTableExt ext{_ignore_key, 0ULL, 0U, false, false};
+            res = read_json_struct_table_ext(p, _end, plan, field_ptrs, _depth,
+                                             _fast_err_out, &ext);
+          } else {
+            res = read_json_struct_table(p, _end, plan, field_ptrs, _depth,
+                                         _fast_err_out);
+          }
+        }
+        if (!res.p || has_deferred_err()) [[unlikely]] {
+          return res.p;
+        }
+        if constexpr (!M::kDefaultIfMissing && !M::kHasDefaultVal &&
+                      M::kResettableMask.any()) {
+          if (!_fresh_default) {
+            const std::uint64_t unseen_reset =
+                M::kResettableMask.lo_word() & ~res.seen_mask;
+            if (unseen_reset != 0ULL) {
+              MaskT m{};
+              m.w[0] = unseen_reset;
+              direct::reset_unseen_fields_by_struct_cold<CleanS>(_target, m);
+            }
+          }
+        }
+        if constexpr (M::kDefaultIfMissing || M::kHasDefaultVal) {
+          if (!_fresh_default && _depth > 1) {
+            const std::uint64_t unseen =
+                M::kNonExtraMask.lo_word() & ~res.seen_mask;
+            if (unseen != 0ULL) [[unlikely]] {
+              MaskT m{};
+              m.w[0] = unseen;
+              if (!direct::restore_nested_defaults_cold<false, CleanS,
+                                                        ProcessorsType>(_target,
+                                                                        m)) {
+                return nullptr;
+              }
+            }
+          }
+        }
+        return res.p;
+      } else {
+        direct::DirectStructSlots<CleanS> storage{};
+        void* field_ptrs[kN];
+        [&]<std::size_t... _is>(std::index_sequence<_is...>) noexcept {
+          ((field_ptrs[_is] = static_cast<void*>(
+                std::addressof(direct::get_slot<_is>(storage)))),
+           ...);
+        }(std::make_index_sequence<kN>{});
+        DirectJsonTableReadResult res{};
+        if (_ignore_key) [[unlikely]] {
+          const DirectJsonTableExt ext{_ignore_key, 0ULL, 0U, false, false};
+          res = read_json_struct_table_ext(p, _end, plan, field_ptrs, _depth,
+                                           _fast_err_out, &ext);
+        } else {
+          res = read_json_struct_table(p, _end, plan, field_ptrs, _depth,
+                                       _fast_err_out);
+        }
+        if (!res.p || has_deferred_err()) [[unlikely]] {
+          return res.p;
+        }
+        constexpr std::uint64_t kFillNeededMask = []() consteval {
+          std::uint64_t mask = 0ULL;
+          [&]<class... Fs, std::size_t... _is>(
+              rfl::internal::MemberTypeList<Fs...>,
+              std::index_sequence<_is...>) consteval {
+            auto mark = [&]<class F, std::size_t _i>() consteval {
+              using U = std::remove_cvref_t<F>;
+              if constexpr (static_cast<int>(_i) != M::kPosExtra &&
+                            (!M::kRequiredMask.template test_c<_i>() ||
+                             M::kMetaSkipReadMask.template test_c<_i>())) {
+                if constexpr (!(direct::is_optional_v<U> ||
+                                direct::is_omittable_v<U>)) {
+                  mask |= (std::uint64_t{1} << _i);
+                }
+              }
+            };
+            (mark.template operator()<Fs, _is>(), ...);
+          }(typename M::FlatList{}, std::make_index_sequence<kN>{});
+          return mask;
+        }();
+        if constexpr (kFillNeededMask != 0ULL) {
+          if ((kFillNeededMask & ~res.seen_mask) != 0ULL ||
+              M::kMetaSkipReadMask.any()) {
+            if (!direct::fill_unseen_slots_by_struct_cold<CleanS>(storage))
+                [[unlikely]] {
+              return nullptr;
+            }
+          }
+        }
+        direct::emplace_reconstructed_from_slots<CleanS, true>(_target,
+                                                               storage);
+        return res.p;
+      }
     } else {
       if (p >= _end) [[unlikely]] {
         return nullptr;
@@ -1507,7 +2289,7 @@ struct DirectJsonReader {
         if constexpr (_inplace)
           return direct::tie_flattened_fields(_target);
         else
-          return direct::DirectFlatSlots<typename M::FlatList>{};
+          return direct::DirectStructSlots<CleanS>{};
       };
       auto storage = make_storage();
       if constexpr (_inplace && M::kPosExtra >= 0) {
@@ -1530,190 +2312,235 @@ struct DirectJsonReader {
         direct::get_slot<static_cast<std::size_t>(M::kPosExtra)>(storage)
             .emplace();
       }
+
       if (!finished_obj) {
         using KL = typename M::KeyLookup;
-        constexpr bool kSimpleFastKeys =
-            M::kAllSimpleKeys && (M::kPosExtra < 0);
-        std::conditional_t<kSimpleFastKeys, EmptyKeyScratch, std::string>
-            key_scratch;
+        const auto& slow_desc =
+            StructSlowDescHolder<CleanS, (M::kPosExtra >= 0 && !_inplace)>::
+                kDesc;
         bool ignored_key_seen = false;
-
         for (;;) {
           int idx = -1;
-          std::string_view ksv;
-
-          // Zero-scan declaration-order cursor check (table-driven for 1..128
-          // fields with zero per-field parser duplication).
           if constexpr (KL::kUseCursorTable) {
-            while (next_idx < kN && KL::kKeyColonLen[next_idx] == 0U) {
+            while (next_idx < kN && KL::kKeyColon.len[next_idx] == 0U) {
               ++next_idx;
             }
             if (next_idx < kN) {
-              const std::size_t klen = KL::kKeyColonLen[next_idx];
-              const char* const kptr =
-                  KL::kKeyColonBuf.data() + KL::kKeyColonOff[next_idx];
+              const std::size_t cand = next_idx;
+              const std::size_t klen = KL::kKeyColon.len[cand];
               if (static_cast<std::size_t>(_end - p) >= klen &&
-                  direct::fast_key_eq<KL::kMaxKeyColonLen>(p, kptr, klen))
-                  [[likely]] {
-                idx = static_cast<int>(next_idx);
+                  !seen.test(cand) &&
+                  direct::fast_key_colon_eq<KL::kMinKeyColonLen,
+                                            KL::kMaxKeyColonLen>(
+                      p, KL::kKeyColon.buf.data() + KL::kKeyColon.off[cand],
+                      klen)) [[likely]] {
+                idx = static_cast<int>(cand);
                 p = skip_ws_fast(p + klen, _end);
-                ++next_idx;
+                next_idx = cand + 1U;
               } else if constexpr (M::kHasOptionalFields) {
-                if (next_idx + 1U < kN && !M::kRequiredMask.test(next_idx)) {
-                  const std::size_t n2 = next_idx + 1U;
-                  const std::size_t klen2 = KL::kKeyColonLen[n2];
-                  if (klen2 != 0U &&
-                      static_cast<std::size_t>(_end - p) >= klen2 &&
-                      direct::fast_key_eq<KL::kMaxKeyColonLen>(
-                          p, KL::kKeyColonBuf.data() + KL::kKeyColonOff[n2],
-                          klen2)) {
-                    idx = static_cast<int>(n2);
-                    p = skip_ws_fast(p + klen2, _end);
-                    next_idx = n2 + 1U;
+                const std::size_t skip_cand = cand + 1U;
+                if (skip_cand < kN && KL::kKeyColon.len[skip_cand] != 0U &&
+                    !seen.test(skip_cand) && !M::kRequiredMask.test(cand)) {
+                  const std::size_t sklen = KL::kKeyColon.len[skip_cand];
+                  if (static_cast<std::size_t>(_end - p) >= sklen &&
+                      direct::fast_key_colon_eq<KL::kMinKeyColonLen,
+                                                KL::kMaxKeyColonLen>(
+                          p,
+                          KL::kKeyColon.buf.data() +
+                              KL::kKeyColon.off[skip_cand],
+                          sklen)) {
+                    idx = static_cast<int>(skip_cand);
+                    p = skip_ws_fast(p + sklen, _end);
+                    next_idx = skip_cand + 1U;
                   }
                 }
               }
             }
           }
 
-          if (idx < 0) {
-            if (p >= _end || *p != '"') [[unlikely]]
-              return nullptr;
-            const char* const kstart = p + 1;
-            const char* const ksp = find_json_str_special(kstart, _end);
-            if (ksp >= _end) [[unlikely]]
-              return nullptr;
-
-            if (*ksp == '"') [[likely]] {
-              ksv = std::string_view(kstart,
-                                     static_cast<std::size_t>(ksp - kstart));
-              p = skip_ws_fast(ksp + 1, _end);
-              if (p >= _end || *p != ':') [[unlikely]]
-                return nullptr;
-              p = skip_ws_fast(p + 1, _end);
-              idx = KL::match_key(ksv);
-            } else if constexpr (kSimpleFastKeys) {
-              int esc_idx = -1;
-              bool handled_escaped = false;
-              bool ign_seen = ignored_key_seen;
-              bool early_abort = false;
-              p = handle_escaped_key_cold(
-                  ksp, _end, kstart, &KL::match_key_fn, _ignore_key, ign_seen,
-                  _fast_err_out, _depth, esc_idx, handled_escaped, early_abort);
-              ignored_key_seen = ign_seen;
-              if (!p) [[unlikely]] {
-                return nullptr;
-              }
-              if (early_abort) [[unlikely]] {
-                return p;
-              }
-              if (handled_escaped) {
-                p = skip_ws_fast(p, _end);
-                if (p < _end && *p == ',') [[likely]] {
-                  p = skip_ws_fast(p + 1, _end);
-                  continue;
-                }
-                if (p < _end && *p == '}') {
-                  ++p;
-                  break;
-                }
-                return nullptr;
-              }
-              idx = esc_idx;
-            } else {
-              p = scan_string_slow(ksp, _end, kstart, key_scratch);
-              if (!p) [[unlikely]]
-                return nullptr;
-              ksv = std::string_view(key_scratch);
-              p = skip_ws_fast(p, _end);
-              if (p >= _end || *p != ':') [[unlikely]]
-                return nullptr;
-              p = skip_ws_fast(p + 1, _end);
-              idx = KL::match_key(ksv);
+          if (idx < 0) [[unlikely]] {
+            std::uint64_t seen_hi = 0ULL;
+            if constexpr (MaskT::kWords > 1U) {
+              seen_hi = seen.w[1];
             }
+            DirectFastErrNoExtra* no_extra_out = nullptr;
+            if constexpr (kNoExtraFields) {
+              no_extra_out = static_cast<DirectFastErrNoExtra*>(_fast_err_out);
+            }
+            DirectStructSlowArgs slow_args{
+                M::kPosExtra >= 0 ? static_cast<void*>(&storage) : nullptr,
+                seen.w[0],
+                seen_hi,
+                _ignore_key,
+                no_extra_out,
+                _depth,
+                ignored_key_seen,
+            };
+            const auto res = resolve_struct_key_slow(
+                slow_desc,
+                rfl::internal::DirectPackedFieldNames<typename M::Names>::kData
+                    .raw(),
+                KL::kUseHashTable ? KL::kHashTable.data() : nullptr, p, _end,
+                slow_args);
+            ignored_key_seen = slow_args.ignored_key_seen;
+            p = res.p;
+            if (res.idx < 0) {
+              if (res.idx == -1) break;
+              if (res.idx == -3) return p;
+              return nullptr;
+            }
+            idx = res.idx;
             if constexpr (KL::kUseCursorTable) {
-              if (idx >= 0) next_idx = static_cast<std::size_t>(idx) + 1U;
+              next_idx = static_cast<std::size_t>(idx) + 1U;
             }
           }
 
-          if (idx >= 0 && !seen.test(static_cast<std::size_t>(idx))) {
-            const auto uidx = static_cast<std::size_t>(idx);
-            seen.set(uidx);
-            p = direct::dispatch_field_index<0U, kN>(
-                idx, [&]<std::size_t _k>() -> const char* {
-                  if constexpr (static_cast<int>(_k) != M::kPosExtra) {
-                    if constexpr (M::kMetaSkipReadMask.template test_c<_k>()) {
-                      return skip_json_value_fast(p, _end, _depth);
-                    } else if constexpr (_inplace) {
-                      return read_val(p, _end, direct::get_slot<_k>(storage),
-                                      _depth);
-                    } else {
-                      return read_val_opt(
-                          p, _end, direct::get_slot<_k>(storage), _depth);
-                    }
-                  } else {
-                    return nullptr;
-                  }
-                });
-            if (!p) [[unlikely]] {
-              if (direct_reader_tls().definitive_error.has_value())
-                  [[unlikely]] {
-                wrap_definitive_field_error(M::Names::names_[uidx]);
-              }
-              return nullptr;
+          const auto uidx = static_cast<std::size_t>(idx);
+          seen.set(uidx);
+          if constexpr (kN == 1U) {
+            p = (idx == 0) ? read_one_struct_field<_inplace, CleanS, 0U>(
+                                 p, _end, storage, _depth)
+                           : nullptr;
+          } else if constexpr (kN <= 4U) {
+            switch (idx) {
+              case 0:
+                p = read_one_struct_field<_inplace, CleanS, 0U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 1:
+                p = read_one_struct_field<_inplace, CleanS, 1U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 2:
+                p = read_one_struct_field<_inplace, CleanS, 2U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 3:
+                p = read_one_struct_field<_inplace, CleanS, 3U>(p, _end,
+                                                                storage, _depth);
+                break;
+              default:
+                p = nullptr;
+                break;
+            }
+          } else if constexpr (kN <= 8U) {
+            switch (idx) {
+              case 0:
+                p = read_one_struct_field<_inplace, CleanS, 0U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 1:
+                p = read_one_struct_field<_inplace, CleanS, 1U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 2:
+                p = read_one_struct_field<_inplace, CleanS, 2U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 3:
+                p = read_one_struct_field<_inplace, CleanS, 3U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 4:
+                p = read_one_struct_field<_inplace, CleanS, 4U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 5:
+                p = read_one_struct_field<_inplace, CleanS, 5U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 6:
+                p = read_one_struct_field<_inplace, CleanS, 6U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 7:
+                p = read_one_struct_field<_inplace, CleanS, 7U>(p, _end,
+                                                                storage, _depth);
+                break;
+              default:
+                p = nullptr;
+                break;
+            }
+          } else if constexpr (kN <= 16U) {
+            switch (idx) {
+              case 0:
+                p = read_one_struct_field<_inplace, CleanS, 0U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 1:
+                p = read_one_struct_field<_inplace, CleanS, 1U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 2:
+                p = read_one_struct_field<_inplace, CleanS, 2U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 3:
+                p = read_one_struct_field<_inplace, CleanS, 3U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 4:
+                p = read_one_struct_field<_inplace, CleanS, 4U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 5:
+                p = read_one_struct_field<_inplace, CleanS, 5U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 6:
+                p = read_one_struct_field<_inplace, CleanS, 6U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 7:
+                p = read_one_struct_field<_inplace, CleanS, 7U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 8:
+                p = read_one_struct_field<_inplace, CleanS, 8U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 9:
+                p = read_one_struct_field<_inplace, CleanS, 9U>(p, _end,
+                                                                storage, _depth);
+                break;
+              case 10:
+                p = read_one_struct_field<_inplace, CleanS, 10U>(p, _end,
+                                                                 storage, _depth);
+                break;
+              case 11:
+                p = read_one_struct_field<_inplace, CleanS, 11U>(p, _end,
+                                                                 storage, _depth);
+                break;
+              case 12:
+                p = read_one_struct_field<_inplace, CleanS, 12U>(p, _end,
+                                                                 storage, _depth);
+                break;
+              case 13:
+                p = read_one_struct_field<_inplace, CleanS, 13U>(p, _end,
+                                                                 storage, _depth);
+                break;
+              case 14:
+                p = read_one_struct_field<_inplace, CleanS, 14U>(p, _end,
+                                                                 storage, _depth);
+                break;
+              case 15:
+                p = read_one_struct_field<_inplace, CleanS, 15U>(p, _end,
+                                                                 storage, _depth);
+                break;
+              default:
+                p = nullptr;
+                break;
             }
           } else {
-            if (idx >= 0 && ksv.empty()) [[unlikely]] {
-              ksv = M::Names::names_[static_cast<std::size_t>(idx)];
-            }
-            if (_ignore_key && !ignored_key_seen && ksv == *_ignore_key) {
-              ignored_key_seen = true;
-              p = skip_json_value_fast(p, _end, _depth);
-              if (!p) [[unlikely]]
-                return nullptr;
-            } else if constexpr (M::kPosExtra >= 0) {
-              constexpr auto kPos = static_cast<std::size_t>(M::kPosExtra);
-              auto& extra = [&]() -> auto& {
-                if constexpr (_inplace)
-                  return direct::get_slot<kPos>(storage);
-                else
-                  return *direct::get_slot<kPos>(storage);
-              }();
-              using RawExtraV =
-                  typename std::remove_cvref_t<decltype(extra)>::Type;
-              using ExtraV = std::remove_cvref_t<RawExtraV>;
-              if constexpr (_inplace &&
-                            direct::is_default_init_safe<RawExtraV>()) {
-                extra.insert(std::as_const(ksv), ExtraV{});
-                p = read_val(p, _end, extra.back_value(), _depth);
-                if (!p) [[unlikely]]
-                  return nullptr;
-              } else {
-                std::optional<ExtraV> ev;
-                p = read_val_opt(p, _end, ev, _depth);
-                if (!p) [[unlikely]]
-                  return nullptr;
-                extra.insert(std::as_const(ksv), std::move(*ev));
-              }
-            } else if constexpr (kNoExtraFields) {
-              if (_fast_err_out) {
-                if constexpr (kSimpleFastKeys) {
-                  _fast_err_out->record_unused_view(ksv);
-                } else {
-                  _fast_err_out->record_unused_owned_cold(std::string(ksv));
-                }
-                if constexpr (kFailFast) return _end;
-                p = skip_json_value_fast(p, _end, _depth);
-                if (!p) [[unlikely]]
-                  return nullptr;
-              } else {
-                return nullptr;
-              }
-            } else {
-              p = skip_json_value_fast(p, _end, _depth);
-              if (!p) [[unlikely]]
-                return nullptr;
-            }
+            p = WideFieldDispatcher<_inplace, CleanS, 0U, kN>::run(
+                idx, p, _end, storage, _depth);
+          }
+          if (!p) [[unlikely]] {
+            wrap_definitive_field_error_packed_if_set_cold(
+                rfl::internal::DirectPackedFieldNames<typename M::Names>::kData
+                    .raw(),
+                uidx);
+            return nullptr;
           }
 
           p = skip_ws_fast(p, _end);
@@ -1731,7 +2558,9 @@ struct DirectJsonReader {
 
       const MaskT missing = M::kRequiredMask.and_not(seen);
       if constexpr (kNoExtraFields) {
-        if (_fast_err_out && _fast_err_out->has_unused_key) [[unlikely]] {
+        if (_fast_err_out &&
+            static_cast<DirectFastErrNoExtra*>(_fast_err_out)->has_unused_key)
+            [[unlikely]] {
           if (missing.any()) {
             if constexpr (kN <= 64U) {
               _fast_err_out->missing_mask = missing.lo_word();
@@ -1755,10 +2584,12 @@ struct DirectJsonReader {
       if constexpr (_inplace) {
         if constexpr (!M::kDefaultIfMissing && !M::kHasDefaultVal &&
                       M::kResettableMask.any()) {
-          const MaskT unseen_reset = M::kResettableMask.and_not(seen);
-          if (unseen_reset.any()) {
-            direct::reset_unseen_fields_cold<CleanS, ProcessorsType>(
-                storage, unseen_reset);
+          if (!_fresh_default) {
+            const MaskT unseen_reset = M::kResettableMask.and_not(seen);
+            if (unseen_reset.any()) {
+              direct::reset_unseen_fields_by_struct_cold<CleanS>(_target,
+                                                                 unseen_reset);
+            }
           }
         }
         if constexpr (M::kDefaultIfMissing || M::kHasDefaultVal) {
@@ -1802,31 +2633,42 @@ struct DirectJsonReader {
           }
         } else if (M::kNonExtraMask.and_not(seen).any() ||
                    M::kMetaSkipReadMask.any()) {
-          if (!direct::fill_unseen_slots_cold<CleanS, ProcessorsType>(storage))
+          if (!direct::fill_unseen_slots_by_struct_cold<CleanS>(storage))
               [[unlikely]] {
             return nullptr;
           }
         }
-        _target.emplace(direct::reconstruct_from_slots<CleanS, 0>(storage));
+        direct::emplace_reconstructed_from_slots<CleanS>(_target, storage);
       }
       return p;
     }
   }
 
-  template <bool _inplace, class S, class Target>
+  template <bool _inplace, class S>
   static const char* read_struct(
-      const char* p, const char* const _end, Target& _target, const int _depth,
-      const std::string_view* const _ignore_key = nullptr,
-      DirectFastErr* const _fast_err_out = nullptr,
+      const char* p, const char* const _end,
+      std::conditional_t<_inplace, std::remove_cvref_t<S>&,
+                         direct::DirectRawSlot<std::remove_cvref_t<S>>&>
+          _target,
+      const int _depth, const std::string_view* const _ignore_key = nullptr,
+      DirectFastErrBasic* const _fast_err_out = nullptr,
       const bool _fresh_default = false) {
     if (p >= _end || *p != '{') [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_depth_exceeded();
     p = skip_ws_fast(p + 1, _end);
-    return read_struct_fields<_inplace, S>(p, _end, _target, _depth + 1,
-                                           _ignore_key, _fast_err_out,
-                                           _inplace ? _fresh_default : false);
+    void* const target_ptr = [&]() -> void* {
+      if constexpr (_inplace) {
+        return static_cast<void*>(std::addressof(_target));
+      } else {
+        return static_cast<void*>(
+            static_cast<direct::DirectRawSlotBase*>(std::addressof(_target)));
+      }
+    }();
+    return read_struct_fields<_inplace, S>(
+        p, _end, target_ptr, _depth + 1, _ignore_key, _fast_err_out,
+        _inplace ? _fresh_default : false);
   }
 
   // --- TaggedUnion & Untagged Variant Readers (DirectJsonReaderVariants.hpp)
@@ -1851,8 +2693,36 @@ struct DirectJsonReader {
                                                             _depth);
   }
 
-  // --- Root Document Entry Point ---
+  // --- Root Document Fast-Error Eligibility ---
 
+  template <class T>
+  static constexpr bool kCanFastErr = []() consteval {
+    if constexpr (is_direct_struct_v<T, ProcessorsType>) {
+      using M = StructMeta<T>;
+      constexpr bool kUnseenNonReqNothrow =
+          []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+            std::size_t idx = 0;
+            bool ok = true;
+            ((ok = ok && (M::kRequiredMask.test(idx) ||
+                          rfl::internal::is_extra_fields_v<
+                              std::remove_cvref_t<Fs>> ||
+                          std::is_nothrow_default_constructible_v<
+                              std::remove_cvref_t<Fs>>),
+              ++idx),
+             ...);
+            return ok;
+          }(typename M::FlatList{});
+      constexpr bool kCanFastMissing =
+          !M::kDefaultIfMissing && (M::kN <= 64U) && M::kRequiredMask.any();
+      constexpr bool kCanFastUnused = kNoExtraFields && (M::kPosExtra < 0);
+      return kUnseenNonReqNothrow && (kCanFastMissing || kCanFastUnused);
+    } else {
+      return false;
+    }
+  }();
+
+  /// Low-level root parse probe (used by direct-codec unit tests; `rfl::json::read`
+  /// invokes `read_direct_root` directly to avoid `std::optional<Error>` plumbing).
   template <class T, bool _strict_inf_nan = true>
   static bool try_read_str(const std::string_view _json_str,
                            std::optional<T>& _out,
@@ -1861,100 +2731,59 @@ struct DirectJsonReader {
     const char* const end = _json_str.data() + _json_str.size();
     const char* const start_p = skip_ws_fast(_json_str.data(), end);
     const char* p = start_p;
-    auto finalize_early_err = [&]() -> bool {
-      if (auto& def_err = root_guard.tls.definitive_error; def_err.has_value())
-          [[unlikely]] {
-        const char* const s = skip_json_value_cold(start_p, end, 0);
-        if (s && skip_ws_fast(s, end) == end) {
-          _fast_err.emplace(std::move(*def_err));
-          def_err.reset();
-          return true;
-        }
-        def_err.reset();
-      } else if (root_guard.tls.depth_exceeded) [[unlikely]] {
-        const char* const s = skip_json_value_cold(start_p, end, 0);
-        if (s && skip_ws_fast(s, end) == end) {
-          _fast_err.emplace(
-              "JSON nesting depth exceeds maximum supported depth.");
-          return true;
-        }
-      }
-      return false;
-    };
-    constexpr bool kCanFastErr = []() consteval {
-      if constexpr (is_direct_struct_v<T, ProcessorsType>) {
-        using M = StructMeta<T>;
-        constexpr bool kUnseenNonReqNothrow =
-            []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
-              std::size_t idx = 0;
-              bool ok = true;
-              ((ok = ok && (M::kRequiredMask.test(idx) ||
-                            rfl::internal::is_extra_fields_v<
-                                std::remove_cvref_t<Fs>> ||
-                            std::is_nothrow_default_constructible_v<
-                                std::remove_cvref_t<Fs>>),
-                ++idx),
-               ...);
-              return ok;
-            }(typename M::FlatList{});
-        constexpr bool kCanFastMissing =
-            !M::kDefaultIfMissing && (M::kN <= 64U) && M::kRequiredMask.any();
-        constexpr bool kCanFastUnused = kNoExtraFields && (M::kPosExtra < 0);
-        return kUnseenNonReqNothrow && (kCanFastMissing || kCanFastUnused);
-      } else {
-        return false;
-      }
-    }();
-    if constexpr (kCanFastErr) {
-      if (p >= end || *p != '{') [[unlikely]] {
-        return false;
-      }
+    if constexpr (kCanFastErr<T>) {
+      if (p >= end || *p != '{') return false;
       DirectFastErr fast_err{};
       if constexpr (direct::is_default_init_safe<T>()) {
         _out.emplace();
         p = read_struct<true, T>(p, end, *_out, 0, nullptr, &fast_err,
-                                 /*_fresh_default=*/true);
+                                 fresh_default_flag(*_out));
       } else {
-        p = read_struct<false, T>(p, end, _out, 0, nullptr, &fast_err);
+        direct::ScopedDirectRawSlot<T> raw_tmp;
+        p = read_struct<false, T>(p, end, raw_tmp.raw, 0, nullptr, &fast_err);
+        if (p && raw_tmp.raw.constructed) {
+          _out.emplace(std::move(*raw_tmp));
+        }
       }
-      if (!p) [[unlikely]] {
+      if (!p) {
         if constexpr (direct::is_default_init_safe<T>()) _out.reset();
-        return finalize_early_err();
+        return false;
       }
       p = skip_ws_fast(p, end);
-      if (p != end) [[unlikely]] {
+      if (p != end) {
         _out.reset();
         return false;
       }
       if constexpr (kNoExtraFields) {
-        if (fast_err.has_unused_key) [[unlikely]] {
+        if (fast_err.has_unused_key) {
           _out.reset();
-          _fast_err.emplace(
-              finish_no_extra_fast_err < kFailFast,
+          _fast_err.emplace(finalize_no_extra_error_cold(
+              fast_err,
+              rfl::internal::DirectPackedFieldNames<
+                  typename StructMeta<T>::Names>::kData.raw(),
+              StructMeta<T>::kN,
               StructMeta<T>::kDefaultIfMissing ||
-                  StructMeta<T>::kHasDefaultVal >
-                      (fast_err, StructMeta<T>::Names::names_.data(),
-                       StructMeta<T>::kN));
+                  StructMeta<T>::kHasDefaultVal));
           return true;
         }
       }
-      if (fast_err.missing_mask != 0ULL) [[unlikely]] {
+      if (fast_err.missing_mask != 0ULL) {
         _out.reset();
         const std::uint64_t mask =
-            kFailFast
-                ? (fast_err.missing_mask & (~fast_err.missing_mask + 1ULL))
-                : fast_err.missing_mask;
-        _fast_err.emplace(Error::make_lazy_missing_fields(
-            StructMeta<T>::Names::names_.data(), StructMeta<T>::kN, mask));
+            kFailFast ? (fast_err.missing_mask & (~fast_err.missing_mask + 1ULL))
+                      : fast_err.missing_mask;
+        _fast_err.emplace(Error::make_lazy_missing_fields_packed(
+            rfl::internal::DirectPackedFieldNames<
+                typename StructMeta<T>::Names>::kData.raw(),
+            StructMeta<T>::kN, mask));
         return true;
       }
       return true;
     } else {
       p = read_val_opt(p, end, _out, 0);
-      if (!p) [[unlikely]]
-        return finalize_early_err();
+      if (!p) return false;
       p = skip_ws_fast(p, end);
-      if (p != end) [[unlikely]] {
+      if (p != end) {
         _out.reset();
         return false;
       }
@@ -1962,6 +2791,70 @@ struct DirectJsonReader {
     }
   }
 };
+
+template <class ProcessorsType, class FieldT>
+const char* tbl_read_val(const char* const _p, const char* const _end,
+                         void* const _field_ptr, const int _depth) {
+  using U = std::remove_cvref_t<FieldT>;
+  if constexpr (rfl::internal::direct::is_optional_v<U> &&
+                !Reader::template has_custom_constructor<U> &&
+                !rfl::internal::direct::has_effective_read_reflector_v<U>) {
+    using RawInner = typename U::value_type;
+    if constexpr (!std::is_const_v<RawInner> &&
+                  !rfl::internal::direct::is_default_init_safe<
+                      std::remove_cv_t<RawInner>>()) {
+      auto& out = *static_cast<U*>(_field_ptr);
+      if (static_cast<std::size_t>(_end - _p) >= 4U &&
+          std::memcmp(_p, "null", 4U) == 0) [[unlikely]] {
+        out.reset();
+        return _p + 4;
+      }
+      return DirectJsonReader<ProcessorsType>::read_val_opt(_p, _end, out,
+                                                            _depth);
+    } else {
+      return DirectJsonReader<ProcessorsType>::read_val(
+          _p, _end, *static_cast<FieldT*>(_field_ptr), _depth);
+    }
+  } else {
+    return DirectJsonReader<ProcessorsType>::read_val(
+        _p, _end, *static_cast<FieldT*>(_field_ptr), _depth);
+  }
+}
+
+template <class ProcessorsType, class FieldT>
+const char* tbl_read_opt(const char* const _p, const char* const _end,
+                         void* const _field_ptr, const int _depth) {
+  using U = std::remove_cvref_t<FieldT>;
+  if constexpr (rfl::internal::direct::is_optional_v<U> &&
+                !Reader::template has_custom_constructor<U> &&
+                !rfl::internal::direct::has_effective_read_reflector_v<U>) {
+    using RawInner = typename U::value_type;
+    if constexpr (!std::is_const_v<RawInner> &&
+                  !rfl::internal::direct::is_default_init_safe<
+                      std::remove_cv_t<RawInner>>()) {
+      auto& slot = *static_cast<std::optional<U>*>(_field_ptr);
+      if (static_cast<std::size_t>(_end - _p) >= 4U &&
+          std::memcmp(_p, "null", 4U) == 0) [[unlikely]] {
+        slot.emplace(std::nullopt);
+        return _p + 4;
+      }
+      slot.emplace();
+      const char* const q = DirectJsonReader<ProcessorsType>::read_val_opt(
+          _p, _end, *slot, _depth);
+      if (!q) [[unlikely]] {
+        slot.reset();
+        return nullptr;
+      }
+      return q;
+    } else {
+      return DirectJsonReader<ProcessorsType>::read_val_opt(
+          _p, _end, *static_cast<std::optional<FieldT>*>(_field_ptr), _depth);
+    }
+  } else {
+    return DirectJsonReader<ProcessorsType>::read_val_opt(
+        _p, _end, *static_cast<std::optional<FieldT>*>(_field_ptr), _depth);
+  }
+}
 
 }  // namespace rfl::json::internal
 

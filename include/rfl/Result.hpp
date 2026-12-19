@@ -42,7 +42,7 @@ inline Unexpected<Error> error(const std::string& _what) {
   return Unexpected<Error>(Error(_what));
 }
 
-inline Unexpected<Error> error(std::string&& _what) {
+inline Unexpected<Error> error(std::string&& _what) noexcept {
   return Unexpected<Error>(Error(std::move(_what)));
 }
 
@@ -52,7 +52,7 @@ inline Unexpected<Error> error(const Error& _err) {
 }
 
 /// Shorthand for unexpected error.
-inline Unexpected<Error> error(Error&& _err) {
+inline Unexpected<Error> error(Error&& _err) noexcept {
   return Unexpected<Error>(std::move(_err));
 }
 

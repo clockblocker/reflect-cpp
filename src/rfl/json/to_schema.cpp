@@ -177,18 +177,22 @@ std::string_view numeric_type_to_string(const parsing::schema::Type& _type) {
   });
 }
 
-std::size_t variant_num_to_size(const rfl::Variant<double, int>& _val) {
+std::size_t variant_num_to_size(
+    const parsing::schema::ValidationType::BoundValue& _val) {
   return _val.visit([](const auto _v) { return static_cast<std::size_t>(_v); });
 }
 
-JsonDomNode* make_num_limit(JsonDomDoc& _doc,
-                            const rfl::Variant<double, int>& _limit) {
+JsonDomNode* make_num_limit(
+    JsonDomDoc& _doc,
+    const parsing::schema::ValidationType::BoundValue& _limit) {
   return _limit.visit([&](const auto _v) -> JsonDomNode* {
     using T = std::remove_cvref_t<decltype(_v)>;
     if constexpr (std::is_same_v<T, double>) {
       return _doc.alloc_double(_v);
+    } else if constexpr (std::is_same_v<T, std::uint64_t>) {
+      return _doc.alloc_uint(_v);
     } else {
-      return _doc.alloc_int(static_cast<std::int64_t>(_v));
+      return _doc.alloc_int(_v);
     }
   });
 }
@@ -284,6 +288,24 @@ void emit_nullable_type_array(JsonDomDoc& _doc, JsonDomNode* _obj,
   }
 }
 
+bool is_noop_validation(const parsing::schema::ValidationType& _validation) {
+  using ValidationType = parsing::schema::ValidationType;
+  if (const auto* all =
+          rfl::get_if<ValidationType::AllOf>(&_validation.variant_)) {
+    for (const auto& child : all->types_) {
+      if (!is_noop_validation(child)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (const auto* sz =
+          rfl::get_if<ValidationType::Size>(&_validation.variant_)) {
+    return is_noop_validation(*sz->size_limit_);
+  }
+  return false;
+}
+
 bool supports_size_validation(const parsing::schema::Type& _type) {
   using Type = parsing::schema::Type;
   using ValidationType = parsing::schema::ValidationType;
@@ -291,7 +313,8 @@ bool supports_size_validation(const parsing::schema::Type& _type) {
     using T = std::remove_cvref_t<decltype(_t)>;
     if constexpr (std::is_same_v<T, Type::String> ||
                   std::is_same_v<T, Type::Vectorstring> ||
-                  std::is_same_v<T, Type::TypedArray>) {
+                  std::is_same_v<T, Type::TypedArray> ||
+                  std::is_same_v<T, Type::StringMap>) {
       return true;
     } else if constexpr (std::is_same_v<T, Type::DefaultVal> ||
                          std::is_same_v<T, Type::Omittable> ||
@@ -300,6 +323,9 @@ bool supports_size_validation(const parsing::schema::Type& _type) {
                          std::is_same_v<T, Type::Description>) {
       return supports_size_validation(*_t.type_);
     } else if constexpr (std::is_same_v<T, Type::Validated>) {
+      if (is_noop_validation(_t.validation_)) {
+        return supports_size_validation(*_t.type_);
+      }
       if (const auto* sz =
               rfl::get_if<ValidationType::Size>(&_t.validation_.variant_)) {
         const auto& lim = sz->size_limit_->variant_;
@@ -378,11 +404,27 @@ void emit_size_fields(EmitContext& _ctx, JsonDomNode* _obj,
       add_field(_ctx.doc, _obj, "anyOf", arr);
 
     } else if constexpr (std::is_same_v<V, ValidationType::AllOf>) {
+      std::vector<const ValidationType*> active;
+      active.reserve(_lim.types_.size());
+      for (const auto& limiter : _lim.types_) {
+        if (!is_noop_validation(limiter)) {
+          active.push_back(&limiter);
+        }
+      }
+      if (active.empty()) {
+        emit_type_fields(_ctx, _obj, _type, _ann, _bounds, _is_root_pos);
+        return;
+      }
+      if (active.size() == 1U) {
+        emit_size_fields(_ctx, _obj, _type, *active[0], _ann, _bounds,
+                         _is_root_pos);
+        return;
+      }
       emit_annotations(_ctx.doc, _obj, _ann);
       JsonDomNode* arr = _ctx.doc.alloc_array();
-      for (const auto& limiter : _lim.types_) {
+      for (const auto* limiter : active) {
         JsonDomNode* item = _ctx.doc.alloc_object();
-        emit_size_fields(_ctx, item, _type, limiter, {}, {}, false);
+        emit_size_fields(_ctx, item, _type, *limiter, {}, {}, false);
         _ctx.doc.arr_push(arr, item);
       }
       add_field(_ctx.doc, _obj, "allOf", arr);
@@ -419,11 +461,27 @@ void emit_validation_fields(
   _validation_type.variant_.visit([&](const auto& _v) {
     using T = std::remove_cvref_t<decltype(_v)>;
     if constexpr (std::is_same_v<T, ValidationType::AllOf>) {
+      std::vector<const ValidationType*> active;
+      active.reserve(_v.types_.size());
+      for (const auto& t : _v.types_) {
+        if (!is_noop_validation(t)) {
+          active.push_back(&t);
+        }
+      }
+      if (active.empty()) {
+        emit_type_fields(_ctx, _obj, _type, _ann, _bounds, _is_root_pos);
+        return;
+      }
+      if (active.size() == 1U) {
+        emit_validation_fields(_ctx, _obj, _type, *active[0], _ann, _bounds,
+                               _is_root_pos);
+        return;
+      }
       emit_annotations(_ctx.doc, _obj, _ann);
       JsonDomNode* arr = _ctx.doc.alloc_array();
-      for (const auto& t : _v.types_) {
+      for (const auto* t : active) {
         _ctx.doc.arr_push(
-            arr, emit_validation_object(_ctx, _type, t, {}, {}, false));
+            arr, emit_validation_object(_ctx, _type, *t, {}, {}, false));
       }
       add_field(_ctx.doc, _obj, "allOf", arr);
 
@@ -766,6 +824,16 @@ void emit_type_fields(EmitContext& _ctx, JsonDomNode* _obj,
       emit_annotations(_ctx.doc, _obj, _ann);
       add_field(_ctx.doc, _obj, "additionalProperties",
                 emit_type_object(_ctx, *_t.value_type_, {}, {}, false));
+      if (_bounds.min_size.has_value()) {
+        add_field(
+            _ctx.doc, _obj, "minProperties",
+            _ctx.doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.min_size)));
+      }
+      if (_bounds.max_size.has_value()) {
+        add_field(
+            _ctx.doc, _obj, "maxProperties",
+            _ctx.doc.alloc_uint(static_cast<std::uint64_t>(*_bounds.max_size)));
+      }
 
     } else if constexpr (std::is_same_v<T, Type::Tuple>) {
       add_str_field(_ctx.doc, _obj, "type", "array");
@@ -794,7 +862,8 @@ void emit_type_fields(EmitContext& _ctx, JsonDomNode* _obj,
       }
 
     } else if constexpr (std::is_same_v<T, Type::Validated>) {
-      if (rfl::holds_alternative<Type::BoundedInteger>(_t.type_->variant_)) {
+      if (rfl::holds_alternative<Type::BoundedInteger>(_t.type_->variant_) &&
+          !is_noop_validation(_t.validation_)) {
         emit_annotations(_ctx.doc, _obj, _ann);
         JsonDomNode* arr = _ctx.doc.alloc_array();
         _ctx.doc.arr_push(arr,

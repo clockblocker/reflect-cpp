@@ -31,8 +31,18 @@
 
 namespace rfl::rpc {
 
-/// Type-erased completion callback for asynchronous RPC dispatch.
-using AsyncResponder = std::function<void(Response)>;
+template <class T, class... WirePs>
+inline Result<T> JsonFormat::read(const ByteView _bytes, const ReadOptions&) {
+  return json::read<T, WirePs...>(_bytes);
+}
+
+/// Type-erased completion callback for asynchronous RPC dispatch,
+/// parameterized by wire `Format`.
+template <class Format>
+using BasicAsyncResponder = std::function<void(BasicResponse<Format>)>;
+
+/// Type-erased completion callback for asynchronous JSON RPC dispatch.
+using AsyncResponder = BasicAsyncResponder<JsonFormat>;
 
 namespace internal {
 
@@ -126,12 +136,7 @@ using procedure_chunk_t = typename ProcedureChunk<Procedure>::type;
 
 template <class T>
 struct AsRouterProcTuple {
-  using type = std::tuple<T>;
-};
-
-template <class... Ps>
-struct AsRouterProcTuple<std::tuple<Ps...>> {
-  using type = std::tuple<Ps...>;
+  using type = flatten_group_t<T>;
 };
 
 /// Deduces the parameter list of a non-overloaded callable / lambda / function.
@@ -215,47 +220,50 @@ using deduced_async_request_t =
     typename DeduceAsyncRequestType<typename CallableTraits<
         std::remove_cvref_t<Fn>>::args_tuple>::type;
 
-template <class Fn, class Resp>
+template <class Fn, class Resp, class AsyncResp>
 concept is_nothing_async_handler =
     std::invocable<const Fn&, Resp> ||
     std::invocable<const Fn&, const Context&, Resp> ||
     std::invocable<const Fn&, const Nothing&, Resp> ||
     std::invocable<const Fn&, const Context&, const Nothing&, Resp> ||
-    std::invocable<const Fn&, AsyncResponder> ||
-    std::invocable<const Fn&, const Context&, AsyncResponder> ||
-    std::invocable<const Fn&, const Nothing&, AsyncResponder> ||
-    std::invocable<const Fn&, const Context&, const Nothing&, AsyncResponder>;
+    std::invocable<const Fn&, AsyncResp> ||
+    std::invocable<const Fn&, const Context&, AsyncResp> ||
+    std::invocable<const Fn&, const Nothing&, AsyncResp> ||
+    std::invocable<const Fn&, const Context&, const Nothing&, AsyncResp>;
 
-template <class... WirePs, class Ret>
-Response encode_handler_return(Ret&& _ret) {
+template <class Format, class... WirePs, class Ret>
+BasicResponse<Format> encode_handler_return(
+    Ret&& _ret, const typename Format::WriteOptions& _write_opts = {}) {
   using R = std::remove_cvref_t<Ret>;
-  if constexpr (std::same_as<R, Response>) {
+  using Resp = BasicResponse<Format>;
+  if constexpr (std::same_as<R, Resp>) {
     return std::forward<Ret>(_ret);
+  } else if constexpr (std::same_as<R, BasicRpcError<Format>>) {
+    return Resp::error(_ret.code, std::move(_ret.message),
+                       std::move(_ret.data));
   } else if constexpr (std::same_as<R, RpcError>) {
-    return Response::error(_ret.code, std::move(_ret.message),
-                           std::move(_ret.data));
+    return Outcome<Nothing>(std::forward<Ret>(_ret))
+        .template encode_as<Format, WirePs...>(_write_opts);
   } else if constexpr (std::same_as<R, Defect>) {
-    return Response{Response::Die{std::forward<Ret>(_ret)}};
+    return Resp{typename Resp::Die{std::forward<Ret>(_ret)}};
   } else if constexpr (std::same_as<R, Interrupted>) {
-    return Response{Response::Interrupt{_ret.fiber_id}};
+    return Resp{typename Resp::Interrupt{_ret.fiber_id}};
   } else if constexpr (is_outcome_v<R>) {
-    return _ret.template encode<WirePs...>();
+    return _ret.template encode_as<Format, WirePs...>(_write_opts);
   } else if constexpr (is_result_v<R>) {
     if (_ret) {
       using ValT = std::remove_cvref_t<decltype(*_ret)>;
       if constexpr (std::same_as<ValT, Nothing>) {
-        return Response::ok(json::Raw{});
+        return Resp::ok(Format::null_raw());
       } else {
-        return Response::ok(
-            json::Raw::from_trusted_string(json::write<WirePs...>(*_ret)));
+        return Resp::ok(Format::template write<WirePs...>(*_ret, _write_opts));
       }
     }
-    return Response::die(_ret.error().what());
+    return Resp::die(_ret.error().what());
   } else if constexpr (std::same_as<R, Nothing>) {
-    return Response::ok(json::Raw{});
+    return Resp::ok(Format::null_raw());
   } else {
-    return Response::ok(
-        json::Raw::from_trusted_string(json::write<WirePs...>(_ret)));
+    return Resp::ok(Format::template write<WirePs...>(_ret, _write_opts));
   }
 }
 
@@ -284,44 +292,58 @@ template <class Procedure>
 inline constexpr bool procedure_has_invalid_params_v =
     tuple_contains_v<InvalidParams, procedure_errors_t<Procedure>>;
 
-template <class... WirePs, class Ret>
-Response encode_error_return(Ret&& _ret) {
+template <class Format, class... WirePs, class Ret>
+BasicResponse<Format> encode_error_return(
+    Ret&& _ret, const typename Format::WriteOptions& _write_opts = {}) {
   using R = std::remove_cvref_t<Ret>;
-  if constexpr (std::same_as<R, Response>) {
+  using Resp = BasicResponse<Format>;
+  if constexpr (std::same_as<R, Resp>) {
     return std::forward<Ret>(_ret);
+  } else if constexpr (std::same_as<R, BasicRpcError<Format>>) {
+    return Resp::error(_ret.code, std::move(_ret.message),
+                       std::move(_ret.data));
   } else if constexpr (std::same_as<R, RpcError>) {
-    return Response::error(_ret.code, std::move(_ret.message),
-                           std::move(_ret.data));
+    return Outcome<Nothing>(std::forward<Ret>(_ret))
+        .template encode_as<Format, WirePs...>(_write_opts);
   } else if constexpr (std::same_as<R, Defect>) {
-    return Response{Response::Die{std::forward<Ret>(_ret)}};
+    return Resp{typename Resp::Die{std::forward<Ret>(_ret)}};
   } else if constexpr (std::same_as<R, Interrupted>) {
-    return Response{Response::Interrupt{_ret.fiber_id}};
+    return Resp{typename Resp::Interrupt{_ret.fiber_id}};
   } else {
-    return Outcome<Nothing, R>::template encode_failure<WirePs...>(_ret);
+    return Outcome<Nothing, R>::template encode_failure_as<Format, WirePs...>(
+        _ret, _write_opts);
   }
 }
 
-template <class... WirePs, class Ret>
-std::optional<Response> encode_exception_return(Ret&& _ret) {
+template <class Format, class... WirePs, class Ret>
+std::optional<BasicResponse<Format>> encode_exception_return(
+    Ret&& _ret, const typename Format::WriteOptions& _write_opts = {}) {
   using R = std::remove_cvref_t<Ret>;
-  if constexpr (std::same_as<R, std::optional<Response>>) {
+  using Resp = BasicResponse<Format>;
+  if constexpr (std::same_as<R, std::optional<Resp>>) {
     return std::forward<Ret>(_ret);
   } else if constexpr (is_optional_v<R>) {
     if (!_ret.has_value()) {
       return std::nullopt;
     }
-    return encode_error_return<WirePs...>(std::move(*_ret));
+    return encode_error_return<Format, WirePs...>(std::move(*_ret),
+                                                  _write_opts);
   } else {
-    return encode_error_return<WirePs...>(std::forward<Ret>(_ret));
+    return encode_error_return<Format, WirePs...>(std::forward<Ret>(_ret),
+                                                  _write_opts);
   }
 }
 
+template <class Format>
 struct OnceResponderState {
-  explicit OnceResponderState(AsyncResponder _cb) : cb(std::move(_cb)) {}
+  explicit OnceResponderState(
+      BasicAsyncResponder<Format> _cb,
+      typename Format::WriteOptions _write_opts = {})
+      : cb(std::move(_cb)), write_opts(std::move(_write_opts)) {}
 
   bool is_done() const noexcept { return done.load(std::memory_order_acquire); }
 
-  void deliver(Response _resp) {
+  void deliver(BasicResponse<Format> _resp) {
     if (!done.exchange(true, std::memory_order_acq_rel)) {
       auto fn = std::move(cb);
       if (fn) {
@@ -331,63 +353,70 @@ struct OnceResponderState {
   }
 
   std::atomic<bool> done{false};
-  AsyncResponder cb;
+  BasicAsyncResponder<Format> cb;
+  typename Format::WriteOptions write_opts{};
 };
 
 }  // namespace internal
 
-/// Thread-safe, copyable completion handle passed to async RPC handlers.
-///
-/// Invoking `respond(...)` converts `Success`, `Outcome<S, Es...>`,
-/// `rfl::Result<T>`, `Response`, `RpcError` (`jsonrpc::Error`), `Defect`,
-/// `Interrupted`, or `rfl::Nothing` into a wire `Response` using `WirePs...`
-/// and invokes the underlying completion callback at most once.
-template <class... WirePs>
-class Responder {
+/// Thread-safe, copyable completion handle passed to async RPC handlers,
+/// parameterized by wire `Format`.
+template <class Format, class... WirePs>
+class BasicResponder {
  public:
-  explicit Responder(AsyncResponder _cb)
-      : state_(std::make_shared<internal::OnceResponderState>(std::move(_cb))) {
-  }
+  using ResponseType = BasicResponse<Format>;
+  using AsyncResponderType = BasicAsyncResponder<Format>;
+  using RawType = typename Format::Raw;
+  using WriteOptionsType = typename Format::WriteOptions;
 
-  explicit Responder(std::shared_ptr<internal::OnceResponderState> _state)
+  explicit BasicResponder(AsyncResponderType _cb,
+                          WriteOptionsType _write_opts = {})
+      : state_(std::make_shared<internal::OnceResponderState<Format>>(
+            std::move(_cb), std::move(_write_opts))) {}
+
+  explicit BasicResponder(
+      std::shared_ptr<internal::OnceResponderState<Format>> _state)
       : state_(std::move(_state)) {}
 
   /// Completes with `null` (`rfl::Nothing`).
-  void operator()() const { state_->deliver(Response::ok(json::Raw{})); }
+  void operator()() const {
+    state_->deliver(ResponseType::ok(Format::null_raw()));
+  }
 
   /// Completes with any reflectable success value, `Outcome`, `Result`,
-  /// `Response`, `RpcError`, `Defect`, or `Interrupted`.
+  /// `BasicResponse`, `BasicRpcError`, `RpcError`, `Defect`, or `Interrupted`.
   template <class T>
   void operator()(T&& _val) const {
-    state_->deliver(
-        internal::encode_handler_return<WirePs...>(std::forward<T>(_val)));
+    state_->deliver(internal::encode_handler_return<Format, WirePs...>(
+        std::forward<T>(_val), state_->write_opts));
   }
 
   /// Completes with a `_tag`-discriminated domain error.
   template <class E>
   void fail(const E& _err) const {
     state_->deliver(
-        Outcome<Nothing, std::remove_cvref_t<E>>::template encode_failure<
-            WirePs...>(_err));
+        Outcome<Nothing, std::remove_cvref_t<E>>::template encode_failure_as<
+            Format, WirePs...>(_err, state_->write_opts));
   }
 
   /// Completes with an untagged RPC error (`code`, `message`, optional `data`).
   void error(const int _code, std::string _message,
-             std::optional<json::Raw> _data = std::nullopt) const {
+             std::optional<RawType> _data = std::nullopt) const {
     state_->deliver(
-        Response::error(_code, std::move(_message), std::move(_data)));
+        ResponseType::error(_code, std::move(_message), std::move(_data)));
   }
 
   /// Completes with a protocol defect.
   void die(std::string _message, const int _code = -32603,
            std::string _name = "Error") const {
     state_->deliver(
-        Response::die(std::move(_message), _code, std::move(_name)));
+        ResponseType::die(std::move(_message), _code, std::move(_name)));
   }
 
-  /// Returns a raw `AsyncResponder` sharing the same at-most-once state.
-  AsyncResponder as_raw() const {
-    return [state = state_](Response _resp) {
+  /// Returns a raw `BasicAsyncResponder<Format>` sharing the same at-most-once
+  /// state.
+  AsyncResponderType as_raw() const {
+    return [state = state_](ResponseType _resp) {
       state->deliver(std::move(_resp));
     };
   }
@@ -395,15 +424,19 @@ class Responder {
   bool completed() const noexcept { return state_->is_done(); }
 
  protected:
-  std::shared_ptr<internal::OnceResponderState> state_;
+  std::shared_ptr<internal::OnceResponderState<Format>> state_;
 };
 
-/// Procedure-aware `Responder` that automatically wraps any error type listed
-/// in `ErrorsTuple` as a `_tag`-discriminated `Response::Failure`.
-template <class ErrorsTuple, class... WirePs>
-class TypedResponder : public Responder<WirePs...> {
+/// JSON async completion handle alias.
+template <class... WirePs>
+using Responder = BasicResponder<JsonFormat, WirePs...>;
+
+/// Procedure-aware `BasicResponder` that automatically wraps any error type
+/// listed in `ErrorsTuple` as a `_tag`-discriminated failure response.
+template <class Format, class ErrorsTuple, class... WirePs>
+class BasicTypedResponder : public BasicResponder<Format, WirePs...> {
  public:
-  using Base = Responder<WirePs...>;
+  using Base = BasicResponder<Format, WirePs...>;
   using Base::Base;
 
   void operator()() const { Base::operator()(); }
@@ -412,9 +445,11 @@ class TypedResponder : public Responder<WirePs...> {
   void operator()(T&& _val) const {
     using U = std::remove_cvref_t<T>;
     if constexpr (internal::tuple_contains_v<U, ErrorsTuple> &&
-                  !std::same_as<U, RpcError> && !std::same_as<U, Defect> &&
+                  !std::same_as<U, RpcError> &&
+                  !std::same_as<U, BasicRpcError<Format>> &&
+                  !std::same_as<U, Defect> &&
                   !std::same_as<U, Interrupted> &&
-                  !std::same_as<U, Response>) {
+                  !std::same_as<U, BasicResponse<Format>>) {
       this->fail(_val);
     } else {
       Base::operator()(std::forward<T>(_val));
@@ -422,33 +457,45 @@ class TypedResponder : public Responder<WirePs...> {
   }
 };
 
-/// Transport- and protocol-agnostic RPC method registry & dispatcher.
+/// JSON procedure-aware async completion handle alias.
+template <class ErrorsTuple, class... WirePs>
+using TypedResponder = BasicTypedResponder<JsonFormat, ErrorsTuple, WirePs...>;
+
+/// Transport-, protocol-, and wire-format-agnostic RPC method registry &
+/// dispatcher.
 ///
+/// Template parameter `Format` selects the wire serialization policy (for
+/// example `rfl::rpc::JsonFormat` via `rfl::rpc::Router<WirePs...>`, or
+/// `rfl::rpc::MsgPackFormat` via `rfl::rpc::MsgPackRouter<WirePs...>`).
 /// Template parameters `WirePs...` are standard `reflect-cpp` processors
 /// applied to every request read and every response write (for example
 /// `rfl::SnakeCaseToCamelCase, rfl::NoExtraFields`).
-///
-/// Requests are decoded directly from raw JSON `std::string_view` slices via
-/// `rfl::json::read<Request, WirePs...>` (zero-DOM `DirectJsonReader` hot
-/// path), and responses are emitted as `rfl::json::Raw` for protocol adapters
-/// (`rfl::rpc::jsonrpc`, `rfl::rpc::effect::jsonrpc`, `rfl::rpc::effect::json`).
-template <class... WirePs>
-class Router {
+template <class Format, class... WirePs>
+class BasicRouter {
  public:
-  using ChunkEmitFn = std::function<void(std::vector<json::Raw>&&)>;
-  using RawHandler = std::function<Response(
-      const Router&, const Context&, std::optional<std::string_view>,
-      const ChunkEmitFn&)>;
+  using FormatType = Format;
+  using RawType = typename Format::Raw;
+  using ByteViewType = typename Format::ByteView;
+  using ReadOptionsType = typename Format::ReadOptions;
+  using WriteOptionsType = typename Format::WriteOptions;
+  using ResponseType = BasicResponse<Format>;
+  using AsyncResponderType = BasicAsyncResponder<Format>;
+  using ChunkEmitFn = std::function<void(std::vector<RawType>&&)>;
+  using RawHandler = std::function<ResponseType(
+      const BasicRouter&, const Context&, std::optional<ByteViewType>,
+      const ChunkEmitFn&, const ReadOptionsType&, const WriteOptionsType&)>;
   using RawAsyncHandler = std::function<void(
-      const Router&, const Context&, std::optional<std::string_view>,
-      const ChunkEmitFn&, std::shared_ptr<internal::OnceResponderState>)>;
-  using ResponderType = Responder<WirePs...>;
-  using BeforeDispatchFn = std::function<std::optional<Response>(const Context&)>;
-  using DecodeErrorMapper = std::function<Response(Error&&)>;
+      const BasicRouter&, const Context&, std::optional<ByteViewType>,
+      const ChunkEmitFn&, const ReadOptionsType&,
+      std::shared_ptr<internal::OnceResponderState<Format>>)>;
+  using ResponderType = BasicResponder<Format, WirePs...>;
+  using BeforeDispatchFn =
+      std::function<std::optional<ResponseType>(const Context&)>;
+  using DecodeErrorMapper = std::function<ResponseType(Error&&)>;
   using ContextDecodeErrorMapper =
-      std::function<Response(const Context&, Error&&)>;
+      std::function<ResponseType(const Context&, Error&&)>;
   using ExceptionMapper =
-      std::function<std::optional<Response>(std::exception_ptr)>;
+      std::function<std::optional<ResponseType>(std::exception_ptr)>;
   using ControlIdCallback = std::function<void(const RequestId&)>;
   using ControlCallback = std::function<void()>;
 
@@ -458,39 +505,45 @@ class Router {
     bool is_async = false;
   };
 
-  Router() = default;
+  BasicRouter() = default;
 
   /// Helper to serialize a typed success value using this router's wire
-  /// processors.
+  /// format and processors.
   template <class Success>
-  static Response succeed(const Success& _value) {
+  static ResponseType succeed(const Success& _value,
+                              const WriteOptionsType& _write_opts = {}) {
     if constexpr (std::same_as<std::remove_cvref_t<Success>, Nothing>) {
-      return Response::ok(json::Raw{});
+      return ResponseType::ok(Format::null_raw());
     } else {
-      return Response::ok(
-          json::Raw::from_trusted_string(json::write<WirePs...>(_value)));
+      return ResponseType::ok(
+          Format::template write<WirePs...>(_value, _write_opts));
     }
   }
 
   /// Helper to serialize a typed domain error as a `_tag`-discriminated
-  /// failure using this router's wire processors and `ErrorTraits<E>`.
+  /// failure using this router's wire format, processors, and `ErrorTraits<E>`.
   template <class E>
-  static Response fail(const E& _error) {
-    return Outcome<Nothing, std::remove_cvref_t<E>>::template encode_failure<
-        WirePs...>(_error);
+  static ResponseType fail(const E& _error,
+                           const WriteOptionsType& _write_opts = {}) {
+    return Outcome<Nothing, std::remove_cvref_t<E>>::template encode_failure_as<
+        Format, WirePs...>(_error, _write_opts);
   }
 
   /// Helper to create a defect response.
-  static Response die(std::string _message, const int _code = -32603,
-                      std::string _name = "Error") {
-    return Response::die(std::move(_message), _code, std::move(_name));
+  static ResponseType die(std::string _message, const int _code = -32603,
+                          std::string _name = "Error") {
+    return ResponseType::die(std::move(_message), _code, std::move(_name));
   }
 
   /// Registers composable middleware invoked in registration order AFTER method
   /// lookup (`-32601`) and BEFORE parameter decoding (`-32602`).
-  /// The first hook returning an engaged `Response` short-circuits dispatch.
-  Router& before_dispatch(BeforeDispatchFn _fn) {
-    before_dispatch_hooks_.push_back(std::move(_fn));
+  /// The first hook returning an engaged response short-circuits dispatch.
+  BasicRouter& before_dispatch(BeforeDispatchFn _fn) {
+    auto fn = std::move(_fn);
+    before_dispatch_hooks_.push_back(
+        [fn = std::move(fn)](const Context& _ctx,
+                             const WriteOptionsType&)
+            -> std::optional<ResponseType> { return fn(_ctx); });
     return *this;
   }
 
@@ -499,31 +552,36 @@ class Router {
              !std::same_as<std::remove_cvref_t<Fn>, BeforeDispatchFn> &&
              !std::same_as<
                  std::remove_cvref_t<std::invoke_result_t<Fn, const Context&>>,
-                 std::optional<Response>>)
-  Router& before_dispatch(Fn&& _fn) {
+                 std::optional<ResponseType>>)
+  BasicRouter& before_dispatch(Fn&& _fn) {
     auto fn = std::forward<Fn>(_fn);
     before_dispatch_hooks_.push_back(
-        [fn = std::move(fn)](const Context& _ctx) -> std::optional<Response> {
-          return internal::encode_exception_return<WirePs...>(fn(_ctx));
+        [fn = std::move(fn)](const Context& _ctx,
+                             const WriteOptionsType& _write_opts)
+            -> std::optional<ResponseType> {
+          return internal::encode_exception_return<Format, WirePs...>(
+              fn(_ctx), _write_opts);
         });
     return *this;
   }
 
-  /// Customizes how request JSON/validator decode failures (`rfl::Error`) are
-  /// mapped to an RPC `Response` (e.g. into a domain `InvalidRequest` error or
-  /// `jsonrpc::Error`). Callbacks may accept `(rfl::Error&&)` or
-  /// `(const Context&, rfl::Error&&)` and return `Response`, `RpcError`
-  /// (`jsonrpc::Error`), `Defect`, `Interrupted`, or any domain error struct
-  /// `E` (automatically wrapped via `Router::fail`).
-  /// By default, decode errors become `Defect` with JSON-RPC code `-32602`.
-  Router& on_decode_error(ContextDecodeErrorMapper _mapper) {
-    decode_error_mapper_ = std::move(_mapper);
+  /// Customizes how request decode/validation failures (`rfl::Error`) are
+  /// mapped to an RPC response.
+  BasicRouter& on_decode_error(ContextDecodeErrorMapper _mapper) {
+    auto mapper = std::move(_mapper);
+    decode_error_mapper_ = [mapper = std::move(mapper)](
+                               const Context& _ctx, Error&& _err,
+                               const WriteOptionsType&) -> ResponseType {
+      return mapper(_ctx, std::move(_err));
+    };
     return *this;
   }
 
-  Router& on_decode_error(DecodeErrorMapper _mapper) {
-    decode_error_mapper_ = [mapper = std::move(_mapper)](
-                               const Context&, Error&& _err) -> Response {
+  BasicRouter& on_decode_error(DecodeErrorMapper _mapper) {
+    auto mapper = std::move(_mapper);
+    decode_error_mapper_ = [mapper = std::move(mapper)](
+                               const Context&, Error&& _err,
+                               const WriteOptionsType&) -> ResponseType {
       return mapper(std::move(_err));
     };
     return *this;
@@ -532,18 +590,24 @@ class Router {
   template <class Fn>
     requires(std::invocable<Fn, const Context&, Error&&> &&
              !std::same_as<std::remove_cvref_t<Fn>, ContextDecodeErrorMapper>)
-  Router& on_decode_error(Fn&& _fn) {
+  BasicRouter& on_decode_error(Fn&& _fn) {
     using Ret =
         std::remove_cvref_t<std::invoke_result_t<Fn, const Context&, Error&&>>;
-    if constexpr (std::same_as<Ret, Response>) {
-      decode_error_mapper_ = std::forward<Fn>(_fn);
-    } else {
-      auto fn = std::forward<Fn>(_fn);
-      decode_error_mapper_ = [fn = std::move(fn)](const Context& _ctx,
-                                                  Error&& _err) -> Response {
-        return internal::encode_error_return<WirePs...>(
-            fn(_ctx, std::move(_err)));
+    auto fn = std::forward<Fn>(_fn);
+    if constexpr (std::same_as<Ret, ResponseType>) {
+      decode_error_mapper_ = [fn = std::move(fn)](
+                                 const Context& _ctx, Error&& _err,
+                                 const WriteOptionsType&) -> ResponseType {
+        return fn(_ctx, std::move(_err));
       };
+    } else {
+      decode_error_mapper_ =
+          [fn = std::move(fn)](const Context& _ctx, Error&& _err,
+                               const WriteOptionsType& _write_opts)
+              -> ResponseType {
+            return internal::encode_error_return<Format, WirePs...>(
+                fn(_ctx, std::move(_err)), _write_opts);
+          };
     }
     return *this;
   }
@@ -552,39 +616,45 @@ class Router {
     requires(std::invocable<Fn, Error&&> &&
              !std::invocable<Fn, const Context&, Error&&> &&
              !std::same_as<std::remove_cvref_t<Fn>, DecodeErrorMapper>)
-  Router& on_decode_error(Fn&& _fn) {
+  BasicRouter& on_decode_error(Fn&& _fn) {
     auto fn = std::forward<Fn>(_fn);
-    decode_error_mapper_ = [fn = std::move(fn)](const Context&,
-                                                Error&& _err) -> Response {
-      return internal::encode_error_return<WirePs...>(fn(std::move(_err)));
-    };
+    decode_error_mapper_ =
+        [fn = std::move(fn)](const Context&, Error&& _err,
+                             const WriteOptionsType& _write_opts)
+            -> ResponseType {
+          return internal::encode_error_return<Format, WirePs...>(
+              fn(std::move(_err)), _write_opts);
+        };
     return *this;
   }
 
   /// Registers a generic exception mapper tried in registration order before
   /// falling through to default `Die`. Return `std::nullopt` to decline.
-  Router& on_exception(ExceptionMapper _mapper) {
-    exception_mappers_.push_back(std::move(_mapper));
+  BasicRouter& on_exception(ExceptionMapper _mapper) {
+    auto mapper = std::move(_mapper);
+    exception_mappers_.push_back(
+        [mapper = std::move(mapper)](std::exception_ptr _ep,
+                                     const WriteOptionsType&)
+            -> std::optional<ResponseType> { return mapper(_ep); });
     return *this;
   }
 
   /// Registers a typed exception mapper for `const Ex&`, tried in registration
-  /// order. `_fn(const Ex&)` may return a domain error struct `E` (auto-wrapped
-  /// via `Router::fail`), `std::optional<E>`, `RpcError` (`jsonrpc::Error`),
-  /// `std::optional<RpcError>`, `Response`, `std::optional<Response>`,
-  /// `Defect`, or `Interrupted`. Returning `std::nullopt` falls through to the
-  /// next mapper or default `Die`.
+  /// order.
   template <class Ex, class Fn>
     requires std::invocable<Fn, const Ex&>
-  Router& on_exception(Fn&& _fn) {
+  BasicRouter& on_exception(Fn&& _fn) {
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     auto fn = std::forward<Fn>(_fn);
     exception_mappers_.push_back(
-        [fn = std::move(fn)](std::exception_ptr _ep) -> std::optional<Response> {
+        [fn = std::move(fn)](std::exception_ptr _ep,
+                             const WriteOptionsType& _write_opts)
+            -> std::optional<ResponseType> {
           try {
             std::rethrow_exception(_ep);
           } catch (const Ex& _ex) {
-            return internal::encode_exception_return<WirePs...>(fn(_ex));
+            return internal::encode_exception_return<Format, WirePs...>(
+                fn(_ex), _write_opts);
           } catch (...) {
             return std::nullopt;
           }
@@ -604,28 +674,26 @@ class Router {
 
   /// Registers a callback for `@effect/rpc/Interrupt` / `Interrupt` control
   /// messages.
-  Router& on_interrupt(ControlIdCallback _cb) {
+  BasicRouter& on_interrupt(ControlIdCallback _cb) {
     on_interrupt_ = std::move(_cb);
     return *this;
   }
 
   /// Registers a callback for `@effect/rpc/Ack` / `Ack` control messages.
-  Router& on_ack(ControlIdCallback _cb) {
+  BasicRouter& on_ack(ControlIdCallback _cb) {
     on_ack_ = std::move(_cb);
     return *this;
   }
 
   /// Registers a callback for `@effect/rpc/Eof` / `Eof` control messages.
-  Router& on_eof(ControlCallback _cb) {
+  BasicRouter& on_eof(ControlCallback _cb) {
     on_eof_ = std::move(_cb);
     return *this;
   }
 
-  /// Registers a unary handler for a Procedure contract type (such as
-  /// `rfl::rpc::Procedure<"Name", Payload, Success, Errors...>` or any struct
-  /// with a `payload` field).
+  /// Registers a unary handler for a Procedure contract type.
   template <class Procedure, class Fn>
-  Router& add(Fn&& _fn) {
+  BasicRouter& add(Fn&& _fn) {
     using Request = internal::procedure_payload_t<Procedure>;
     constexpr bool kAutoInvalidParams =
         internal::procedure_has_invalid_params_v<Procedure>;
@@ -636,7 +704,7 @@ class Router {
   /// Registers a unary handler by compile-time string name, deducing the
   /// request type from `_fn`'s signature.
   template <rfl::internal::StringLiteral Name, class Fn>
-  Router& add(Fn&& _fn) {
+  BasicRouter& add(Fn&& _fn) {
     using Request = internal::deduced_request_t<Fn>;
     return add_unary_impl<Request>(Name.str(), std::forward<Fn>(_fn));
   }
@@ -644,31 +712,28 @@ class Router {
   /// Registers a unary handler by compile-time string name and explicit
   /// `Request` type (supports generic lambdas).
   template <rfl::internal::StringLiteral Name, class Request, class Fn>
-  Router& add(Fn&& _fn) {
+  BasicRouter& add(Fn&& _fn) {
     return add_unary_impl<Request>(Name.str(), std::forward<Fn>(_fn));
   }
 
   /// Registers a unary handler by runtime string name, deducing `Request`
   /// from `_fn`'s signature.
   template <class Fn>
-  Router& add(std::string _name, Fn&& _fn) {
+  BasicRouter& add(std::string _name, Fn&& _fn) {
     using Request = internal::deduced_request_t<Fn>;
     return add_unary_impl<Request>(std::move(_name), std::forward<Fn>(_fn));
   }
 
   /// Registers a unary handler by runtime string name with explicit `Request`.
   template <class Request, class Fn>
-  Router& add_typed(std::string _name, Fn&& _fn) {
+  BasicRouter& add_typed(std::string _name, Fn&& _fn) {
     return add_unary_impl<Request>(std::move(_name), std::forward<Fn>(_fn));
   }
 
-  /// Registers a two-stage checked unary handler for a Procedure contract:
-  /// decode `Request` -> `_check` returning `rfl::Result<Checked>` (failures
-  /// routed through `on_decode_error`, or automatically into `InvalidParams`
-  /// when declared on `Procedure`) -> `_act(const Checked&)`.
+  /// Registers a two-stage checked unary handler for a Procedure contract.
   template <class Procedure, class CheckFn, class ActFn>
     requires(!std::is_member_function_pointer_v<std::remove_cvref_t<CheckFn>>)
-  Router& add(CheckFn&& _check, ActFn&& _act) {
+  BasicRouter& add(CheckFn&& _check, ActFn&& _act) {
     using Request = internal::procedure_payload_t<Procedure>;
     constexpr bool kAutoInvalidParams =
         internal::procedure_has_invalid_params_v<Procedure>;
@@ -681,7 +746,7 @@ class Router {
   /// deducing `Request` from `_check`'s signature.
   template <rfl::internal::StringLiteral Name, class CheckFn, class ActFn>
     requires(!std::is_member_function_pointer_v<std::remove_cvref_t<CheckFn>>)
-  Router& add(CheckFn&& _check, ActFn&& _act) {
+  BasicRouter& add(CheckFn&& _check, ActFn&& _act) {
     using Request = internal::deduced_request_t<CheckFn>;
     return add_checked_impl<Request>(Name.str(), std::forward<CheckFn>(_check),
                                      std::forward<ActFn>(_act));
@@ -690,7 +755,7 @@ class Router {
   /// Binds a C++ member function on `_instance` under a Procedure contract.
   template <class Procedure, class Service, class MemFn>
     requires std::is_member_function_pointer_v<std::remove_cvref_t<MemFn>>
-  Router& add(MemFn _mem_fn, Service* _instance) {
+  BasicRouter& add(MemFn _mem_fn, Service* _instance) {
     using Request = internal::procedure_payload_t<Procedure>;
     constexpr bool kAutoInvalidParams =
         internal::procedure_has_invalid_params_v<Procedure>;
@@ -701,17 +766,14 @@ class Router {
   /// Binds a C++ member function on `_instance` under a compile-time name.
   template <rfl::internal::StringLiteral Name, class Service, class MemFn>
     requires std::is_member_function_pointer_v<std::remove_cvref_t<MemFn>>
-  Router& add(MemFn _mem_fn, Service* _instance) {
+  BasicRouter& add(MemFn _mem_fn, Service* _instance) {
     using Request = internal::deduced_request_t<MemFn>;
     return add_member_impl<Request>(Name.str(), _mem_fn, _instance);
   }
 
   /// Registers an async handler for a Procedure contract type.
-  /// `_fn` receives `(const Request&, auto respond)` or
-  /// `(const Context&, const Request&, auto respond)` (or without `Request`
-  /// when `Payload` is `rfl::Nothing`).
   template <class Procedure, class Fn>
-  Router& add_async(Fn&& _fn) {
+  BasicRouter& add_async(Fn&& _fn) {
     using Request = internal::procedure_payload_t<Procedure>;
     using ErrorsTuple = internal::procedure_errors_t<Procedure>;
     constexpr bool kAutoInvalidParams =
@@ -723,20 +785,17 @@ class Router {
   /// Registers an async handler by compile-time string name and explicit
   /// `Request` type (supports generic lambdas with `auto respond`).
   template <rfl::internal::StringLiteral Name, class Request, class Fn>
-  Router& add_async(Fn&& _fn) {
+  BasicRouter& add_async(Fn&& _fn) {
     return add_async_impl<Request, std::tuple<>>(Name.str(),
                                                  std::forward<Fn>(_fn));
   }
 
   /// Registers an async handler by compile-time string name.
-  /// Accepts `(auto respond)` / `(const Context&, auto respond)` for
-  /// `rfl::Nothing` payloads, or deduces `Request` from a concrete callable
-  /// taking `(const Request&, ResponderType / AsyncResponder)` or
-  /// `(const Context&, const Request&, ResponderType / AsyncResponder)`.
   template <rfl::internal::StringLiteral Name, class Fn>
-  Router& add_async(Fn&& _fn) {
-    if constexpr (internal::is_nothing_async_handler<std::remove_cvref_t<Fn>,
-                                                     Responder<WirePs...>>) {
+  BasicRouter& add_async(Fn&& _fn) {
+    if constexpr (internal::is_nothing_async_handler<
+                      std::remove_cvref_t<Fn>, ResponderType,
+                      AsyncResponderType>) {
       return add_async_impl<Nothing, std::tuple<>>(Name.str(),
                                                    std::forward<Fn>(_fn));
     } else {
@@ -748,9 +807,10 @@ class Router {
 
   /// Registers an async handler by runtime string name.
   template <class Fn>
-  Router& add_async(std::string _name, Fn&& _fn) {
-    if constexpr (internal::is_nothing_async_handler<std::remove_cvref_t<Fn>,
-                                                     Responder<WirePs...>>) {
+  BasicRouter& add_async(std::string _name, Fn&& _fn) {
+    if constexpr (internal::is_nothing_async_handler<
+                      std::remove_cvref_t<Fn>, ResponderType,
+                      AsyncResponderType>) {
       return add_async_impl<Nothing, std::tuple<>>(std::move(_name),
                                                    std::forward<Fn>(_fn));
     } else {
@@ -763,16 +823,14 @@ class Router {
   /// Registers an async handler by runtime string name with explicit `Request`
   /// type (supports generic lambdas with `auto respond`).
   template <class Request, class Fn>
-  Router& add_async_typed(std::string _name, Fn&& _fn) {
+  BasicRouter& add_async_typed(std::string _name, Fn&& _fn) {
     return add_async_impl<Request, std::tuple<>>(std::move(_name),
                                                  std::forward<Fn>(_fn));
   }
 
   /// Registers a streaming handler for a `StreamProcedure` contract.
-  /// `_fn` receives `(const Request&, ChunkSink<Chunk, WirePs...>&)` or
-  /// `(const Context&, const Request&, ChunkSink<Chunk, WirePs...>&)`.
   template <class StreamProc, class Fn>
-  Router& add_stream(Fn&& _fn) {
+  BasicRouter& add_stream(Fn&& _fn) {
     using Request = internal::procedure_payload_t<StreamProc>;
     using Chunk = internal::procedure_chunk_t<StreamProc>;
     constexpr bool kAutoInvalidParams =
@@ -785,7 +843,7 @@ class Router {
   /// and `Chunk` types.
   template <rfl::internal::StringLiteral Name, class Request, class Chunk,
             class Fn>
-  Router& add_stream(Fn&& _fn) {
+  BasicRouter& add_stream(Fn&& _fn) {
     return add_stream_impl<Request, Chunk>(Name.str(), std::forward<Fn>(_fn));
   }
 
@@ -837,18 +895,16 @@ class Router {
   }
 
   /// Dispatches one parsed request synchronously against registered handlers.
-  ///
-  /// If an async handler is invoked via synchronous `dispatch`, it completes
-  /// immediately if the handler invokes `respond(...)` before returning;
-  /// otherwise a `-32603` defect is returned.
-  Response dispatch(const Context& _ctx,
-                    const std::optional<std::string_view> _params,
-                    const ChunkEmitFn& _emit_chunk = {},
-                    void* const _user_data = nullptr) const {
+  ResponseType dispatch(const Context& _ctx,
+                        const std::optional<ByteViewType> _params,
+                        const ChunkEmitFn& _emit_chunk = {},
+                        void* const _user_data = nullptr,
+                        const ReadOptionsType& _read_opts = {},
+                        const WriteOptionsType& _write_opts = {}) const {
     const auto it = handlers_.find(_ctx.method);
     if (it == handlers_.end()) {
-      return Response::die("Unknown method: " + std::string(_ctx.method),
-                           -32601);
+      return ResponseType::die("Unknown method: " + std::string(_ctx.method),
+                               -32601);
     }
     const HandlerEntry& entry = it->second;
     Context ctx_override;
@@ -860,54 +916,58 @@ class Router {
     }
     const Context& effective_ctx = *ctx_ptr;
 
-    auto run = [&]() -> Response {
+    auto run = [&]() -> ResponseType {
       for (const auto& hook : before_dispatch_hooks_) {
-        if (auto early = hook(effective_ctx)) {
+        if (auto early = hook(effective_ctx, _write_opts)) {
           return std::move(*early);
         }
       }
       if (!entry.is_async) [[likely]] {
-        return entry.sync_handler(*this, effective_ctx, _params, _emit_chunk);
+        return entry.sync_handler(*this, effective_ctx, _params, _emit_chunk,
+                                  _read_opts, _write_opts);
       }
       struct SyncBridge {
         std::mutex mtx{};
         bool closed = false;
-        std::optional<Response> resp = std::nullopt;
+        std::optional<ResponseType> resp = std::nullopt;
       };
       auto bridge = std::make_shared<SyncBridge>();
-      auto once_state = std::make_shared<internal::OnceResponderState>(
-          [bridge](Response _resp) {
+      auto once_state = std::make_shared<internal::OnceResponderState<Format>>(
+          [bridge](ResponseType _resp) {
             std::lock_guard<std::mutex> lock(bridge->mtx);
             if (!bridge->closed) {
               bridge->resp = std::move(_resp);
             }
-          });
+          },
+          _write_opts);
       entry.async_handler(*this, effective_ctx, _params, _emit_chunk,
-                          std::move(once_state));
+                          _read_opts, std::move(once_state));
       std::lock_guard<std::mutex> lock(bridge->mtx);
       bridge->closed = true;
       if (bridge->resp.has_value()) {
         return std::move(*bridge->resp);
       }
-      return Response::die("Async procedure '" +
-                               std::string(effective_ctx.method) +
-                               "' requires handle_frame_async",
-                           -32603);
+      return ResponseType::die("Async procedure '" +
+                                   std::string(effective_ctx.method) +
+                                   "' requires handle_frame_async",
+                               -32603);
     };
 
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
       return run();
     } catch (const std::exception& _e) {
-      if (auto mapped = try_map_exception(std::current_exception())) {
+      if (auto mapped =
+              try_map_exception(std::current_exception(), _write_opts)) {
         return std::move(*mapped);
       }
-      return Response::die(_e.what());
+      return ResponseType::die(_e.what());
     } catch (...) {
-      if (auto mapped = try_map_exception(std::current_exception())) {
+      if (auto mapped =
+              try_map_exception(std::current_exception(), _write_opts)) {
         return std::move(*mapped);
       }
-      return Response::die("Unknown exception");
+      return ResponseType::die("Unknown exception");
     }
 #else
     return run();
@@ -915,19 +975,18 @@ class Router {
   }
 
   /// Dispatches one parsed request asynchronously against registered handlers.
-  /// Both synchronous and asynchronous handlers are supported uniformly.
-  /// Parameter decoding and `before_dispatch` run synchronously before the
-  /// handler schedules deferred work.
   void dispatch_async(const Context& _ctx,
-                      const std::optional<std::string_view> _params,
-                      AsyncResponder _respond,
+                      const std::optional<ByteViewType> _params,
+                      AsyncResponderType _respond,
                       const ChunkEmitFn& _emit_chunk = {},
-                      void* const _user_data = nullptr) const {
+                      void* const _user_data = nullptr,
+                      const ReadOptionsType& _read_opts = {},
+                      const WriteOptionsType& _write_opts = {}) const {
     const auto it = handlers_.find(_ctx.method);
     if (it == handlers_.end()) {
       if (_respond) {
-        _respond(Response::die("Unknown method: " + std::string(_ctx.method),
-                               -32601));
+        _respond(ResponseType::die(
+            "Unknown method: " + std::string(_ctx.method), -32601));
       }
       return;
     }
@@ -939,40 +998,44 @@ class Router {
     }
 
     if (!entry.is_async) {
-      std::optional<Response> out;
+      std::optional<ResponseType> out;
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
       try {
         for (const auto& hook : before_dispatch_hooks_) {
-          if (auto early = hook(effective_ctx)) {
+          if (auto early = hook(effective_ctx, _write_opts)) {
             out = std::move(*early);
             break;
           }
         }
         if (!out.has_value()) {
-          out = entry.sync_handler(*this, effective_ctx, _params, _emit_chunk);
+          out = entry.sync_handler(*this, effective_ctx, _params, _emit_chunk,
+                                   _read_opts, _write_opts);
         }
       } catch (const std::exception& _e) {
-        if (auto mapped = try_map_exception(std::current_exception())) {
+        if (auto mapped =
+                try_map_exception(std::current_exception(), _write_opts)) {
           out = std::move(*mapped);
         } else {
-          out = Response::die(_e.what());
+          out = ResponseType::die(_e.what());
         }
       } catch (...) {
-        if (auto mapped = try_map_exception(std::current_exception())) {
+        if (auto mapped =
+                try_map_exception(std::current_exception(), _write_opts)) {
           out = std::move(*mapped);
         } else {
-          out = Response::die("Unknown exception");
+          out = ResponseType::die("Unknown exception");
         }
       }
 #else
       for (const auto& hook : before_dispatch_hooks_) {
-        if (auto early = hook(effective_ctx)) {
+        if (auto early = hook(effective_ctx, _write_opts)) {
           out = std::move(*early);
           break;
         }
       }
       if (!out.has_value()) {
-        out = entry.sync_handler(*this, effective_ctx, _params, _emit_chunk);
+        out = entry.sync_handler(*this, effective_ctx, _params, _emit_chunk,
+                                 _read_opts, _write_opts);
       }
 #endif
       if (_respond && out.has_value()) {
@@ -981,40 +1044,43 @@ class Router {
       return;
     }
 
-    auto state =
-        std::make_shared<internal::OnceResponderState>(std::move(_respond));
+    auto state = std::make_shared<internal::OnceResponderState<Format>>(
+        std::move(_respond), _write_opts);
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
       for (const auto& hook : before_dispatch_hooks_) {
-        if (auto early = hook(effective_ctx)) {
+        if (auto early = hook(effective_ctx, _write_opts)) {
           state->deliver(std::move(*early));
           return;
         }
       }
-      entry.async_handler(*this, effective_ctx, _params, _emit_chunk, state);
+      entry.async_handler(*this, effective_ctx, _params, _emit_chunk,
+                          _read_opts, state);
     } catch (const std::exception& _e) {
       if (state->is_done()) throw;
-      if (auto mapped = try_map_exception(std::current_exception())) {
+      if (auto mapped =
+              try_map_exception(std::current_exception(), _write_opts)) {
         state->deliver(std::move(*mapped));
       } else {
-        state->deliver(Response::die(_e.what()));
+        state->deliver(ResponseType::die(_e.what()));
       }
     } catch (...) {
       if (state->is_done()) throw;
-      if (auto mapped = try_map_exception(std::current_exception())) {
+      if (auto mapped =
+              try_map_exception(std::current_exception(), _write_opts)) {
         state->deliver(std::move(*mapped));
       } else {
-        state->deliver(Response::die("Unknown exception"));
+        state->deliver(ResponseType::die("Unknown exception"));
       }
     }
 #else
     for (const auto& hook : before_dispatch_hooks_) {
-      if (auto early = hook(effective_ctx)) {
+      if (auto early = hook(effective_ctx, _write_opts)) {
         state->deliver(std::move(*early));
         return;
       }
     }
-    entry.async_handler(*this, effective_ctx, _params, _emit_chunk,
+    entry.async_handler(*this, effective_ctx, _params, _emit_chunk, _read_opts,
                         std::move(state));
 #endif
   }
@@ -1031,24 +1097,36 @@ class Router {
     if (on_eof_) on_eof_();
   }
 
-  Response map_decode_error(const Context& _ctx, Error&& _err,
-                            const bool _auto_invalid_params = false) const {
+  ResponseType map_decode_error(
+      const Context& _ctx, Error&& _err,
+      const bool _auto_invalid_params = false,
+      const WriteOptionsType& _write_opts = {}) const {
     if (decode_error_mapper_) {
-      return decode_error_mapper_(_ctx, std::move(_err));
+      return decode_error_mapper_(_ctx, std::move(_err), _write_opts);
     }
     if (_auto_invalid_params) {
-      return Outcome<Nothing, InvalidParams>::template encode_failure<
-          WirePs...>(InvalidParams::from_error(std::move(_err)));
+      return Outcome<Nothing, InvalidParams>::template encode_failure_as<
+          Format, WirePs...>(InvalidParams::from_error(std::move(_err)),
+                             _write_opts);
     }
-    return Response::die(_err.what(), -32602);
+    return ResponseType::die(_err.what(), -32602);
   }
 
-  Response map_decode_error(Error&& _err,
-                            const bool _auto_invalid_params = false) const {
-    return map_decode_error(Context{}, std::move(_err), _auto_invalid_params);
+  ResponseType map_decode_error(
+      Error&& _err, const bool _auto_invalid_params = false,
+      const WriteOptionsType& _write_opts = {}) const {
+    return map_decode_error(Context{}, std::move(_err), _auto_invalid_params,
+                            _write_opts);
   }
 
  private:
+  using InternalBeforeDispatchFn = std::function<std::optional<ResponseType>(
+      const Context&, const WriteOptionsType&)>;
+  using InternalDecodeErrorMapper = std::function<ResponseType(
+      const Context&, Error&&, const WriteOptionsType&)>;
+  using InternalExceptionMapper = std::function<std::optional<ResponseType>(
+      std::exception_ptr, const WriteOptionsType&)>;
+
   template <class... Ps>
   bool check_all_methods(std::tuple<Ps...>*) const noexcept {
     return (has_method(internal::procedure_name_view<Ps>()) && ...);
@@ -1070,22 +1148,25 @@ class Router {
   }
 
   template <class Request, bool AutoInvalidParams = false, class Fn>
-  Router& add_unary_impl(std::string _name, Fn&& _fn) {
+  BasicRouter& add_unary_impl(std::string _name, Fn&& _fn) {
     auto fn = std::forward<Fn>(_fn);
     HandlerEntry entry{};
     entry.sync_handler =
-        [fn = std::move(fn)](const Router& _self, const Context& _ctx,
-                             const std::optional<std::string_view> _params,
-                             const ChunkEmitFn&) -> Response {
+        [fn = std::move(fn)](const BasicRouter& _self, const Context& _ctx,
+                             const std::optional<ByteViewType> _params,
+                             const ChunkEmitFn&,
+                             const ReadOptionsType& _read_opts,
+                             const WriteOptionsType& _write_opts)
+            -> ResponseType {
       if constexpr (std::same_as<Request, Nothing>) {
-        return invoke_unary_nothing(fn, _ctx);
+        return invoke_unary_nothing(fn, _ctx, _write_opts);
       } else {
-        auto parsed = decode_params<Request>(_params);
+        auto parsed = decode_params<Request>(_params, _read_opts);
         if (!parsed) {
           return _self.map_decode_error(_ctx, std::move(parsed).error(),
-                                        AutoInvalidParams);
+                                        AutoInvalidParams, _write_opts);
         }
-        return invoke_unary(fn, _ctx, *parsed);
+        return invoke_unary(fn, _ctx, *parsed, _write_opts);
       }
     };
     handlers_.insert_or_assign(std::move(_name), std::move(entry));
@@ -1094,23 +1175,26 @@ class Router {
 
   template <class Request, class ErrorsTuple, bool AutoInvalidParams = false,
             class Fn>
-  Router& add_async_impl(std::string _name, Fn&& _fn) {
+  BasicRouter& add_async_impl(std::string _name, Fn&& _fn) {
     auto fn = std::forward<Fn>(_fn);
     HandlerEntry entry{};
     entry.is_async = true;
     entry.async_handler =
         [fn = std::move(fn)](
-            const Router& _self, const Context& _ctx,
-            const std::optional<std::string_view> _params, const ChunkEmitFn&,
-            std::shared_ptr<internal::OnceResponderState> _state) {
-          TypedResponder<ErrorsTuple, WirePs...> responder(std::move(_state));
+            const BasicRouter& _self, const Context& _ctx,
+            const std::optional<ByteViewType> _params, const ChunkEmitFn&,
+            const ReadOptionsType& _read_opts,
+            std::shared_ptr<internal::OnceResponderState<Format>> _state) {
+          const WriteOptionsType write_opts = _state->write_opts;
+          BasicTypedResponder<Format, ErrorsTuple, WirePs...> responder(
+              std::move(_state));
           if constexpr (std::same_as<Request, Nothing>) {
             invoke_async_nothing(fn, _ctx, responder);
           } else {
-            auto parsed = decode_params<Request>(_params);
+            auto parsed = decode_params<Request>(_params, _read_opts);
             if (!parsed) {
               responder(_self.map_decode_error(_ctx, std::move(parsed).error(),
-                                               AutoInvalidParams));
+                                               AutoInvalidParams, write_opts));
               return;
             }
             invoke_async(fn, _ctx, *parsed, responder);
@@ -1122,15 +1206,17 @@ class Router {
 
   template <class Request, bool AutoInvalidParams = false, class CheckFn,
             class ActFn>
-  Router& add_checked_impl(std::string _name, CheckFn&& _check, ActFn&& _act) {
+  BasicRouter& add_checked_impl(std::string _name, CheckFn&& _check,
+                                ActFn&& _act) {
     auto check = std::forward<CheckFn>(_check);
     auto act = std::forward<ActFn>(_act);
     HandlerEntry entry{};
     entry.sync_handler =
         [check = std::move(check), act = std::move(act)](
-            const Router& _self, const Context& _ctx,
-            const std::optional<std::string_view> _params,
-            const ChunkEmitFn&) -> Response {
+            const BasicRouter& _self, const Context& _ctx,
+            const std::optional<ByteViewType> _params, const ChunkEmitFn&,
+            const ReadOptionsType& _read_opts,
+            const WriteOptionsType& _write_opts) -> ResponseType {
       if constexpr (std::same_as<Request, Nothing>) {
         auto checked = invoke_check_nothing(check, _ctx);
         using CheckRet = std::remove_cvref_t<decltype(checked)>;
@@ -1138,19 +1224,19 @@ class Router {
                       "Two-stage RPC check must return rfl::Result<T>.");
         if (!checked) {
           return _self.map_decode_error(_ctx, std::move(checked).error(),
-                                        AutoInvalidParams);
+                                        AutoInvalidParams, _write_opts);
         }
         using CheckedT = std::remove_cvref_t<decltype(*checked)>;
         if constexpr (std::same_as<CheckedT, Nothing>) {
-          return invoke_unary_nothing(act, _ctx);
+          return invoke_unary_nothing(act, _ctx, _write_opts);
         } else {
-          return invoke_unary(act, _ctx, *checked);
+          return invoke_unary(act, _ctx, *checked, _write_opts);
         }
       } else {
-        auto parsed = decode_params<Request>(_params);
+        auto parsed = decode_params<Request>(_params, _read_opts);
         if (!parsed) {
           return _self.map_decode_error(_ctx, std::move(parsed).error(),
-                                        AutoInvalidParams);
+                                        AutoInvalidParams, _write_opts);
         }
         auto checked = invoke_check(check, _ctx, *parsed);
         using CheckRet = std::remove_cvref_t<decltype(checked)>;
@@ -1158,13 +1244,13 @@ class Router {
                       "Two-stage RPC check must return rfl::Result<T>.");
         if (!checked) {
           return _self.map_decode_error(_ctx, std::move(checked).error(),
-                                        AutoInvalidParams);
+                                        AutoInvalidParams, _write_opts);
         }
         using CheckedT = std::remove_cvref_t<decltype(*checked)>;
         if constexpr (std::same_as<CheckedT, Nothing>) {
-          return invoke_unary_nothing(act, _ctx);
+          return invoke_unary_nothing(act, _ctx, _write_opts);
         } else {
-          return invoke_unary(act, _ctx, *checked);
+          return invoke_unary(act, _ctx, *checked, _write_opts);
         }
       }
     };
@@ -1194,9 +1280,10 @@ class Router {
     }
   }
 
-  std::optional<Response> try_map_exception(std::exception_ptr _ep) const {
+  std::optional<ResponseType> try_map_exception(
+      std::exception_ptr _ep, const WriteOptionsType& _write_opts) const {
     for (const auto& mapper : exception_mappers_) {
-      if (auto mapped = mapper(_ep)) {
+      if (auto mapped = mapper(_ep, _write_opts)) {
         return mapped;
       }
     }
@@ -1205,8 +1292,8 @@ class Router {
 
   template <class Request, bool AutoInvalidParams = false, class Service,
             class MemFn>
-  Router& add_member_impl(std::string _name, MemFn _mem_fn,
-                          Service* _instance) {
+  BasicRouter& add_member_impl(std::string _name, MemFn _mem_fn,
+                               Service* _instance) {
     return add_unary_impl<Request, AutoInvalidParams>(
         std::move(_name),
         [_mem_fn, _instance](auto&&... _args)
@@ -1218,25 +1305,28 @@ class Router {
 
   template <class Request, class Chunk, bool AutoInvalidParams = false,
             class Fn>
-  Router& add_stream_impl(std::string _name, Fn&& _fn) {
+  BasicRouter& add_stream_impl(std::string _name, Fn&& _fn) {
     auto fn = std::forward<Fn>(_fn);
     HandlerEntry entry{};
     entry.sync_handler =
-        [fn = std::move(fn)](const Router& _self, const Context& _ctx,
-                             const std::optional<std::string_view> _params,
-                             const ChunkEmitFn& _emit_chunk) -> Response {
-      ChunkSink<Chunk, WirePs...> sink(
-          _emit_chunk ? _emit_chunk
-                      : ChunkEmitFn([](std::vector<json::Raw>&&) {}));
+        [fn = std::move(fn)](const BasicRouter& _self, const Context& _ctx,
+                             const std::optional<ByteViewType> _params,
+                             const ChunkEmitFn& _emit_chunk,
+                             const ReadOptionsType& _read_opts,
+                             const WriteOptionsType& _write_opts)
+            -> ResponseType {
+      BasicChunkSink<Format, Chunk, WirePs...> sink(
+          _emit_chunk ? _emit_chunk : ChunkEmitFn([](std::vector<RawType>&&) {}),
+          _write_opts);
       if constexpr (std::same_as<Request, Nothing>) {
-        return invoke_stream_nothing(fn, _ctx, sink);
+        return invoke_stream_nothing(fn, _ctx, sink, _write_opts);
       } else {
-        auto parsed = decode_params<Request>(_params);
+        auto parsed = decode_params<Request>(_params, _read_opts);
         if (!parsed) {
           return _self.map_decode_error(_ctx, std::move(parsed).error(),
-                                        AutoInvalidParams);
+                                        AutoInvalidParams, _write_opts);
         }
-        return invoke_stream(fn, _ctx, *parsed, sink);
+        return invoke_stream(fn, _ctx, *parsed, sink, _write_opts);
       }
     };
     handlers_.insert_or_assign(std::move(_name), std::move(entry));
@@ -1245,66 +1335,76 @@ class Router {
 
   template <class Request>
   static Result<Request> decode_params(
-      const std::optional<std::string_view> _params) {
+      const std::optional<ByteViewType> _params,
+      const ReadOptionsType& _read_opts) {
     if (!_params.has_value()) {
       if constexpr (internal::is_optional_v<Request>) {
         return Request{};
       } else {
-        return json::read<Request, WirePs...>(std::string_view{"{}"});
+        return Format::template read<Request, WirePs...>(
+            Format::empty_object_bytes(), _read_opts);
       }
     }
-    return json::read<Request, WirePs...>(*_params);
+    return Format::template read<Request, WirePs...>(*_params, _read_opts);
   }
 
   template <class Fn>
-  static Response invoke_unary_nothing(const Fn& _fn, const Context& _ctx) {
+  static ResponseType invoke_unary_nothing(
+      const Fn& _fn, const Context& _ctx,
+      const WriteOptionsType& _write_opts) {
     if constexpr (std::invocable<const Fn&, const Context&>) {
       if constexpr (std::same_as<std::invoke_result_t<const Fn&, const Context&>,
                                  void>) {
         _fn(_ctx);
-        return Response::ok(json::Raw{});
+        return ResponseType::ok(Format::null_raw());
       } else {
-        return internal::encode_handler_return<WirePs...>(_fn(_ctx));
+        return internal::encode_handler_return<Format, WirePs...>(_fn(_ctx),
+                                                                  _write_opts);
       }
     } else if constexpr (std::invocable<const Fn&, const Nothing&>) {
       if constexpr (std::same_as<std::invoke_result_t<const Fn&, const Nothing&>,
                                  void>) {
         _fn(Nothing{});
-        return Response::ok(json::Raw{});
+        return ResponseType::ok(Format::null_raw());
       } else {
-        return internal::encode_handler_return<WirePs...>(_fn(Nothing{}));
+        return internal::encode_handler_return<Format, WirePs...>(
+            _fn(Nothing{}), _write_opts);
       }
     } else {
       if constexpr (std::same_as<std::invoke_result_t<const Fn&>, void>) {
         _fn();
-        return Response::ok(json::Raw{});
+        return ResponseType::ok(Format::null_raw());
       } else {
-        return internal::encode_handler_return<WirePs...>(_fn());
+        return internal::encode_handler_return<Format, WirePs...>(_fn(),
+                                                                  _write_opts);
       }
     }
   }
 
   template <class Fn, class Request>
-  static Response invoke_unary(const Fn& _fn, const Context& _ctx,
-                               const Request& _req) {
+  static ResponseType invoke_unary(const Fn& _fn, const Context& _ctx,
+                                   const Request& _req,
+                                   const WriteOptionsType& _write_opts) {
     if constexpr (std::invocable<const Fn&, const Context&, const Request&>) {
       if constexpr (std::same_as<
                         std::invoke_result_t<const Fn&, const Context&,
                                              const Request&>,
                         void>) {
         _fn(_ctx, _req);
-        return Response::ok(json::Raw{});
+        return ResponseType::ok(Format::null_raw());
       } else {
-        return internal::encode_handler_return<WirePs...>(_fn(_ctx, _req));
+        return internal::encode_handler_return<Format, WirePs...>(
+            _fn(_ctx, _req), _write_opts);
       }
     } else {
       if constexpr (std::same_as<
                         std::invoke_result_t<const Fn&, const Request&>,
                         void>) {
         _fn(_req);
-        return Response::ok(json::Raw{});
+        return ResponseType::ok(Format::null_raw());
       } else {
-        return internal::encode_handler_return<WirePs...>(_fn(_req));
+        return internal::encode_handler_return<Format, WirePs...>(_fn(_req),
+                                                                  _write_opts);
       }
     }
   }
@@ -1322,13 +1422,13 @@ class Router {
     } else if constexpr (std::invocable<const Fn&, TypedResp>) {
       _fn(_resp);
     } else if constexpr (std::invocable<const Fn&, const Context&,
-                                        AsyncResponder>) {
+                                        AsyncResponderType>) {
       _fn(_ctx, _resp.as_raw());
     } else if constexpr (std::invocable<const Fn&, const Context&,
-                                        const Nothing&, AsyncResponder>) {
+                                        const Nothing&, AsyncResponderType>) {
       _fn(_ctx, Nothing{}, _resp.as_raw());
     } else if constexpr (std::invocable<const Fn&, const Nothing&,
-                                        AsyncResponder>) {
+                                        AsyncResponderType>) {
       _fn(Nothing{}, _resp.as_raw());
     } else {
       _fn(_resp.as_raw());
@@ -1344,7 +1444,7 @@ class Router {
     } else if constexpr (std::invocable<const Fn&, const Request&, TypedResp>) {
       _fn(_req, _resp);
     } else if constexpr (std::invocable<const Fn&, const Context&,
-                                        const Request&, AsyncResponder>) {
+                                        const Request&, AsyncResponderType>) {
       _fn(_ctx, _req, _resp.as_raw());
     } else {
       _fn(_req, _resp.as_raw());
@@ -1352,30 +1452,34 @@ class Router {
   }
 
   template <class Fn, class Sink>
-  static Response invoke_stream_nothing(const Fn& _fn, const Context& _ctx,
-                                        Sink& _sink) {
+  static ResponseType invoke_stream_nothing(
+      const Fn& _fn, const Context& _ctx, Sink& _sink,
+      const WriteOptionsType& _write_opts) {
     if constexpr (std::invocable<const Fn&, const Context&, Sink&>) {
       if constexpr (std::same_as<
                         std::invoke_result_t<const Fn&, const Context&, Sink&>,
                         void>) {
         _fn(_ctx, _sink);
-        return Response::ok(json::Raw{});
+        return ResponseType::ok(Format::null_raw());
       } else {
-        return internal::encode_handler_return<WirePs...>(_fn(_ctx, _sink));
+        return internal::encode_handler_return<Format, WirePs...>(
+            _fn(_ctx, _sink), _write_opts);
       }
     } else {
       if constexpr (std::same_as<std::invoke_result_t<const Fn&, Sink&>, void>) {
         _fn(_sink);
-        return Response::ok(json::Raw{});
+        return ResponseType::ok(Format::null_raw());
       } else {
-        return internal::encode_handler_return<WirePs...>(_fn(_sink));
+        return internal::encode_handler_return<Format, WirePs...>(_fn(_sink),
+                                                                  _write_opts);
       }
     }
   }
 
   template <class Fn, class Request, class Sink>
-  static Response invoke_stream(const Fn& _fn, const Context& _ctx,
-                                const Request& _req, Sink& _sink) {
+  static ResponseType invoke_stream(const Fn& _fn, const Context& _ctx,
+                                    const Request& _req, Sink& _sink,
+                                    const WriteOptionsType& _write_opts) {
     if constexpr (std::invocable<const Fn&, const Context&, const Request&,
                                  Sink&>) {
       if constexpr (std::same_as<
@@ -1383,19 +1487,20 @@ class Router {
                                              const Request&, Sink&>,
                         void>) {
         _fn(_ctx, _req, _sink);
-        return Response::ok(json::Raw{});
+        return ResponseType::ok(Format::null_raw());
       } else {
-        return internal::encode_handler_return<WirePs...>(
-            _fn(_ctx, _req, _sink));
+        return internal::encode_handler_return<Format, WirePs...>(
+            _fn(_ctx, _req, _sink), _write_opts);
       }
     } else {
       if constexpr (std::same_as<
                         std::invoke_result_t<const Fn&, const Request&, Sink&>,
                         void>) {
         _fn(_req, _sink);
-        return Response::ok(json::Raw{});
+        return ResponseType::ok(Format::null_raw());
       } else {
-        return internal::encode_handler_return<WirePs...>(_fn(_req, _sink));
+        return internal::encode_handler_return<Format, WirePs...>(
+            _fn(_req, _sink), _write_opts);
       }
     }
   }
@@ -1416,19 +1521,24 @@ class Router {
   std::unordered_map<std::string, HandlerEntry, TransparentStringHash,
                      std::equal_to<>>
       handlers_{};
-  std::vector<BeforeDispatchFn> before_dispatch_hooks_{};
-  ContextDecodeErrorMapper decode_error_mapper_{};
-  std::vector<ExceptionMapper> exception_mappers_{};
+  std::vector<InternalBeforeDispatchFn> before_dispatch_hooks_{};
+  InternalDecodeErrorMapper decode_error_mapper_{};
+  std::vector<InternalExceptionMapper> exception_mappers_{};
   ControlIdCallback on_interrupt_{};
   ControlIdCallback on_ack_{};
   ControlCallback on_eof_{};
 };
 
-/// Emits the JSON Schema for a procedure group (`rfl::rpc::Group<...>` or
-/// `std::tuple<...>`), suitable for Effect/TypeScript schema code generation.
+/// JSON RPC router alias (`rfl::rpc::BasicRouter<rfl::rpc::JsonFormat, ...>`).
+template <class... WirePs>
+using Router = BasicRouter<JsonFormat, WirePs...>;
+
+/// Emits the JSON Schema for a procedure group (`rfl::rpc::Group<...>`, nested
+/// group composition, `std::tuple<...>`, or a single procedure contract),
+/// suitable for Effect/TypeScript schema code generation.
 template <class Procedures, class... Ps>
 std::string to_schema(const json::WriteFlag _flag = 0) {
-  return json::to_schema<Procedures, Ps...>(_flag);
+  return json::to_schema<flatten_group_t<Procedures>, Ps...>(_flag);
 }
 
 /// Emits the JSON Schema for a procedure group using customizable
@@ -1436,7 +1546,7 @@ std::string to_schema(const json::WriteFlag _flag = 0) {
 /// `SchemaOptions::openai_strict()`).
 template <class Procedures, class... Ps>
 std::string to_schema(const json::SchemaOptions& _options) {
-  return json::to_schema<Procedures, Ps...>(_options);
+  return json::to_schema<flatten_group_t<Procedures>, Ps...>(_options);
 }
 
 }  // namespace rfl::rpc

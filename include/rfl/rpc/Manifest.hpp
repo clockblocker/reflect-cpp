@@ -36,12 +36,7 @@ namespace internal {
 
 template <class T>
 struct AsProcedureTuple {
-  using type = std::tuple<T>;
-};
-
-template <class... Ps>
-struct AsProcedureTuple<std::tuple<Ps...>> {
-  using type = std::tuple<Ps...>;
+  using type = flatten_group_t<T>;
 };
 
 template <class Output>
@@ -323,9 +318,10 @@ std::string to_manifest(const json::WriteFlag _flag = 0) {
 
   std::map<std::string, parsing::schema::Type> definitions;
   std::vector<parsing::schema::Type> tuple_types;
-  std::vector<internal::ManifestProcedureSlot> slots;
+  std::vector<internal::ManifestProcedureSlot> proc_slots;
   internal::collect_manifest_procedures<ProcessorsType>(
-      static_cast<ProcTuple*>(nullptr), &definitions, &tuple_types, &slots);
+      static_cast<ProcTuple*>(nullptr), &definitions, &tuple_types,
+      &proc_slots);
 
   parsing::schema::Type::Tuple root_tuple;
   root_tuple.types_ = std::move(tuple_types);
@@ -335,7 +331,7 @@ std::string to_manifest(const json::WriteFlag _flag = 0) {
       .definitions_ = std::move(definitions)};
   const std::string raw_schema = json::to_schema_internal_schema(
       def, 0, rfl::internal::default_if_missing_v<ProcessorsType>);
-  return internal::build_manifest_json(raw_schema, slots, _flag);
+  return internal::build_manifest_json(raw_schema, proc_slots, _flag);
 }
 
 }  // namespace rfl::rpc
