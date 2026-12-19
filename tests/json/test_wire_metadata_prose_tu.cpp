@@ -4,6 +4,25 @@
 #include "wire_meta_docs_fixture_docs.hpp"
 
 #include <array>
+#include <rfl/SchemaName.hpp>
+
+template <>
+struct rfl::SchemaName<test_wire_meta_docs::ExternalCharArrayDto> {
+  static const char value[];
+};
+
+const char rfl::Metadata<
+    test_wire_meta_docs::ExternalCharArrayDto>::description[] =
+    "External legacy char array desc.";
+
+const char rfl::Documentation<
+    test_wire_meta_docs::ExternalCharArrayDto,
+    test_wire_meta_docs::FixtureCatalog>::description[] =
+    "External catalog char array desc.";
+
+const char rfl::SchemaName<
+    test_wire_meta_docs::ExternalCharArrayDto>::value[] =
+    "ExternalCharArrayNamed";
 
 std::string_view rfl::Documentation<
     test_wire_meta_docs::OutOfLineProseDto,

@@ -161,6 +161,9 @@ constexpr std::size_t field_meta_constexpr_probe(const R& _r) noexcept {
 
 template <class T>
 concept HasFieldMetaVar = requires {
+  // Force Clang to instantiate the initializer and deduce the array bound for
+  // partial specializations declaring `static constexpr FieldMeta fields[]`.
+  sizeof(Metadata<T>::fields);
   { Metadata<T>::fields } -> ContiguousFieldMetaCollection;
   requires !std::is_member_object_pointer_v<decltype(&Metadata<T>::fields)>;
 };

@@ -4,6 +4,7 @@
 #include <rfl/Deprecated.hpp>
 #include <rfl/Description.hpp>
 #include <rfl/Documentation.hpp>
+#include <rfl/EnumNames.hpp>
 #include <rfl/Metadata.hpp>
 #include <rfl/Readonly.hpp>
 #include <rfl/SchemaName.hpp>
@@ -69,6 +70,18 @@ struct NonStaticDocProvider {
   std::string_view description = "ignored non-static";
   rfl::FieldDoc fields[1] = {{"a", "ignored"}};
 };
+
+template <class T>
+struct PartialLegacyMetaDto {
+  T value = {};
+  T local = {};
+};
+
+enum class PartialOverrideCode { first_item, second_item };
+
+template <class E>
+inline constexpr bool is_partial_override_code_v =
+    std::is_same_v<E, PartialOverrideCode>;
 
 }  // namespace test_wire_meta_docs
 
@@ -212,6 +225,29 @@ template <>
 struct rfl::Documentation<test_wire_meta_docs::DanglingFieldDocProvider,
                           test_wire_meta_docs::LocalCatalog> {
   static std::vector<rfl::FieldDoc> fields() { return {{"a", "dangling"}}; }
+};
+
+template <class T>
+struct rfl::Metadata<test_wire_meta_docs::PartialLegacyMetaDto<T>> {
+  static constexpr rfl::FieldMeta fields[] = {
+      {.name = "value",
+       .description = "Legacy partial unbounded fields[] desc.",
+       .rename = (sizeof(T) == 4U ? "legacyWord" : "legacyWide")},
+      {.name = "local", .skip_write = true},
+  };
+};
+
+template <class E>
+  requires test_wire_meta_docs::is_partial_override_code_v<E>
+struct rfl::EnumNames<E> {
+  static constexpr rfl::EnumOverride<E> overrides[] = {
+      {E::first_item, "first-override"},
+  };
+};
+
+template <>
+struct rfl::SchemaName<test_wire_meta_docs::ExternalCharArrayDto> {
+  static const char value[];
 };
 
 namespace test_wire_meta_docs {
@@ -886,6 +922,78 @@ TEST(json, concise_checked_catalog_docs_and_lightweight_constexpr_lookup) {
       << flat_schema;
   EXPECT_NE(flat_schema.find("Concise configured level."), std::string::npos)
       << flat_schema;
+}
+
+TEST(json, partial_unbounded_fields_arrays_and_external_char_arrays) {
+  // 1. Multi-TU partial WireMetadata<PartialWireDto<T>> with unbounded
+  //    `fields[]` must match regardless of whether a TU touched `fields[0]`
+  //    beforehand (runtime TU does NOT; order TU DOES).
+  const auto rt = collect_runtime_tu_snapshot();
+  const auto ord = collect_reverse_include_order_snapshot();
+  EXPECT_EQ(rt.partial_wire_meta_count, 2U);
+  EXPECT_EQ(ord.partial_wire_meta_count, 2U);
+  EXPECT_EQ(rt.partial_wire_json, R"({"word":42})");
+  EXPECT_EQ(ord.partial_wire_json, R"({"word":42})");
+  EXPECT_TRUE(rt.partial_wire_mp_ok);
+  EXPECT_TRUE(ord.partial_wire_mp_ok);
+
+  // Also test a fresh template instantiation (double) NEVER touched before.
+  static_assert(rfl::wire_metadata<PartialWireDto<double>>().size() == 2U);
+  EXPECT_EQ(rfl::json::write(PartialWireDto<double>{.value = 3.5, .local = 9.0}),
+            R"({"wide":3.5})");
+
+  // 2. Partial Documentation<PartialWireDto<T>, FixtureCatalog> with unbounded
+  //    `fields[]` (never touched before).
+  using CatPolicy = rfl::CatalogDocs<FixtureCatalog>;
+  static_assert(
+      rfl::constexpr_field_docs<PartialWireDto<int>, CatPolicy>().size() == 1U);
+  static_assert(
+      rfl::constexpr_field_docs<PartialWireDto<double>, CatPolicy>().size() ==
+      1U);
+  const auto partial_doc_schema =
+      rfl::json::to_schema<PartialWireDto<double>, CatPolicy>();
+  EXPECT_NE(partial_doc_schema.find("Wide partial doc."), std::string::npos)
+      << partial_doc_schema;
+
+  // 3. Legacy partial Metadata<PartialLegacyMetaDto<T>> with unbounded
+  //    `fields[]` (never touched before).
+  EXPECT_EQ(
+      rfl::json::write(PartialLegacyMetaDto<int>{.value = 7, .local = 99}),
+      R"({"legacyWord":7})");
+  const auto legacy_partial_schema =
+      rfl::json::to_schema<PartialLegacyMetaDto<double>>();
+  EXPECT_NE(legacy_partial_schema.find("legacyWide"), std::string::npos)
+      << legacy_partial_schema;
+  EXPECT_NE(legacy_partial_schema.find(
+                "Legacy partial unbounded fields[] desc."),
+            std::string::npos)
+      << legacy_partial_schema;
+
+  // 4. Constrained partial EnumNames<E> with unbounded `overrides[]` (never
+  //    touched before).
+  EXPECT_EQ(rfl::json::write(PartialOverrideCode::first_item),
+            R"("first-override")");
+  const auto parsed_code =
+      rfl::json::read<PartialOverrideCode>(R"("first-override")");
+  ASSERT_TRUE(parsed_code.has_value());
+  EXPECT_EQ(*parsed_code, PartialOverrideCode::first_item);
+
+  // 5. Out-of-line `static const char ...[];` declarations in headers with
+  //    definitions in test_wire_metadata_prose_tu.cpp must keep working across
+  //    Metadata::description, Documentation::description, and SchemaName::value.
+  EXPECT_EQ(rfl::struct_doc<ExternalCharArrayDto>(),
+            "External legacy char array desc.");
+  EXPECT_EQ((rfl::struct_doc<ExternalCharArrayDto,
+                             rfl::CatalogDocsOnly<FixtureCatalog>>()),
+            "External catalog char array desc.");
+  const auto ext_schema =
+      rfl::json::to_schema<ExternalCharArrayDto,
+                           rfl::CatalogDocs<FixtureCatalog>>();
+  EXPECT_NE(ext_schema.find("ExternalCharArrayNamed"), std::string::npos)
+      << ext_schema;
+  EXPECT_NE(ext_schema.find("External catalog char array desc."),
+            std::string::npos)
+      << ext_schema;
 }
 
 }  // namespace test_wire_meta_docs

@@ -253,6 +253,20 @@ RuntimeTuSnapshot collect_runtime_tu_snapshot() {
       rfl::json::to_schema<FlattenedRequestDto, rfl::SnakeCaseToCamelCase>();
   snap.out_of_line_schema = rfl::json::to_schema<OutOfLineProseDto>();
   snap.shared_introspect_summary = summarize_shared_introspect();
+  // Deliberately inspect PartialWireDto<int> WITHOUT touching
+  // WireMetadata<PartialWireDto<int>>::fields[0] first.
+  constexpr std::size_t kPartialCount =
+      rfl::wire_metadata<PartialWireDto<int>>().size();
+  snap.partial_wire_meta_count = kPartialCount;
+  const PartialWireDto<int> partial_item{.value = 42, .local = 17};
+  snap.partial_wire_json = rfl::json::write(partial_item);
+#ifdef REFLECTCPP_NATIVE_MSGPACK
+  std::string partial_mp;
+  rfl::msgpack::native::write_into(partial_item, partial_mp);
+  snap.partial_wire_mp_ok = (partial_mp == "\x81\xa4word\x2a");
+#else
+  snap.partial_wire_mp_ok = true;
+#endif
   snap.codecs_and_projections_ok = exercise_all_codecs_and_projections();
   return snap;
 }

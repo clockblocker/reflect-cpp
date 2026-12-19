@@ -70,6 +70,12 @@ struct TaggedAltB {
   std::string beta_label = "ok";
 };
 
+template <class T>
+struct PartialWireDto {
+  T value = {};
+  T local = {};
+};
+
 }  // namespace test_wire_meta_docs
 
 template <>
@@ -120,6 +126,16 @@ struct rfl::WireMetadata<test_wire_meta_docs::TaggedAltA> {
   };
 };
 
+// Partial specialization with unbounded C-array `fields[]` and dependent
+// initializer (regression for Clang lazy array-bound instantiation across TUs).
+template <class T>
+struct rfl::WireMetadata<test_wire_meta_docs::PartialWireDto<T>> {
+  static constexpr rfl::FieldWireMeta fields[] = {
+      {.name = "value", .rename = (sizeof(T) == 4U ? "word" : "wide")},
+      {.name = "local", .skip_write = true},
+  };
+};
+
 namespace test_wire_meta_docs {
 
 struct RuntimeTuSnapshot {
@@ -130,6 +146,9 @@ struct RuntimeTuSnapshot {
   std::string flattened_schema;
   std::string out_of_line_schema;
   std::string shared_introspect_summary;
+  std::string partial_wire_json;
+  std::size_t partial_wire_meta_count = 0;
+  bool partial_wire_mp_ok = false;
   bool codecs_and_projections_ok = false;
 };
 
@@ -140,6 +159,9 @@ struct OrderTuSnapshot {
   std::string out_of_line_doc_schema;
   std::string shared_undoc_introspect;
   std::string shared_doc_introspect;
+  std::string partial_wire_json;
+  std::size_t partial_wire_meta_count = 0;
+  bool partial_wire_mp_ok = false;
 };
 
 RuntimeTuSnapshot collect_runtime_tu_snapshot();

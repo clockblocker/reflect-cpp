@@ -164,6 +164,9 @@ constexpr std::size_t wire_meta_constexpr_probe(const R& _r) noexcept {
 
 template <class T>
 concept HasWireFieldMetaVar = requires {
+  // Force Clang to instantiate the initializer and deduce the array bound for
+  // partial specializations declaring `static constexpr FieldWireMeta fields[]`.
+  sizeof(WireMetadata<T>::fields);
   { WireMetadata<T>::fields } -> ContiguousWireFieldMetaCollection;
   requires !std::is_member_object_pointer_v<decltype(&WireMetadata<T>::fields)>;
 };

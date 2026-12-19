@@ -28,6 +28,10 @@ rfl::DocView concise_out_of_line_docs();
 rfl::DocView concise_invalid_out_of_line_docs();
 using ReadonlyWireDto = rfl::Readonly<ReadonlyWireTarget>;
 
+struct ExternalCharArrayDto {
+  int x = 1;
+};
+
 template <>
 inline constexpr auto ConciseCatalog::doc<SharedWireDto> =
     rfl::checked_doc<SharedWireDto>(
@@ -175,6 +179,29 @@ struct rfl::Documentation<test_wire_meta_docs::TaggedAltA,
   static constexpr rfl::FieldDoc fields[] = {
       {.name = "alpha_count", .description = "Alpha counter."},
   };
+};
+
+template <class T>
+struct rfl::Documentation<test_wire_meta_docs::PartialWireDto<T>,
+                          test_wire_meta_docs::FixtureCatalog> {
+  static constexpr rfl::FieldDoc fields[] = {
+      {.name = "value",
+       .description = (sizeof(T) == 4U ? "32-bit partial doc."
+                                       : "Wide partial doc.")},
+  };
+};
+
+// Out-of-line `static const char ...[];` declarations (bounds omitted in
+// header, defined in test_wire_metadata_prose_tu.cpp).
+template <>
+struct rfl::Metadata<test_wire_meta_docs::ExternalCharArrayDto> {
+  static const char description[];
+};
+
+template <>
+struct rfl::Documentation<test_wire_meta_docs::ExternalCharArrayDto,
+                          test_wire_meta_docs::FixtureCatalog> {
+  static const char description[];
 };
 
 #endif  // RFL_TEST_WIRE_META_DOCS_FIXTURE_DOCS_HPP_

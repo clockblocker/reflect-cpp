@@ -515,6 +515,9 @@ concept HasCatalogStaticDescFn =
 
 template <class T, class Catalog>
 concept HasFieldDocVar = requires {
+  // Force Clang to instantiate the initializer and deduce the array bound for
+  // partial specializations declaring `static constexpr FieldDoc fields[]`.
+  sizeof(Documentation<T, Catalog>::fields);
   { Documentation<T, Catalog>::fields } -> ContiguousFieldDocCollection;
   requires !std::is_member_object_pointer_v<
       decltype(&Documentation<T, Catalog>::fields)>;
