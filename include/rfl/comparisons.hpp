@@ -330,6 +330,23 @@ struct FastBuiltinValidator<Minimum<_threshold>> {
 };
 
 template <auto _threshold>
+struct FastBuiltinConstraintKind<Minimum<_threshold>> {
+  static constexpr BuiltinConstraintKind value = []() consteval {
+    using TV = std::remove_cvref_t<decltype(_threshold)>;
+    if constexpr (std::is_integral_v<TV> && !std::is_same_v<TV, bool>) {
+      if constexpr (_threshold == 0) {
+        return std::is_same_v<TV, int> ? BuiltinConstraintKind::MinZeroInt
+                                       : BuiltinConstraintKind::MinZeroOther;
+      } else if constexpr (_threshold == 1) {
+        return std::is_same_v<TV, int> ? BuiltinConstraintKind::MinOneInt
+                                       : BuiltinConstraintKind::MinOneOther;
+      }
+    }
+    return BuiltinConstraintKind::None;
+  }();
+};
+
+template <auto _threshold>
 struct FastBuiltinValidator<ExclusiveMinimum<_threshold>> {
   static constexpr bool kSupported =
       std::is_arithmetic_v<std::remove_cvref_t<decltype(_threshold)>>;

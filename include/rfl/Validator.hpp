@@ -4,8 +4,10 @@
 #include <compare>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -101,6 +103,26 @@ struct Validator {
       return false;
     }
     _slot.emplace(Validator(AlreadyValidated{}, std::move(_value)));
+    return true;
+  }
+
+  /// Fast-path boolean-only validation + in-place assignment into an existing
+  /// `Validator` without constructing intermediate `Result<T>` / `Error`
+  /// objects. Leaves `_dst` unmodified when validation fails.
+  static bool assign_validated_fast(Validator& _dst, T&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<T>)
+    requires(internal::FastBuiltinValidator<ValidationType>::kSupported &&
+             requires(const T& _v) {
+               {
+                 internal::FastBuiltinValidator<ValidationType>::check(_v)
+               } -> std::convertible_to<bool>;
+             })
+  {
+    if (!internal::FastBuiltinValidator<ValidationType>::check(_value))
+        [[unlikely]] {
+      return false;
+    }
+    _dst.value_ = std::move(_value);
     return true;
   }
 
@@ -297,6 +319,31 @@ template <class T, class V, class... Vs>
 inline auto operator<=>(const Validator<T, V, Vs...>& _v, const T& _t) {
   return _v.value() <=> _t;
 }
+
+namespace internal {
+
+template <class T, class V>
+struct DirectKnownValidatorTrait<Validator<T, V>> {
+  static constexpr DirectKnownValidatorKind value = []() consteval {
+    constexpr auto kCk = FastBuiltinConstraintKind<V>::value;
+    if constexpr (std::is_same_v<T, std::string>) {
+      if constexpr (kCk == BuiltinConstraintKind::SizeMinOneInt) {
+        return DirectKnownValidatorKind::NonEmptyString;
+      } else if constexpr (kCk == BuiltinConstraintKind::SizeMinOneOther) {
+        return DirectKnownValidatorKind::NonEmptyStringDiagOnly;
+      }
+    } else if constexpr (std::is_same_v<T, std::int64_t>) {
+      if constexpr (kCk == BuiltinConstraintKind::MinZeroInt) {
+        return DirectKnownValidatorKind::NonNegI64;
+      } else if constexpr (kCk == BuiltinConstraintKind::MinZeroOther) {
+        return DirectKnownValidatorKind::NonNegI64DiagOnly;
+      }
+    }
+    return DirectKnownValidatorKind::None;
+  }();
+};
+
+}  // namespace internal
 
 }  // namespace rfl
 

@@ -124,7 +124,7 @@ RFL_API RFL_COLD void wrap_definitive_field_error_packed_if_set_cold(
 // Table-Driven Direct JSON Struct Reader Descriptor & Driver (DirectJsonDiag.cpp)
 // ---------------------------------------------------------------------------
 
-/// Low 4 bits encode base primitive kind (0..12); bits 4..5 encode target
+/// Low 4 bits encode base primitive kind (0..14); bits 4..5 encode target
 /// storage mode:
 ///   0x00 = InPlace (`T*`, integral writes via memcpy for alias safety)
 ///   0x10 = Opt     (`std::optional<T>*`, accepts `null` -> reset)
@@ -133,7 +133,11 @@ RFL_API RFL_COLD void wrap_definitive_field_error_packed_if_set_cold(
 ///   0x30 = SlotOpt (`std::optional<std::optional<T>>*`, accepts `null` ->
 ///                   emplace(nullopt))
 /// Special sentinel values:
-///   0xFE = Custom (`desc.custom_fn(p, _end, field_ptr, _depth)`)
+///   0xFD = SingleLiteral
+///   0xFE = Custom (`desc.custom_fn(p, _end, field_ptr, _depth)`, or when
+///          `desc.custom_fn == nullptr`, a built-in known-validator tag in
+///          `desc.lit_len` — eliminating per-field PIE relocations without
+///          disturbing the 0..12 primitive table switch).
 ///   0xFF = Skip   (`kMetaSkipReadMask`: `skip_json_value_fast`)
 enum class DirectJsonFieldKind : std::uint8_t {
   BaseBool = 0,
@@ -149,6 +153,8 @@ enum class DirectJsonFieldKind : std::uint8_t {
   BaseF64 = 10,
   BaseString = 11,
   BaseRaw = 12,
+  BaseNonEmptyString = 13,
+  BaseNonNegI64 = 14,
 
   ModeInPlace = 0x00U,
   ModeOpt = 0x10U,
@@ -158,6 +164,18 @@ enum class DirectJsonFieldKind : std::uint8_t {
   SingleLiteral = 0xFDU,
   Custom = 0xFEU,
   Skip = 0xFFU,
+};
+
+enum class DirectJsonKnownValidatorTag : std::uint8_t {
+  None = 0,
+  NonEmptyStringInPlace = 1,
+  NonEmptyStringOpt = 2,
+  NonEmptyStringSlot = 3,
+  NonEmptyStringSlotOpt = 4,
+  NonNegI64InPlace = 5,
+  NonNegI64Opt = 6,
+  NonNegI64Slot = 7,
+  NonNegI64SlotOpt = 8,
 };
 
 constexpr DirectJsonFieldKind make_json_field_kind(
@@ -179,6 +197,31 @@ struct DirectJsonReadFieldDesc {
 };
 
 static_assert(sizeof(DirectJsonReadFieldDesc) == 16U);
+
+constexpr DirectJsonReadFieldDesc make_json_prim_field_desc(
+    const std::uint16_t _key_off, const std::uint16_t _key_len,
+    const DirectJsonFieldKind _mode, const DirectJsonFieldKind _base) noexcept {
+  const auto m = static_cast<std::uint8_t>(_mode);
+  const auto b = static_cast<std::uint8_t>(_base);
+  if (b == static_cast<std::uint8_t>(DirectJsonFieldKind::BaseNonEmptyString)) {
+    const auto tag = static_cast<std::uint8_t>(
+        static_cast<std::uint8_t>(
+            DirectJsonKnownValidatorTag::NonEmptyStringInPlace) +
+        (m >> 4));
+    return DirectJsonReadFieldDesc{nullptr, _key_off, _key_len,
+                                   DirectJsonFieldKind::Custom, tag, 0U};
+  }
+  if (b == static_cast<std::uint8_t>(DirectJsonFieldKind::BaseNonNegI64)) {
+    const auto tag = static_cast<std::uint8_t>(
+        static_cast<std::uint8_t>(
+            DirectJsonKnownValidatorTag::NonNegI64InPlace) +
+        (m >> 4));
+    return DirectJsonReadFieldDesc{nullptr, _key_off, _key_len,
+                                   DirectJsonFieldKind::Custom, tag, 0U};
+  }
+  return DirectJsonReadFieldDesc{nullptr, _key_off, _key_len,
+                                 make_json_field_kind(_mode, _base), 0U, 0U};
+}
 
 inline constexpr std::uint8_t kDirectPlanUseCursor = 1U << 0;
 inline constexpr std::uint8_t kDirectPlanHasOptional = 1U << 1;

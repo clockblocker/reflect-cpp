@@ -824,6 +824,50 @@ struct CandJPlanHash {
   std::optional<int> tail;
 };
 
+struct CandJBMinZeroEven : rfl::Minimum<0> {
+  template <class T>
+  static rfl::Result<T> validate(const T _v) {
+    if (_v < 0 || (_v % 2) != 0) {
+      return rfl::error("Must be nonnegative even");
+    }
+    return _v;
+  }
+};
+
+struct CandJBNonEmptyNoSpace : rfl::Size<rfl::Minimum<1>> {
+  static rfl::Result<std::string> validate(std::string _s) {
+    if (_s.empty() || _s.find(' ') != std::string::npos) {
+      return rfl::error("Must be non-empty without spaces");
+    }
+    return _s;
+  }
+};
+
+struct CandJBValidatorsInPlace {
+  rfl::Validator<std::int64_t, rfl::Minimum<0>> count;
+  std::optional<rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>> name;
+  std::optional<rfl::Validator<std::int64_t, rfl::Minimum<0>>> opt_count;
+  rfl::Omittable<rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>> tag;
+  rfl::Validator<std::int64_t, rfl::Minimum<0>, rfl::Maximum<10>> bounded;
+};
+
+struct CandJBValidatorsNonInPlace {
+  rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>> req_name;
+  std::optional<rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>>
+      opt_name;
+  rfl::Validator<std::int64_t, rfl::Minimum<0>> req_nonneg;
+  std::optional<rfl::Validator<std::int64_t, rfl::Minimum<0>>> opt_nonneg;
+  rfl::Validator<std::string, rfl::Size<rfl::Minimum<1UL>>> ul_name;
+  rfl::Validator<std::int64_t, rfl::Minimum<0LL>> ll_nonneg;
+};
+
+struct CandJBDerivedValidators {
+  rfl::Validator<std::int64_t, CandJBMinZeroEven> even_id;
+  std::optional<rfl::Validator<std::string, CandJBNonEmptyNoSpace>> slug;
+  int a = 0;
+  int b = 0;
+};
+
 }  // namespace test_direct_json_codec
 
 // ===========================================================================
@@ -4153,6 +4197,158 @@ TEST(json, direct_candidate_j_cold_errors_and_packed_tables) {
       ASSERT_FALSE(r_bad.has_value());
       EXPECT_NE(r_bad.error().what().find("nope"), std::string::npos);
     }
+  }
+}
+
+TEST(json, direct_candidate_jb_root_driver_and_known_validators) {
+  using NonEmptyStr = rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+  using NonNegI64 = rfl::Validator<std::int64_t, rfl::Minimum<0>>;
+
+  // 1. InPlace table struct: ModeInPlace, ModeOpt, ModeSlot (Omittable), plus
+  // multi-validator pack exclusion (Maximum<10> still enforced).
+  {
+    const auto ok = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":7,"name":"obs","opt_count":0,"tag":"v1","bounded":10})");
+    ASSERT_TRUE(ok.has_value()) << ok.error().what();
+    EXPECT_EQ(ok->count.value(), 7);
+    ASSERT_TRUE(ok->name.has_value());
+    EXPECT_EQ(ok->name->value(), "obs");
+    ASSERT_TRUE(ok->opt_count.has_value());
+    EXPECT_EQ(ok->opt_count->value(), 0);
+    ASSERT_TRUE(ok->tag.has_value());
+    EXPECT_EQ(ok->tag.value().value(), "v1");
+    EXPECT_EQ(ok->bounded.value(), 10);
+
+    // Reversed key order + explicit nulls on optional validators.
+    const auto ok_rev = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"bounded":0,"opt_count":null,"name":null,"count":12})");
+    ASSERT_TRUE(ok_rev.has_value()) << ok_rev.error().what();
+    EXPECT_EQ(ok_rev->count.value(), 12);
+    EXPECT_FALSE(ok_rev->name.has_value());
+    EXPECT_FALSE(ok_rev->opt_count.has_value());
+    EXPECT_FALSE(ok_rev->tag.has_value());
+
+    // Empty string rejected with exact from_value error message.
+    const auto expected_empty_err = NonEmptyStr::from_value("").error().what();
+    const auto bad_empty = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":1,"name":"","bounded":1})");
+    ASSERT_FALSE(bad_empty.has_value());
+    EXPECT_NE(bad_empty.error().what().find(expected_empty_err),
+              std::string::npos);
+
+    // Negative int64 rejected with exact from_value error message.
+    const auto expected_neg_err = NonNegI64::from_value(-5).error().what();
+    const auto bad_neg = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":-5,"bounded":1})");
+    ASSERT_FALSE(bad_neg.has_value());
+    EXPECT_NE(bad_neg.error().what().find(expected_neg_err), std::string::npos);
+
+    // Omittable<NonEmptyStr> rejects explicit null; multi-validator rejects 11.
+    const auto bad_omit_null = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":1,"tag":null,"bounded":1})");
+    ASSERT_FALSE(bad_omit_null.has_value());
+    const auto bad_bounded = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":1,"bounded":11})");
+    ASSERT_FALSE(bad_bounded.has_value());
+
+    // Wrong JSON type, float, overflow, and -0 edge cases for NonEmptyStr and
+    // NonNegI64.
+    const auto bad_type_s = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":1,"name":123,"bounded":1})");
+    ASSERT_FALSE(bad_type_s.has_value());
+    EXPECT_NE(bad_type_s.error().what().find("Could not cast to string."),
+              std::string::npos);
+    const auto bad_type_i = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":"not_an_int","bounded":1})");
+    ASSERT_FALSE(bad_type_i.has_value());
+    EXPECT_NE(bad_type_i.error().what().find("Could not cast to int."),
+              std::string::npos);
+    const auto bad_float_i = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":1.5,"bounded":1})");
+    ASSERT_FALSE(bad_float_i.has_value());
+    EXPECT_NE(bad_float_i.error().what().find("Could not cast to int."),
+              std::string::npos);
+    const auto bad_neg_float_i = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":-1.5,"bounded":1})");
+    ASSERT_FALSE(bad_neg_float_i.has_value());
+    EXPECT_NE(bad_neg_float_i.error().what().find("Could not cast to int."),
+              std::string::npos);
+    const auto bad_overflow_i = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":9223372036854775808,"bounded":1})");
+    ASSERT_FALSE(bad_overflow_i.has_value());
+    EXPECT_NE(bad_overflow_i.error().what().find(
+                  "Integer is out of range for the target type."),
+              std::string::npos);
+    const auto bad_huge_i = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":999999999999999999999,"bounded":1})");
+    ASSERT_FALSE(bad_huge_i.has_value());
+    EXPECT_NE(bad_huge_i.error().what().find("Could not cast to int."),
+              std::string::npos);
+    const auto ok_neg_zero = rfl::json::read<CandJBValidatorsInPlace>(
+        R"({"count":-0,"bounded":0})");
+    ASSERT_TRUE(ok_neg_zero.has_value()) << ok_neg_zero.error().what();
+    EXPECT_EQ(ok_neg_zero->count.value(), 0);
+  }
+
+  // 2. Non-inplace table struct: ModeSlot + ModeSlotOpt + non-int NTTP
+  // thresholds (1UL, 0LL) + NoExtraFields + allow_comments root drivers.
+  {
+    const auto ok = rfl::json::read<CandJBValidatorsNonInPlace,
+                                    rfl::NoExtraFields>(
+        R"({"req_name":"hello","opt_name":null,"req_nonneg":0,"opt_nonneg":42,"ul_name":"u","ll_nonneg":9})");
+    ASSERT_TRUE(ok.has_value()) << ok.error().what();
+    EXPECT_EQ(ok->req_name.value(), "hello");
+    EXPECT_FALSE(ok->opt_name.has_value());
+    EXPECT_EQ(ok->req_nonneg.value(), 0);
+    ASSERT_TRUE(ok->opt_nonneg.has_value());
+    EXPECT_EQ(ok->opt_nonneg->value(), 42);
+    EXPECT_EQ(ok->ul_name.value(), "u");
+    EXPECT_EQ(ok->ll_nonneg.value(), 9);
+
+    const auto ok_comments = rfl::json::read<CandJBValidatorsNonInPlace,
+                                             rfl::NoExtraFields>(
+        R"(/*c*/{"ll_nonneg":1,"ul_name":"x","opt_nonneg":null,"req_nonneg":3,"opt_name":"y","req_name":"z"})",
+        rfl::json::allow_comments);
+    ASSERT_TRUE(ok_comments.has_value()) << ok_comments.error().what();
+    EXPECT_EQ(ok_comments->req_name.value(), "z");
+    ASSERT_TRUE(ok_comments->opt_name.has_value());
+    EXPECT_EQ(ok_comments->opt_name->value(), "y");
+    EXPECT_FALSE(ok_comments->opt_nonneg.has_value());
+
+    const auto bad_ul = rfl::json::read<CandJBValidatorsNonInPlace>(
+        R"({"req_name":"a","req_nonneg":0,"ul_name":"","ll_nonneg":0})");
+    ASSERT_FALSE(bad_ul.has_value());
+    EXPECT_NE(bad_ul.error().what().find("Size validation failed:"),
+              std::string::npos);
+
+    const auto bad_ll = rfl::json::read<CandJBValidatorsNonInPlace>(
+        R"({"req_name":"a","req_nonneg":0,"ul_name":"b","ll_nonneg":-1})");
+    ASSERT_FALSE(bad_ll.has_value());
+    EXPECT_NE(bad_ll.error().what().find("-1"), std::string::npos);
+
+    const auto bad_extra = rfl::json::read<CandJBValidatorsNonInPlace,
+                                           rfl::NoExtraFields>(
+        R"({"req_name":"a","req_nonneg":0,"ul_name":"b","ll_nonneg":0,"extra":1})");
+    ASSERT_FALSE(bad_extra.has_value());
+    EXPECT_NE(bad_extra.error().what().find("extra"), std::string::npos);
+  }
+
+  // 3. Derived validators inheriting Minimum<0> / Size<Minimum<1>> MUST NOT
+  // match built-in fast table/diag kinds.
+  {
+    const auto ok = rfl::json::read<CandJBDerivedValidators>(
+        R"({"even_id":4,"slug":"ok_slug","a":1,"b":2})");
+    ASSERT_TRUE(ok.has_value()) << ok.error().what();
+    const auto bad_odd = rfl::json::read<CandJBDerivedValidators>(
+        R"({"even_id":3,"slug":"ok","a":1,"b":2})");
+    ASSERT_FALSE(bad_odd.has_value());
+    EXPECT_NE(bad_odd.error().what().find("Must be nonnegative even"),
+              std::string::npos);
+    const auto bad_space = rfl::json::read<CandJBDerivedValidators>(
+        R"({"even_id":2,"slug":"has space","a":1,"b":2})");
+    ASSERT_FALSE(bad_space.has_value());
+    EXPECT_NE(bad_space.error().what().find("without spaces"),
+              std::string::npos);
   }
 }
 

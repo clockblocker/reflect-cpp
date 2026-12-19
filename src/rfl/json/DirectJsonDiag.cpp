@@ -23,6 +23,9 @@ Copyright (c) 2023-2026 Code17 GmbH
 #include <utility>
 #include <vector>
 
+#include "rfl/Size.hpp"
+#include "rfl/Validator.hpp"
+#include "rfl/comparisons.hpp"
 #include "rfl/internal/base64.hpp"
 #include "rfl/json/Raw.hpp"
 #include "rfl/json/internal/DirectGeneric.hpp"
@@ -442,31 +445,36 @@ RFL_COLD void finish_direct_read_error_struct_into_cold(
 
 namespace {
 
-template <bool _with_flags>
-inline bool read_direct_root_struct_driver_impl(
-    const DirectRootStructDriverDesc& _desc, void* const _target,
-    const std::string_view _sv, const std::string_view _raw_json,
-    const ReadFlag _flag, void* const _err_storage,
-    const bool _fresh_default) {
+using DirectNonEmptyStringValidator =
+    rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+using DirectNonNegI64Validator =
+    rfl::Validator<std::int64_t, rfl::Minimum<0>>;
+
+template <bool _no_extra>
+RFL_ALWAYS_INLINE bool read_direct_root_struct_driver_impl(
+    const DirectStructReadFieldsFn _read_fields_fn, void* const _target,
+    const std::string_view _sv, const DirectRootErrSink* const _err_sink,
+    const std::uint8_t _flags) {
   const parsing::VariantProbeSuspendGuard suspend_probe;
-  DirectRootStateGuard root_guard(!_with_flags);
+  DirectRootStateGuard root_guard(true);
   const char* const end = _sv.data() + _sv.size();
   const char* const start_p = skip_ws_fast(_sv.data(), end);
+  const bool can_fast_err = (_flags & kDirectRootFlagCanFastErr) != 0U;
+  const bool fresh_default = (_flags & kDirectRootFlagFreshDefault) != 0U;
 
   const char* p = nullptr;
   std::uint64_t missing_mask = 0ULL;
-  bool has_unused = false;
 
-  if (!_desc.no_extra_fields) {
+  if constexpr (!_no_extra) {
     DirectFastErrBasic fast_err{};
     DirectFastErrBasic* const fast_err_ptr =
-        _desc.can_fast_err ? &fast_err : nullptr;
+        can_fast_err ? &fast_err : nullptr;
     if (start_p < end && *start_p == '{') [[likely]] {
       const char* const body_p = skip_ws_fast(start_p + 1, end);
-      p = _desc.read_fields_fn(body_p, end, _target, 1, nullptr, fast_err_ptr,
-                               _desc.inplace && _fresh_default);
+      p = _read_fields_fn(body_p, end, _target, 1, nullptr, fast_err_ptr,
+                          fresh_default);
     }
-    if (_desc.can_fast_err) {
+    if (can_fast_err) {
       missing_mask = fast_err.missing_mask;
     }
     if (p) [[likely]] {
@@ -475,70 +483,99 @@ inline bool read_direct_root_struct_driver_impl(
         return true;
       }
     }
-    if constexpr (_with_flags) {
-      finish_direct_read_error_struct_flags_into_cold(
-          _err_storage, _desc.fill_diag_view, _desc.fail_fast,
-          _desc.can_fast_err, _sv, _raw_json, _flag, start_p, p, missing_mask,
-          nullptr);
-    } else {
-      finish_direct_read_error_struct_into_cold(
-          _err_storage, _desc.fill_diag_view, _desc.fail_fast,
-          _desc.can_fast_err, _sv, start_p, p, missing_mask, nullptr);
+    const bool fail_fast = (_flags & kDirectRootFlagFailFast) != 0U;
+    finish_direct_read_error_struct_into_cold(
+        _err_sink->err_storage, _err_sink->fill_diag_view, fail_fast,
+        can_fast_err, _sv, start_p, p, missing_mask, nullptr);
+    return false;
+  } else {
+    DirectFastErrNoExtra fast_err{};
+    DirectFastErrBasic* const fast_err_ptr =
+        can_fast_err ? static_cast<DirectFastErrBasic*>(&fast_err) : nullptr;
+    if (start_p < end && *start_p == '{') [[likely]] {
+      const char* const body_p = skip_ws_fast(start_p + 1, end);
+      p = _read_fields_fn(body_p, end, _target, 1, nullptr, fast_err_ptr,
+                          fresh_default);
     }
+    bool has_unused = false;
+    if (can_fast_err) {
+      missing_mask = fast_err.missing_mask;
+      has_unused = fast_err.has_unused_key;
+    }
+    if (p) [[likely]] {
+      p = skip_ws_fast(p, end);
+      if (p == end && !has_unused && missing_mask == 0ULL) [[likely]] {
+        return true;
+      }
+    }
+    const bool fail_fast = (_flags & kDirectRootFlagFailFast) != 0U;
+    const DirectFastErrNoExtra* const no_extra_ptr =
+        can_fast_err ? &fast_err : nullptr;
+    finish_direct_read_error_struct_into_cold(
+        _err_sink->err_storage, _err_sink->fill_diag_view, fail_fast,
+        can_fast_err, _sv, start_p, p, missing_mask, no_extra_ptr);
     return false;
   }
+}
+
+}  // namespace
+
+bool read_direct_root_struct_driver(
+    const DirectStructReadFieldsFn _read_fields_fn, void* const _target,
+    const char* const _data, const std::size_t _size,
+    const DirectRootErrSink* const _err_sink, const std::uint8_t _flags) {
+  return read_direct_root_struct_driver_impl<false>(
+      _read_fields_fn, _target, std::string_view(_data, _size), _err_sink,
+      _flags);
+}
+
+bool read_direct_root_struct_no_extra_driver(
+    const DirectStructReadFieldsFn _read_fields_fn, void* const _target,
+    const char* const _data, const std::size_t _size,
+    const DirectRootErrSink* const _err_sink, const std::uint8_t _flags) {
+  return read_direct_root_struct_driver_impl<true>(
+      _read_fields_fn, _target, std::string_view(_data, _size), _err_sink,
+      _flags);
+}
+
+RFL_COLD bool read_direct_root_struct_flags_driver(
+    const DirectStructReadFieldsFn _read_fields_fn, void* const _target,
+    const std::string_view _sv, const std::string_view _raw_json,
+    const ReadFlag _flag, const DirectRootErrSink* const _err_sink,
+    const std::uint8_t _flags, const bool _no_extra_fields) {
+  const parsing::VariantProbeSuspendGuard suspend_probe;
+  DirectRootStateGuard root_guard(false);
+  const char* const end = _sv.data() + _sv.size();
+  const char* const start_p = skip_ws_fast(_sv.data(), end);
+  const bool can_fast_err = (_flags & kDirectRootFlagCanFastErr) != 0U;
+  const bool fresh_default = (_flags & kDirectRootFlagFreshDefault) != 0U;
 
   DirectFastErrNoExtra fast_err{};
   DirectFastErrBasic* const fast_err_ptr =
-      _desc.can_fast_err ? static_cast<DirectFastErrBasic*>(&fast_err)
-                         : nullptr;
+      can_fast_err ? static_cast<DirectFastErrBasic*>(&fast_err) : nullptr;
+  const char* p = nullptr;
   if (start_p < end && *start_p == '{') [[likely]] {
     const char* const body_p = skip_ws_fast(start_p + 1, end);
-    p = _desc.read_fields_fn(body_p, end, _target, 1, nullptr, fast_err_ptr,
-                             _desc.inplace && _fresh_default);
+    p = _read_fields_fn(body_p, end, _target, 1, nullptr, fast_err_ptr,
+                        fresh_default);
   }
-  if (_desc.can_fast_err) {
-    missing_mask = fast_err.missing_mask;
-    has_unused = fast_err.has_unused_key;
-  }
+  const std::uint64_t missing_mask = can_fast_err ? fast_err.missing_mask : 0ULL;
+  const bool has_unused =
+      (_no_extra_fields && can_fast_err) ? fast_err.has_unused_key : false;
   if (p) [[likely]] {
     p = skip_ws_fast(p, end);
     if (p == end && !has_unused && missing_mask == 0ULL) [[likely]] {
       return true;
     }
   }
+  const bool fail_fast = (_flags & kDirectRootFlagFailFast) != 0U;
   const DirectFastErrNoExtra* const no_extra_ptr =
-      _desc.can_fast_err ? &fast_err : nullptr;
-  if constexpr (_with_flags) {
-    finish_direct_read_error_struct_flags_into_cold(
-        _err_storage, _desc.fill_diag_view, _desc.fail_fast, _desc.can_fast_err,
-        _sv, _raw_json, _flag, start_p, p, missing_mask, no_extra_ptr);
-  } else {
-    finish_direct_read_error_struct_into_cold(
-        _err_storage, _desc.fill_diag_view, _desc.fail_fast, _desc.can_fast_err,
-        _sv, start_p, p, missing_mask, no_extra_ptr);
-  }
+      (_no_extra_fields && can_fast_err) ? &fast_err : nullptr;
+  finish_direct_read_error_struct_flags_into_cold(
+      _err_sink->err_storage, _err_sink->fill_diag_view, fail_fast,
+      can_fast_err, _sv, _raw_json, _flag, start_p, p, missing_mask,
+      no_extra_ptr);
   return false;
-}
-
-}  // namespace
-
-bool read_direct_root_struct_driver(const DirectRootStructDriverDesc& _desc,
-                                    void* const _target,
-                                    const std::string_view _sv,
-                                    void* const _err_storage,
-                                    const bool _fresh_default) {
-  return read_direct_root_struct_driver_impl<false>(
-      _desc, _target, _sv, _sv, 0U, _err_storage, _fresh_default);
-}
-
-RFL_COLD bool read_direct_root_struct_flags_driver(
-    const DirectRootStructDriverDesc& _desc, void* const _target,
-    const std::string_view _sv, const std::string_view _raw_json,
-    const ReadFlag _flag, void* const _err_storage,
-    const bool _fresh_default) {
-  return read_direct_root_struct_driver_impl<true>(
-      _desc, _target, _sv, _raw_json, _flag, _err_storage, _fresh_default);
 }
 
 RFL_COLD void move_and_destroy_error_into_cold(
@@ -1086,6 +1123,79 @@ void store_null_opt_by_base(void* const _ptr, const std::uint8_t _mode,
   }
 }
 
+RFL_NOINLINE const char* read_known_validator_field(
+    const char* const _p, const char* const _end, void* const _fptr,
+    const std::uint8_t _tag) {
+  if (_tag <
+          static_cast<std::uint8_t>(
+              DirectJsonKnownValidatorTag::NonEmptyStringInPlace) ||
+      _tag > static_cast<std::uint8_t>(
+                 DirectJsonKnownValidatorTag::NonNegI64SlotOpt)) [[unlikely]] {
+    return nullptr;
+  }
+  const auto idx = static_cast<std::uint8_t>(
+      _tag - static_cast<std::uint8_t>(
+                 DirectJsonKnownValidatorTag::NonEmptyStringInPlace));
+  const auto mode = static_cast<std::uint8_t>(idx & 0x03U);
+  if (idx < 4U) [[likely]] {
+    if ((mode & 1U) != 0U && _p < _end && *_p == 'n' &&
+        static_cast<std::size_t>(_end - _p) >= 4U &&
+        std::memcmp(_p, "null", 4U) == 0) [[unlikely]] {
+      store_null_opt_typed<DirectNonEmptyStringValidator>(_fptr, mode);
+      return _p + 4;
+    }
+    std::string tmp;
+    const char* const next = scan_string_into_fast(_p, _end, tmp);
+    if (!next || tmp.empty()) [[unlikely]] {
+      return nullptr;
+    }
+    if (mode == 0U) {
+      (void)DirectNonEmptyStringValidator::assign_validated_fast(
+          *static_cast<DirectNonEmptyStringValidator*>(_fptr), std::move(tmp));
+    } else if (mode != 3U) {
+      (void)DirectNonEmptyStringValidator::emplace_validated_fast(
+          *static_cast<std::optional<DirectNonEmptyStringValidator>*>(_fptr),
+          std::move(tmp));
+    } else {
+      auto& inner =
+          static_cast<
+              std::optional<std::optional<DirectNonEmptyStringValidator>>*>(
+              _fptr)
+              ->emplace();
+      (void)DirectNonEmptyStringValidator::emplace_validated_fast(
+          inner, std::move(tmp));
+    }
+    return next;
+  }
+  if ((mode & 1U) != 0U && _p < _end && *_p == 'n' &&
+      static_cast<std::size_t>(_end - _p) >= 4U &&
+      std::memcmp(_p, "null", 4U) == 0) [[unlikely]] {
+    store_null_opt_typed<DirectNonNegI64Validator>(_fptr, mode);
+    return _p + 4;
+  }
+  std::int64_t iv = 0;
+  const char* const next = read_int_direct_inline(_p, _end, iv);
+  if (!next || iv < 0) [[unlikely]] {
+    return nullptr;
+  }
+  if (mode == 0U) {
+    (void)DirectNonNegI64Validator::assign_validated_fast(
+        *static_cast<DirectNonNegI64Validator*>(_fptr), std::move(iv));
+  } else if (mode != 3U) {
+    (void)DirectNonNegI64Validator::emplace_validated_fast(
+        *static_cast<std::optional<DirectNonNegI64Validator>*>(_fptr),
+        std::move(iv));
+  } else {
+    auto& inner =
+        static_cast<
+            std::optional<std::optional<DirectNonNegI64Validator>>*>(_fptr)
+            ->emplace();
+    (void)DirectNonNegI64Validator::emplace_validated_fast(inner,
+                                                           std::move(iv));
+  }
+  return next;
+}
+
 RFL_COLD RFL_NOINLINE DirectNextFieldResult resolve_plan_key_slow_fallback_cold(
     const DirectJsonReadStructPlan& _plan,
     const DirectJsonReadFieldDesc* const _fields, const char* const _key_blob,
@@ -1288,7 +1398,11 @@ DirectJsonTableReadResult read_json_struct_table_ext(
       void* const fptr = _field_ptrs[uidx];
 
       if (raw_kind == static_cast<std::uint8_t>(DirectJsonFieldKind::Custom)) {
-        p = desc.custom_fn(p, _end, fptr, _depth);
+        if (desc.custom_fn) [[likely]] {
+          p = desc.custom_fn(p, _end, fptr, _depth);
+        } else {
+          p = read_known_validator_field(p, _end, fptr, desc.lit_len);
+        }
       } else if (raw_kind == static_cast<std::uint8_t>(
                                  DirectJsonFieldKind::SingleLiteral)) {
         const std::size_t llen = desc.lit_len;
@@ -1909,6 +2023,57 @@ RFL_COLD const char* diag_tuple_cold(
 
 namespace {
 
+RFL_COLD const char* diag_non_empty_string_cold(
+    const char* const _p, const char* const _end, DirectDiagCtx& _ctx,
+    const int _depth, std::optional<Error>& _err_out) {
+  std::string s;
+  const char* const next = scan_string_into_fast(_p, _end, s);
+  if (!next) {
+    return diag_string_cold(_p, _end, _ctx, _depth, _err_out);
+  }
+  if (s.empty()) {
+    _err_out.emplace(Error(
+        "Size validation failed: Value expected to be greater than or equal to "
+        "1, but got 0."));
+  }
+  return next;
+}
+
+RFL_COLD const char* diag_opt_non_empty_string_cold(
+    const char* const _p, const char* const _end, DirectDiagCtx& _ctx,
+    const int _depth, std::optional<Error>& _err_out) {
+  return diag_nullable_cold(_p, _end, &diag_non_empty_string_cold, _ctx, _depth,
+                            _err_out);
+}
+
+RFL_COLD const char* diag_non_neg_i64_cold(const char* const _p,
+                                           const char* const _end,
+                                           DirectDiagCtx& _ctx,
+                                           const int _depth,
+                                           std::optional<Error>& _err_out) {
+  const char* const next = diag_i64_cold(_p, _end, _ctx, _depth, _err_out);
+  if (!next || _err_out.has_value()) {
+    return next;
+  }
+  std::int64_t iv = 0;
+  if (_p < _end && *_p == '-' && read_int_direct(_p, _end, iv) == next &&
+      iv < 0) {
+    std::string msg =
+        "Value expected to be greater than or equal to 0, but got ";
+    msg += std::to_string(iv);
+    msg.push_back('.');
+    _err_out.emplace(std::move(msg));
+  }
+  return next;
+}
+
+RFL_COLD const char* diag_opt_non_neg_i64_cold(
+    const char* const _p, const char* const _end, DirectDiagCtx& _ctx,
+    const int _depth, std::optional<Error>& _err_out) {
+  return diag_nullable_cold(_p, _end, &diag_non_neg_i64_cold, _ctx, _depth,
+                            _err_out);
+}
+
 RFL_COLD DirectDiagFn resolve_diag_field_fn(
     const char* const _field_kinds, const DirectDiagFn* const _custom_fns,
     const std::size_t _uidx) noexcept {
@@ -1963,6 +2128,14 @@ RFL_COLD DirectDiagFn resolve_diag_field_fn(
       return &diag_opt_u32_cold;
     case DirectDiagFieldKind::OptU64:
       return &diag_opt_u64_cold;
+    case DirectDiagFieldKind::NonEmptyString:
+      return &diag_non_empty_string_cold;
+    case DirectDiagFieldKind::OptNonEmptyString:
+      return &diag_opt_non_empty_string_cold;
+    case DirectDiagFieldKind::NonNegI64:
+      return &diag_non_neg_i64_cold;
+    case DirectDiagFieldKind::OptNonNegI64:
+      return &diag_opt_non_neg_i64_cold;
     default:
       return nullptr;
   }

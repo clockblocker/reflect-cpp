@@ -106,38 +106,26 @@ RFL_COLD Result<rfl::internal::wrap_in_rfl_array_t<T>> read_dom_fallback(
   return Parser<T, Processors<Ps...>>::read(r, InputVarType(doc.root));
 }
 
-template <class T, class ReaderProcessors>
-struct DirectRootStructDescHolder {
-  using ReaderT = DirectJsonReader<ReaderProcessors>;
-  using DiagT = DirectJsonDiag<ReaderProcessors>;
-  static constexpr bool kInplace =
-      rfl::internal::direct::is_default_init_safe<T>();
-  static constinit const DirectRootStructDriverDesc kDesc;
-};
-
-template <class T, class ReaderProcessors>
-inline constinit const DirectRootStructDriverDesc
-    DirectRootStructDescHolder<T, ReaderProcessors>::kDesc{
-        &ReaderT::template read_struct_fields<kInplace, T>,
-        &DiagT::template fill_struct_diag_view<T>,
-        ReaderT::kFailFast,
-        ReaderT::template kCanFastErr<T>,
-        ReaderT::kNoExtraFields,
-        kInplace,
-    };
-
 #ifndef REFLECTCPP_USE_STD_EXPECTED
 template <class T, class ReaderProcessors, bool _with_flags>
 RFL_ALWAYS_INLINE Result<T> read_direct_root_struct(
     const std::string_view _sv, const std::string_view _raw_json,
     const ReadFlag _flag) {
   using Builder = rfl::internal::cpp20::ResultBuilderAccess;
+  using ReaderT = DirectJsonReader<ReaderProcessors>;
+  using DiagT = DirectJsonDiag<ReaderProcessors>;
   Result<T> res = Builder::make_uninit<T>();
   alignas(Error) unsigned char err_buf[sizeof(Error)];
+  const DirectRootErrSink err_sink{
+      err_buf,
+      &DiagT::template fill_struct_diag_view<T>,
+  };
   constexpr bool kInplace = rfl::internal::direct::is_default_init_safe<T>();
+  constexpr std::uint8_t kBaseFlags = static_cast<std::uint8_t>(
+      (ReaderT::kFailFast ? kDirectRootFlagFailFast : 0U) |
+      (ReaderT::template kCanFastErr<T> ? kDirectRootFlagCanFastErr : 0U));
   bool ok = false;
   if constexpr (kInplace) {
-    using ReaderT = DirectJsonReader<ReaderProcessors>;
     bool fresh_default = false;
     if constexpr (std::is_trivially_default_constructible_v<T>) {
       T* const obj = ::new (Builder::raw_storage(res)) T();
@@ -156,15 +144,21 @@ RFL_ALWAYS_INLINE Result<T> read_direct_root_struct(
         fresh_default = ReaderT::fresh_default_flag(*obj);
       }
     }
+    const std::uint8_t flags = static_cast<std::uint8_t>(
+        kBaseFlags | (fresh_default ? kDirectRootFlagFreshDefault : 0U));
     if constexpr (_with_flags) {
       ok = read_direct_root_struct_flags_driver(
-          DirectRootStructDescHolder<T, ReaderProcessors>::kDesc,
-          Builder::raw_storage(res), _sv, _raw_json, _flag, err_buf,
-          fresh_default);
+          &ReaderT::template read_struct_fields<true, T>,
+          Builder::raw_storage(res), _sv, _raw_json, _flag, &err_sink, flags,
+          ReaderT::kNoExtraFields);
+    } else if constexpr (ReaderT::kNoExtraFields) {
+      ok = read_direct_root_struct_no_extra_driver(
+          &ReaderT::template read_struct_fields<true, T>,
+          Builder::raw_storage(res), _sv.data(), _sv.size(), &err_sink, flags);
     } else {
       ok = read_direct_root_struct_driver(
-          DirectRootStructDescHolder<T, ReaderProcessors>::kDesc,
-          Builder::raw_storage(res), _sv, err_buf, fresh_default);
+          &ReaderT::template read_struct_fields<true, T>,
+          Builder::raw_storage(res), _sv.data(), _sv.size(), &err_sink, flags);
     }
   } else {
     rfl::internal::direct::DirectRawSlotBase raw_slot{
@@ -180,12 +174,19 @@ RFL_ALWAYS_INLINE Result<T> read_direct_root_struct(
     } adopt_guard{res, raw_slot};
     if constexpr (_with_flags) {
       ok = read_direct_root_struct_flags_driver(
-          DirectRootStructDescHolder<T, ReaderProcessors>::kDesc,
-          static_cast<void*>(&raw_slot), _sv, _raw_json, _flag, err_buf);
+          &ReaderT::template read_struct_fields<false, T>,
+          static_cast<void*>(&raw_slot), _sv, _raw_json, _flag, &err_sink,
+          kBaseFlags, ReaderT::kNoExtraFields);
+    } else if constexpr (ReaderT::kNoExtraFields) {
+      ok = read_direct_root_struct_no_extra_driver(
+          &ReaderT::template read_struct_fields<false, T>,
+          static_cast<void*>(&raw_slot), _sv.data(), _sv.size(), &err_sink,
+          kBaseFlags);
     } else {
       ok = read_direct_root_struct_driver(
-          DirectRootStructDescHolder<T, ReaderProcessors>::kDesc,
-          static_cast<void*>(&raw_slot), _sv, err_buf);
+          &ReaderT::template read_struct_fields<false, T>,
+          static_cast<void*>(&raw_slot), _sv.data(), _sv.size(), &err_sink,
+          kBaseFlags);
     }
   }
   if (ok) [[likely]] {

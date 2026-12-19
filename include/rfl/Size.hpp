@@ -88,6 +88,17 @@ struct FastBuiltinValidator<Size<V>> {
   }
 };
 
+template <class V>
+struct FastBuiltinConstraintKind<Size<V>> {
+  static constexpr BuiltinConstraintKind value =
+      (FastBuiltinConstraintKind<V>::value == BuiltinConstraintKind::MinOneInt)
+          ? BuiltinConstraintKind::SizeMinOneInt
+      : (FastBuiltinConstraintKind<V>::value ==
+         BuiltinConstraintKind::MinOneOther)
+          ? BuiltinConstraintKind::SizeMinOneOther
+          : BuiltinConstraintKind::None;
+};
+
 }  // namespace internal
 
 }  // namespace rfl

@@ -24,6 +24,7 @@
 #include "../../Generic.hpp"
 #include "../../atomic/is_atomic.hpp"
 #include "../../enums.hpp"
+#include "../../internal/FastBuiltinValidator.hpp"
 #include "../../internal/HasFromReflectionMethod.hpp"
 #include "../../internal/default_if_missing_v.hpp"
 #include "../../internal/default_tag.hpp"
@@ -96,6 +97,10 @@ enum class DirectDiagFieldKind : std::uint8_t {
   OptI64 = 21,
   OptU32 = 22,
   OptU64 = 23,
+  NonEmptyString = 24,
+  OptNonEmptyString = 25,
+  NonNegI64 = 26,
+  OptNonNegI64 = 27,
   CustomBase = 0x80U,
 };
 
@@ -149,13 +154,16 @@ using DirectStructReadFieldsFn = const char* (*)(
 
 using DirectFillDiagViewFn = void (*)(DirectDiagStructView& _out) noexcept;
 
-struct DirectRootStructDriverDesc {
-  DirectStructReadFieldsFn read_fields_fn;
+inline constexpr std::uint8_t kDirectRootFlagFailFast = 1U << 0;
+inline constexpr std::uint8_t kDirectRootFlagCanFastErr = 1U << 1;
+inline constexpr std::uint8_t kDirectRootFlagFreshDefault = 1U << 2;
+
+/// Stack-only cold error sink passed to root struct drivers. Neither field is
+/// read on the success path, eliminating static per-root descriptor tables and
+/// their PIE relocations.
+struct DirectRootErrSink {
+  void* err_storage;
   DirectFillDiagViewFn fill_diag_view;
-  bool fail_fast;
-  bool can_fast_err;
-  bool no_extra_fields;
-  bool inplace;
 };
 
 struct DirectReadErrorMeta {
@@ -215,15 +223,22 @@ RFL_API RFL_COLD void finish_direct_read_error_struct_flags_into_cold(
 /// `VariantProbeSuspendGuard`, `DirectRootStateGuard`, leading/trailing
 /// whitespace skip, opening `{` check, `read_fields_fn`, and cold error
 /// finalization out-of-line so TLS guards stay live across finalization and
-/// diagnostics without per-type destroyer thunks.
+/// diagnostics without per-type destroyer thunks or static descriptor tables.
 RFL_API bool read_direct_root_struct_driver(
-    const DirectRootStructDriverDesc& _desc, void* _target,
-    std::string_view _sv, void* _err_storage, bool _fresh_default = false);
+    DirectStructReadFieldsFn _read_fields_fn, void* _target, const char* _data,
+    std::size_t _size, const DirectRootErrSink* _err_sink,
+    std::uint8_t _flags);
+
+RFL_API bool read_direct_root_struct_no_extra_driver(
+    DirectStructReadFieldsFn _read_fields_fn, void* _target, const char* _data,
+    std::size_t _size, const DirectRootErrSink* _err_sink,
+    std::uint8_t _flags);
 
 RFL_API RFL_COLD bool read_direct_root_struct_flags_driver(
-    const DirectRootStructDriverDesc& _desc, void* _target,
+    DirectStructReadFieldsFn _read_fields_fn, void* _target,
     std::string_view _sv, std::string_view _raw_json, ReadFlag _flag,
-    void* _err_storage, bool _fresh_default = false);
+    const DirectRootErrSink* _err_sink, std::uint8_t _flags,
+    bool _no_extra_fields);
 
 RFL_API RFL_COLD void move_and_destroy_error_into_cold(
     void* _dst_storage, void* _src_storage) noexcept;
@@ -1022,6 +1037,28 @@ struct DirectJsonDiag {
         return DirectDiagFieldKind::Bytestring;
       } else if constexpr (std::is_same_v<U, Generic>) {
         return DirectDiagFieldKind::Generic;
+      } else if constexpr ((rfl::internal::DirectKnownValidatorTrait<U>::value ==
+                                rfl::internal::DirectKnownValidatorKind::
+                                    NonEmptyString ||
+                            rfl::internal::DirectKnownValidatorTrait<U>::value ==
+                                rfl::internal::DirectKnownValidatorKind::
+                                    NonEmptyStringDiagOnly) &&
+                           !Reader::template has_custom_constructor<
+                               std::string> &&
+                           !direct::has_effective_read_reflector_v<
+                               std::string>) {
+        return DirectDiagFieldKind::NonEmptyString;
+      } else if constexpr ((rfl::internal::DirectKnownValidatorTrait<U>::value ==
+                                rfl::internal::DirectKnownValidatorKind::
+                                    NonNegI64 ||
+                            rfl::internal::DirectKnownValidatorTrait<U>::value ==
+                                rfl::internal::DirectKnownValidatorKind::
+                                    NonNegI64DiagOnly) &&
+                           !Reader::template has_custom_constructor<
+                               std::int64_t> &&
+                           !direct::has_effective_read_reflector_v<
+                               std::int64_t>) {
+        return DirectDiagFieldKind::NonNegI64;
       } else if constexpr (direct::is_wrapper_v<U> ||
                            direct::is_omittable_v<U> ||
                            direct::is_present_v<U> ||
@@ -1054,6 +1091,24 @@ struct DirectJsonDiag {
                                std::is_unsigned_v<Inner> &&
                                sizeof(Inner) == 8) {
             return DirectDiagFieldKind::OptU64;
+          } else if constexpr (
+              (rfl::internal::DirectKnownValidatorTrait<Inner>::value ==
+                   rfl::internal::DirectKnownValidatorKind::NonEmptyString ||
+               rfl::internal::DirectKnownValidatorTrait<Inner>::value ==
+                   rfl::internal::DirectKnownValidatorKind::
+                       NonEmptyStringDiagOnly) &&
+              !Reader::template has_custom_constructor<std::string> &&
+              !direct::has_effective_read_reflector_v<std::string>) {
+            return DirectDiagFieldKind::OptNonEmptyString;
+          } else if constexpr (
+              (rfl::internal::DirectKnownValidatorTrait<Inner>::value ==
+                   rfl::internal::DirectKnownValidatorKind::NonNegI64 ||
+               rfl::internal::DirectKnownValidatorTrait<Inner>::value ==
+                   rfl::internal::DirectKnownValidatorKind::
+                       NonNegI64DiagOnly) &&
+              !Reader::template has_custom_constructor<std::int64_t> &&
+              !direct::has_effective_read_reflector_v<std::int64_t>) {
+            return DirectDiagFieldKind::OptNonNegI64;
           } else {
             return DirectDiagFieldKind::CustomBase;
           }
