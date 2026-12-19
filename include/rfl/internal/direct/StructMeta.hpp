@@ -1201,28 +1201,61 @@ inline std::optional<std::string_view> lookup_enum_single_wire_name(
     constexpr std::uint64_t kSpan = static_cast<std::uint64_t>(kMinMax.second) -
                                     static_cast<std::uint64_t>(kMinMax.first);
     if constexpr (kSpan < 256ULL) {
-      static constexpr auto kLut = []() consteval {
-        std::array<std::string_view, static_cast<std::size_t>(kSpan) + 1U>
-            lut{};
+      constexpr std::size_t kLutSlots = static_cast<std::size_t>(kSpan) + 1U;
+      constexpr std::size_t kLutBlobBytes = []() consteval {
+        std::size_t tot = 0U;
+        std::array<bool, kLutSlots> seen{};
         for (const auto& kv : kArr) {
           const auto idx = static_cast<std::size_t>(
               static_cast<std::uint64_t>(
                   static_cast<Wide>(static_cast<Underlying>(kv.second))) -
               static_cast<std::uint64_t>(kMinMax.first));
-          if (lut[idx].empty()) lut[idx] = kv.first;
+          if (!seen[idx] && !kv.first.empty()) {
+            seen[idx] = true;
+            tot += kv.first.size();
+          }
         }
-        return lut;
+        return tot;
       }();
-      const Wide v = static_cast<Wide>(static_cast<Underlying>(_enum));
-      if (v >= kMinMax.first && v <= kMinMax.second) [[likely]] {
-        const auto idx =
-            static_cast<std::size_t>(static_cast<std::uint64_t>(v) -
-                                     static_cast<std::uint64_t>(kMinMax.first));
-        if (!kLut[idx].empty()) [[likely]] {
-          return kLut[idx];
+      if constexpr (kLutBlobBytes <= 65535U) {
+        struct PackedEnumLut {
+          std::array<std::uint16_t, kLutSlots> off{};
+          std::array<std::uint16_t, kLutSlots> len{};
+          char blob[kLutBlobBytes > 0U ? kLutBlobBytes : 1U]{};
+        };
+        static constexpr PackedEnumLut kLut = []() consteval {
+          PackedEnumLut out{};
+          std::size_t pos = 0U;
+          for (const auto& kv : kArr) {
+            const auto idx = static_cast<std::size_t>(
+                static_cast<std::uint64_t>(
+                    static_cast<Wide>(static_cast<Underlying>(kv.second))) -
+                static_cast<std::uint64_t>(kMinMax.first));
+            if (out.len[idx] == 0U && !kv.first.empty()) {
+              out.off[idx] = static_cast<std::uint16_t>(pos);
+              out.len[idx] = static_cast<std::uint16_t>(kv.first.size());
+              for (const char c : kv.first) out.blob[pos++] = c;
+            }
+          }
+          return out;
+        }();
+        const Wide v = static_cast<Wide>(static_cast<Underlying>(_enum));
+        if (v >= kMinMax.first && v <= kMinMax.second) [[likely]] {
+          const auto idx = static_cast<std::size_t>(
+              static_cast<std::uint64_t>(v) -
+              static_cast<std::uint64_t>(kMinMax.first));
+          const std::size_t l = kLut.len[idx];
+          if (l != 0U) [[likely]] {
+            return std::string_view(kLut.blob + kLut.off[idx], l);
+          }
         }
+        return std::nullopt;
+      } else {
+        for (const auto& kv : kArr) {
+          if (kv.second == _enum) return kv.first;
+        }
+        return std::nullopt;
       }
-      return std::nullopt;
     } else {
       for (const auto& kv : kArr) {
         if (kv.second == _enum) return kv.first;

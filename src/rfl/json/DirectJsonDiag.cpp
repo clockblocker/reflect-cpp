@@ -116,10 +116,43 @@ RFL_COLD Error diag_root_cold(const std::string_view _json_str,
 
 namespace {
 
+struct DecodedDiagBlob {
+  std::uint64_t req_lo;
+  std::uint64_t req_hi;
+  std::uint16_t n;
+  std::uint16_t table_mask;
+  std::int16_t pos_extra;
+  std::uint8_t flags;
+  const char* field_kinds;
+  const void* packed_names;
+};
+
+inline DecodedDiagBlob decode_diag_blob(const char* const _blob) noexcept {
+  const std::uint64_t req_lo =
+      rfl::internal::packed_names_detail::load_u64_le(_blob);
+  const std::uint64_t req_hi =
+      rfl::internal::packed_names_detail::load_u64_le(_blob + 8U);
+  const std::uint16_t n =
+      rfl::internal::packed_names_detail::load_u16_le(_blob + 16U);
+  const std::uint16_t table_mask =
+      rfl::internal::packed_names_detail::load_u16_le(_blob + 18U);
+  const std::int16_t pos_extra = static_cast<std::int16_t>(
+      rfl::internal::packed_names_detail::load_u16_le(_blob + 20U));
+  const auto flags = static_cast<std::uint8_t>(_blob[22]);
+  const bool has_packed = (_blob[23] != 0);
+  const char* const kinds = _blob + kDirectDiagBlobHeaderBytes;
+  const void* const packed =
+      has_packed ? static_cast<const void*>(_blob + kDirectDiagBlobHeaderBytes +
+                                            static_cast<std::size_t>(n))
+                 : nullptr;
+  return DecodedDiagBlob{req_lo, req_hi, n,     table_mask,
+                         pos_extra, flags, kinds, packed};
+}
+
 RFL_COLD Error diag_root_struct_impl(const std::string_view _json_str,
                                      const ReadFlag _flag,
                                      const bool _fail_fast,
-                                     const DirectDiagStructDesc& _desc) {
+                                     const DirectDiagStructView& _view) {
   std::string err_msg;
   std::string pre_storage;
   std::string_view sv = _json_str;
@@ -138,7 +171,7 @@ RFL_COLD Error diag_root_struct_impl(const std::string_view _json_str,
   const char* const p = skip_ws_fast(sv.data(), end);
   DirectDiagCtx ctx{_fail_fast};
   std::optional<Error> err;
-  (void)diag_struct_cold(p, end, _desc, nullptr, ctx, 0, err);
+  (void)diag_struct_cold(p, end, _view, nullptr, ctx, 0, err);
   if (err.has_value()) {
     return std::move(*err);
   }
@@ -146,8 +179,8 @@ RFL_COLD Error diag_root_struct_impl(const std::string_view _json_str,
 }
 
 RFL_COLD Error finish_direct_read_error_common_cold(
-    const DirectDiagFn _diag_fn, const DirectDiagStructDesc* const _struct_desc,
-    const std::string_view* const _names, const std::size_t _n_fields,
+    const DirectDiagFn _diag_fn, const DirectDiagStructView* const _struct_view,
+    const void* const _packed_names, const std::size_t _n_fields,
     const bool _fail_fast, const bool _no_extra_fields,
     const bool _has_default, const std::string_view _sv,
     const std::string_view _raw_json, const ReadFlag _flag,
@@ -155,8 +188,8 @@ RFL_COLD Error finish_direct_read_error_common_cold(
     const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
   auto run_diag = [&]() -> Error {
-    if (_struct_desc != nullptr) {
-      return diag_root_struct_impl(_raw_json, _flag, _fail_fast, *_struct_desc);
+    if (_struct_view != nullptr) {
+      return diag_root_struct_impl(_raw_json, _flag, _fail_fast, *_struct_view);
     }
     return diag_root_cold(_raw_json, _flag, _fail_fast, _diag_fn);
   };
@@ -192,13 +225,14 @@ RFL_COLD Error finish_direct_read_error_common_cold(
     if (_fail_fast && !_has_default && !_no_extra_err->using_vec) {
       return Error::make_lazy_unused_field(_no_extra_err->inline_views[0]);
     }
-    return finalize_no_extra_error_cold(*_no_extra_err, _names, _n_fields,
-                                        _has_default);
+    return finalize_no_extra_error_cold(*_no_extra_err, _packed_names,
+                                        _n_fields, _has_default);
   }
   if (_missing_mask != 0ULL) {
     const std::uint64_t mask =
         _fail_fast ? (_missing_mask & (~_missing_mask + 1ULL)) : _missing_mask;
-    return Error::make_lazy_missing_fields(_names, _n_fields, mask);
+    return Error::make_lazy_missing_fields_packed(_packed_names, _n_fields,
+                                                  mask);
   }
   return run_diag();
 }
@@ -235,7 +269,7 @@ RFL_COLD void DirectFastErrNoExtra::record_unused_owned_cold(
 }
 
 RFL_COLD Error finalize_no_extra_error_cold(
-    const DirectFastErrNoExtra& _fe, const std::string_view* const _names,
+    const DirectFastErrNoExtra& _fe, const void* const _packed_names,
     const std::size_t _n, const bool _with_default) {
   const std::size_t key_cnt = _fe.using_vec
                                   ? _fe.extra_keys->size()
@@ -315,7 +349,10 @@ RFL_COLD Error finalize_no_extra_error_cold(
   while (m != 0ULL) {
     const auto i = static_cast<std::size_t>(std::countr_zero(m));
     m &= (m - 1ULL);
-    if (i < _n) append_one(_names[i], "Field named '", "' not found.");
+    if (i < _n) {
+      append_one(rfl::internal::packed_field_name(_packed_names, i),
+                 "Field named '", "' not found.");
+    }
   }
 
   if (total > kErrLimit) {
@@ -333,9 +370,9 @@ RFL_COLD Error finish_direct_read_error_flags_cold(
     const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
   return finish_direct_read_error_common_cold(
-      _meta.diag_fn, nullptr, _meta.names, _meta.n_fields, _meta.fail_fast,
-      _meta.no_extra_fields, _meta.has_default, _sv, _raw_json, _flag, _start_p,
-      _end_p, _missing_mask, _no_extra_err);
+      _meta.diag_fn, nullptr, _meta.packed_names, _meta.n_fields,
+      _meta.fail_fast, _meta.no_extra_fields, _meta.has_default, _sv, _raw_json,
+      _flag, _start_p, _end_p, _missing_mask, _no_extra_err);
 }
 
 RFL_COLD Error finish_direct_read_error_cold(
@@ -344,9 +381,9 @@ RFL_COLD Error finish_direct_read_error_cold(
     const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
   return finish_direct_read_error_common_cold(
-      _meta.diag_fn, nullptr, _meta.names, _meta.n_fields, _meta.fail_fast,
-      _meta.no_extra_fields, _meta.has_default, _sv, _sv, 0U, _start_p, _end_p,
-      _missing_mask, _no_extra_err);
+      _meta.diag_fn, nullptr, _meta.packed_names, _meta.n_fields,
+      _meta.fail_fast, _meta.no_extra_fields, _meta.has_default, _sv, _sv, 0U,
+      _start_p, _end_p, _missing_mask, _no_extra_err);
 }
 
 RFL_COLD void finish_direct_read_error_flags_into_cold(
@@ -356,9 +393,9 @@ RFL_COLD void finish_direct_read_error_flags_into_cold(
     const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
   ::new (_err_storage) Error(finish_direct_read_error_common_cold(
-      _meta.diag_fn, nullptr, _meta.names, _meta.n_fields, _meta.fail_fast,
-      _meta.no_extra_fields, _meta.has_default, _sv, _raw_json, _flag, _start_p,
-      _end_p, _missing_mask, _no_extra_err));
+      _meta.diag_fn, nullptr, _meta.packed_names, _meta.n_fields,
+      _meta.fail_fast, _meta.no_extra_fields, _meta.has_default, _sv, _raw_json,
+      _flag, _start_p, _end_p, _missing_mask, _no_extra_err));
 }
 
 RFL_COLD void finish_direct_read_error_into_cold(
@@ -367,40 +404,40 @@ RFL_COLD void finish_direct_read_error_into_cold(
     const char* const _end_p, const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
   ::new (_err_storage) Error(finish_direct_read_error_common_cold(
-      _meta.diag_fn, nullptr, _meta.names, _meta.n_fields, _meta.fail_fast,
-      _meta.no_extra_fields, _meta.has_default, _sv, _sv, 0U, _start_p, _end_p,
-      _missing_mask, _no_extra_err));
+      _meta.diag_fn, nullptr, _meta.packed_names, _meta.n_fields,
+      _meta.fail_fast, _meta.no_extra_fields, _meta.has_default, _sv, _sv, 0U,
+      _start_p, _end_p, _missing_mask, _no_extra_err));
 }
 
 RFL_COLD void finish_direct_read_error_struct_flags_into_cold(
-    void* const _err_storage, const DirectDiagStructDesc& _desc,
+    void* const _err_storage, const DirectFillDiagViewFn _fill_diag_view,
     const bool _fail_fast, const bool _can_fast_err, const std::string_view _sv,
     const std::string_view _raw_json, const ReadFlag _flag,
     const char* const _start_p, const char* const _end_p,
     const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
+  DirectDiagStructView diag{};
+  _fill_diag_view(diag);
+  const DecodedDiagBlob b = decode_diag_blob(diag.diag_blob);
+  const bool no_extra = (b.flags & kDirectDiagNoExtraFields) != 0U;
+  const bool has_default =
+      (b.flags & (kDirectDiagDefaultIfMissing | kDirectDiagHasDefaultVal)) != 0U;
   ::new (_err_storage) Error(finish_direct_read_error_common_cold(
-      nullptr, &_desc, _can_fast_err ? _desc.names : nullptr,
-      _can_fast_err ? _desc.n : 0U, _fail_fast,
-      _can_fast_err ? _desc.no_extra_fields : false,
-      _can_fast_err ? (_desc.default_if_missing || _desc.has_default_val)
-                    : false,
+      nullptr, &diag, _can_fast_err ? b.packed_names : nullptr,
+      _can_fast_err ? static_cast<std::size_t>(b.n) : 0U, _fail_fast,
+      _can_fast_err ? no_extra : false, _can_fast_err ? has_default : false,
       _sv, _raw_json, _flag, _start_p, _end_p, _missing_mask, _no_extra_err));
 }
 
 RFL_COLD void finish_direct_read_error_struct_into_cold(
-    void* const _err_storage, const DirectDiagStructDesc& _desc,
+    void* const _err_storage, const DirectFillDiagViewFn _fill_diag_view,
     const bool _fail_fast, const bool _can_fast_err, const std::string_view _sv,
     const char* const _start_p, const char* const _end_p,
     const std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* const _no_extra_err) {
-  ::new (_err_storage) Error(finish_direct_read_error_common_cold(
-      nullptr, &_desc, _can_fast_err ? _desc.names : nullptr,
-      _can_fast_err ? _desc.n : 0U, _fail_fast,
-      _can_fast_err ? _desc.no_extra_fields : false,
-      _can_fast_err ? (_desc.default_if_missing || _desc.has_default_val)
-                    : false,
-      _sv, _sv, 0U, _start_p, _end_p, _missing_mask, _no_extra_err));
+  finish_direct_read_error_struct_flags_into_cold(
+      _err_storage, _fill_diag_view, _fail_fast, _can_fast_err, _sv, _sv, 0U,
+      _start_p, _end_p, _missing_mask, _no_extra_err);
 }
 
 namespace {
@@ -440,12 +477,13 @@ inline bool read_direct_root_struct_driver_impl(
     }
     if constexpr (_with_flags) {
       finish_direct_read_error_struct_flags_into_cold(
-          _err_storage, *_desc.diag_desc, _desc.fail_fast, _desc.can_fast_err,
-          _sv, _raw_json, _flag, start_p, p, missing_mask, nullptr);
+          _err_storage, _desc.fill_diag_view, _desc.fail_fast,
+          _desc.can_fast_err, _sv, _raw_json, _flag, start_p, p, missing_mask,
+          nullptr);
     } else {
       finish_direct_read_error_struct_into_cold(
-          _err_storage, *_desc.diag_desc, _desc.fail_fast, _desc.can_fast_err,
-          _sv, start_p, p, missing_mask, nullptr);
+          _err_storage, _desc.fill_diag_view, _desc.fail_fast,
+          _desc.can_fast_err, _sv, start_p, p, missing_mask, nullptr);
     }
     return false;
   }
@@ -473,11 +511,11 @@ inline bool read_direct_root_struct_driver_impl(
       _desc.can_fast_err ? &fast_err : nullptr;
   if constexpr (_with_flags) {
     finish_direct_read_error_struct_flags_into_cold(
-        _err_storage, *_desc.diag_desc, _desc.fail_fast, _desc.can_fast_err,
+        _err_storage, _desc.fill_diag_view, _desc.fail_fast, _desc.can_fast_err,
         _sv, _raw_json, _flag, start_p, p, missing_mask, no_extra_ptr);
   } else {
     finish_direct_read_error_struct_into_cold(
-        _err_storage, *_desc.diag_desc, _desc.fail_fast, _desc.can_fast_err,
+        _err_storage, _desc.fill_diag_view, _desc.fail_fast, _desc.can_fast_err,
         _sv, start_p, p, missing_mask, no_extra_ptr);
   }
   return false;
@@ -494,7 +532,7 @@ bool read_direct_root_struct_driver(const DirectRootStructDriverDesc& _desc,
       _desc, _target, _sv, _sv, 0U, _err_storage, _fresh_default);
 }
 
-bool read_direct_root_struct_flags_driver(
+RFL_COLD bool read_direct_root_struct_flags_driver(
     const DirectRootStructDriverDesc& _desc, void* const _target,
     const std::string_view _sv, const std::string_view _raw_json,
     const ReadFlag _flag, void* const _err_storage,
@@ -574,8 +612,184 @@ RFL_COLD const char* diag_u64_cold(const char* _p, const char* _end,
 
 namespace {
 
+struct UnifiedKeyLookup {
+  const DirectJsonReadFieldDesc* fields = nullptr;
+  const char* key_blob = nullptr;
+  const void* packed_names = nullptr;
+  const rfl::internal::direct::StructKeyHashSlot* hash_slots = nullptr;
+  std::uint16_t n = 0U;
+  std::uint16_t table_mask = 0U;
+  std::int16_t pos_extra = -1;
+  bool use_word_hash = false;
+};
+
+RFL_ALWAYS_INLINE bool fast_key_bytes_eq_rt(const char* const _a,
+                                            const char* const _b,
+                                            const std::size_t _len) noexcept {
+  if (_len >= 8U && _len <= 16U) [[likely]] {
+    std::uint64_t a0, b0, a1, b1;
+    std::memcpy(&a0, _a, 8);
+    std::memcpy(&b0, _b, 8);
+    std::memcpy(&a1, _a + _len - 8U, 8);
+    std::memcpy(&b1, _b + _len - 8U, 8);
+    return ((a0 ^ b0) | (a1 ^ b1)) == 0ULL;
+  }
+  return _len == 0U || std::memcmp(_a, _b, _len) == 0;
+}
+
+template <class GetName>
+RFL_ALWAYS_INLINE int match_struct_key_hash_loop(
+    const rfl::internal::direct::StructKeyHashSlot* const _hash_slots,
+    const std::uint16_t _table_mask, const bool _use_word_hash,
+    GetName&& _get_name, const std::string_view _ksv) noexcept {
+  const std::uint32_t h = _use_word_hash
+                              ? rfl::internal::direct::word_key_hash(_ksv)
+                              : rfl::internal::direct::fnv1a_32(_ksv);
+  const auto tag = static_cast<std::uint8_t>(h >> 24);
+  std::size_t slot = static_cast<std::size_t>(h) & _table_mask;
+  const char* const kdata = _ksv.data();
+  const std::size_t klen = _ksv.size();
+  for (;;) {
+    const rfl::internal::direct::StructKeyHashSlot entry = _hash_slots[slot];
+    if (entry.idx == 0xFFU) return -1;
+    if (entry.tag == tag) [[likely]] {
+      const std::string_view cand = _get_name(entry.idx);
+      if (cand.size() == klen &&
+          fast_key_bytes_eq_rt(kdata, cand.data(), klen)) {
+        return static_cast<int>(entry.idx);
+      }
+    }
+    slot = (slot + 1U) & _table_mask;
+  }
+}
+
+RFL_NOINLINE int match_struct_key_embed(
+    const DirectJsonReadStructPlan& _plan,
+    const DirectJsonReadFieldDesc* const _fields, const char* const _key_blob,
+    const char* const _kdata, const std::size_t _klen) noexcept {
+  const auto& km = _plan.slow_desc.key_match;
+  const std::uint16_t n = km.n;
+  if (n == 0U) return -1;
+  auto get_name = [_fields, _key_blob](const std::size_t _i) noexcept {
+    const auto& fd = _fields[_i];
+    return std::string_view(_key_blob + fd.key_off + 1U,
+                            static_cast<std::size_t>(fd.key_len) - 3U);
+  };
+  if (km.hash_table != nullptr) {
+    return match_struct_key_hash_loop(km.hash_table, km.table_mask,
+                                      km.use_word_hash, get_name,
+                                      std::string_view(_kdata, _klen));
+  }
+  for (std::size_t i = 0U; i < n; ++i) {
+    const auto& fd = _fields[i];
+    if (static_cast<std::size_t>(fd.key_len) - 3U == _klen &&
+        fast_key_bytes_eq_rt(_kdata, _key_blob + fd.key_off + 1U, _klen)) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+RFL_COLD RFL_NOINLINE int match_struct_key_packed_wide_cold(
+    const rfl::internal::direct::StructKeyMatchDesc& _km,
+    const void* const _packed_names,
+    const rfl::internal::direct::StructKeyHashSlot* const _hash_slots,
+    const char* const _kdata, const std::size_t _klen) noexcept {
+  const std::string_view ksv(_kdata, _klen);
+  const auto names = rfl::internal::PackedFieldNamesView::decode(_packed_names);
+  auto get_name = [&names](const std::size_t _i) noexcept {
+    return names.at_wide(_i);
+  };
+  if (_hash_slots != nullptr) {
+    return match_struct_key_hash_loop(_hash_slots, _km.table_mask,
+                                      _km.use_word_hash, get_name, ksv);
+  }
+  const std::uint16_t n = _km.n;
+  const int pos_extra = static_cast<int>(_km.pos_extra);
+  for (std::size_t i = 0U; i < n; ++i) {
+    if (static_cast<int>(i) == pos_extra) continue;
+    if (ksv == get_name(i)) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+RFL_NOINLINE int match_struct_key_packed(
+    const rfl::internal::direct::StructKeyMatchDesc& _km,
+    const void* const _packed_names,
+    const rfl::internal::direct::StructKeyHashSlot* const _hash_slots,
+    const char* const _kdata, const std::size_t _klen) noexcept {
+  const std::uint16_t n = _km.n;
+  if (n == 0U || _packed_names == nullptr) return -1;
+  const auto* const base = static_cast<const char*>(_packed_names);
+  if (rfl::internal::packed_names_detail::load_u16_le(base + 2U) != 0U)
+      [[unlikely]] {
+    return match_struct_key_packed_wide_cold(_km, _packed_names, _hash_slots,
+                                             _kdata, _klen);
+  }
+  const std::size_t count =
+      rfl::internal::packed_names_detail::load_u16_le(base);
+  const char* const offs = base + rfl::internal::kPackedNamesHeaderBytes;
+  const char* const blob =
+      base + rfl::internal::kPackedNamesHeaderBytes + (count + 1U) * 2U;
+  if (_hash_slots != nullptr) {
+    return match_struct_key_hash_loop(
+        _hash_slots, _km.table_mask, _km.use_word_hash,
+        [offs, blob](const std::size_t _i) noexcept {
+          const std::size_t s =
+              rfl::internal::packed_names_detail::load_u16_le(offs + _i * 2U);
+          const std::size_t e = rfl::internal::packed_names_detail::load_u16_le(
+              offs + (_i + 1U) * 2U);
+          return std::string_view(blob + s, e - s);
+        },
+        std::string_view(_kdata, _klen));
+  }
+  const int pos_extra = static_cast<int>(_km.pos_extra);
+  std::size_t prev_off =
+      rfl::internal::packed_names_detail::load_u16_le(offs);
+  for (std::size_t i = 0U; i < n; ++i) {
+    const std::size_t next_off =
+        rfl::internal::packed_names_detail::load_u16_le(offs + (i + 1U) * 2U);
+    if (static_cast<int>(i) != pos_extra && next_off - prev_off == _klen &&
+        fast_key_bytes_eq_rt(_kdata, blob + prev_off, _klen)) {
+      return static_cast<int>(i);
+    }
+    prev_off = next_off;
+  }
+  return -1;
+}
+
+RFL_COLD RFL_NOINLINE int match_struct_key_cold(
+    const UnifiedKeyLookup& _u, const std::string_view _ksv) noexcept {
+  if (_u.n == 0U) return -1;
+  if (_u.fields != nullptr) {
+    auto get_name = [&_u](const std::size_t _i) noexcept {
+      const auto& fd = _u.fields[_i];
+      return std::string_view(_u.key_blob + fd.key_off + 1U,
+                              static_cast<std::size_t>(fd.key_len) - 3U);
+    };
+    if (_u.hash_slots != nullptr) {
+      return match_struct_key_hash_loop(_u.hash_slots, _u.table_mask,
+                                        _u.use_word_hash, get_name, _ksv);
+    }
+    for (std::size_t i = 0U; i < _u.n; ++i) {
+      if (_ksv == get_name(i)) return static_cast<int>(i);
+    }
+    return -1;
+  }
+  rfl::internal::direct::StructKeyMatchDesc km{};
+  km.n = _u.n;
+  km.table_mask = _u.table_mask;
+  km.pos_extra = _u.pos_extra;
+  km.use_word_hash = _u.use_word_hash;
+  return match_struct_key_packed(km, _u.packed_names, _u.hash_slots,
+                                 _ksv.data(), _ksv.size());
+}
+
 RFL_COLD const char* read_escaped_key_and_dispatch_cold(
-    const DirectStructSlowDesc& _desc, const char* const _ksp,
+    const DirectReadExtraFn _read_extra, const std::uint8_t _slow_flags,
+    const UnifiedKeyLookup& _lookup, const char* const _ksp,
     const char* const _end, const char* const _kstart,
     DirectStructSlowArgs& _args, int& _idx_out, bool& _handled_out,
     bool& _early_abort_out) {
@@ -587,7 +801,7 @@ RFL_COLD const char* read_escaped_key_and_dispatch_cold(
   if (p >= _end || *p != ':') [[unlikely]]
     return nullptr;
   p = skip_ws_fast(p + 1, _end);
-  const int idx = rfl::internal::direct::match_struct_key(_desc.key_match, esc_key);
+  const int idx = match_struct_key_cold(_lookup, esc_key);
   _idx_out = idx;
   if (idx >= 0 &&
       !bit_is_set(_args.seen_lo, _args.seen_hi, static_cast<std::size_t>(idx))) {
@@ -600,13 +814,13 @@ RFL_COLD const char* read_escaped_key_and_dispatch_cold(
     _args.ignored_key_seen = true;
     return skip_json_value_fast(p, _end, _args.depth);
   }
-  if (_desc.read_extra) {
-    return _desc.read_extra(esc_key, p, _end, _args.storage, _args.depth);
+  if (_read_extra) {
+    return _read_extra(esc_key, p, _end, _args.storage, _args.depth);
   }
-  if ((_desc.flags & kDirectSlowNoExtraFields) != 0U) {
+  if ((_slow_flags & kDirectSlowNoExtraFields) != 0U) {
     if (!_args.no_extra_out) return nullptr;
     _args.no_extra_out->record_unused_owned_cold(std::move(esc_key));
-    if ((_desc.flags & kDirectSlowFailFast) != 0U) {
+    if ((_slow_flags & kDirectSlowFailFast) != 0U) {
       _early_abort_out = true;
       return _end;
     }
@@ -615,14 +829,12 @@ RFL_COLD const char* read_escaped_key_and_dispatch_cold(
   return skip_json_value_fast(p, _end, _args.depth);
 }
 
-}  // namespace
-
-DirectNextFieldResult resolve_struct_key_slow(const DirectStructSlowDesc& _desc,
-                                              const char* p,
-                                              const char* const _end,
-                                              DirectStructSlowArgs& _args) {
-  const bool no_extra = (_desc.flags & kDirectSlowNoExtraFields) != 0U;
-  const bool fail_fast = (_desc.flags & kDirectSlowFailFast) != 0U;
+RFL_COLD RFL_NOINLINE DirectNextFieldResult resolve_key_slow_fallback_loop_cold(
+    const DirectReadExtraFn _read_extra, const std::uint8_t _slow_flags,
+    const UnifiedKeyLookup& _lookup, const char* p, const char* const _end,
+    DirectStructSlowArgs& _args) {
+  const bool no_extra = (_slow_flags & kDirectSlowNoExtraFields) != 0U;
+  const bool fail_fast = (_slow_flags & kDirectSlowFailFast) != 0U;
   for (;;) {
     if (p >= _end || *p != '"') [[unlikely]]
       return {nullptr, -2};
@@ -638,7 +850,7 @@ DirectNextFieldResult resolve_struct_key_slow(const DirectStructSlowDesc& _desc,
       if (p >= _end || *p != ':') [[unlikely]]
         return {nullptr, -2};
       p = skip_ws_fast(p + 1, _end);
-      const int idx = rfl::internal::direct::match_struct_key(_desc.key_match, ksv);
+      const int idx = match_struct_key_cold(_lookup, ksv);
       if (idx >= 0 && !bit_is_set(_args.seen_lo, _args.seen_hi,
                                   static_cast<std::size_t>(idx))) {
         return {p, idx};
@@ -647,8 +859,8 @@ DirectNextFieldResult resolve_struct_key_slow(const DirectStructSlowDesc& _desc,
           ksv == *_args.ignore_key) {
         _args.ignored_key_seen = true;
         p = skip_json_value_fast(p, _end, _args.depth);
-      } else if (_desc.read_extra) {
-        p = _desc.read_extra(ksv, p, _end, _args.storage, _args.depth);
+      } else if (_read_extra) {
+        p = _read_extra(ksv, p, _end, _args.storage, _args.depth);
       } else if (no_extra) {
         if (!_args.no_extra_out) return {nullptr, -2};
         _args.no_extra_out->record_unused_view(ksv);
@@ -661,9 +873,9 @@ DirectNextFieldResult resolve_struct_key_slow(const DirectStructSlowDesc& _desc,
       int esc_idx = -1;
       bool handled_escaped = false;
       bool early_abort = false;
-      p = read_escaped_key_and_dispatch_cold(_desc, ksp, _end, kstart, _args,
-                                             esc_idx, handled_escaped,
-                                             early_abort);
+      p = read_escaped_key_and_dispatch_cold(
+          _read_extra, _slow_flags, _lookup, ksp, _end, kstart, _args, esc_idx,
+          handled_escaped, early_abort);
       if (!p) [[unlikely]]
         return {nullptr, -2};
       if (early_abort) [[unlikely]]
@@ -688,10 +900,68 @@ DirectNextFieldResult resolve_struct_key_slow(const DirectStructSlowDesc& _desc,
   }
 }
 
+RFL_COLD RFL_NOINLINE DirectNextFieldResult
+resolve_struct_key_slow_fallback_cold(
+    const DirectStructSlowDesc& _desc, const void* const _packed_names,
+    const rfl::internal::direct::StructKeyHashSlot* const _hash_table,
+    const char* const _p, const char* const _end, DirectStructSlowArgs& _args) {
+  const UnifiedKeyLookup lookup{
+      nullptr,
+      nullptr,
+      _packed_names,
+      _hash_table,
+      _desc.key_match.n,
+      _desc.key_match.table_mask,
+      _desc.key_match.pos_extra,
+      _desc.key_match.use_word_hash,
+  };
+  return resolve_key_slow_fallback_loop_cold(_desc.read_extra, _desc.flags,
+                                             lookup, _p, _end, _args);
+}
+
+}  // namespace
+
+DirectNextFieldResult resolve_struct_key_slow(
+    const DirectStructSlowDesc& _desc, const void* const _packed_names,
+    const rfl::internal::direct::StructKeyHashSlot* const _hash_table,
+    const char* const _p, const char* const _end, DirectStructSlowArgs& _args) {
+  const void* const packed_names =
+      _packed_names != nullptr ? _packed_names : _desc.key_match.packed_names;
+  const rfl::internal::direct::StructKeyHashSlot* const hash_table =
+      _hash_table != nullptr ? _hash_table : _desc.key_match.hash_table;
+  if (_p < _end && *_p == '"') [[likely]] {
+    const char* const kstart = _p + 1;
+    const char* const ksp = find_json_str_special(kstart, _end);
+    if (ksp < _end && *ksp == '"') [[likely]] {
+      const std::size_t klen = static_cast<std::size_t>(ksp - kstart);
+      const char* p = skip_ws_fast(ksp + 1, _end);
+      if (p < _end && *p == ':') [[likely]] {
+        p = skip_ws_fast(p + 1, _end);
+        const int idx = match_struct_key_packed(_desc.key_match, packed_names,
+                                                hash_table, kstart, klen);
+        if (idx >= 0 && !bit_is_set(_args.seen_lo, _args.seen_hi,
+                                    static_cast<std::size_t>(idx))) [[likely]] {
+          return {p, idx};
+        }
+      }
+    }
+  }
+  return resolve_struct_key_slow_fallback_cold(_desc, packed_names, hash_table,
+                                               _p, _end, _args);
+}
+
 RFL_COLD void wrap_definitive_field_error_if_set_cold(
     const std::string_view _field_name) {
   if (direct_reader_tls().definitive_error.has_value()) [[unlikely]] {
     wrap_definitive_field_error(_field_name);
+  }
+}
+
+RFL_COLD void wrap_definitive_field_error_packed_if_set_cold(
+    const void* const _packed_names, const std::size_t _uidx) {
+  if (direct_reader_tls().definitive_error.has_value()) [[unlikely]] {
+    wrap_definitive_field_error(
+        rfl::internal::packed_field_name(_packed_names, _uidx));
   }
 }
 
@@ -816,6 +1086,89 @@ void store_null_opt_by_base(void* const _ptr, const std::uint8_t _mode,
   }
 }
 
+RFL_COLD RFL_NOINLINE DirectNextFieldResult resolve_plan_key_slow_fallback_cold(
+    const DirectJsonReadStructPlan& _plan,
+    const DirectJsonReadFieldDesc* const _fields, const char* const _key_blob,
+    const char* const _p, const char* const _end, const std::uint64_t _seen,
+    const std::string_view* const _ignore_key,
+    DirectFastErrBasic* const _fast_err_out, const int _depth,
+    bool& _ignored_key_seen) {
+  const bool no_extra = (_plan.flags & kDirectPlanNoExtraFields) != 0U;
+  const bool embed_names = (_plan.flags & kDirectPlanEmbedNames) != 0U;
+  DirectStructSlowArgs slow_args{
+      nullptr,
+      _seen,
+      0ULL,
+      _ignore_key,
+      no_extra ? static_cast<DirectFastErrNoExtra*>(_fast_err_out) : nullptr,
+      _depth,
+      _ignored_key_seen,
+  };
+  const auto& km = _plan.slow_desc.key_match;
+  const UnifiedKeyLookup lookup{
+      embed_names ? _fields : nullptr,
+      embed_names ? _key_blob : nullptr,
+      embed_names ? nullptr : km.packed_names,
+      km.hash_table,
+      km.n,
+      km.table_mask,
+      km.pos_extra,
+      km.use_word_hash,
+  };
+  const auto res = resolve_key_slow_fallback_loop_cold(
+      nullptr, _plan.slow_desc.flags, lookup, _p, _end, slow_args);
+  _ignored_key_seen = slow_args.ignored_key_seen;
+  return res;
+}
+
+RFL_NOINLINE DirectNextFieldResult resolve_plan_key_slow(
+    const DirectJsonReadStructPlan& _plan,
+    const DirectJsonReadFieldDesc* const _fields, const char* const _key_blob,
+    const char* const _p, const char* const _end, const std::uint64_t _seen,
+    const std::string_view* const _ignore_key,
+    DirectFastErrBasic* const _fast_err_out, const int _depth,
+    bool& _ignored_key_seen) {
+  if ((_plan.flags & kDirectPlanEmbedNames) != 0U && _p < _end && *_p == '"')
+      [[likely]] {
+    const char* const kstart = _p + 1;
+    const char* const ksp = find_json_str_special(kstart, _end);
+    if (ksp < _end && *ksp == '"') [[likely]] {
+      const std::size_t klen = static_cast<std::size_t>(ksp - kstart);
+      const char* p = skip_ws_fast(ksp + 1, _end);
+      if (p < _end && *p == ':') [[likely]] {
+        p = skip_ws_fast(p + 1, _end);
+        const int idx =
+            match_struct_key_embed(_plan, _fields, _key_blob, kstart, klen);
+        if (idx >= 0 &&
+            ((_seen >> static_cast<std::size_t>(idx)) & 1ULL) == 0ULL)
+            [[likely]] {
+          return {p, idx};
+        }
+      }
+    }
+  }
+  return resolve_plan_key_slow_fallback_cold(
+      _plan, _fields, _key_blob, _p, _end, _seen, _ignore_key, _fast_err_out,
+      _depth, _ignored_key_seen);
+}
+
+RFL_COLD RFL_NOINLINE void wrap_plan_field_error_cold(
+    const DirectJsonReadStructPlan& _plan,
+    const DirectJsonReadFieldDesc* const _fields, const char* const _key_blob,
+    const std::size_t _uidx) {
+  if (!direct_reader_tls().definitive_error.has_value()) [[likely]] {
+    return;
+  }
+  const std::string_view fname =
+      (_plan.flags & kDirectPlanEmbedNames) != 0U
+          ? std::string_view(_key_blob + _fields[_uidx].key_off + 1U,
+                             static_cast<std::size_t>(_fields[_uidx].key_len) -
+                                 3U)
+          : rfl::internal::packed_field_name(
+                _plan.slow_desc.key_match.packed_names, _uidx);
+  wrap_definitive_field_error(fname);
+}
+
 }  // namespace
 
 DirectJsonTableReadResult read_json_struct_table_ext(
@@ -913,19 +1266,9 @@ DirectJsonTableReadResult read_json_struct_table_ext(
       }
 
       if (idx < 0) [[unlikely]] {
-        DirectStructSlowArgs slow_args{
-            nullptr,
-            seen,
-            0ULL,
-            ignore_key,
-            no_extra ? static_cast<DirectFastErrNoExtra*>(_fast_err_out)
-                     : nullptr,
-            _depth,
-            ignored_key_seen,
-        };
-        const auto res =
-            resolve_struct_key_slow(plan.slow_desc, p, _end, slow_args);
-        ignored_key_seen = slow_args.ignored_key_seen;
+        const auto res = resolve_plan_key_slow(
+            plan, fields, key_blob, p, _end, seen, ignore_key, _fast_err_out,
+            _depth, ignored_key_seen);
         p = res.p;
         if (res.idx < 0) {
           if (res.idx == -1) break;
@@ -1128,8 +1471,7 @@ DirectJsonTableReadResult read_json_struct_table_ext(
       }
 
       if (!p) [[unlikely]] {
-        wrap_definitive_field_error_if_set_cold(
-            plan.slow_desc.key_match.names[uidx]);
+        wrap_plan_field_error_cold(plan, fields, key_blob, uidx);
         return {nullptr, seen};
       }
 
@@ -1279,7 +1621,7 @@ RFL_COLD const char* diag_string_cold(const char* _p, const char* _end,
 }
 
 RFL_COLD const char* diag_enum_names_only_cold(
-    const char* _p, const char* _end, const std::string_view* const _names,
+    const char* _p, const char* _end, const void* const _packed_names,
     const std::size_t _n, DirectDiagCtx& _ctx, const int _depth,
     std::optional<Error>& _err_out) {
   std::string s;
@@ -1288,7 +1630,7 @@ RFL_COLD const char* diag_enum_names_only_cold(
     return diag_string_cold(_p, _end, _ctx, _depth, _err_out);
   }
   for (std::size_t i = 0U; i < _n; ++i) {
-    if (_names[i] == s) {
+    if (rfl::internal::packed_field_name(_packed_names, i) == s) {
       return next;
     }
   }
@@ -1297,7 +1639,7 @@ RFL_COLD const char* diag_enum_names_only_cold(
   msg += "'. Must be one of [";
   for (std::size_t i = 0U; i < _n; ++i) {
     if (i > 0U) msg += ", ";
-    msg += _names[i];
+    msg += rfl::internal::packed_field_name(_packed_names, i);
   }
   msg += "].";
   _err_out.emplace(std::move(msg));
@@ -1565,11 +1907,79 @@ RFL_COLD const char* diag_tuple_cold(
   return p;
 }
 
+namespace {
+
+RFL_COLD DirectDiagFn resolve_diag_field_fn(
+    const char* const _field_kinds, const DirectDiagFn* const _custom_fns,
+    const std::size_t _uidx) noexcept {
+  const auto k = static_cast<std::uint8_t>(_field_kinds[_uidx]);
+  if ((k & static_cast<std::uint8_t>(DirectDiagFieldKind::CustomBase)) != 0U) {
+    return _custom_fns[k & 0x7FU];
+  }
+  switch (static_cast<DirectDiagFieldKind>(k)) {
+    case DirectDiagFieldKind::Skip:
+      return &diag_skip_val_cold;
+    case DirectDiagFieldKind::Raw:
+      return &diag_raw_cold;
+    case DirectDiagFieldKind::Bool:
+      return &diag_bool_cold;
+    case DirectDiagFieldKind::Double:
+      return &diag_double_cold;
+    case DirectDiagFieldKind::I8:
+      return &diag_i8_cold;
+    case DirectDiagFieldKind::I16:
+      return &diag_i16_cold;
+    case DirectDiagFieldKind::I32:
+      return &diag_i32_cold;
+    case DirectDiagFieldKind::I64:
+      return &diag_i64_cold;
+    case DirectDiagFieldKind::U8:
+      return &diag_u8_cold;
+    case DirectDiagFieldKind::U16:
+      return &diag_u16_cold;
+    case DirectDiagFieldKind::U32:
+      return &diag_u32_cold;
+    case DirectDiagFieldKind::U64:
+      return &diag_u64_cold;
+    case DirectDiagFieldKind::String:
+      return &diag_string_cold;
+    case DirectDiagFieldKind::Bytestring:
+      return &diag_bytestring_cold;
+    case DirectDiagFieldKind::Generic:
+      return &diag_generic_cold;
+    case DirectDiagFieldKind::OptRaw:
+      return &diag_opt_raw_cold;
+    case DirectDiagFieldKind::OptString:
+      return &diag_opt_string_cold;
+    case DirectDiagFieldKind::OptBool:
+      return &diag_opt_bool_cold;
+    case DirectDiagFieldKind::OptDouble:
+      return &diag_opt_double_cold;
+    case DirectDiagFieldKind::OptI32:
+      return &diag_opt_i32_cold;
+    case DirectDiagFieldKind::OptI64:
+      return &diag_opt_i64_cold;
+    case DirectDiagFieldKind::OptU32:
+      return &diag_opt_u32_cold;
+    case DirectDiagFieldKind::OptU64:
+      return &diag_opt_u64_cold;
+    default:
+      return nullptr;
+  }
+}
+
+}  // namespace
+
 RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
-                                      const DirectDiagStructDesc& _desc,
+                                      const DirectDiagStructView& _view,
                                       const std::string_view* const _ignore_key,
                                       DirectDiagCtx& _ctx, const int _depth,
                                       std::optional<Error>& _err_out) {
+  const DecodedDiagBlob b = decode_diag_blob(_view.diag_blob);
+  const DirectDiagStructRareExt* const ext = _view.rare_ext;
+  const bool no_extra_fields = (b.flags & kDirectDiagNoExtraFields) != 0U;
+  const bool default_if_missing = (b.flags & kDirectDiagDefaultIfMissing) != 0U;
+  const bool has_default_val = (b.flags & kDirectDiagHasDefaultVal) != 0U;
   if (_depth >= kMaxDiagDepth) {
     return fail_depth_exceeded(_p, _end, _depth, _err_out);
   }
@@ -1577,11 +1987,11 @@ RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
     return fail_and_skip(_p, _end, _depth, _err_out,
                          Error("Could not cast to object!"));
   }
-  if (_desc.struct_default_ctor_check) {
+  if (ext && ext->struct_default_ctor_check) {
     std::string what;
-    if (!_desc.struct_default_ctor_check(what)) {
+    if (!ext->struct_default_ctor_check(what)) {
       _err_out.emplace(make_default_construct_struct_error(
-          _desc.type_name, _desc.has_default_val, what));
+          ext->type_name, has_default_val, what));
       return skip_json_value_cold(_p, _end, _depth);
     }
   }
@@ -1595,6 +2005,23 @@ RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
   bool ignored_seen = false;
   std::string key;
 
+  const void* const packed_names = b.packed_names;
+  const UnifiedKeyLookup lookup{
+      nullptr,
+      nullptr,
+      packed_names,
+      ext ? ext->hash_table : nullptr,
+      b.n,
+      b.table_mask,
+      b.pos_extra,
+      (b.flags & kDirectDiagUseWordHash) != 0U,
+  };
+  const std::size_t n_fields = static_cast<std::size_t>(b.n);
+  const int pos_extra = static_cast<int>(b.pos_extra);
+  const DirectDiagFn extra_val_fn = ext ? ext->extra_val_fn : nullptr;
+  const DirectDefaultCheckFn* const default_fns =
+      ext ? ext->default_fns : nullptr;
+
   if (*p == '}') {
     ++p;
   } else {
@@ -1605,18 +2032,20 @@ RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
       if (p >= _end || *p != ':') return nullptr;
       p = skip_ws_fast(p + 1, _end);
 
-      const int idx =
-          rfl::internal::direct::match_struct_key(_desc.key_match, key);
+      const int idx = match_struct_key_cold(lookup, key);
       if (idx >= 0 &&
           !bit_is_set(seen_lo, seen_hi, static_cast<std::size_t>(idx))) {
         const auto uidx = static_cast<std::size_t>(idx);
         bit_set(seen_lo, seen_hi, uidx);
         std::optional<Error> field_err;
-        p = _desc.field_fns[uidx](p, _end, _ctx, _depth + 1, field_err);
+        const DirectDiagFn fn =
+            resolve_diag_field_fn(b.field_kinds, _view.custom_fns, uidx);
+        p = fn(p, _end, _ctx, _depth + 1, field_err);
         if (!p) return nullptr;
         if (field_err.has_value()) {
-          errors.push_back(parsing::wrap_field_error(_desc.names[uidx],
-                                                     std::move(*field_err)));
+          errors.push_back(parsing::wrap_field_error(
+              rfl::internal::packed_field_name(packed_names, uidx),
+              std::move(*field_err)));
           if (_ctx.fail_fast) {
             _err_out.emplace(std::move(errors[0]));
             return skip_json_value_cold(_p, _end, _depth);
@@ -1626,9 +2055,9 @@ RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
         ignored_seen = true;
         p = skip_json_value_cold(p, _end, _depth + 1);
         if (!p) return nullptr;
-      } else if (_desc.pos_extra >= 0 && _desc.extra_val_fn) {
+      } else if (pos_extra >= 0 && extra_val_fn) {
         std::optional<Error> extra_err;
-        p = _desc.extra_val_fn(p, _end, _ctx, _depth + 1, extra_err);
+        p = extra_val_fn(p, _end, _ctx, _depth + 1, extra_err);
         if (!p) return nullptr;
         if (extra_err.has_value()) {
           errors.push_back(
@@ -1638,9 +2067,9 @@ RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
             return skip_json_value_cold(_p, _end, _depth);
           }
         }
-      } else if (_desc.no_extra_fields) {
+      } else if (no_extra_fields) {
         errors.push_back(
-            (_desc.default_if_missing || _desc.has_default_val)
+            (default_if_missing || has_default_val)
                 ? parsing::make_unused_field_with_default_error(key)
                 : parsing::make_unused_field_error(key));
         if (_ctx.fail_fast) {
@@ -1668,18 +2097,19 @@ RFL_COLD const char* diag_struct_cold(const char* _p, const char* _end,
     }
   }
 
-  for (std::size_t i = 0U; i < _desc.n; ++i) {
-    if (static_cast<int>(i) == _desc.pos_extra) continue;
+  for (std::size_t i = 0U; i < n_fields; ++i) {
+    if (static_cast<int>(i) == pos_extra) continue;
     if (bit_is_set(seen_lo, seen_hi, i)) continue;
-    if (bit_is_set(_desc.req_lo, _desc.req_hi, i)) {
-      errors.push_back(parsing::make_field_not_found_error(_desc.names[i]));
+    if (bit_is_set(b.req_lo, b.req_hi, i)) {
+      errors.push_back(parsing::make_field_not_found_error(
+          rfl::internal::packed_field_name(packed_names, i)));
       if (_ctx.fail_fast) break;
-    } else if (!_desc.default_if_missing && !_desc.has_default_val &&
-               _desc.default_fns && _desc.default_fns[i]) {
+    } else if (!default_if_missing && !has_default_val && default_fns &&
+               default_fns[i]) {
       std::string what;
-      if (!_desc.default_fns[i](what)) {
-        errors.push_back(parsing::make_field_default_ctor_error(_desc.names[i],
-                                                                what.c_str()));
+      if (!default_fns[i](what)) {
+        errors.push_back(parsing::make_field_default_ctor_error(
+            rfl::internal::packed_field_name(packed_names, i), what.c_str()));
         if (_ctx.fail_fast) break;
       }
     }
@@ -1738,8 +2168,8 @@ RFL_COLD const char* diag_tagged_union_cold(
   const char* next = nullptr;
   if (_desc.alt_owns_disc[uidx]) {
     next = _desc.alt_fns[uidx](_p, _end, _ctx, _depth + 1, alt_err);
-  } else if (_desc.alt_struct_descs[uidx]) {
-    next = diag_struct_cold(_p, _end, *_desc.alt_struct_descs[uidx],
+  } else if (_desc.alt_struct_views[uidx].diag_blob != nullptr) {
+    next = diag_struct_cold(_p, _end, _desc.alt_struct_views[uidx],
                             defaulted ? nullptr : &_desc.disc, _ctx, _depth + 1,
                             alt_err);
   } else {

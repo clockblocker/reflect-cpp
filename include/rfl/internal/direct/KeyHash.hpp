@@ -251,7 +251,7 @@ struct StructKeyTable {
   }();
 
   static constexpr StructKeyMatchDesc kMatchDesc{
-      Names::names_.data(),
+      rfl::internal::DirectPackedFieldNames<Names>::kData.raw(),
       kUseHashTable ? kHashTable.data() : nullptr,
       static_cast<std::uint16_t>(kN),
       static_cast<std::uint16_t>(kUseHashTable ? kTableMask : 0U),
@@ -269,7 +269,8 @@ struct StructKeyTable {
         const HashSlot entry = kHashTable[slot];
         if (entry.idx == kEmptySlot) return -1;
         if (entry.tag == tag) [[likely]] {
-          const std::string_view kn = Names::names_[entry.idx];
+          const std::string_view kn =
+              rfl::internal::DirectPackedFieldNames<Names>::kData.at(entry.idx);
           if (_ksv.size() == kn.size() &&
               fast_key_eq<kMaxKeyLen>(_ksv.data(), kn.data(), kn.size())) {
             return static_cast<int>(entry.idx);
@@ -278,15 +279,22 @@ struct StructKeyTable {
         slot = (slot + 1U) & kTableMask;
       }
     } else {
-      for (std::size_t i = 0; i < kN; ++i) {
-        if (static_cast<int>(i) == kPosExtra) continue;
-        const std::string_view kn = Names::names_[i];
-        if (_ksv.size() == kn.size() &&
-            fast_key_eq<kMaxKeyLen>(_ksv.data(), kn.data(), kn.size())) {
-          return static_cast<int>(i);
-        }
-      }
-      return -1;
+      return [&]<std::size_t... Is>(std::index_sequence<Is...>) noexcept -> int {
+        int found = -1;
+        auto check = [&]<std::size_t I>() noexcept -> bool {
+          if constexpr (static_cast<int>(I) != kPosExtra) {
+            constexpr std::string_view kn = Names::names_[I];
+            if (_ksv.size() == kn.size() &&
+                fast_key_eq<kMaxKeyLen>(_ksv.data(), kn.data(), kn.size())) {
+              found = static_cast<int>(I);
+              return true;
+            }
+          }
+          return false;
+        };
+        (void)(check.template operator()<Is>() || ...);
+        return found;
+      }(std::make_index_sequence<kN>{});
     }
   }
 

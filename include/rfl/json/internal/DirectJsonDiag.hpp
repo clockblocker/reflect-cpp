@@ -71,21 +71,59 @@ using DirectDiagFn = const char* (*)(const char* _p, const char* _end,
 
 using DirectDefaultCheckFn = bool (*)(std::string& _what_out);
 
-struct DirectDiagStructDesc {
-  const std::string_view* names;
-  const DirectDiagFn* field_fns;
+enum class DirectDiagFieldKind : std::uint8_t {
+  None = 0,
+  Skip = 1,
+  Raw = 2,
+  Bool = 3,
+  Double = 4,
+  I8 = 5,
+  I16 = 6,
+  I32 = 7,
+  I64 = 8,
+  U8 = 9,
+  U16 = 10,
+  U32 = 11,
+  U64 = 12,
+  String = 13,
+  Bytestring = 14,
+  Generic = 15,
+  OptRaw = 16,
+  OptString = 17,
+  OptBool = 18,
+  OptDouble = 19,
+  OptI32 = 20,
+  OptI64 = 21,
+  OptU32 = 22,
+  OptU64 = 23,
+  CustomBase = 0x80U,
+};
+
+inline constexpr std::uint8_t kDirectDiagNoExtraFields = 1U << 0;
+inline constexpr std::uint8_t kDirectDiagDefaultIfMissing = 1U << 1;
+inline constexpr std::uint8_t kDirectDiagHasDefaultVal = 1U << 2;
+inline constexpr std::uint8_t kDirectDiagUseWordHash = 1U << 3;
+inline constexpr std::size_t kDirectDiagBlobHeaderBytes = 24U;
+
+/// Rare pointer-bearing diagnostic metadata (non-nothrow defaults, >32-field
+/// hash tables, ExtraFields, or throwing struct default constructors). Null
+/// for >99% of structs so they emit zero extra PIE relocations.
+struct DirectDiagStructRareExt {
   const DirectDefaultCheckFn* default_fns;
-  rfl::internal::direct::StructKeyMatchDesc key_match;
+  const rfl::internal::direct::StructKeyHashSlot* hash_table;
   DirectDefaultCheckFn struct_default_ctor_check;
-  std::string_view type_name;
-  std::size_t n;
-  std::uint64_t req_lo;
-  std::uint64_t req_hi;
-  int pos_extra;
   DirectDiagFn extra_val_fn;
-  bool no_extra_fields;
-  bool default_if_missing;
-  bool has_default_val;
+  std::string_view type_name;
+};
+
+/// Typed stack-constructed diagnostic view referencing a single pure-`.rodata`
+/// byte array (`diag_blob`) plus optional typed `custom_fns` and `rare_ext`
+/// arrays (strict single-object pointer provenance, zero cross-member pointer
+/// arithmetic, zero static pointer relocations).
+struct DirectDiagStructView {
+  const char* diag_blob;
+  const DirectDiagFn* custom_fns;
+  const DirectDiagStructRareExt* rare_ext;
 };
 
 struct DirectDiagTaggedUnionDesc {
@@ -94,7 +132,7 @@ struct DirectDiagTaggedUnionDesc {
   const std::string_view* allowed_tags;
   std::size_t n_allowed_tags;
   const DirectDiagFn* alt_fns;
-  const DirectDiagStructDesc* const* alt_struct_descs;
+  const DirectDiagStructView* alt_struct_views;
   const bool* alt_owns_disc;
   DirectDiagFn fallback_tu_fn;
   std::size_t n_alts;
@@ -109,9 +147,11 @@ using DirectStructReadFieldsFn = const char* (*)(
     const std::string_view* _ignore_key, DirectFastErrBasic* _fast_err_out,
     bool _fresh_default);
 
+using DirectFillDiagViewFn = void (*)(DirectDiagStructView& _out) noexcept;
+
 struct DirectRootStructDriverDesc {
   DirectStructReadFieldsFn read_fields_fn;
-  const DirectDiagStructDesc* diag_desc;
+  DirectFillDiagViewFn fill_diag_view;
   bool fail_fast;
   bool can_fast_err;
   bool no_extra_fields;
@@ -120,7 +160,7 @@ struct DirectRootStructDriverDesc {
 
 struct DirectReadErrorMeta {
   DirectDiagFn diag_fn;
-  const std::string_view* names;
+  const void* packed_names;
   std::size_t n_fields;
   bool fail_fast;
   bool no_extra_fields;
@@ -160,29 +200,27 @@ RFL_API RFL_COLD void finish_direct_read_error_flags_into_cold(
     const DirectFastErrNoExtra* _no_extra_err);
 
 RFL_API RFL_COLD void finish_direct_read_error_struct_into_cold(
-    void* _err_storage, const DirectDiagStructDesc& _desc, bool _fail_fast,
+    void* _err_storage, DirectFillDiagViewFn _fill_diag_view, bool _fail_fast,
     bool _can_fast_err, std::string_view _sv, const char* _start_p,
     const char* _end_p, std::uint64_t _missing_mask,
     const DirectFastErrNoExtra* _no_extra_err);
 
 RFL_API RFL_COLD void finish_direct_read_error_struct_flags_into_cold(
-    void* _err_storage, const DirectDiagStructDesc& _desc, bool _fail_fast,
+    void* _err_storage, DirectFillDiagViewFn _fill_diag_view, bool _fail_fast,
     bool _can_fast_err, std::string_view _sv, std::string_view _raw_json,
     ReadFlag _flag, const char* _start_p, const char* _end_p,
     std::uint64_t _missing_mask, const DirectFastErrNoExtra* _no_extra_err);
 
-/// Unified non-templated root struct reader driver. Executes
+/// Unified non-templated root struct reader drivers. Execute
 /// `VariantProbeSuspendGuard`, `DirectRootStateGuard`, leading/trailing
-/// whitespace skip, opening `{` check, `read_fields_fn` invocation, and error
-/// finalization out-of-line so each monomorphized `read_direct_root<T>`
-/// compiles to a tiny wrapper without per-type destroyer thunks.
-/// Returns `true` on success (`_target` holds the parsed struct), or `false`
-/// after placement-constructing `Error` in `_err_storage`.
+/// whitespace skip, opening `{` check, `read_fields_fn`, and cold error
+/// finalization out-of-line so TLS guards stay live across finalization and
+/// diagnostics without per-type destroyer thunks.
 RFL_API bool read_direct_root_struct_driver(
     const DirectRootStructDriverDesc& _desc, void* _target,
     std::string_view _sv, void* _err_storage, bool _fresh_default = false);
 
-RFL_API bool read_direct_root_struct_flags_driver(
+RFL_API RFL_COLD bool read_direct_root_struct_flags_driver(
     const DirectRootStructDriverDesc& _desc, void* _target,
     std::string_view _sv, std::string_view _raw_json, ReadFlag _flag,
     void* _err_storage, bool _fresh_default = false);
@@ -245,9 +283,8 @@ RFL_API RFL_COLD const char* diag_string_cold(const char* _p, const char* _end,
                                               std::optional<Error>& _err_out);
 
 RFL_API RFL_COLD const char* diag_enum_names_only_cold(
-    const char* _p, const char* _end, const std::string_view* _names,
-    std::size_t _n, DirectDiagCtx& _ctx, int _depth,
-    std::optional<Error>& _err_out);
+    const char* _p, const char* _end, const void* _packed_names, std::size_t _n,
+    DirectDiagCtx& _ctx, int _depth, std::optional<Error>& _err_out);
 
 RFL_API RFL_COLD const char* diag_bytestring_cold(
     const char* _p, const char* _end, DirectDiagCtx& _ctx, int _depth,
@@ -314,7 +351,7 @@ RFL_API RFL_COLD const char* diag_tuple_cold(
     std::optional<Error>& _err_out);
 
 RFL_API RFL_COLD const char* diag_struct_cold(
-    const char* _p, const char* _end, const DirectDiagStructDesc& _desc,
+    const char* _p, const char* _end, const DirectDiagStructView& _view,
     const std::string_view* _ignore_key, DirectDiagCtx& _ctx, int _depth,
     std::optional<Error>& _err_out);
 
@@ -329,6 +366,20 @@ RFL_API RFL_COLD const char* diag_variant_cold(const char* _p, const char* _end,
                                                std::optional<Error>& _err_out);
 
 #ifndef RFL_JSON_DIAG_IMPL_ONLY
+template <class E>
+struct PackedEnumNamesHolder {
+  static constexpr auto kArr = rfl::get_enumerator_array<E>();
+  static constexpr std::size_t kN = kArr.size();
+  static constexpr std::size_t kBlobBytes = []() consteval {
+    std::size_t total = 0U;
+    for (std::size_t i = 0U; i < kN; ++i) total += kArr[i].first.size();
+    return total;
+  }();
+  static constexpr auto kPacked =
+      rfl::internal::make_packed_field_names<kN, kBlobBytes>(
+          [](const std::size_t _i) constexpr { return kArr[_i].first; });
+};
+
 /// Table-driven cold error diagnostic generator for `DirectJsonReader`.
 /// Emits exact upstream `rfl::Error` & `ErrorDetail` paths on direct-eligible
 /// types without instantiating `Parser_default`, `NamedTupleParser`, or
@@ -475,31 +526,34 @@ struct DirectJsonDiag {
   struct StructDiagHolder;
 
   template <class S>
-  RFL_ALWAYS_INLINE static constexpr const DirectDiagStructDesc&
-  struct_diag_desc() noexcept {
-    return StructDiagHolder<std::remove_cvref_t<S>>::kBundle.desc;
+  RFL_ALWAYS_INLINE static constexpr DirectDiagStructView
+  struct_diag_view() noexcept {
+    using H = StructDiagHolder<std::remove_cvref_t<S>>;
+    return DirectDiagStructView{H::kDiagBlob.data(), H::kCustomFnsPtr,
+                                H::kRareExtPtr};
   }
 
-  static constexpr DirectDiagStructDesc kEmptyStructDiagDesc{
-      nullptr,
-      nullptr,
-      nullptr,
-      {},
-      nullptr,
-      "",
-      0U,
-      0ULL,
-      0ULL,
-      -1,
-      nullptr,
-      kNoExtraFields,
-      kDefaultIfMissing,
-      false,
-  };
+  template <class S>
+  RFL_COLD static void fill_struct_diag_view(
+      DirectDiagStructView& _out) noexcept {
+    _out = struct_diag_view<S>();
+  }
 
-  RFL_ALWAYS_INLINE static const DirectDiagStructDesc&
-  empty_struct_diag_desc() noexcept {
-    return kEmptyStructDiagDesc;
+  static constexpr std::array<char, kDirectDiagBlobHeaderBytes>
+      kEmptyStructDiagBlob = []() consteval {
+        std::array<char, kDirectDiagBlobHeaderBytes> out{};
+        rfl::internal::packed_names_detail::store_u16_le(
+            out.data() + 20U, static_cast<std::uint16_t>(std::int16_t{-1}));
+        out[22] = static_cast<char>(
+            (kNoExtraFields ? kDirectDiagNoExtraFields : 0U) |
+            (kDefaultIfMissing ? kDirectDiagDefaultIfMissing : 0U));
+        out[23] = 0;
+        return out;
+      }();
+
+  RFL_ALWAYS_INLINE static constexpr DirectDiagStructView
+  empty_struct_diag_view() noexcept {
+    return DirectDiagStructView{kEmptyStructDiagBlob.data(), nullptr, nullptr};
   }
 
   template <class T>
@@ -597,19 +651,12 @@ struct DirectJsonDiag {
       if constexpr (kEnumNamesOnly && !rfl::internal::enums::is_flag_enum<U> &&
                     !rfl::internal::has_custom_enum_names_v<U,
                                                             ProcessorsType>) {
-        constexpr auto kArr = rfl::get_enumerator_array<U>();
-        constexpr std::size_t kN = kArr.size();
-        static constexpr std::array<std::string_view, kN> kNames =
-            [&]() consteval {
-              std::array<std::string_view, kN> out{};
-              for (std::size_t i = 0U; i < kN; ++i) {
-                out[i] = kArr[i].first;
-              }
-              return out;
-            }();
+        using EnumNames = PackedEnumNamesHolder<U>;
         return diag_enum_names_only_cold(
-            _p, _end, kN > 0U ? kNames.data() : nullptr, kN, _ctx, _depth,
-            _err_out);
+            _p, _end,
+            EnumNames::kN > 0U ? static_cast<const void*>(EnumNames::kPacked.raw())
+                               : nullptr,
+            EnumNames::kN, _ctx, _depth, _err_out);
       } else {
         std::string s;
         const char* const next = scan_string_into_fast(_p, _end, s);
@@ -711,20 +758,20 @@ struct DirectJsonDiag {
           []<class... Alts>(rfl::internal::MemberTypeList<Alts...>) {
             return std::array<DirectDiagFn, kAlts>{diag_fn_for<Alts>()...};
           }(typename Info::AltsList{});
-      static const std::array<const DirectDiagStructDesc*, kAlts> kAltDescs =
+      static const std::array<DirectDiagStructView, kAlts> kAltViews =
           []<class... Alts>(rfl::internal::MemberTypeList<Alts...>) {
-            auto get_desc = []<class Alt>() -> const DirectDiagStructDesc* {
+            auto get_view = []<class Alt>() -> DirectDiagStructView {
               using CleanAlt = std::remove_cvref_t<Alt>;
               if constexpr (is_direct_struct_v<CleanAlt, ProcessorsType>) {
-                return &struct_diag_desc<CleanAlt>();
+                return struct_diag_view<CleanAlt>();
               } else if constexpr (direct::is_direct_empty_struct_v<CleanAlt>) {
-                return &empty_struct_diag_desc();
+                return empty_struct_diag_view();
               } else {
-                return nullptr;
+                return DirectDiagStructView{nullptr, nullptr, nullptr};
               }
             };
-            return std::array<const DirectDiagStructDesc*, kAlts>{
-                get_desc.template operator()<Alts>()...};
+            return std::array<DirectDiagStructView, kAlts>{
+                get_view.template operator()<Alts>()...};
           }(typename Info::AltsList{});
       static constexpr std::array<bool, kAlts> kOwnsDisc =
           []<class... Alts>(rfl::internal::MemberTypeList<Alts...>) consteval {
@@ -774,7 +821,7 @@ struct DirectJsonDiag {
       }();
       static const DirectDiagTaggedUnionDesc kDesc{
           Info::kDisc.string_view(), &Lookup::find,  kAllowedTags.data(),
-          Lookup::total_tags_,       kAltFns.data(), kAltDescs.data(),
+          Lookup::total_tags_,       kAltFns.data(), kAltViews.data(),
           kOwnsDisc.data(),          kFallbackTuFn,  kAlts,
           kDefaultTag,
       };
@@ -822,10 +869,10 @@ struct DirectJsonDiag {
 #endif
       return next;
     } else if constexpr (is_direct_struct_v<U, ProcessorsType>) {
-      return diag_struct_cold(_p, _end, struct_diag_desc<U>(), nullptr, _ctx,
+      return diag_struct_cold(_p, _end, struct_diag_view<U>(), nullptr, _ctx,
                               _depth, _err_out);
     } else if constexpr (direct::is_direct_empty_struct_v<U>) {
-      return diag_struct_cold(_p, _end, empty_struct_diag_desc(), nullptr, _ctx,
+      return diag_struct_cold(_p, _end, empty_struct_diag_view(), nullptr, _ctx,
                               _depth, _err_out);
     } else {
       return diag_fallback_slice_fn<U>(_p, _end, _ctx, _depth, _err_out);
@@ -931,10 +978,102 @@ struct DirectJsonDiag {
     }
   }
 
-  // Constant-initialized per-struct diagnostic descriptor + field function
-  // table bundled into a single COMDAT static object (zero `_ZGV` guard,
-  // zero `struct_diag_desc` function COMDAT, zero `kTypeNameHolder` COMDAT
-  // when `!kNeedStructDefCheck`).
+  template <class T>
+  static constexpr DirectDiagFieldKind diag_kind_for() noexcept {
+    using U = std::remove_cvref_t<T>;
+    if constexpr (is_json_raw_v<U>) {
+      return DirectDiagFieldKind::Raw;
+    } else if constexpr (Reader::template has_custom_constructor<U> ||
+                         rfl::internal::is_extra_fields_v<U>) {
+      return DirectDiagFieldKind::CustomBase;
+    } else if constexpr (!direct::has_effective_read_reflector_v<U>) {
+      if constexpr (std::is_same_v<U, bool>) {
+        return DirectDiagFieldKind::Bool;
+      } else if constexpr (std::is_floating_point_v<U>) {
+        return DirectDiagFieldKind::Double;
+      } else if constexpr (std::is_integral_v<U> && std::is_signed_v<U> &&
+                           sizeof(U) == 1) {
+        return DirectDiagFieldKind::I8;
+      } else if constexpr (std::is_integral_v<U> && std::is_signed_v<U> &&
+                           sizeof(U) == 2) {
+        return DirectDiagFieldKind::I16;
+      } else if constexpr (std::is_integral_v<U> && std::is_signed_v<U> &&
+                           sizeof(U) == 4) {
+        return DirectDiagFieldKind::I32;
+      } else if constexpr (std::is_integral_v<U> && std::is_signed_v<U> &&
+                           sizeof(U) == 8) {
+        return DirectDiagFieldKind::I64;
+      } else if constexpr (std::is_integral_v<U> && std::is_unsigned_v<U> &&
+                           sizeof(U) == 1) {
+        return DirectDiagFieldKind::U8;
+      } else if constexpr (std::is_integral_v<U> && std::is_unsigned_v<U> &&
+                           sizeof(U) == 2) {
+        return DirectDiagFieldKind::U16;
+      } else if constexpr (std::is_integral_v<U> && std::is_unsigned_v<U> &&
+                           sizeof(U) == 4) {
+        return DirectDiagFieldKind::U32;
+      } else if constexpr (std::is_integral_v<U> && std::is_unsigned_v<U> &&
+                           sizeof(U) == 8) {
+        return DirectDiagFieldKind::U64;
+      } else if constexpr (std::is_same_v<U, std::string> ||
+                           direct::is_filepath_v<U>) {
+        return DirectDiagFieldKind::String;
+      } else if constexpr (std::is_same_v<U, Bytestring>) {
+        return DirectDiagFieldKind::Bytestring;
+      } else if constexpr (std::is_same_v<U, Generic>) {
+        return DirectDiagFieldKind::Generic;
+      } else if constexpr (direct::is_wrapper_v<U> ||
+                           direct::is_omittable_v<U> ||
+                           direct::is_present_v<U> ||
+                           (direct::is_skip_v<U> &&
+                            !direct::is_skip_deserialization_v<U>)) {
+        return diag_kind_for<direct::single_child_t<U>>();
+      } else if constexpr (direct::is_optional_v<U>) {
+        using Inner = std::remove_cvref_t<typename U::value_type>;
+        if constexpr (!Reader::template has_custom_constructor<Inner> &&
+                      !direct::has_effective_read_reflector_v<Inner>) {
+          if constexpr (is_json_raw_v<Inner>) {
+            return DirectDiagFieldKind::OptRaw;
+          } else if constexpr (std::is_same_v<Inner, std::string>) {
+            return DirectDiagFieldKind::OptString;
+          } else if constexpr (std::is_same_v<Inner, bool>) {
+            return DirectDiagFieldKind::OptBool;
+          } else if constexpr (std::is_floating_point_v<Inner>) {
+            return DirectDiagFieldKind::OptDouble;
+          } else if constexpr (std::is_integral_v<Inner> &&
+                               std::is_signed_v<Inner> && sizeof(Inner) == 4) {
+            return DirectDiagFieldKind::OptI32;
+          } else if constexpr (std::is_integral_v<Inner> &&
+                               std::is_signed_v<Inner> && sizeof(Inner) == 8) {
+            return DirectDiagFieldKind::OptI64;
+          } else if constexpr (std::is_integral_v<Inner> &&
+                               std::is_unsigned_v<Inner> &&
+                               sizeof(Inner) == 4) {
+            return DirectDiagFieldKind::OptU32;
+          } else if constexpr (std::is_integral_v<Inner> &&
+                               std::is_unsigned_v<Inner> &&
+                               sizeof(Inner) == 8) {
+            return DirectDiagFieldKind::OptU64;
+          } else {
+            return DirectDiagFieldKind::CustomBase;
+          }
+        } else {
+          return DirectDiagFieldKind::CustomBase;
+        }
+      } else if constexpr (rfl::internal::enums::is_non_byte_enum<U> &&
+                           rfl::internal::underlying_enums_v<ProcessorsType>) {
+        return diag_kind_for<std::underlying_type_t<U>>();
+      } else {
+        return DirectDiagFieldKind::CustomBase;
+      }
+    } else {
+      return DirectDiagFieldKind::CustomBase;
+    }
+  }
+
+  // Constant-initialized per-struct diagnostic descriptor bundled with 1-byte
+  // built-in field kinds and only genuinely custom `DirectDiagFn` entries
+  // (zero `_ZGV` guard, zero internal self-pointers, zero built-in fn relocs).
   template <class CleanS>
   struct StructDiagHolder {
     using M = typename ReaderT::template StructMeta<CleanS>;
@@ -979,47 +1118,137 @@ struct DirectJsonDiag {
         StructDiagTypeName<CleanS, kNeedStructDefCheck>::value;
 
     template <class F, std::size_t _i>
-    static consteval DirectDiagFn field_diag_fn() noexcept {
+    static consteval DirectDiagFieldKind field_raw_kind() noexcept {
       if constexpr (static_cast<int>(_i) == M::kPosExtra) {
-        return nullptr;
+        return DirectDiagFieldKind::None;
       } else if constexpr (M::kMetaSkipReadMask.template test_c<_i>()) {
-        return &diag_skip_val_cold;
+        return DirectDiagFieldKind::Skip;
       } else {
-        return diag_fn_for<F>();
+        return diag_kind_for<F>();
       }
     }
 
-    struct Bundle {
-      DirectDiagFn field_fns[kN];
-      DirectDiagStructDesc desc;
+    struct KindLayout {
+      std::array<std::uint8_t, kN> encoded{};
+      std::size_t custom_count = 0U;
     };
 
-    template <class... Fs, std::size_t... Is>
-    static consteval Bundle make_bundle(const DirectDiagFn* const _self_fns,
-                                        rfl::internal::MemberTypeList<Fs...>,
-                                        std::index_sequence<Is...>) noexcept {
-      return Bundle{
-          {field_diag_fn<Fs, Is>()...},
-          DirectDiagStructDesc{
-              M::Names::names_.data(),
-              _self_fns,
-              StructDiagDefFns<CleanS, kAnyNonNothrowDefault>::ptr,
-              KL::kMatchDesc,
-              kStructDefCheck,
-              kTypeName,
-              kN,
-              M::kRequiredMask.lo_word(),
-              mask_hi_word(M::kRequiredMask),
-              M::kPosExtra,
-              kExtraFn,
-              kNoExtraFields,
-              M::kDefaultIfMissing,
-              M::kHasDefaultVal,
-          },
-      };
-    }
+    static constexpr KindLayout kKindLayout =
+        []<class... Fs, std::size_t... Is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<Is...>) consteval {
+          KindLayout out{};
+          auto add = [&]<class F, std::size_t _i>() consteval {
+            constexpr DirectDiagFieldKind k = field_raw_kind<F, _i>();
+            if constexpr (k == DirectDiagFieldKind::CustomBase) {
+              out.encoded[_i] = static_cast<std::uint8_t>(
+                  static_cast<std::uint8_t>(DirectDiagFieldKind::CustomBase) |
+                  static_cast<std::uint8_t>(out.custom_count++));
+            } else {
+              out.encoded[_i] = static_cast<std::uint8_t>(k);
+            }
+          };
+          (add.template operator()<Fs, Is>(), ...);
+          return out;
+        }(typename M::FlatList{}, std::make_index_sequence<kN>{});
 
-    static constinit const Bundle kBundle;
+    static constexpr std::size_t kCustomCount = kKindLayout.custom_count;
+    static_assert(kCustomCount <= 128U);
+    static constexpr std::size_t kPackedBytes =
+        rfl::internal::kPackedNamesTotalBytes<kN, M::Names::packed_blob_bytes_>;
+    static constexpr std::size_t kDiagBlobBytes =
+        kDirectDiagBlobHeaderBytes + kN + kPackedBytes;
+
+    static constexpr bool kUseColdHash = (KL::kUseHashTable && kN > 32U);
+    static constexpr std::uint8_t kDescFlags = static_cast<std::uint8_t>(
+        (kNoExtraFields ? kDirectDiagNoExtraFields : 0U) |
+        (M::kDefaultIfMissing ? kDirectDiagDefaultIfMissing : 0U) |
+        (M::kHasDefaultVal ? kDirectDiagHasDefaultVal : 0U) |
+        (KL::kUseWordHash ? kDirectDiagUseWordHash : 0U));
+
+    static constexpr std::array<char, kDiagBlobBytes> kDiagBlob =
+        []() consteval {
+          std::array<char, kDiagBlobBytes> out{};
+          rfl::internal::packed_names_detail::store_u64_le(
+              out.data(), M::kRequiredMask.lo_word());
+          rfl::internal::packed_names_detail::store_u64_le(
+              out.data() + 8U, mask_hi_word(M::kRequiredMask));
+          rfl::internal::packed_names_detail::store_u16_le(
+              out.data() + 16U, static_cast<std::uint16_t>(kN));
+          rfl::internal::packed_names_detail::store_u16_le(
+              out.data() + 18U,
+              static_cast<std::uint16_t>(kUseColdHash ? KL::kTableMask : 0U));
+          rfl::internal::packed_names_detail::store_u16_le(
+              out.data() + 20U, static_cast<std::uint16_t>(
+                                    static_cast<std::int16_t>(M::kPosExtra)));
+          out[22] = static_cast<char>(kDescFlags);
+          out[23] = 1;
+          for (std::size_t i = 0U; i < kN; ++i) {
+            out[kDirectDiagBlobHeaderBytes + i] =
+                static_cast<char>(kKindLayout.encoded[i]);
+          }
+          rfl::internal::write_packed_names_into<kN,
+                                                 M::Names::packed_blob_bytes_>(
+              out.data() + kDirectDiagBlobHeaderBytes + kN,
+              [](const std::size_t _i) constexpr {
+                return M::Names::names_[_i];
+              });
+          return out;
+        }();
+
+    template <std::size_t _kCustom, bool _kZero = (_kCustom == 0U)>
+    struct CustomFnsStorage {
+      template <class... Fs, std::size_t... Is>
+      static consteval std::array<DirectDiagFn, _kCustom> make_arr(
+          rfl::internal::MemberTypeList<Fs...>,
+          std::index_sequence<Is...>) noexcept {
+        std::array<DirectDiagFn, _kCustom> out{};
+        std::size_t cidx = 0U;
+        auto fill = [&]<class F, std::size_t _i>() consteval {
+          if constexpr (field_raw_kind<F, _i>() ==
+                        DirectDiagFieldKind::CustomBase) {
+            out[cidx++] = diag_fn_for<F>();
+          }
+        };
+        (fill.template operator()<Fs, Is>(), ...);
+        return out;
+      }
+      static constexpr std::array<DirectDiagFn, _kCustom> kArr =
+          make_arr(typename M::FlatList{}, std::make_index_sequence<kN>{});
+      static constexpr const DirectDiagFn* ptr = kArr.data();
+    };
+
+    template <std::size_t _kCustom>
+    struct CustomFnsStorage<_kCustom, true> {
+      static constexpr const DirectDiagFn* ptr = nullptr;
+    };
+
+    static constexpr const DirectDiagFn* kCustomFnsPtr =
+        CustomFnsStorage<kCustomCount>::ptr;
+
+    static constexpr bool kHasRareExt = kAnyNonNothrowDefault ||
+                                        kNeedStructDefCheck ||
+                                        (M::kPosExtra >= 0) || kUseColdHash;
+
+    template <bool _enabled, int _dummy = 0>
+    struct RareExtStorage {
+      static constexpr DirectDiagStructRareExt kVal{
+          StructDiagDefFns<CleanS, kAnyNonNothrowDefault>::ptr,
+          kUseColdHash ? KL::kHashTable.data() : nullptr,
+          kStructDefCheck,
+          kExtraFn,
+          kTypeName,
+      };
+      static constexpr const DirectDiagStructRareExt* ptr = &kVal;
+    };
+
+    template <int _dummy>
+    struct RareExtStorage<false, _dummy> {
+      static constexpr const DirectDiagStructRareExt* ptr = nullptr;
+    };
+
+    static constexpr const DirectDiagStructRareExt* kRareExtPtr =
+        RareExtStorage<kHasRareExt>::ptr;
   };
 
   template <class T>
@@ -1028,18 +1257,6 @@ struct DirectJsonDiag {
     return diag_root_cold(_json_str, _flag, kFailFast, diag_fn_for<T>());
   }
 };
-
-template <class ProcessorsType>
-template <class CleanS>
-constinit const typename DirectJsonDiag<
-    ProcessorsType>::template StructDiagHolder<CleanS>::Bundle
-    DirectJsonDiag<ProcessorsType>::StructDiagHolder<CleanS>::kBundle =
-        DirectJsonDiag<ProcessorsType>::StructDiagHolder<CleanS>::make_bundle(
-            kBundle.field_fns,
-            typename DirectJsonDiag<ProcessorsType>::template StructDiagHolder<
-                CleanS>::M::FlatList{},
-            std::make_index_sequence<DirectJsonDiag<ProcessorsType>::
-                                         template StructDiagHolder<CleanS>::kN>{});
 #endif
 
 }  // namespace rfl::json::internal

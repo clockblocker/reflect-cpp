@@ -119,7 +119,7 @@ template <class T, class ReaderProcessors>
 inline constinit const DirectRootStructDriverDesc
     DirectRootStructDescHolder<T, ReaderProcessors>::kDesc{
         &ReaderT::template read_struct_fields<kInplace, T>,
-        &DiagT::template struct_diag_desc<T>(),
+        &DiagT::template fill_struct_diag_view<T>,
         ReaderT::kFailFast,
         ReaderT::template kCanFastErr<T>,
         ReaderT::kNoExtraFields,
@@ -311,7 +311,7 @@ Result<T> read_direct_root(const std::string_view _sv,
     using M = typename ReaderT::template StructMeta<T>;
     static constexpr DirectReadErrorMeta kErrMeta{
         DiagT::template diag_fn_for<T>(),
-        M::Names::names_.data(),
+        rfl::internal::DirectPackedFieldNames<typename M::Names>::kData.raw(),
         M::kN,
         ReaderT::kFailFast,
         ReaderT::kNoExtraFields,

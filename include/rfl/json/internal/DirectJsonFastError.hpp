@@ -70,8 +70,8 @@ struct DirectFastErrNoExtra : DirectFastErrBasic {
 };
 
 RFL_API RFL_COLD Error finalize_no_extra_error_cold(
-    const DirectFastErrNoExtra& _fe, const std::string_view* _names,
-    std::size_t _n, bool _with_default);
+    const DirectFastErrNoExtra& _fe, const void* _packed_names, std::size_t _n,
+    bool _with_default);
 
 // ---------------------------------------------------------------------------
 // Out-of-Line Shared Slow-Key Resolver & Error Wrapper (DirectJsonDiag.cpp)
@@ -110,11 +110,15 @@ struct DirectNextFieldResult {
 };
 
 RFL_API DirectNextFieldResult resolve_struct_key_slow(
-    const DirectStructSlowDesc& _desc, const char* _p, const char* _end,
-    DirectStructSlowArgs& _args);
+    const DirectStructSlowDesc& _desc, const void* _packed_names,
+    const rfl::internal::direct::StructKeyHashSlot* _hash_table, const char* _p,
+    const char* _end, DirectStructSlowArgs& _args);
 
 RFL_API RFL_COLD void wrap_definitive_field_error_if_set_cold(
     std::string_view _field_name);
+
+RFL_API RFL_COLD void wrap_definitive_field_error_packed_if_set_cold(
+    const void* _packed_names, std::size_t _uidx);
 
 // ---------------------------------------------------------------------------
 // Table-Driven Direct JSON Struct Reader Descriptor & Driver (DirectJsonDiag.cpp)
@@ -180,6 +184,7 @@ inline constexpr std::uint8_t kDirectPlanUseCursor = 1U << 0;
 inline constexpr std::uint8_t kDirectPlanHasOptional = 1U << 1;
 inline constexpr std::uint8_t kDirectPlanNoExtraFields = 1U << 2;
 inline constexpr std::uint8_t kDirectPlanFailFast = 1U << 3;
+inline constexpr std::uint8_t kDirectPlanEmbedNames = 1U << 4;
 
 struct DirectJsonReadStructPlan {
   DirectStructSlowDesc slow_desc;

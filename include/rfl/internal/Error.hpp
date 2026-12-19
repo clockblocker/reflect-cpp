@@ -13,9 +13,9 @@
 #include <variant>
 #include <vector>
 
-#include "exceptions.hpp"
-
+#include "PackedFieldNames.hpp"
 #include "cold.hpp"
+#include "exceptions.hpp"
 #include "noinline.hpp"
 
 namespace rfl::internal {
@@ -86,6 +86,20 @@ class Error {
     new (&e.storage_.lazy) LazyData();
     e.storage_.lazy.payload.missing.names = _names;
     e.storage_.lazy.payload.missing.mask = _mask;
+    return e;
+  }
+
+  /// Zero-allocation lazy error for missing required struct fields whose
+  /// pure-`.rodata` packed names live in `_packed_names`.
+  static Error make_lazy_missing_fields_packed(
+      const void* _packed_names, const std::size_t _count,
+      const std::uint64_t _mask) noexcept {
+    Error e(LazyTag{});
+    e.details_tag_ = encode_lazy_tag(LazyKind::MissingFieldsPacked,
+                                     static_cast<std::size_t>(_count));
+    new (&e.storage_.lazy) LazyData();
+    e.storage_.lazy.payload.missing_packed.packed_names = _packed_names;
+    e.storage_.lazy.payload.missing_packed.mask = _mask;
     return e;
   }
 
@@ -214,6 +228,7 @@ class Error {
     MissingFields = 1,
     KeyNotFound = 2,
     UnusedField = 3,
+    MissingFieldsPacked = 4,
   };
 
   static constexpr std::size_t kInlineKeyCap = 24;
@@ -230,6 +245,10 @@ class Error {
         const std::string_view* names;
         std::uint64_t mask;
       } missing;
+      struct MissingPacked {
+        const void* packed_names;
+        std::uint64_t mask;
+      } missing_packed;
       struct InlineKey {
         char buf[kInlineKeyCap];
       } inline_key;
@@ -370,15 +389,21 @@ class Error {
     }
   }
 
-  RFL_COLD static void format_missing_fields_into(
-      const std::string_view* _names, const std::size_t _n,
-      const std::uint64_t _missing_mask, std::string& _out,
-      std::vector<ErrorDetail>& _details) {
+  RFL_COLD RFL_NOINLINE static void format_missing_fields_into(
+      const void* const _names_ptr, const bool _is_packed,
+      const std::size_t _n, const std::uint64_t _missing_mask,
+      std::string& _out, std::vector<ErrorDetail>& _details) {
+    auto get_name = [_names_ptr, _is_packed](const std::size_t _i) noexcept {
+      if (_is_packed) {
+        return packed_field_name(_names_ptr, _i);
+      }
+      return static_cast<const std::string_view*>(_names_ptr)[_i];
+    };
     const std::size_t count =
         static_cast<std::size_t>(std::popcount(_missing_mask));
     if (count == 1U) {
       const std::string_view name =
-          _names[static_cast<std::size_t>(std::countr_zero(_missing_mask))];
+          get_name(static_cast<std::size_t>(std::countr_zero(_missing_mask)));
       _out.reserve(name.size() + 24U);
       _out.append("Field named '", 13U);
       _out.append(name.data(), name.size());
@@ -392,7 +417,7 @@ class Error {
     std::size_t total_len = 32U;
     for (std::size_t i = 0; i < _n; ++i) {
       if ((_missing_mask & (std::uint64_t{1} << i)) != 0ULL) {
-        total_len += _names[i].size() + 34U;
+        total_len += get_name(i).size() + 34U;
       }
     }
     _out.reserve(total_len + (count > kErrLimit ? 96U : 0U));
@@ -403,7 +428,7 @@ class Error {
     std::size_t err_idx = 0;
     for (std::size_t i = 0; i < _n; ++i) {
       if ((_missing_mask & (std::uint64_t{1} << i)) == 0ULL) continue;
-      const std::string_view name = _names[i];
+      const std::string_view name = get_name(i);
       std::string msg;
       msg.reserve(name.size() + 25U);
       msg.append("Field named '", 13U);
@@ -440,9 +465,13 @@ class Error {
     const LazyKind kind = lazy_kind();
     const std::size_t aux = lazy_aux();
     if (kind == LazyKind::MissingFields) {
-      format_missing_fields_into(storage_.lazy.payload.missing.names, aux,
-                                 storage_.lazy.payload.missing.mask, built.what,
-                                 built.details);
+      format_missing_fields_into(storage_.lazy.payload.missing.names, false,
+                                 aux, storage_.lazy.payload.missing.mask,
+                                 built.what, built.details);
+    } else if (kind == LazyKind::MissingFieldsPacked) {
+      format_missing_fields_into(
+          storage_.lazy.payload.missing_packed.packed_names, true, aux,
+          storage_.lazy.payload.missing_packed.mask, built.what, built.details);
     } else if (kind == LazyKind::KeyNotFound) {
       const std::string_view k(storage_.lazy.payload.inline_key.buf, aux);
       built.what.reserve(23U + k.size());

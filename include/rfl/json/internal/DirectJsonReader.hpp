@@ -1778,19 +1778,33 @@ struct DirectJsonReader {
     }
   }
 
-  // Class-scope slow-key descriptor (avoids long function-local mangled names
-  // and deduplicates `_inplace = true/false` whenever `kPosExtra < 0`).
+  // Class-scope slow-key descriptor (avoids long function-local mangled names,
+  // deduplicates `_inplace = true/false` whenever `kPosExtra < 0`, and leaves
+  // `packed_names`/`hash_table` null so callers pass typed pointers with 0 PIE
+  // relocations).
   template <class CleanS, bool _slot_extra>
   struct StructSlowDescHolder {
     using M = StructMeta<CleanS>;
     static constexpr std::uint8_t kSlowFlags =
         (kNoExtraFields ? kDirectSlowNoExtraFields : 0U) |
         (kFailFast ? kDirectSlowFailFast : 0U);
-    static constexpr DirectStructSlowDesc kDesc{
-        M::KeyLookup::kMatchDesc,
-        struct_extra_cb_or_null<!_slot_extra, CleanS>(),
-        kSlowFlags,
-    };
+    static consteval DirectStructSlowDesc make_desc() noexcept {
+      using KL = typename M::KeyLookup;
+      return DirectStructSlowDesc{
+          rfl::internal::direct::StructKeyMatchDesc{
+              nullptr,
+              nullptr,
+              static_cast<std::uint16_t>(M::kN),
+              static_cast<std::uint16_t>(KL::kUseHashTable ? KL::kTableMask
+                                                           : 0U),
+              static_cast<std::int16_t>(M::kPosExtra),
+              KL::kUseWordHash,
+          },
+          struct_extra_cb_or_null<!_slot_extra, CleanS>(),
+          kSlowFlags,
+      };
+    }
+    static constexpr DirectStructSlowDesc kDesc = make_desc();
   };
 
   template <bool _inplace, class CleanS, std::size_t _i>
@@ -1954,6 +1968,8 @@ struct DirectJsonReader {
   make_read_plan_storage(std::index_sequence<_is...>) noexcept {
     using M = StructMeta<CleanS>;
     using KL = typename M::KeyLookup;
+    constexpr bool kEmbedNames =
+        KL::kUseCursorTable && !KL::kSkipDeserMask.any();
     constexpr std::uint8_t kSlowFlags =
         (kNoExtraFields ? kDirectSlowNoExtraFields : 0U) |
         (kFailFast ? kDirectSlowFailFast : 0U);
@@ -1961,11 +1977,23 @@ struct DirectJsonReader {
         (KL::kUseCursorTable ? kDirectPlanUseCursor : 0U) |
         (M::kHasOptionalFields ? kDirectPlanHasOptional : 0U) |
         (kNoExtraFields ? kDirectPlanNoExtraFields : 0U) |
-        (kFailFast ? kDirectPlanFailFast : 0U);
+        (kFailFast ? kDirectPlanFailFast : 0U) |
+        (kEmbedNames ? kDirectPlanEmbedNames : 0U);
+    constexpr rfl::internal::direct::StructKeyMatchDesc kPlanKeyMatch{
+        kEmbedNames
+            ? nullptr
+            : rfl::internal::DirectPackedFieldNames<typename M::Names>::kData
+                  .raw(),
+        KL::kUseHashTable ? KL::kHashTable.data() : nullptr,
+        static_cast<std::uint16_t>(sizeof...(_is)),
+        static_cast<std::uint16_t>(KL::kUseHashTable ? KL::kTableMask : 0U),
+        static_cast<std::int16_t>(M::kPosExtra),
+        KL::kUseWordHash,
+    };
     DirectJsonReadPlanStorage<sizeof...(_is), _kBlobBytes> out{
         DirectJsonReadStructPlan{
             DirectStructSlowDesc{
-                KL::kMatchDesc,
+                kPlanKeyMatch,
                 nullptr,
                 kSlowFlags,
             },
@@ -2359,8 +2387,12 @@ struct DirectJsonReader {
                 _depth,
                 ignored_key_seen,
             };
-            const auto res =
-                resolve_struct_key_slow(slow_desc, p, _end, slow_args);
+            const auto res = resolve_struct_key_slow(
+                slow_desc,
+                rfl::internal::DirectPackedFieldNames<typename M::Names>::kData
+                    .raw(),
+                KL::kUseHashTable ? KL::kHashTable.data() : nullptr, p, _end,
+                slow_args);
             ignored_key_seen = slow_args.ignored_key_seen;
             p = res.p;
             if (res.idx < 0) {
@@ -2515,7 +2547,10 @@ struct DirectJsonReader {
                 idx, p, _end, storage, _depth);
           }
           if (!p) [[unlikely]] {
-            wrap_definitive_field_error_if_set_cold(M::Names::names_[uidx]);
+            wrap_definitive_field_error_packed_if_set_cold(
+                rfl::internal::DirectPackedFieldNames<typename M::Names>::kData
+                    .raw(),
+                uidx);
             return nullptr;
           }
 
@@ -2734,7 +2769,10 @@ struct DirectJsonReader {
         if (fast_err.has_unused_key) {
           _out.reset();
           _fast_err.emplace(finalize_no_extra_error_cold(
-              fast_err, StructMeta<T>::Names::names_.data(), StructMeta<T>::kN,
+              fast_err,
+              rfl::internal::DirectPackedFieldNames<
+                  typename StructMeta<T>::Names>::kData.raw(),
+              StructMeta<T>::kN,
               StructMeta<T>::kDefaultIfMissing ||
                   StructMeta<T>::kHasDefaultVal));
           return true;
@@ -2745,8 +2783,10 @@ struct DirectJsonReader {
         const std::uint64_t mask =
             kFailFast ? (fast_err.missing_mask & (~fast_err.missing_mask + 1ULL))
                       : fast_err.missing_mask;
-        _fast_err.emplace(Error::make_lazy_missing_fields(
-            StructMeta<T>::Names::names_.data(), StructMeta<T>::kN, mask));
+        _fast_err.emplace(Error::make_lazy_missing_fields_packed(
+            rfl::internal::DirectPackedFieldNames<
+                typename StructMeta<T>::Names>::kData.raw(),
+            StructMeta<T>::kN, mask));
         return true;
       }
       return true;

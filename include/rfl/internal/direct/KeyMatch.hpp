@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string_view>
 
+#include "../PackedFieldNames.hpp"
 #include "../always_inline.hpp"
 
 namespace rfl::internal::direct {
@@ -79,7 +80,7 @@ struct DirectRawSlotBase {
 /// structs across slow/cold paths without emitting per-struct `match_key_fn`
 /// COMDAT functions.
 struct StructKeyMatchDesc {
-  const std::string_view* names = nullptr;
+  const void* packed_names = nullptr;
   const StructKeyHashSlot* hash_table = nullptr;
   std::uint16_t n = 0U;
   std::uint16_t table_mask = 0U;
@@ -87,19 +88,22 @@ struct StructKeyMatchDesc {
   bool use_word_hash = false;
 };
 
-inline int match_struct_key(const StructKeyMatchDesc& _d,
-                            const std::string_view _ksv) noexcept {
-  if (!_d.names || _d.n == 0U) return -1;
-  if (_d.hash_table != nullptr) {
+template <class GetName>
+inline int match_struct_key_with(const StructKeyMatchDesc& _d,
+                                 const StructKeyHashSlot* const _hash_table,
+                                 GetName _get_name,
+                                 const std::string_view _ksv) noexcept {
+  if (_d.n == 0U) return -1;
+  if (_hash_table != nullptr) {
     const std::uint32_t h =
         _d.use_word_hash ? word_key_hash(_ksv) : fnv1a_32(_ksv);
     const std::uint8_t tag = static_cast<std::uint8_t>(h >> 24);
     std::size_t slot = static_cast<std::size_t>(h) & _d.table_mask;
     for (;;) {
-      const StructKeyHashSlot entry = _d.hash_table[slot];
+      const StructKeyHashSlot entry = _hash_table[slot];
       if (entry.idx == 0xFFU) return -1;
       if (entry.tag == tag) [[likely]] {
-        if (_ksv == _d.names[entry.idx]) {
+        if (_ksv == _get_name(entry.idx)) {
           return static_cast<int>(entry.idx);
         }
       }
@@ -108,11 +112,22 @@ inline int match_struct_key(const StructKeyMatchDesc& _d,
   }
   for (std::size_t i = 0U; i < _d.n; ++i) {
     if (static_cast<int>(i) == _d.pos_extra) continue;
-    if (_ksv == _d.names[i]) {
+    if (_ksv == _get_name(i)) {
       return static_cast<int>(i);
     }
   }
   return -1;
+}
+
+inline int match_struct_key(const StructKeyMatchDesc& _d,
+                            const std::string_view _ksv) noexcept {
+  if (!_d.packed_names || _d.n == 0U) return -1;
+  return match_struct_key_with(
+      _d, _d.hash_table,
+      [packed = _d.packed_names](const std::size_t _i) noexcept {
+        return rfl::internal::packed_field_name(packed, _i);
+      },
+      _ksv);
 }
 
 }  // namespace rfl::internal::direct

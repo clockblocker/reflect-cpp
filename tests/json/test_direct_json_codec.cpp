@@ -789,12 +789,65 @@ struct Width129 {
 };
 #undef RFL_C_F10
 
+struct CandJCountingPort {
+  int value = 0;
+};
+inline int g_cand_j_port_calls = 0;
+
+struct CandJCountingPortQuery {
+  CandJCountingPort port;
+};
+
+struct CandJShortThree {
+  int a;
+  std::string label;
+  std::optional<int> opt;
+};
+
+struct CandJPlanFour {
+  int k1;
+  std::string k2;
+  bool k3;
+  std::optional<double> k4;
+};
+
+struct CandJPlanHash {
+  int f0;
+  int f1;
+  int f2;
+  int f3;
+  int f4;
+  int f5;
+  int f6;
+  int f7;
+  std::string long_field_name_exceeding_16_bytes;
+  std::optional<int> tail;
+};
+
 }  // namespace test_direct_json_codec
 
 // ===========================================================================
 // Reflector & Parser specializations
 // ===========================================================================
 namespace rfl {
+
+template <>
+struct Reflector<test_direct_json_codec::CandJCountingPort> {
+  using ReflType = int;
+  static int from(const test_direct_json_codec::CandJCountingPort _p) {
+    return _p.value;
+  }
+  static rfl::Result<test_direct_json_codec::CandJCountingPort> to(
+      const int _value) {
+    ++test_direct_json_codec::g_cand_j_port_calls;
+    if (_value == 0) {
+      return rfl::error(
+          "Rejected " +
+          std::to_string(test_direct_json_codec::g_cand_j_port_calls));
+    }
+    return test_direct_json_codec::CandJCountingPort{_value};
+  }
+};
 
 template <>
 struct Reflector<test_direct_json_codec::ReentrantBlob> {
@@ -3785,6 +3838,322 @@ TEST(json, direct_candidate_i_closed_builtin_validator_trait) {
                                     CandICustomCmp>);
   }
 #endif
+}
+
+enum class CandJColor : std::int16_t { Red = -2, Green = 0, Blue = 7 };
+
+struct CandJFlatSub {
+  std::optional<std::string> sub_name;
+  int sub_id = 0;
+};
+
+struct CandJKitchenSink {
+  bool flag = false;
+  std::int8_t i8 = -7;
+  std::int16_t i16 = -300;
+  std::int32_t i32 = -100000;
+  std::int64_t i64 = -9000000000000LL;
+  long long ll = -42LL;
+  std::uint8_t u8 = 200;
+  std::uint16_t u16 = 60000;
+  std::uint32_t u32 = 3000000000U;
+  std::uint64_t u64 = 18000000000000000000ULL;
+  char ch = 'A';
+  float f32 = 1.5f;
+  double f64 = -12.25;
+  std::string text;
+  rfl::json::Raw raw;
+  rfl::Literal<"SingleTag"> single_lit{};
+  rfl::Literal<""> empty_lit{};
+  rfl::Literal<"OptA", "OptB"> multi_lit =
+      rfl::Literal<"OptA", "OptB">::template make<"OptB">();
+  CandJColor color = CandJColor::Blue;
+  std::optional<double> opt_d;
+  std::optional<std::string> opt_s;
+  std::optional<rfl::Literal<"OptLit">> opt_lit;
+  std::optional<rfl::json::Raw> opt_raw;
+  std::optional<std::optional<int>> nested_opt;
+  rfl::Omittable<int> omit_i;
+  std::unique_ptr<std::string> uptr_s;
+  std::shared_ptr<int> sptr_i;
+  rfl::Box<std::optional<int>> box_opt =
+      rfl::Box<std::optional<int>>::make();
+  rfl::Present<std::optional<int>> pres_opt;
+  rfl::SkipSerialization<int> skip_ser = 999;
+  std::optional<rfl::SkipSerialization<int>> opt_skip_ser;
+  rfl::SkipDeserialization<std::optional<int>> skip_deser_opt;
+  rfl::Description<"doc", std::optional<double>> desc_opt_d;
+  rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>> non_empty{"ok"};
+  rfl::Flatten<CandJFlatSub> flat;
+  rfl::Generic dyn;
+};
+
+struct CandJAllOpt {
+  std::optional<int> a;
+  std::optional<std::string> b;
+  std::optional<double> c;
+  std::optional<bool> d;
+  rfl::Omittable<int> e;
+  std::optional<std::uint64_t> f;
+};
+
+struct CandJTreeNode {
+  int a = 0;
+  int b = 0;
+  int c = 0;
+  int d = 0;
+  std::string label;
+  std::unique_ptr<CandJTreeNode> next;
+};
+
+struct CandJEnumBox {
+  CandJColor color = CandJColor::Red;
+  std::string name;
+};
+
+struct CandJEmpty {};
+
+TEST(json, direct_candidate_j_cold_errors_and_packed_tables) {
+  // 1. PackedFieldNames + zero-relocation ReadPlan slow-key / hash / escaped /
+  // definitive-error / NoExtraFields / DirectJsonDiag coverage.
+  {
+    using Names = rfl::internal::DirectFieldNames<CandJKitchenSink,
+                                                  rfl::internal::DirectCasePipeline<>>;
+    const auto& packed = rfl::internal::DirectPackedFieldNames<Names>::kData;
+    for (std::size_t i = 0U; i < Names::names_.size(); ++i) {
+      EXPECT_EQ(rfl::internal::packed_field_name(packed.raw(), i),
+                Names::names_[i]);
+      EXPECT_EQ(packed.at(i), Names::names_[i]);
+    }
+
+    auto e_packed = rfl::Error::make_lazy_missing_fields_packed(
+        packed.raw(), Names::names_.size(),
+        (std::uint64_t{1} << 0) | (std::uint64_t{1} << 13));
+    EXPECT_NE(e_packed.what().find("Field named 'flag' not found."),
+              std::string::npos);
+    EXPECT_NE(e_packed.what().find("Field named 'text' not found."),
+              std::string::npos);
+    EXPECT_EQ(e_packed.details().size(), 2u);
+
+    // Out-of-order + escaped keys + NoExtraFields + cold diag on >=5-field
+    // struct (exercises embedded ReadPlan hash table & key_blob names).
+    const auto ooo = rfl::json::read<CandJAllOpt>(
+        R"({"f":99,"\u0063":2.5,"e":7,"a":1,"d":true,"b":"hi"})");
+    ASSERT_TRUE(ooo.has_value()) << ooo.error().what();
+    EXPECT_EQ(ooo->a, 1);
+    EXPECT_EQ(ooo->b, "hi");
+    EXPECT_EQ(ooo->c, 2.5);
+    EXPECT_EQ(ooo->d, true);
+    EXPECT_EQ(ooo->e.value(), 7);
+    EXPECT_EQ(ooo->f, 99u);
+
+    const auto bad_extra = rfl::json::read<CandJAllOpt, rfl::NoExtraFields>(
+        R"({"a":1,"bogus_extra":true})");
+    ASSERT_FALSE(bad_extra.has_value());
+    EXPECT_NE(bad_extra.error().what().find("bogus_extra"), std::string::npos);
+
+    // Cold DirectJsonDiag on all-builtin struct (0 custom fns) & mixed struct.
+    const auto bad_type = rfl::json::read<CandJAllOpt>(
+        R"({"a":"not_an_int","f":-5,"d":123})");
+    ASSERT_FALSE(bad_type.has_value());
+    EXPECT_EQ(bad_type.error().details().size(), 3u);
+
+    const auto bad_mixed = rfl::json::read<CandJTreeNode>(
+        R"({"a":1,"b":"oops","c":3,"d":4,"label":999})");
+    ASSERT_FALSE(bad_mixed.has_value());
+    EXPECT_NE(bad_mixed.error().what().find("field 'b'"), std::string::npos);
+    EXPECT_NE(bad_mixed.error().what().find("field 'label'"), std::string::npos);
+
+    // Zero-reloc lookup_enum_single_wire_name (negative values + gaps + OOB).
+    EXPECT_EQ(rfl::internal::direct::lookup_enum_single_wire_name(CandJColor::Red),
+              std::optional<std::string_view>("Red"));
+    EXPECT_EQ(rfl::internal::direct::lookup_enum_single_wire_name(CandJColor::Green),
+              std::optional<std::string_view>("Green"));
+    EXPECT_EQ(rfl::internal::direct::lookup_enum_single_wire_name(CandJColor::Blue),
+              std::optional<std::string_view>("Blue"));
+    EXPECT_FALSE(
+        rfl::internal::direct::lookup_enum_single_wire_name(
+            static_cast<CandJColor>(3))
+            .has_value());
+    EXPECT_FALSE(
+        rfl::internal::direct::lookup_enum_single_wire_name(
+            static_cast<CandJColor>(999))
+            .has_value());
+
+    // Zero-reloc EnumNamesOnly cold diagnostic (PackedEnumNamesHolder).
+    const auto bad_enum = rfl::json::read<CandJEnumBox, rfl::EnumNamesOnly>(
+        R"({"color":"Purple","name":"ok"})");
+    ASSERT_FALSE(bad_enum.has_value());
+    EXPECT_NE(bad_enum.error().what().find("Invalid enum value: 'Purple'."),
+              std::string::npos);
+    EXPECT_NE(bad_enum.error().what().find("Red"), std::string::npos);
+    EXPECT_NE(bad_enum.error().what().find("Green"), std::string::npos);
+    EXPECT_NE(bad_enum.error().what().find("Blue"), std::string::npos);
+
+    // Empty struct root read + NoExtraFields diagnostic (kEmptyStructDiagBlob).
+    const auto ok_empty = rfl::json::read<CandJEmpty, rfl::NoExtraFields>("{}");
+    ASSERT_TRUE(ok_empty.has_value()) << ok_empty.error().what();
+    const auto bad_empty_extra =
+        rfl::json::read<CandJEmpty, rfl::NoExtraFields>(R"({"extra":1})");
+    ASSERT_FALSE(bad_empty_extra.has_value());
+    EXPECT_NE(bad_empty_extra.error().what().find("extra"), std::string::npos);
+    const auto bad_empty_type = rfl::json::read<CandJEmpty>("42");
+    ASSERT_FALSE(bad_empty_type.has_value());
+  }
+
+  // 2. String-vector direct JSON writer parity (empty, small, escaped, large).
+  {
+    const std::vector<std::string> sv_small = {"a", "b\"c\\d", "\n\t", "ok"};
+    EXPECT_EQ(rfl::json::write(sv_small), write_via_dom(sv_small));
+    std::vector<std::string> sv_large;
+    for (int i = 0; i < 64; ++i) {
+      sv_large.push_back("item_" + std::to_string(i) + (i == 33 ? "\"q" : ""));
+    }
+    EXPECT_EQ(rfl::json::write(sv_large), write_via_dom(sv_large));
+    std::string reused(64, 'x');
+    rfl::json::write(sv_large, reused);
+    EXPECT_EQ(reused, write_via_dom(sv_large));
+  }
+
+  // 3. Header-only Error packed missing-fields & validation formatting parity.
+  {
+    static constexpr std::array<std::string_view, 12> kNames = {
+        "f0", "f1", "f2", "f3", "f4", "f5",
+        "f6", "f7", "f8", "f9", "f10", "f11"};
+    auto e1 = rfl::Error::make_lazy_missing_fields(kNames.data(), kNames.size(),
+                                                   std::uint64_t{1} << 3);
+    EXPECT_EQ(e1.what(), "Field named 'f3' not found.");
+    const auto d1 = e1.details();
+    ASSERT_EQ(d1.size(), 1u);
+    EXPECT_EQ(d1[0].message, "Field named 'f3' not found.");
+
+    auto e12 = rfl::Error::make_lazy_missing_fields(
+        kNames.data(), kNames.size(), (std::uint64_t{1} << 12) - 1ULL);
+    EXPECT_NE(e12.what().find("Found 12 errors:"), std::string::npos);
+    EXPECT_NE(e12.what().find("More than 10 errors occurred"),
+              std::string::npos);
+    const auto e12_copy = e12;
+    EXPECT_EQ(e12_copy.what(), e12.what());
+    const auto d12 = std::move(e12).details();
+    EXPECT_EQ(d12.size(), 12u);
+
+    auto short_nf = rfl::Error::make_lazy_key_not_found("short_key");
+    EXPECT_EQ(short_nf.what(), "Key named 'short_key' not found.");
+    auto long_nf = rfl::Error::make_lazy_key_not_found(
+        "a_very_long_key_name_exceeding_twenty_four_bytes");
+    EXPECT_EQ(
+        long_nf.what(),
+        "Key named 'a_very_long_key_name_exceeding_twenty_four_bytes' not found.");
+
+    auto long_unused = rfl::Error::make_lazy_unused_field(
+        "an_unexpected_long_field_name_exceeding_twenty_four_bytes");
+    EXPECT_EQ(long_unused.what(),
+              "Value named "
+              "'an_unexpected_long_field_name_exceeding_twenty_four_bytes' not "
+              "used.");
+    EXPECT_EQ(long_unused.details().size(), 1u);
+
+    const auto bad_i = rfl::Validator<std::int64_t, rfl::Minimum<10>>::from_value(-5);
+    ASSERT_FALSE(bad_i.has_value());
+    EXPECT_EQ(bad_i.error().what(),
+              "Value expected to be greater than or equal to 10, but got -5.");
+
+    const auto bad_u =
+        rfl::Validator<std::uint64_t, rfl::Maximum<100U>>::from_value(250U);
+    ASSERT_FALSE(bad_u.has_value());
+    EXPECT_EQ(bad_u.error().what(),
+              "Value expected to be less than or equal to 100, but got 250.");
+
+    const auto bad_d =
+        rfl::Validator<double, rfl::Minimum<1.5>>::from_value(0.25);
+    ASSERT_FALSE(bad_d.has_value());
+    EXPECT_EQ(bad_d.error().what(),
+              "Value expected to be greater than or equal to 1.5, but got 0.25.");
+
+    const auto bad_sz =
+        rfl::Validator<std::string, rfl::Size<rfl::Minimum<2>>>::from_value("x");
+    ASSERT_FALSE(bad_sz.has_value());
+    EXPECT_NE(bad_sz.error().what().find("Size validation failed:"),
+              std::string::npos);
+
+    // 4. DirectRootStateGuard stays live across error finalization so failing
+    // Reflector::to callbacks execute strictly once (strict/comments x
+    // default/NoExtraFields).
+    auto check_single_callback = [&]<class... Ps>(const bool _with_flags) {
+      g_cand_j_port_calls = 0;
+      const auto r =
+          _with_flags
+              ? rfl::json::read<CandJCountingPortQuery, Ps...>(
+                    R"(/*c*/{"port":0})", rfl::json::allow_comments)
+              : rfl::json::read<CandJCountingPortQuery, Ps...>(
+                    R"({"port":0})");
+      ASSERT_FALSE(r.has_value());
+      EXPECT_EQ(g_cand_j_port_calls, 1);
+      EXPECT_NE(r.error().what().find("Rejected 1"), std::string::npos);
+    };
+    check_single_callback.template operator()<>(false);
+    check_single_callback.template operator()<>(true);
+    check_single_callback.template operator()<rfl::NoExtraFields>(false);
+    check_single_callback.template operator()<rfl::NoExtraFields>(true);
+
+    // 5. Out-of-order / reversed key paths (short struct packed names, 4-field
+    // linear ReadPlan, and hash-table ReadPlan) + cold fallback (unknown,
+    // duplicate, escaped, NoExtraFields).
+    {
+      const auto r = rfl::json::read<CandJShortThree>(
+          R"({"opt":9,"unknown_skip":[1,2],"label":"hi","label":"dup","a":7})");
+      ASSERT_TRUE(r.has_value()) << r.error().what();
+      EXPECT_EQ(r->a, 7);
+      EXPECT_EQ(r->label, "hi");
+      ASSERT_TRUE(r->opt.has_value());
+      EXPECT_EQ(*r->opt, 9);
+
+      const auto r_esc = rfl::json::read<CandJShortThree, rfl::NoExtraFields>(
+          R"({"opt":3,"lab\u0065l":"esc","a":5})");
+      ASSERT_TRUE(r_esc.has_value()) << r_esc.error().what();
+      EXPECT_EQ(r_esc->label, "esc");
+
+      const auto r_bad = rfl::json::read<CandJShortThree, rfl::NoExtraFields>(
+          R"({"opt":3,"extra_k":1,"label":"ok","a":5})");
+      ASSERT_FALSE(r_bad.has_value());
+      EXPECT_NE(r_bad.error().what().find("extra_k"), std::string::npos);
+    }
+    {
+      const auto r = rfl::json::read<CandJPlanFour>(
+          R"({"k4":2.5,"skip_me":{"x":1},"k3":true,"k2":"v","k2":"dup","k1":42})");
+      ASSERT_TRUE(r.has_value()) << r.error().what();
+      EXPECT_EQ(r->k1, 42);
+      EXPECT_EQ(r->k2, "v");
+      EXPECT_TRUE(r->k3);
+      ASSERT_TRUE(r->k4.has_value());
+      EXPECT_DOUBLE_EQ(*r->k4, 2.5);
+
+      const auto r_bad = rfl::json::read<CandJPlanFour, rfl::NoExtraFields>(
+          R"({"k4":1.0,"bogus":true,"k3":false,"k2":"a","k1":1})");
+      ASSERT_FALSE(r_bad.has_value());
+      EXPECT_NE(r_bad.error().what().find("bogus"), std::string::npos);
+    }
+    {
+      const auto r = rfl::json::read<CandJPlanHash>(
+          R"({"tail":99,"long_field_name_exceeding_16_bytes":"ok","f7":7,"f6":6,"extra":0,"f5":5,"f4":4,"f3":3,"f2":2,"f1":1,"f0":0})");
+      ASSERT_TRUE(r.has_value()) << r.error().what();
+      EXPECT_EQ(r->f0, 0);
+      EXPECT_EQ(r->f7, 7);
+      EXPECT_EQ(r->long_field_name_exceeding_16_bytes, "ok");
+      ASSERT_TRUE(r->tail.has_value());
+      EXPECT_EQ(*r->tail, 99);
+
+      const auto r_esc = rfl::json::read<CandJPlanHash, rfl::NoExtraFields>(
+          R"({"tail":8,"long_field_name_exceeding_16_byt\u0065s":"yes","f7":7,"f6":6,"f5":5,"f4":4,"f3":3,"f2":2,"f1":1,"f0":0})");
+      ASSERT_TRUE(r_esc.has_value()) << r_esc.error().what();
+      EXPECT_EQ(r_esc->long_field_name_exceeding_16_bytes, "yes");
+
+      const auto r_bad = rfl::json::read<CandJPlanHash, rfl::NoExtraFields>(
+          R"({"tail":8,"long_field_name_exceeding_16_bytes":"yes","f7":7,"f6":6,"f5":5,"f4":4,"f3":3,"f2":2,"f1":1,"f0":0,"nope":1})");
+      ASSERT_FALSE(r_bad.has_value());
+      EXPECT_NE(r_bad.error().what().find("nope"), std::string::npos);
+    }
+  }
 }
 
 #endif  // RFL_JSON_FLAGS_HPP_
