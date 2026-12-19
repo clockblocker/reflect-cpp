@@ -17,6 +17,9 @@
 #include "rfl/Generic.hpp"
 #include "rfl/Omittable.hpp"
 #include "rfl/Present.hpp"
+#include "rfl/Size.hpp"
+#include "rfl/Validator.hpp"
+#include "rfl/comparisons.hpp"
 #include "rfl/internal/PackedFieldNames.hpp"
 #include "rfl/internal/always_inline.hpp"
 #include "rfl/internal/cold.hpp"
@@ -36,6 +39,10 @@ namespace rfl::msgpack::native::internal {
 
 namespace {
 
+using DirectNonEmptyStringValidator =
+    rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+using DirectNonNegI64Validator = rfl::Validator<std::int64_t, rfl::Minimum<0>>;
+
 struct DepthGuard {
   int& depth;
   explicit DepthGuard(int& _d) noexcept : depth(_d) { ++depth; }
@@ -46,6 +53,43 @@ RFL_COLD RFL_NOINLINE bool set_ctx_err(MpReadCtx& _ctx,
                                        const char* _msg) noexcept {
   _ctx.err = Error(_msg);
   return false;
+}
+
+RFL_COLD RFL_NOINLINE bool fail_non_empty_str_err(MpReadCtx& _ctx) noexcept {
+  return set_ctx_err(
+      _ctx,
+      "Size validation failed: Value expected to be greater than or equal to "
+      "1, but got 0.");
+}
+
+RFL_COLD RFL_NOINLINE bool fail_non_neg_i64_err(MpReadCtx& _ctx,
+                                                const std::int64_t _v) noexcept {
+  // Exact wording of rfl::Minimum<0>::validate(_v) without pulling
+  // std::to_string / Error::materialize_lazy into NativeMsgPackRead.o.
+  static constexpr std::string_view kPrefix =
+      "Value expected to be greater than or equal to 0, but got ";
+  char buf[96];
+  std::memcpy(buf, kPrefix.data(), kPrefix.size());
+  std::size_t pos = kPrefix.size();
+  std::uint64_t mag = 0U;
+  if (_v < 0) {
+    buf[pos++] = '-';
+    mag = 0ULL - static_cast<std::uint64_t>(_v);
+  } else {
+    mag = static_cast<std::uint64_t>(_v);
+  }
+  char digits[24];
+  std::size_t nd = 0;
+  do {
+    digits[nd++] = static_cast<char>('0' + (mag % 10U));
+    mag /= 10U;
+  } while (mag != 0U);
+  while (nd > 0U) {
+    buf[pos++] = digits[--nd];
+  }
+  buf[pos++] = '.';
+  buf[pos] = '\0';
+  return set_ctx_err(_ctx, buf);
 }
 
 RFL_COLD RFL_NOINLINE bool wrap_vec_err(MpReadCtx& _ctx,
@@ -79,6 +123,20 @@ RFL_ALWAYS_INLINE bool peek_is_undefined(const MpReadCtx& _ctx) noexcept {
   return _ctx.opts.allow_msgpackr_undefined &&
          static_cast<std::size_t>(_ctx.end - _ctx.p) >= 3U &&
          load_u8(_ctx.p + 1) == 0x00U && load_u8(_ctx.p + 2) == 0x00U;
+}
+
+RFL_ALWAYS_INLINE bool is_nil_or_undef_fast(MpReadCtx& _ctx) noexcept {
+  if (_ctx.p < _ctx.end) [[likely]] {
+    const std::uint8_t b = load_u8(_ctx.p);
+    if (b == 0xc0U) {
+      ++_ctx.p;
+      return true;
+    }
+    if (b == 0xd4U) [[unlikely]] {
+      return mp_is_undefined_consume(_ctx);
+    }
+  }
+  return false;
 }
 
 RFL_NOINLINE bool rd_str_slow(MpReadCtx& _ctx, std::string_view& _out,
@@ -297,8 +355,7 @@ RFL_NOINLINE bool rd_i64_slow(MpReadCtx& _ctx, std::int64_t& _out,
       ++_ctx.p;
       if (check_msgpackr_record_at(_ctx, b)) return false;
       --_ctx.p;
-      return set_ctx_err(
-          _ctx, "Could not cast to numeric value. The type must be integral.");
+      return set_ctx_err(_ctx, "Could not cast to int.");
   }
 }
 
@@ -334,7 +391,7 @@ RFL_NOINLINE bool rd_u64_slow(MpReadCtx& _ctx, std::uint64_t& _out,
     return true;
   }
   if (b >= 0xe0U) {
-    return set_ctx_err(_ctx, "Integer is out of range for the target type.");
+    return set_ctx_err(_ctx, "Could not cast to uint.");
   }
   const std::size_t rem = static_cast<std::size_t>(_ctx.end - p0);
   switch (b) {
@@ -392,7 +449,10 @@ RFL_NOINLINE bool rd_u64_slow(MpReadCtx& _ctx, std::uint64_t& _out,
         sv = static_cast<std::int64_t>(load_be64(p0 + 1));
         sz = 9U;
       }
-      if (sv < 0 || static_cast<std::uint64_t>(sv) > _max_val) {
+      if (sv < 0) {
+        return set_ctx_err(_ctx, "Could not cast to uint.");
+      }
+      if (static_cast<std::uint64_t>(sv) > _max_val) {
         return set_ctx_err(_ctx,
                            "Integer is out of range for the target type.");
       }
@@ -406,8 +466,7 @@ RFL_NOINLINE bool rd_u64_slow(MpReadCtx& _ctx, std::uint64_t& _out,
       ++_ctx.p;
       if (check_msgpackr_record_at(_ctx, b)) return false;
       --_ctx.p;
-      return set_ctx_err(
-          _ctx, "Could not cast to numeric value. The type must be integral.");
+      return set_ctx_err(_ctx, "Could not cast to uint.");
   }
 }
 
@@ -508,8 +567,7 @@ RFL_NOINLINE bool rd_f64_slow(MpReadCtx& _ctx, double& _out) noexcept {
       ++_ctx.p;
       if (check_msgpackr_record_at(_ctx, b)) return false;
       --_ctx.p;
-      return set_ctx_err(
-          _ctx, "Could not cast to numeric value. The type must be numeric.");
+      return set_ctx_err(_ctx, "Could not cast to double.");
   }
 }
 
@@ -631,7 +689,7 @@ RFL_NOINLINE bool rd_map_header_raw(MpReadCtx& _ctx,
     if (check_msgpackr_record_at(_ctx, b)) return false;
     --_ctx.p;
     if (b == 0xc1U) return set_ctx_err(_ctx, "Reserved MessagePack byte 0xc1");
-    return set_ctx_err(_ctx, "Could not cast to an object.");
+    return set_ctx_err(_ctx, "Could not cast to object!");
   }
   if (cnt > (rem - hdr) / 2U) {
     return set_ctx_err(_ctx,
@@ -1431,12 +1489,10 @@ bool mp_read_vec_vec_f64(MpReadCtx& _ctx,
 namespace {
 
 RFL_COLD RFL_NOINLINE int mp_match_key_wide(
-    const MpReadPlan* _plan, const char* const _offs, const char* const _blob,
-    const std::string_view _ksv) noexcept {
-  const std::size_t n = _plan->num_fields;
-  const int pos_extra = _plan->pos_extra;
-  for (std::size_t i = 0; i < n; ++i) {
-    if (static_cast<int>(i) == pos_extra) continue;
+    const std::size_t _n, const int _pos_extra, const char* const _offs,
+    const char* const _blob, const std::string_view _ksv) noexcept {
+  for (std::size_t i = 0; i < _n; ++i) {
+    if (static_cast<int>(i) == _pos_extra) continue;
     const std::size_t s =
         rfl::internal::packed_names_detail::load_u32_le(_offs + i * 4U);
     const std::size_t e =
@@ -1448,17 +1504,19 @@ RFL_COLD RFL_NOINLINE int mp_match_key_wide(
   return -1;
 }
 
-RFL_NOINLINE int mp_match_key_oob(const MpReadPlan* _plan,
+RFL_NOINLINE int mp_match_key_oob(const std::byte* const _plan_blob,
                                   const char* const _offs,
                                   const char* const _blob,
                                   const char* const _key_ptr,
                                   const std::size_t _key_len) noexcept {
+  MpReadPlan hdr{};
+  std::memcpy(&hdr, _plan_blob, sizeof(hdr));
   const std::string_view ksv(_key_ptr, _key_len);
-  if (_plan->wide_names()) [[unlikely]] {
-    return mp_match_key_wide(_plan, _offs, _blob, ksv);
+  const std::size_t n = hdr.num_fields;
+  const int pos_extra = hdr.pos_extra;
+  if (hdr.wide_names()) [[unlikely]] {
+    return mp_match_key_wide(n, pos_extra, _offs, _blob, ksv);
   }
-  const std::size_t n = _plan->num_fields;
-  const int pos_extra = _plan->pos_extra;
 
   auto narrow_eq = [&](const std::size_t _i) noexcept -> bool {
     std::size_t s = 0U;
@@ -1478,20 +1536,22 @@ RFL_NOINLINE int mp_match_key_oob(const MpReadPlan* _plan,
            rfl::internal::direct::fast_key_eq(_key_ptr, _blob + s, _key_len);
   };
 
-  if (const void* const hash_table = _plan->hash_table_ptr()) {
+  if (hdr.hash_mask != 0U) {
+    const std::byte* const hash_tbl =
+        _plan_blob + sizeof(MpReadPlan) + n * sizeof(MpReadFieldDesc);
     const std::uint32_t h =
-        _plan->use_word_hash() ? rfl::internal::direct::word_key_hash(ksv)
-                               : rfl::internal::direct::fnv1a_32(ksv);
+        hdr.use_word_hash() ? rfl::internal::direct::word_key_hash(ksv)
+                            : rfl::internal::direct::fnv1a_32(ksv);
     const std::uint8_t tag = static_cast<std::uint8_t>(h >> 24);
-    const auto* const tbl = static_cast<const std::uint8_t*>(hash_table);
-    std::size_t slot = static_cast<std::size_t>(h) & _plan->hash_mask;
+    std::size_t slot = static_cast<std::size_t>(h) & hdr.hash_mask;
     for (;;) {
-      const std::uint8_t idx = tbl[slot * 2U];
+      const std::uint8_t idx = load_u8(hash_tbl + slot * 2U);
       if (idx == 0xFFU) return -1;
-      if (tbl[slot * 2U + 1U] == tag && narrow_eq(idx)) [[likely]] {
+      if (load_u8(hash_tbl + slot * 2U + 1U) == tag && narrow_eq(idx))
+          [[likely]] {
         return static_cast<int>(idx);
       }
-      slot = (slot + 1U) & _plan->hash_mask;
+      slot = (slot + 1U) & hdr.hash_mask;
     }
   }
 
@@ -1650,20 +1710,6 @@ RFL_NOINLINE bool mp_read_field_cold(MpReadCtx& _ctx,
       }
       store_opt_val<std::int16_t>(_ptr, _slots_mode, false,
                                   static_cast<std::int16_t>(v));
-      return true;
-    }
-    case MpFieldKind::OptI32: {
-      if (mp_is_nil_or_undefined_consume(_ctx)) {
-        store_opt_val<std::int32_t>(_ptr, _slots_mode, true, 0);
-        return true;
-      }
-      std::int64_t v = 0;
-      if (!rd_i64_slow(_ctx, v, std::numeric_limits<std::int32_t>::min(),
-                       std::numeric_limits<std::int32_t>::max())) {
-        return false;
-      }
-      store_opt_val<std::int32_t>(_ptr, _slots_mode, false,
-                                  static_cast<std::int32_t>(v));
       return true;
     }
     case MpFieldKind::OptI64: {
@@ -1956,16 +2002,129 @@ RFL_NOINLINE bool mp_read_field_cold(MpReadCtx& _ctx,
           static_cast<std::optional<std::vector<std::vector<double>>>*>(_ptr)
               ->emplace());
     }
+    case MpFieldKind::NonEmptyString: {
+      std::string_view sv;
+      if (!rd_str_validated(_ctx, sv)) return false;
+      if (sv.empty()) [[unlikely]] {
+        return fail_non_empty_str_err(_ctx);
+      }
+      if (!_slots_mode) {
+        (void)DirectNonEmptyStringValidator::assign_validated_fast(
+            *static_cast<DirectNonEmptyStringValidator*>(_ptr),
+            std::string(sv.data(), sv.size()));
+      } else {
+        (void)DirectNonEmptyStringValidator::emplace_validated_fast(
+            *static_cast<std::optional<DirectNonEmptyStringValidator>*>(_ptr),
+            std::string(sv.data(), sv.size()));
+      }
+      return true;
+    }
+    case MpFieldKind::OptNonEmptyString: {
+      if (is_nil_or_undef_fast(_ctx)) {
+        if (!_slots_mode) {
+          static_cast<std::optional<DirectNonEmptyStringValidator>*>(_ptr)
+              ->reset();
+        } else {
+          static_cast<
+              std::optional<std::optional<DirectNonEmptyStringValidator>>*>(
+              _ptr)
+              ->emplace(std::nullopt);
+        }
+        return true;
+      }
+      std::string_view sv;
+      if (!rd_str_validated(_ctx, sv)) return false;
+      if (sv.empty()) [[unlikely]] {
+        return fail_non_empty_str_err(_ctx);
+      }
+      if (!_slots_mode) {
+        auto& o =
+            *static_cast<std::optional<DirectNonEmptyStringValidator>*>(_ptr);
+        if (o.has_value()) {
+          (void)DirectNonEmptyStringValidator::assign_validated_fast(
+              *o, std::string(sv.data(), sv.size()));
+        } else {
+          (void)DirectNonEmptyStringValidator::emplace_validated_fast(
+              o, std::string(sv.data(), sv.size()));
+        }
+      } else {
+        auto& inner =
+            static_cast<
+                std::optional<std::optional<DirectNonEmptyStringValidator>>*>(
+                _ptr)
+                ->emplace();
+        (void)DirectNonEmptyStringValidator::emplace_validated_fast(
+            inner, std::string(sv.data(), sv.size()));
+      }
+      return true;
+    }
+    case MpFieldKind::NonNegI64: {
+      std::int64_t v = 0;
+      if (!rd_i64_slow(_ctx, v, std::numeric_limits<std::int64_t>::min(),
+                       std::numeric_limits<std::int64_t>::max())) {
+        return false;
+      }
+      if (v < 0) [[unlikely]] {
+        return fail_non_neg_i64_err(_ctx, v);
+      }
+      if (!_slots_mode) {
+        (void)DirectNonNegI64Validator::assign_validated_fast(
+            *static_cast<DirectNonNegI64Validator*>(_ptr), std::move(v));
+      } else {
+        (void)DirectNonNegI64Validator::emplace_validated_fast(
+            *static_cast<std::optional<DirectNonNegI64Validator>*>(_ptr),
+            std::move(v));
+      }
+      return true;
+    }
+    case MpFieldKind::OptNonNegI64: {
+      if (is_nil_or_undef_fast(_ctx)) {
+        if (!_slots_mode) {
+          static_cast<std::optional<DirectNonNegI64Validator>*>(_ptr)->reset();
+        } else {
+          static_cast<std::optional<std::optional<DirectNonNegI64Validator>>*>(
+              _ptr)
+              ->emplace(std::nullopt);
+        }
+        return true;
+      }
+      std::int64_t v = 0;
+      if (!rd_i64_slow(_ctx, v, std::numeric_limits<std::int64_t>::min(),
+                       std::numeric_limits<std::int64_t>::max())) {
+        return false;
+      }
+      if (v < 0) [[unlikely]] {
+        return fail_non_neg_i64_err(_ctx, v);
+      }
+      if (!_slots_mode) {
+        auto& o = *static_cast<std::optional<DirectNonNegI64Validator>*>(_ptr);
+        if (o.has_value()) {
+          (void)DirectNonNegI64Validator::assign_validated_fast(*o,
+                                                                std::move(v));
+        } else {
+          (void)DirectNonNegI64Validator::emplace_validated_fast(o,
+                                                                 std::move(v));
+        }
+      } else {
+        auto& inner =
+            static_cast<
+                std::optional<std::optional<DirectNonNegI64Validator>>*>(_ptr)
+                ->emplace();
+        (void)DirectNonNegI64Validator::emplace_validated_fast(inner,
+                                                               std::move(v));
+      }
+      return true;
+    }
     default:
       return false;
   }
 }
 
-/// Hot-path field dispatcher kept compact (~2 KB) in `mp_read_struct_table`;
+/// Hot-path field dispatcher kept compact in `mp_read_struct_table`;
 /// rarer kinds delegate to `mp_read_field_cold`.
 RFL_ALWAYS_INLINE bool mp_read_field_value(
-    MpReadCtx& _ctx, const MpReadFieldDesc& _fd,
-    const MpReadCustomFn* _custom_fns, void* _ptr, const bool _slots_mode) {
+    MpReadCtx& _ctx, const MpReadFieldDesc& _fd, const MpReadCustomArg _custom,
+    const std::uint8_t _has_custom, void* _ptr, const bool _slots_mode) {
   switch (_fd.kind) {
     case MpFieldKind::Bool: {
       bool v = false;
@@ -2042,27 +2201,74 @@ RFL_ALWAYS_INLINE bool mp_read_field_value(
       return true;
     }
     case MpFieldKind::OptBool: {
-      if (mp_is_nil_or_undefined_consume(_ctx)) {
-        store_opt_val<bool>(_ptr, _slots_mode, true, false);
-        return true;
+      if (_ctx.p < _ctx.end) [[likely]] {
+        const std::uint8_t b = load_u8(_ctx.p);
+        if (b == 0xc2U || b == 0xc3U) [[likely]] {
+          ++_ctx.p;
+          store_opt_val<bool>(_ptr, _slots_mode, false, b == 0xc3U);
+          return true;
+        }
+        if (b == 0xc0U) {
+          ++_ctx.p;
+          store_opt_val<bool>(_ptr, _slots_mode, true, false);
+          return true;
+        }
+        if (b == 0xd4U && mp_is_undefined_consume(_ctx)) [[unlikely]] {
+          store_opt_val<bool>(_ptr, _slots_mode, true, false);
+          return true;
+        }
       }
-      bool v = false;
-      if (!rd_bool_raw(_ctx, v)) return false;
-      store_opt_val<bool>(_ptr, _slots_mode, false, std::move(v));
+      return rd_bool_slow(_ctx);
+    }
+    case MpFieldKind::OptI32: {
+      if (_ctx.p < _ctx.end) [[likely]] {
+        const std::uint8_t b = load_u8(_ctx.p);
+        if (b <= 0x7fU) [[likely]] {
+          ++_ctx.p;
+          store_opt_val<std::int32_t>(_ptr, _slots_mode, false,
+                                      static_cast<std::int32_t>(b));
+          return true;
+        }
+        if (b == 0xc0U) {
+          ++_ctx.p;
+          store_opt_val<std::int32_t>(_ptr, _slots_mode, true, 0);
+          return true;
+        }
+        if (b == 0xd4U && mp_is_undefined_consume(_ctx)) [[unlikely]] {
+          store_opt_val<std::int32_t>(_ptr, _slots_mode, true, 0);
+          return true;
+        }
+      }
+      std::int64_t v = 0;
+      if (!rd_i64_slow(_ctx, v, std::numeric_limits<std::int32_t>::min(),
+                       std::numeric_limits<std::int32_t>::max())) {
+        return false;
+      }
+      store_opt_val<std::int32_t>(_ptr, _slots_mode, false,
+                                  static_cast<std::int32_t>(v));
       return true;
     }
     case MpFieldKind::OptF64: {
-      if (mp_is_nil_or_undefined_consume(_ctx)) {
+      if (static_cast<std::size_t>(_ctx.end - _ctx.p) >= 9U &&
+          load_u8(_ctx.p) == 0xcbU) [[likely]] {
+        const double d = std::bit_cast<double>(load_be64(_ctx.p + 1));
+        if (!_ctx.opts.reject_non_finite_floats || std::isfinite(d)) [[likely]] {
+          _ctx.p += 9;
+          store_opt_val<double>(_ptr, _slots_mode, false, double(d));
+          return true;
+        }
+      }
+      if (is_nil_or_undef_fast(_ctx)) {
         store_opt_val<double>(_ptr, _slots_mode, true, 0.0);
         return true;
       }
       double v = 0.0;
-      if (!rd_f64_raw(_ctx, v)) return false;
+      if (!rd_f64_slow(_ctx, v)) return false;
       store_opt_val<double>(_ptr, _slots_mode, false, std::move(v));
       return true;
     }
     case MpFieldKind::OptString: {
-      if (mp_is_nil_or_undefined_consume(_ctx)) {
+      if (is_nil_or_undef_fast(_ctx)) {
         if (!_slots_mode) {
           static_cast<std::optional<std::string>*>(_ptr)->reset();
         } else {
@@ -2126,7 +2332,8 @@ RFL_ALWAYS_INLINE bool mp_read_field_value(
       return true;
     }
     case MpFieldKind::Custom:
-      return _custom_fns[_fd.custom_idx](_ctx, _ptr);
+      return ((_has_custom == 2U) ? _custom.single_fn
+                                  : _custom.fns[_fd.custom_idx])(_ctx, _ptr);
     case MpFieldKind::SkipField:
     case MpFieldKind::ExtraFields:
       return true;
@@ -2185,8 +2392,9 @@ RFL_COLD RFL_NOINLINE bool collect_missing_field_errs(
 }
 
 RFL_COLD RFL_NOINLINE void mp_reset_unseen_opt_fields(
-    const MpReadPlan* const _plan, const MpReadFieldDesc* const _fields,
-    void* const* _ptrs, const std::uint64_t _rst0, const std::uint64_t _rst1) {
+    const MpReadAuxArg _aux, const std::uint8_t _flags,
+    const std::byte* const _fields_raw, void* const* _ptrs,
+    const std::uint64_t _rst0, const std::uint64_t _rst1) {
   std::uint64_t custom_rst[2] = {0ULL, 0ULL};
   const std::uint64_t words[2] = {_rst0, _rst1};
   for (std::size_t w = 0; w < 2U; ++w) {
@@ -2196,7 +2404,9 @@ RFL_COLD RFL_NOINLINE void mp_reset_unseen_opt_fields(
       m &= (m - 1ULL);
       const std::size_t i = (w << 6) | bit;
       void* const p = _ptrs[i];
-      switch (_fields[i].kind) {
+      const auto kind =
+          static_cast<MpFieldKind>(load_u8(_fields_raw + i * sizeof(MpReadFieldDesc)));
+      switch (kind) {
         case MpFieldKind::OptBool:
           static_cast<std::optional<bool>*>(p)->reset();
           break;
@@ -2263,6 +2473,13 @@ RFL_COLD RFL_NOINLINE void mp_reset_unseen_opt_fields(
         case MpFieldKind::OmitRaw:
           static_cast<Omittable<Raw>*>(p)->reset();
           break;
+        case MpFieldKind::OptNonEmptyString:
+          static_cast<std::optional<DirectNonEmptyStringValidator>*>(p)
+              ->reset();
+          break;
+        case MpFieldKind::OptNonNegI64:
+          static_cast<std::optional<DirectNonNegI64Validator>*>(p)->reset();
+          break;
         default:
           custom_rst[w] |= (std::uint64_t{1} << bit);
           break;
@@ -2270,7 +2487,11 @@ RFL_COLD RFL_NOINLINE void mp_reset_unseen_opt_fields(
     }
   }
   if ((custom_rst[0] | custom_rst[1]) != 0ULL) {
-    if (const MpResetUnseenFn fn = _plan->reset_unseen_fn()) {
+    const MpResetUnseenFn fn =
+        (_flags & kMpReadPlanDirectResetFn) != 0U
+            ? _aux.reset_fn
+            : (_aux.ptr != nullptr ? _aux.ptr->reset_unseen_fn : nullptr);
+    if (fn != nullptr) {
       fn(_ptrs, custom_rst);
     }
   }
@@ -2310,7 +2531,7 @@ RFL_COLD RFL_NOINLINE std::optional<Error> mp_read_root_record_fallback(
 
 RFL_COLD RFL_NOINLINE std::optional<Error> mp_read_root_struct_record_fallback(
     const std::span<const std::byte> _bytes, const ReadOptions& _clamped,
-    const MpReadPlan* _plan, void* const* _ptrs) noexcept {
+    const MpReadPlanRef* _plan, void* const* _ptrs) noexcept {
   MsgPackDoc doc;
   if (auto err = parse_doc(_bytes, _clamped, doc, true)) {
     return err;
@@ -2326,7 +2547,9 @@ RFL_COLD RFL_NOINLINE std::optional<Error> mp_read_root_struct_record_fallback(
   nctx.p = nspan.data();
   nctx.end = nspan.data() + nspan.size();
   nctx.opts = norm_opts;
-  if (mp_read_struct_table(nctx, _plan, _ptrs, nullptr)) {
+  nctx.fresh_empty = false;
+  if (mp_read_struct_table(nctx, _plan->blob, _plan->packed_names, _ptrs,
+                           _plan->custom, _plan->aux)) {
     if (nctx.p == nctx.end) {
       return std::nullopt;
     }
@@ -2336,11 +2559,33 @@ RFL_COLD RFL_NOINLINE std::optional<Error> mp_read_root_struct_record_fallback(
                   : Error("Failed to parse MessagePack input.");
 }
 
+RFL_COLD RFL_NOINLINE bool mp_read_root_struct_fail_cold(
+    MpReadCtx& _ctx, const std::span<const std::byte> _bytes,
+    const ReadOptions& _clamped, const MpReadPlanRef* _plan, void* const* _ptrs,
+    void* _err_buf, void* _obj,
+    const MpResetAndRetieFn _reset_obj_fn) noexcept {
+  if (_ctx.hit_msgpackr_record) {
+    if (_reset_obj_fn != nullptr && _obj != nullptr) {
+      _reset_obj_fn(_obj, const_cast<void**>(_ptrs));
+    }
+    if (auto err =
+            mp_read_root_struct_record_fallback(_bytes, _clamped, _plan, _ptrs)) {
+      ::new (_err_buf) Error(std::move(*err));
+      return false;
+    }
+    return true;
+  }
+  ::new (_err_buf) Error(_ctx.err ? std::move(*_ctx.err)
+                                  : Error("Failed to parse MessagePack input."));
+  return false;
+}
+
 }  // namespace
 
-bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
-                          void* const* _ptrs,
-                          const std::string_view* _ignored_key) {
+bool mp_read_struct_table(MpReadCtx& _ctx, const std::byte* _plan_blob,
+                          const void* _packed_names, void* const* _ptrs,
+                          const MpReadCustomArg _custom,
+                          const MpReadAuxArg _aux) {
   const bool check_eof = (_ctx.depth == 0) && _ctx.check_eof_at_depth0;
   std::uint32_t count = 0;
   if (!rd_map_header_fast(_ctx, count)) return false;
@@ -2349,23 +2594,31 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
   std::uint64_t seen[2] = {0ULL, 0ULL};
   std::vector<Error> errs;
 
-  const bool slots_mode = _plan->slots_mode();
-  const bool fail_fast = _plan->fail_fast();
+  const std::uint8_t num_fields = load_u8(_plan_blob + 18U);
+  const int pos_extra = static_cast<std::int8_t>(load_u8(_plan_blob + 19U));
+  const std::uint8_t plan_flags = load_u8(_plan_blob + 20U);
+  const std::uint8_t has_custom = load_u8(_plan_blob + 21U);
+  const std::byte* const fields_raw = _plan_blob + sizeof(MpReadPlan);
+  const bool slots_mode = (plan_flags & kMpReadPlanSlotsMode) != 0U;
+  const bool fail_fast = (plan_flags & kMpReadPlanFailFast) != 0U;
   const bool validate_utf8 = _ctx.opts.validate_utf8;
-  const bool wide_names = _plan->wide_names();
-  const int pos_extra = _plan->pos_extra;
+  const bool wide_names = (plan_flags & kMpReadPlanWideNames) != 0U;
   const std::uint32_t n_in_order =
       wide_names ? 0U
                  : (pos_extra >= 0 ? static_cast<std::uint32_t>(pos_extra)
-                                   : static_cast<std::uint32_t>(_plan->num_fields));
-  const MpReadFieldDesc* const fields = _plan->fields_ptr();
+                                   : static_cast<std::uint32_t>(num_fields));
   const char* const names_offs =
-      static_cast<const char*>(_plan->packed_names_ptr()) +
+      static_cast<const char*>(_packed_names) +
       rfl::internal::kPackedNamesHeaderBytes;
   const char* const names_blob =
-      names_offs + (static_cast<std::size_t>(_plan->num_fields) + 1U) *
+      names_offs + (static_cast<std::size_t>(num_fields) + 1U) *
                        (wide_names ? 4U : 2U);
-  const MpReadCustomFn* const custom_fns = _plan->custom_fns_ptr();
+  const MpReadAuxOps* const aux_ops =
+      (plan_flags & kMpReadPlanDirectResetFn) != 0U ? nullptr : _aux.ptr;
+  const std::string_view* const ignored_key = _ctx.ignored_key;
+  if (ignored_key != nullptr) [[unlikely]] {
+    _ctx.ignored_key = nullptr;
+  }
 
   for (std::uint32_t elem = 0; elem < count; ++elem) {
     const char* key_ptr = nullptr;
@@ -2428,10 +2681,13 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
       }
     }
     if (idx < 0) [[unlikely]] {
-      idx = mp_match_key_oob(_plan, names_offs, names_blob, key_ptr, key_len);
+      idx = mp_match_key_oob(_plan_blob, names_offs, names_blob, key_ptr,
+                             key_len);
     }
 
-    if (validate_utf8 && (idx < 0 || !_plan->all_names_ascii())) [[unlikely]] {
+    if (validate_utf8 &&
+        (idx < 0 || (plan_flags & kMpReadPlanAllNamesAscii) == 0U))
+        [[unlikely]] {
       if (!is_valid_utf8_ptr(key_ptr, key_len)) {
         return set_ctx_err(_ctx, "Invalid UTF-8 in MessagePack string");
       }
@@ -2439,7 +2695,8 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
 
     if (idx >= 0) [[likely]] {
       const auto u = static_cast<std::size_t>(idx);
-      const auto& fd = fields[u];
+      MpReadFieldDesc fd{};
+      std::memcpy(&fd, fields_raw + u * sizeof(MpReadFieldDesc), sizeof(fd));
       if (fd.kind == MpFieldKind::SkipField) [[unlikely]] {
         if (!mp_skip_value(_ctx)) return false;
         continue;
@@ -2451,24 +2708,24 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
       }
       seen[u >> 6] |= bit_mask;
       const std::byte* const val_start = _ctx.p;
-      if (!mp_read_field_value(_ctx, fd, custom_fns, _ptrs[u], slots_mode))
-          [[unlikely]] {
+      if (!mp_read_field_value(_ctx, fd, _custom, has_custom, _ptrs[u],
+                               slots_mode)) [[unlikely]] {
         const std::string_view fname =
-            rfl::internal::packed_field_name(_plan->packed_names_ptr(), u);
+            rfl::internal::packed_field_name(_packed_names, u);
         if (!record_field_err_and_skip(_ctx, fname, val_start, fail_fast,
                                        errs)) {
           return false;
         }
       }
-    } else if (_ignored_key &&
-               std::string_view(key_ptr, key_len) == *_ignored_key) {
+    } else if (ignored_key &&
+               std::string_view(key_ptr, key_len) == *ignored_key) {
       if (!mp_skip_value(_ctx)) return false;
     } else if (pos_extra >= 0) {
-      const MpReadAuxOps* const aux = _plan->aux_ops_ptr();
-      if (aux && aux->extra_read_fn) {
+      if (aux_ops && aux_ops->extra_read_fn) {
         const std::string_view key_sv(key_ptr, key_len);
         const std::byte* const val_start = _ctx.p;
-        if (!aux->extra_read_fn(_ctx, _ptrs[pos_extra], key_sv)) [[unlikely]] {
+        if (!aux_ops->extra_read_fn(_ctx, _ptrs[pos_extra], key_sv))
+            [[unlikely]] {
           if (!record_field_err_and_skip(_ctx, key_sv, val_start, fail_fast,
                                          errs)) {
             return false;
@@ -2477,12 +2734,13 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
       } else {
         if (!mp_skip_value(_ctx)) return false;
       }
-    } else if (_plan->no_extra_fields()) [[unlikely]] {
+    } else if ((plan_flags & kMpReadPlanNoExtraFields) != 0U) [[unlikely]] {
       if (!mp_skip_value(_ctx)) return false;
       const std::string_view key_sv(key_ptr, key_len);
-      Error uerr = _plan->has_default_or_dim()
-                       ? parsing::make_unused_field_with_default_error(key_sv)
-                       : parsing::make_unused_field_error(key_sv);
+      Error uerr =
+          (plan_flags & kMpReadPlanHasDefaultOrDim) != 0U
+              ? parsing::make_unused_field_with_default_error(key_sv)
+              : parsing::make_unused_field_error(key_sv);
       if (fail_fast) {
         _ctx.err = std::move(uerr);
         return false;
@@ -2493,13 +2751,14 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
     }
   }
 
-  const MpReadAuxOps* const aux = _plan->aux_ops_ptr();
-  const std::uint64_t miss0 = _plan->required_mask & ~seen[0];
+  MpReadPlan hdr{};
+  std::memcpy(&hdr, _plan_blob, sizeof(hdr));
+  const std::uint64_t miss0 = hdr.required_mask & ~seen[0];
   const std::uint64_t miss1 =
-      (aux != nullptr) ? (aux->required_mask_hi & ~seen[1]) : 0ULL;
+      (aux_ops != nullptr) ? (aux_ops->required_mask_hi & ~seen[1]) : 0ULL;
   if ((miss0 | miss1) != 0ULL) [[unlikely]] {
-    if (!collect_missing_field_errs(_ctx, _plan->packed_names_ptr(), miss0,
-                                    miss1, fail_fast, errs)) {
+    if (!collect_missing_field_errs(_ctx, _packed_names, miss0, miss1,
+                                    fail_fast, errs)) {
       return false;
     }
   }
@@ -2509,12 +2768,13 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
     return false;
   }
 
-  if (!slots_mode) {
-    const std::uint64_t rst0 = _plan->resettable_mask & ~seen[0];
+  if (!slots_mode && !_ctx.fresh_empty) {
+    const std::uint64_t rst0 = hdr.resettable_mask & ~seen[0];
     const std::uint64_t rst1 =
-        (aux != nullptr) ? (aux->resettable_mask_hi & ~seen[1]) : 0ULL;
+        (aux_ops != nullptr) ? (aux_ops->resettable_mask_hi & ~seen[1]) : 0ULL;
     if ((rst0 | rst1) != 0ULL) [[unlikely]] {
-      mp_reset_unseen_opt_fields(_plan, fields, _ptrs, rst0, rst1);
+      mp_reset_unseen_opt_fields(_aux, plan_flags, fields_raw, _ptrs, rst0,
+                                 rst1);
     }
   }
 
@@ -2523,6 +2783,19 @@ bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
   }
 
   return true;
+}
+
+bool mp_read_struct_table_ignored(MpReadCtx& _ctx, const std::byte* _plan_blob,
+                                  const void* _packed_names, void* const* _ptrs,
+                                  const MpReadCustomArg _custom,
+                                  const MpReadAuxArg _aux,
+                                  const std::string_view* _ignored_key) {
+  const std::string_view* const prev = _ctx.ignored_key;
+  _ctx.ignored_key = _ignored_key;
+  const bool ok =
+      mp_read_struct_table(_ctx, _plan_blob, _packed_names, _ptrs, _custom, _aux);
+  _ctx.ignored_key = prev;
+  return ok;
 }
 
 bool mp_read_empty_struct(MpReadCtx& _ctx, const bool _no_extra_fields,
@@ -2595,7 +2868,7 @@ std::optional<Error> mp_read_root(const std::span<const std::byte> _bytes,
 
 std::optional<Error> mp_read_root_struct_in_place(
     const std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void* const* _ptrs) noexcept {
+    const MpReadPlanRef* _plan, void* const* _ptrs) noexcept {
   alignas(Error) std::byte err_buf[sizeof(Error)];
   if (mp_read_root_struct_in_place_into_buf(_bytes, _opts, _plan, _ptrs,
                                             err_buf)) [[likely]] {
@@ -2609,7 +2882,7 @@ std::optional<Error> mp_read_root_struct_in_place(
 
 std::optional<Error> mp_read_root_struct_in_place_resettable(
     const std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void** _ptrs, void* _obj,
+    const MpReadPlanRef* _plan, void** _ptrs, void* _obj,
     const MpResetAndRetieFn _reset_obj_fn) noexcept {
   alignas(Error) std::byte err_buf[sizeof(Error)];
   if (mp_read_root_struct_in_place_resettable_into_buf(
@@ -2639,8 +2912,8 @@ RFL_COLD RFL_NOINLINE std::optional<Error> mp_read_root_node_norm_fallback(
 }
 
 RFL_COLD RFL_NOINLINE bool mp_read_root_node_struct_norm_fallback_into_buf(
-    const MsgPackDoc& _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
-    void* const* _ptrs, void* _err_buf) noexcept {
+    const MsgPackDoc& _doc, const std::uint32_t _idx,
+    const MpReadPlanRef* _plan, void* const* _ptrs, void* _err_buf) noexcept {
   DirectMsgPackBuf norm_buf(false);
   write_node_to_direct_buf(_doc, _idx, norm_buf);
   ReadOptions norm_opts{};
@@ -2674,8 +2947,8 @@ std::optional<Error> mp_read_root_node(const MsgPackDoc* _doc,
 }
 
 std::optional<Error> mp_read_root_node_struct_in_place(
-    const MsgPackDoc* _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
-    void* const* _ptrs) noexcept {
+    const MsgPackDoc* _doc, const std::uint32_t _idx,
+    const MpReadPlanRef* _plan, void* const* _ptrs) noexcept {
   alignas(Error) std::byte err_buf[sizeof(Error)];
   if (mp_read_root_node_struct_in_place_into_buf(_doc, _idx, _plan, _ptrs,
                                                  err_buf)) [[likely]] {
@@ -2695,7 +2968,7 @@ namespace {
 
 RFL_COLD RFL_NOINLINE bool mp_read_root_struct_slots_record_fallback(
     const std::span<const std::byte> _bytes, const ReadOptions& _clamped,
-    const MpReadPlan* _plan, void* _raw_out,
+    const MpReadPlanRef* _plan, void* _raw_out,
     const MpReadSlotsIntoRawFn _slots_fn) noexcept {
   MsgPackDoc doc;
   if (auto err = parse_doc(_bytes, _clamped, doc, true)) {
@@ -2723,8 +2996,9 @@ RFL_COLD RFL_NOINLINE bool mp_read_root_struct_slots_record_fallback(
 }
 
 RFL_COLD RFL_NOINLINE bool mp_read_root_node_struct_slots_norm_fallback(
-    const MsgPackDoc& _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
-    void* _raw_out, const MpReadSlotsIntoRawFn _slots_fn) noexcept {
+    const MsgPackDoc& _doc, const std::uint32_t _idx,
+    const MpReadPlanRef* _plan, void* _raw_out,
+    const MpReadSlotsIntoRawFn _slots_fn) noexcept {
   DirectMsgPackBuf norm_buf(false);
   write_node_to_direct_buf(_doc, _idx, norm_buf);
   ReadOptions norm_opts{};
@@ -2739,7 +3013,7 @@ RFL_COLD RFL_NOINLINE bool mp_read_root_node_struct_slots_norm_fallback(
 
 bool mp_read_root_struct_slots_into_err(
     const std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void* _raw_out,
+    const MpReadPlanRef* _plan, void* _raw_out,
     const MpReadSlotsIntoRawFn _slots_fn) noexcept {
   if (_bytes.empty()) [[unlikely]] {
     ::new (_raw_out) Error("Empty MessagePack input");
@@ -2770,8 +3044,9 @@ bool mp_read_root_struct_slots_into_err(
 }
 
 bool mp_read_root_node_struct_slots_into_err(
-    const MsgPackDoc* _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
-    void* _raw_out, const MpReadSlotsIntoRawFn _slots_fn) noexcept {
+    const MsgPackDoc* _doc, const std::uint32_t _idx,
+    const MpReadPlanRef* _plan, void* _raw_out,
+    const MpReadSlotsIntoRawFn _slots_fn) noexcept {
   if (!_doc) [[unlikely]] {
     ::new (_raw_out) Error("Null MessagePack document.");
     return false;
@@ -2789,9 +3064,18 @@ bool mp_read_root_node_struct_slots_into_err(
                                                       _raw_out, _slots_fn);
 }
 
+bool mp_read_root_struct_plain_into_buf(
+    const std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const std::byte* const _plan_blob, const void* const _packed_names,
+    void* const* _ptrs, void* _err_buf) noexcept {
+  const MpReadPlanRef plan{_plan_blob, _packed_names, {}, {}, true};
+  return mp_read_root_struct_in_place_into_buf(_bytes, _opts, &plan, _ptrs,
+                                               _err_buf);
+}
+
 bool mp_read_root_struct_in_place_into_buf(
     const std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void* const* _ptrs, void* _err_buf) noexcept {
+    const MpReadPlanRef* _plan, void* const* _ptrs, void* _err_buf) noexcept {
   if (_bytes.empty()) [[unlikely]] {
     ::new (_err_buf) Error("Empty MessagePack input");
     return false;
@@ -2805,28 +3089,20 @@ bool mp_read_root_struct_in_place_into_buf(
   ctx.end = _bytes.data() + _bytes.size();
   ctx.opts = clamped;
   ctx.check_eof_at_depth0 = true;
+  ctx.fresh_empty = _plan->fresh_empty;
 
-  if (mp_read_struct_table(ctx, _plan, _ptrs, nullptr)) [[likely]] {
+  if (mp_read_struct_table(ctx, _plan->blob, _plan->packed_names, _ptrs,
+                           _plan->custom, _plan->aux)) [[likely]] {
     return true;
   }
 
-  if (ctx.hit_msgpackr_record) [[unlikely]] {
-    if (auto err =
-            mp_read_root_struct_record_fallback(_bytes, clamped, _plan, _ptrs)) {
-      ::new (_err_buf) Error(std::move(*err));
-      return false;
-    }
-    return true;
-  }
-
-  ::new (_err_buf) Error(ctx.err ? std::move(*ctx.err)
-                                 : Error("Failed to parse MessagePack input."));
-  return false;
+  return mp_read_root_struct_fail_cold(ctx, _bytes, clamped, _plan, _ptrs,
+                                       _err_buf, nullptr, nullptr);
 }
 
 bool mp_read_root_struct_in_place_resettable_into_buf(
     const std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void** _ptrs, void* _err_buf, void* _obj,
+    const MpReadPlanRef* _plan, void** _ptrs, void* _err_buf, void* _obj,
     const MpResetAndRetieFn _reset_obj_fn) noexcept {
   if (_bytes.empty()) [[unlikely]] {
     ::new (_err_buf) Error("Empty MessagePack input");
@@ -2841,31 +3117,29 @@ bool mp_read_root_struct_in_place_resettable_into_buf(
   ctx.end = _bytes.data() + _bytes.size();
   ctx.opts = clamped;
   ctx.check_eof_at_depth0 = true;
+  ctx.fresh_empty = _plan->fresh_empty;
 
-  if (mp_read_struct_table(ctx, _plan, _ptrs, nullptr)) [[likely]] {
+  if (mp_read_struct_table(ctx, _plan->blob, _plan->packed_names, _ptrs,
+                           _plan->custom, _plan->aux)) [[likely]] {
     return true;
   }
 
-  if (ctx.hit_msgpackr_record) [[unlikely]] {
-    if (_reset_obj_fn != nullptr && _obj != nullptr) {
-      _reset_obj_fn(_obj, _ptrs);
-    }
-    if (auto err =
-            mp_read_root_struct_record_fallback(_bytes, clamped, _plan, _ptrs)) {
-      ::new (_err_buf) Error(std::move(*err));
-      return false;
-    }
-    return true;
-  }
+  return mp_read_root_struct_fail_cold(ctx, _bytes, clamped, _plan, _ptrs,
+                                       _err_buf, _obj, _reset_obj_fn);
+}
 
-  ::new (_err_buf) Error(ctx.err ? std::move(*ctx.err)
-                                 : Error("Failed to parse MessagePack input."));
-  return false;
+bool mp_read_root_node_struct_plain_into_buf(
+    const MsgPackDoc* _doc, const std::uint32_t _idx,
+    const std::byte* const _plan_blob, const void* const _packed_names,
+    void* const* _ptrs, void* _err_buf) noexcept {
+  const MpReadPlanRef plan{_plan_blob, _packed_names, {}, {}, true};
+  return mp_read_root_node_struct_in_place_into_buf(_doc, _idx, &plan, _ptrs,
+                                                    _err_buf);
 }
 
 bool mp_read_root_node_struct_in_place_into_buf(
-    const MsgPackDoc* _doc, const std::uint32_t _idx, const MpReadPlan* _plan,
-    void* const* _ptrs, void* _err_buf) noexcept {
+    const MsgPackDoc* _doc, const std::uint32_t _idx,
+    const MpReadPlanRef* _plan, void* const* _ptrs, void* _err_buf) noexcept {
   if (!_doc) [[unlikely]] {
     ::new (_err_buf) Error("Null MessagePack document.");
     return false;

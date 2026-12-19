@@ -28,6 +28,7 @@
 #include "../../Variant.hpp"
 #include "../../Vectorstring.hpp"
 #include "../../enums.hpp"
+#include "../../internal/FastBuiltinValidator.hpp"
 #include "../../internal/HasFromReflectionMethod.hpp"
 #include "../../internal/PackedFieldNames.hpp"
 #include "../../internal/cold.hpp"
@@ -194,6 +195,46 @@ consteval MpFieldKind mp_read_field_kind() noexcept {
     return MpFieldKind::VecString;
   } else if constexpr (std::is_same_v<U, std::vector<std::vector<double>>>) {
     return MpFieldKind::VecVecF64;
+  } else if constexpr (rfl::internal::DirectKnownValidatorTrait<U>::value ==
+                           rfl::internal::DirectKnownValidatorKind::
+                               NonEmptyString &&
+                       !has_direct_codec_read_v<std::string> &&
+                       !Reader::template has_custom_constructor<std::string> &&
+                       !direct::has_effective_read_reflector_v<std::string>) {
+    return MpFieldKind::NonEmptyString;
+  } else if constexpr (rfl::internal::DirectKnownValidatorTrait<U>::value ==
+                           rfl::internal::DirectKnownValidatorKind::NonNegI64 &&
+                       !has_direct_codec_read_v<std::int64_t> &&
+                       !Reader::template has_custom_constructor<std::int64_t> &&
+                       !direct::has_effective_read_reflector_v<std::int64_t>) {
+    return MpFieldKind::NonNegI64;
+  } else if constexpr (direct::is_optional_v<U>) {
+    using Inner = typename U::value_type;
+    if constexpr (rfl::internal::DirectKnownValidatorTrait<Inner>::value ==
+                      rfl::internal::DirectKnownValidatorKind::NonEmptyString &&
+                  !has_direct_codec_read_v<Inner> &&
+                  !Reader::template has_custom_constructor<Inner> &&
+                  !direct::has_effective_read_reflector_v<Inner> &&
+                  !has_direct_codec_read_v<std::string> &&
+                  !Reader::template has_custom_constructor<std::string> &&
+                  !direct::has_effective_read_reflector_v<std::string>) {
+      return MpFieldKind::OptNonEmptyString;
+    } else if constexpr (rfl::internal::DirectKnownValidatorTrait<Inner>::
+                                 value ==
+                             rfl::internal::DirectKnownValidatorKind::
+                                 NonNegI64 &&
+                         !has_direct_codec_read_v<Inner> &&
+                         !Reader::template has_custom_constructor<Inner> &&
+                         !direct::has_effective_read_reflector_v<Inner> &&
+                         !has_direct_codec_read_v<std::int64_t> &&
+                         !Reader::template has_custom_constructor<
+                             std::int64_t> &&
+                         !direct::has_effective_read_reflector_v<
+                             std::int64_t>) {
+      return MpFieldKind::OptNonNegI64;
+    } else {
+      return MpFieldKind::Custom;
+    }
   } else {
     return MpFieldKind::Custom;
   }
@@ -360,7 +401,7 @@ inline bool fill_unseen_mp_slots(direct::DirectStructSlots<CleanS>& _slots) {
 
 template <class CleanS, bool _fill_optional>
 RFL_NOINLINE bool read_struct_slots_into_raw(
-    MpReadCtx& _ctx, const MpReadPlan* _plan, void* _raw_out,
+    MpReadCtx& _ctx, const MpReadPlanRef* _plan, void* _raw_out,
     const std::string_view* _ignored_key) {
   using FlatList = direct::flattened_field_type_list_t<CleanS>;
   constexpr std::size_t kN =
@@ -371,7 +412,14 @@ RFL_NOINLINE bool read_struct_slots_into_raw(
   [&]<std::size_t... _is>(std::index_sequence<_is...>) {
     ((ptrs[_is] = std::addressof(direct::get_slot<_is>(flat_slots))), ...);
   }(std::make_index_sequence<kN>{});
-  if (!mp_read_struct_table(_ctx, _plan, ptrs, _ignored_key)) {
+  const bool ok =
+      _ignored_key
+          ? mp_read_struct_table_ignored(_ctx, _plan->blob, _plan->packed_names,
+                                         ptrs, _plan->custom, _plan->aux,
+                                         _ignored_key)
+          : mp_read_struct_table(_ctx, _plan->blob, _plan->packed_names, ptrs,
+                                 _plan->custom, _plan->aux);
+  if (!ok) {
     return false;
   }
   if constexpr (_fill_optional) {
@@ -467,7 +515,7 @@ RFL_ALWAYS_INLINE void emplace_named_tuple_from_slots_impl(
 
 template <class NT, bool _fill_optional>
 RFL_NOINLINE bool read_named_tuple_slots_into_raw(
-    MpReadCtx& _ctx, const MpReadPlan* _plan, void* _raw_out,
+    MpReadCtx& _ctx, const MpReadPlanRef* _plan, void* _raw_out,
     const std::string_view* _ignored_key) {
   constexpr std::size_t kN = NT::size();
   constexpr int kPosExtra = NT::pos_extra_fields();
@@ -476,7 +524,14 @@ RFL_NOINLINE bool read_named_tuple_slots_into_raw(
   [&]<std::size_t... _is>(std::index_sequence<_is...>) {
     ((ptrs[_is] = std::addressof(nt_slots.template get<_is>())), ...);
   }(std::make_index_sequence<kN>{});
-  if (!mp_read_struct_table(_ctx, _plan, ptrs, _ignored_key)) {
+  const bool ok =
+      _ignored_key
+          ? mp_read_struct_table_ignored(_ctx, _plan->blob, _plan->packed_names,
+                                         ptrs, _plan->custom, _plan->aux,
+                                         _ignored_key)
+          : mp_read_struct_table(_ctx, _plan->blob, _plan->packed_names, ptrs,
+                                 _plan->custom, _plan->aux);
+  if (!ok) {
     return false;
   }
   if constexpr (_fill_optional) {
@@ -570,44 +625,15 @@ struct DirectMpEnumValues {
   }();
 };
 
-struct MpReadBundleHead {
-  MpReadPlan plan{};
+struct MpFreshEmptyGuard {
+  bool& flag;
+  bool prev;
+  RFL_ALWAYS_INLINE MpFreshEmptyGuard(bool& _flag, const bool _val) noexcept
+      : flag(_flag), prev(_flag) {
+    flag = _val;
+  }
+  RFL_ALWAYS_INLINE ~MpFreshEmptyGuard() noexcept { flag = prev; }
 };
-
-template <bool _kActive>
-struct MpReadBundleAux {
-  MpReadAuxOps aux_ops{};
-};
-template <>
-struct MpReadBundleAux<false> {};
-
-template <std::size_t _kN, std::size_t _kBlobBytes>
-struct MpReadBundlePackedNames {
-  rfl::internal::PackedFieldNamesStorage<_kN, _kBlobBytes,
-                                         (_kBlobBytes > 65535U)>
-      packed_names{};
-};
-
-template <bool _kActive, std::size_t _kNumCustom>
-struct MpReadBundleCustom {
-  MpReadCustomFn custom_fns[_kNumCustom]{};
-};
-template <std::size_t _kNumCustom>
-struct MpReadBundleCustom<false, _kNumCustom> {};
-
-template <bool _kActive, std::size_t _kN>
-struct MpReadBundleDescs {
-  MpReadFieldDesc descs[_kN]{};
-};
-template <std::size_t _kN>
-struct MpReadBundleDescs<false, _kN> {};
-
-template <bool _kActive, std::size_t _kTableCap>
-struct MpReadBundleHash {
-  direct::StructKeyHashSlot hash_table[_kTableCap]{};
-};
-template <std::size_t _kTableCap>
-struct MpReadBundleHash<false, _kTableCap> {};
 
 // ---------------------------------------------------------------------------
 // Table-Driven Zero-DOM Direct MessagePack Reader
@@ -651,6 +677,69 @@ struct DirectMsgPackRead {
       }
     }
   }();
+
+  /// Observes at runtime whether any resettable field (`std::optional`,
+  /// `rfl::Omittable`, `std::unique_ptr`, `std::shared_ptr`) of a freshly
+  /// default-constructed object — or any direct nested in-place struct member
+  /// — is currently non-empty. Constant-folds to `false` (0 instructions) on
+  /// ordinary empty-default DTOs while remaining 100% sound for non-empty
+  /// member initializers and `std::is_constant_evaluated()`-dependent defaults.
+  template <class FieldT>
+  RFL_ALWAYS_INLINE static bool field_has_nonempty_resettable_deep(
+      const FieldT& _f) noexcept {
+    using U = std::remove_cvref_t<FieldT>;
+    if constexpr (direct::is_optional_v<U> || direct::is_omittable_v<U>) {
+      return _f.has_value();
+    } else if constexpr (direct::is_unique_ptr_v<U> ||
+                         direct::is_shared_ptr_v<U>) {
+      return static_cast<bool>(_f);
+    } else if constexpr (std::is_arithmetic_v<U> || std::is_enum_v<U> ||
+                         std::is_pointer_v<U> || std::is_array_v<U> ||
+                         std::is_same_v<U, std::string> ||
+                         std::is_same_v<U, Bytestring> ||
+                         std::is_same_v<U, rfl::msgpack::Raw> ||
+                         std::is_same_v<U, Generic> ||
+                         direct::direct_std_vector_any<U>::value ||
+                         rfl::internal::is_extra_fields_v<U>) {
+      return false;
+    } else if constexpr (rfl::internal::is_flatten_field<U>::value) {
+      bool any = false;
+      rfl::internal::apply_to_fields(
+          _f.value_, [&any](const auto&... _refs) noexcept {
+            any = (false || ... ||
+                   field_has_nonempty_resettable_deep(_refs));
+          });
+      return any;
+    } else if constexpr (direct::is_wrapper_v<U> || direct::is_present_v<U>) {
+      return field_has_nonempty_resettable_deep(_f.value());
+    } else if constexpr (direct::is_skip_v<U>) {
+      if constexpr (U::skip_deserialization_) {
+        return false;
+      } else {
+        return field_has_nonempty_resettable_deep(_f.value());
+      }
+    } else if constexpr (DirectMsgPackRead<
+                             direct_mp_reader_field_processors_t<
+                                 U, ProcessorsType>>::template kIsDirectStruct<U> &&
+                         DirectMsgPackRead<
+                             direct_mp_reader_field_processors_t<
+                                 U, ProcessorsType>>::template kUseInPlaceStruct<U>) {
+      using FR = DirectMsgPackRead<
+          direct_mp_reader_field_processors_t<U, ProcessorsType>>;
+      bool any = false;
+      rfl::internal::apply_to_fields(_f, [&any](const auto&... _refs) noexcept {
+        any = (false || ... || FR::field_has_nonempty_resettable_deep(_refs));
+      });
+      return any;
+    } else {
+      return false;
+    }
+  }
+
+  template <class CleanS>
+  RFL_ALWAYS_INLINE static bool fresh_empty_flag(const CleanS& _obj) noexcept {
+    return !field_has_nonempty_resettable_deep(_obj);
+  }
 
   /// Single-leaf DOM fallback for custom Parser specializations (e.g. OBS
   /// `WireRaw`, `std::bitset`, `std::chrono::duration`, `from_native_msgpack_obj`)
@@ -851,73 +940,144 @@ struct DirectMsgPackRead {
           return l;
         }(FlatList{}, std::make_index_sequence<kN>{});
 
-    static constexpr bool kHasCustomArr = (kFieldLayout.num_custom > 0U);
+    static constexpr bool kHasCustom = (kFieldLayout.num_custom > 0U);
+    static constexpr bool kUseSingleReadFn = (kFieldLayout.num_custom == 1U);
+    static constexpr bool kHasCustomArr = (kFieldLayout.num_custom > 1U);
     static constexpr bool kDirectResetFn =
         (kPosExtra < 0) && (kN <= 64U) && kHasCustomResettable;
     static constexpr bool kHasAuxStruct = (kPosExtra >= 0) || (kN > 64U);
+    static constexpr std::size_t kHashSlots =
+        KeyTbl::kUseHashTable ? KeyTbl::kTableCap : 0U;
+    static constexpr std::size_t kPlanBlobSize =
+        sizeof(MpReadPlan) + kN * sizeof(MpReadFieldDesc) +
+        kHashSlots * sizeof(typename KeyTbl::HashSlot);
 
-    struct Bundled
-        : MpReadBundleHead,
-          MpReadBundleAux<kHasAuxStruct>,
-          MpReadBundleCustom<kHasCustomArr, kFieldLayout.num_custom>,
-          MpReadBundleDescs<true, kN> {};
+    alignas(8) static constexpr std::array<std::byte, kPlanBlobSize> kPlanBlob =
+        []() consteval {
+          std::array<std::byte, kPlanBlobSize> out{};
+          MpReadPlan hdr{};
+          hdr.required_mask = mask_word(M::kRequiredMask, 0U);
+          hdr.resettable_mask = mask_word(M::kResettableMask, 0U);
+          hdr.hash_mask = KeyTbl::kUseHashTable
+                              ? static_cast<std::uint16_t>(KeyTbl::kTableMask)
+                              : std::uint16_t{0};
+          hdr.num_fields = static_cast<std::uint8_t>(kN);
+          hdr.pos_extra = static_cast<std::int8_t>(kPosExtra);
+          hdr.flags = static_cast<std::uint8_t>(
+              (KeyTbl::kUseWordHash ? kMpReadPlanUseWordHash : 0U) |
+              (kAllNamesAscii ? kMpReadPlanAllNamesAscii : 0U) |
+              (kNoExtraFields ? kMpReadPlanNoExtraFields : 0U) |
+              (kFailFast ? kMpReadPlanFailFast : 0U) |
+              ((M::kDefaultIfMissing || M::kHasDefaultVal)
+                   ? kMpReadPlanHasDefaultOrDim
+                   : 0U) |
+              (_slots_mode ? kMpReadPlanSlotsMode : 0U) |
+              (kDirectResetFn ? kMpReadPlanDirectResetFn : 0U) |
+              (rfl::internal::DirectPackedFieldNames<Names>::kWide
+                   ? kMpReadPlanWideNames
+                   : 0U));
+          hdr.has_custom =
+              kUseSingleReadFn ? 2U : (kHasCustomArr ? 1U : 0U);
+          mp_pack_trivially_copyable_into(out.data(), hdr);
+          std::size_t off = sizeof(MpReadPlan);
+          for (std::size_t i = 0; i < kN; ++i) {
+            mp_pack_trivially_copyable_into(out.data() + off,
+                                            kFieldLayout.descs[i]);
+            off += sizeof(MpReadFieldDesc);
+          }
+          if constexpr (KeyTbl::kUseHashTable) {
+            for (std::size_t i = 0; i < KeyTbl::kTableCap; ++i) {
+              out[off++] = static_cast<std::byte>(KeyTbl::kHashTable[i].idx);
+              out[off++] = static_cast<std::byte>(KeyTbl::kHashTable[i].tag);
+            }
+          }
+          return out;
+        }();
 
-    static const Bundled kBundled;
-
-    static consteval Bundled build_bundled() {
-      Bundled out{};
-      for (std::size_t i = 0; i < kN; ++i) {
-        out.descs[i] = kFieldLayout.descs[i];
-      }
-      out.plan.fields = kBundled.descs;
-      out.plan.packed_names =
-          rfl::internal::DirectPackedFieldNames<Names>::kData.data;
-      out.plan.hash_table =
-          KeyTbl::kUseHashTable
-              ? static_cast<const void*>(KeyTbl::kHashTable.data())
-              : nullptr;
-      if constexpr (kHasCustomArr) {
-        [&]<class... Fs, std::size_t... _is>(
-            rfl::internal::MemberTypeList<Fs...>, std::index_sequence<_is...>) {
-          (([&]() {
-             if constexpr (kFieldLayout.is_first_custom[_is]) {
-               using CleanF = std::remove_cvref_t<Fs>;
-               out.custom_fns[kFieldLayout.descs[_is].custom_idx] =
-                   select_custom_field_read_fn<CleanF, _slots_mode>();
-             }
-           }()),
-           ...);
+    static constexpr MpReadCustomFn kSingleReadFn =
+        []<class... Fs, std::size_t... _is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<_is...>) consteval {
+          MpReadCustomFn fn = nullptr;
+          if constexpr (kUseSingleReadFn) {
+            (([&]() {
+               if constexpr (kFieldLayout.is_first_custom[_is]) {
+                 using CleanF = std::remove_cvref_t<Fs>;
+                 fn = select_custom_field_read_fn<CleanF, _slots_mode>();
+               }
+             }()),
+             ...);
+          }
+          return fn;
         }(FlatList{}, std::make_index_sequence<kN>{});
-        out.plan.custom_fns = kBundled.custom_fns;
+
+    static constexpr auto kCustomFns =
+        []<class... Fs, std::size_t... _is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<_is...>) consteval {
+          if constexpr (kHasCustomArr) {
+            std::array<MpReadCustomFn, kFieldLayout.num_custom> fns{};
+            (([&]() {
+               if constexpr (kFieldLayout.is_first_custom[_is]) {
+                 using CleanF = std::remove_cvref_t<Fs>;
+                 fns[kFieldLayout.descs[_is].custom_idx] =
+                     select_custom_field_read_fn<CleanF, _slots_mode>();
+               }
+             }()),
+             ...);
+            return fns;
+          } else {
+            return std::byte{0};
+          }
+        }(FlatList{}, std::make_index_sequence<kN>{});
+
+    static constexpr auto kAuxOps = []() consteval {
+      if constexpr (kHasAuxStruct) {
+        MpReadAuxOps ops{};
+        ops.extra_read_fn = kExtraReadFn;
+        ops.reset_unseen_fn = kResetUnseenFn;
+        ops.required_mask_hi = mask_word(M::kRequiredMask, 1U);
+        ops.resettable_mask_hi = mask_word(M::kResettableMask, 1U);
+        return ops;
+      } else {
+        return std::byte{0};
       }
+    }();
+
+    RFL_ALWAYS_INLINE static constexpr MpReadCustomArg
+    custom_arg() noexcept {
+      if constexpr (kUseSingleReadFn) {
+        return MpReadCustomArg(kSingleReadFn);
+      } else if constexpr (kHasCustomArr) {
+        return MpReadCustomArg(kCustomFns.data());
+      } else {
+        return MpReadCustomArg{};
+      }
+    }
+
+    RFL_ALWAYS_INLINE static constexpr MpReadAuxArg aux_arg() noexcept {
       if constexpr (kDirectResetFn) {
-        out.plan.aux = MpReadPlan::AuxRef(kResetUnseenFn);
+        return MpReadAuxArg(kResetUnseenFn);
       } else if constexpr (kHasAuxStruct) {
-        out.aux_ops.extra_read_fn = kExtraReadFn;
-        out.aux_ops.reset_unseen_fn = kResetUnseenFn;
-        out.aux_ops.required_mask_hi = mask_word(M::kRequiredMask, 1U);
-        out.aux_ops.resettable_mask_hi = mask_word(M::kResettableMask, 1U);
-        out.plan.aux = MpReadPlan::AuxRef(&kBundled.aux_ops);
+        return MpReadAuxArg(&kAuxOps);
+      } else {
+        return MpReadAuxArg{};
       }
-      out.plan.required_mask = mask_word(M::kRequiredMask, 0U);
-      out.plan.resettable_mask = mask_word(M::kResettableMask, 0U);
-      out.plan.hash_mask = static_cast<std::uint16_t>(KeyTbl::kTableMask);
-      out.plan.num_fields = static_cast<std::uint8_t>(kN);
-      out.plan.pos_extra = static_cast<std::int8_t>(kPosExtra);
-      out.plan.flags = static_cast<std::uint8_t>(
-          (KeyTbl::kUseWordHash ? kMpReadPlanUseWordHash : 0U) |
-          (kAllNamesAscii ? kMpReadPlanAllNamesAscii : 0U) |
-          (kNoExtraFields ? kMpReadPlanNoExtraFields : 0U) |
-          (kFailFast ? kMpReadPlanFailFast : 0U) |
-          ((M::kDefaultIfMissing || M::kHasDefaultVal)
-               ? kMpReadPlanHasDefaultOrDim
-               : 0U) |
-          (_slots_mode ? kMpReadPlanSlotsMode : 0U) |
-          (kDirectResetFn ? kMpReadPlanDirectResetFn : 0U) |
-          (rfl::internal::DirectPackedFieldNames<Names>::kWide
-               ? kMpReadPlanWideNames
-               : 0U));
-      return out;
+    }
+
+    RFL_ALWAYS_INLINE static constexpr const void* packed_names_ptr() noexcept {
+      return rfl::internal::DirectPackedFieldNames<Names>::kData.data;
+    }
+
+    RFL_ALWAYS_INLINE static constexpr MpReadPlanRef plan_ref(
+        const bool _fresh_empty = false) noexcept {
+      return MpReadPlanRef{
+          kPlanBlob.data(),
+          packed_names_ptr(),
+          custom_arg(),
+          aux_arg(),
+          _fresh_empty,
+      };
     }
   };
 
@@ -1057,7 +1217,9 @@ struct DirectMsgPackRead {
           return l;
         }(ValueList{}, std::make_index_sequence<kN>{});
 
-    static constexpr bool kHasCustomArr = (kFieldLayout.num_custom > 0U);
+    static constexpr bool kHasCustom = (kFieldLayout.num_custom > 0U);
+    static constexpr bool kUseSingleReadFn = (kFieldLayout.num_custom == 1U);
+    static constexpr bool kHasCustomArr = (kFieldLayout.num_custom > 1U);
     static constexpr bool kHasAuxStruct = (kPosExtra >= 0) || (kN > 64U);
     static constexpr std::size_t kNamesBlobBytes = []() consteval {
       std::size_t total = 0U;
@@ -1066,90 +1228,157 @@ struct DirectMsgPackRead {
       }
       return total;
     }();
+    static constexpr std::size_t kHashSlots = kUseHashTable ? kTableCap : 0U;
+    static constexpr std::size_t kPlanBlobSize =
+        sizeof(MpReadPlan) + kN * sizeof(MpReadFieldDesc) +
+        kHashSlots * sizeof(HashSlot);
 
-    struct Bundled
-        : MpReadBundleHead,
-          MpReadBundleAux<kHasAuxStruct>,
-          MpReadBundlePackedNames<kN, kNamesBlobBytes>,
-          MpReadBundleCustom<kHasCustomArr, kFieldLayout.num_custom>,
-          MpReadBundleDescs<true, kN>,
-          MpReadBundleHash<kUseHashTable, kTableCap> {};
+    static constexpr auto kPackedNames =
+        rfl::internal::make_packed_field_names<kN, kNamesBlobBytes>(
+            [](const std::size_t _i) constexpr { return kNames[_i]; });
 
-    static const Bundled kBundled;
-
-    static consteval Bundled build_bundled() {
-      Bundled out{};
-      out.packed_names =
-          rfl::internal::make_packed_field_names<kN, kNamesBlobBytes>(
-              [](const std::size_t _i) constexpr { return kNames[_i]; });
-      for (std::size_t i = 0; i < kN; ++i) {
-        out.descs[i] = kFieldLayout.descs[i];
-      }
-      out.plan.fields = kBundled.descs;
-      out.plan.packed_names = kBundled.packed_names.data;
-      if constexpr (kUseHashTable) {
-        for (std::size_t i = 0; i < kN; ++i) {
-          if (static_cast<int>(i) == kPosExtra) continue;
-          const std::uint32_t h = kHashes[i];
-          std::size_t slot_idx = static_cast<std::size_t>(h) & kTableMask;
-          while (out.hash_table[slot_idx].idx != kEmptySlot) {
-            slot_idx = (slot_idx + 1U) & kTableMask;
+    alignas(8) static constexpr std::array<std::byte, kPlanBlobSize> kPlanBlob =
+        []() consteval {
+          std::array<std::byte, kPlanBlobSize> out{};
+          MpReadPlan hdr{};
+          hdr.required_mask = mask_word(kRequiredMask, 0U);
+          hdr.hash_mask = kUseHashTable
+                              ? static_cast<std::uint16_t>(kTableMask)
+                              : std::uint16_t{0};
+          hdr.num_fields = static_cast<std::uint8_t>(kN);
+          hdr.pos_extra = static_cast<std::int8_t>(kPosExtra);
+          hdr.flags = static_cast<std::uint8_t>(
+              (kUseWordHash ? kMpReadPlanUseWordHash : 0U) |
+              (kAllNamesAscii ? kMpReadPlanAllNamesAscii : 0U) |
+              (kNoExtraFields ? kMpReadPlanNoExtraFields : 0U) |
+              (kFailFast ? kMpReadPlanFailFast : 0U) | kMpReadPlanSlotsMode |
+              ((kNamesBlobBytes > 65535U) ? kMpReadPlanWideNames : 0U));
+          hdr.has_custom =
+              kUseSingleReadFn ? 2U : (kHasCustomArr ? 1U : 0U);
+          mp_pack_trivially_copyable_into(out.data(), hdr);
+          std::size_t off = sizeof(MpReadPlan);
+          for (std::size_t i = 0; i < kN; ++i) {
+            mp_pack_trivially_copyable_into(out.data() + off,
+                                            kFieldLayout.descs[i]);
+            off += sizeof(MpReadFieldDesc);
           }
-          out.hash_table[slot_idx] = HashSlot{
-              static_cast<std::uint8_t>(i), static_cast<std::uint8_t>(h >> 24)};
-        }
-        out.plan.hash_table = static_cast<const void*>(kBundled.hash_table);
-      }
-      if constexpr (kHasCustomArr) {
-        [&]<class... Fs, std::size_t... _is>(
-            rfl::internal::MemberTypeList<Fs...>, std::index_sequence<_is...>) {
-          (([&]() {
-             if constexpr (kFieldLayout.is_first_custom[_is]) {
-               using CleanF = std::remove_cvref_t<Fs>;
-               out.custom_fns[kFieldLayout.descs[_is].custom_idx] =
-                   select_custom_field_read_fn<CleanF, true>();
-             }
-           }()),
-           ...);
+          if constexpr (kUseHashTable) {
+            std::array<HashSlot, kTableCap> hash_tbl{};
+            for (std::size_t i = 0; i < kN; ++i) {
+              if (static_cast<int>(i) == kPosExtra) continue;
+              const std::uint32_t h = kHashes[i];
+              std::size_t slot_idx = static_cast<std::size_t>(h) & kTableMask;
+              while (hash_tbl[slot_idx].idx != kEmptySlot) {
+                slot_idx = (slot_idx + 1U) & kTableMask;
+              }
+              hash_tbl[slot_idx] = HashSlot{static_cast<std::uint8_t>(i),
+                                            static_cast<std::uint8_t>(h >> 24)};
+            }
+            for (std::size_t i = 0; i < kTableCap; ++i) {
+              out[off++] = static_cast<std::byte>(hash_tbl[i].idx);
+              out[off++] = static_cast<std::byte>(hash_tbl[i].tag);
+            }
+          }
+          return out;
+        }();
+
+    static constexpr MpReadCustomFn kSingleReadFn =
+        []<class... Fs, std::size_t... _is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<_is...>) consteval {
+          MpReadCustomFn fn = nullptr;
+          if constexpr (kUseSingleReadFn) {
+            (([&]() {
+               if constexpr (kFieldLayout.is_first_custom[_is]) {
+                 using CleanF = std::remove_cvref_t<Fs>;
+                 fn = select_custom_field_read_fn<CleanF, true>();
+               }
+             }()),
+             ...);
+          }
+          return fn;
         }(ValueList{}, std::make_index_sequence<kN>{});
-        out.plan.custom_fns = kBundled.custom_fns;
-      }
+
+    static constexpr auto kCustomFns =
+        []<class... Fs, std::size_t... _is>(
+            rfl::internal::MemberTypeList<Fs...>,
+            std::index_sequence<_is...>) consteval {
+          if constexpr (kHasCustomArr) {
+            std::array<MpReadCustomFn, kFieldLayout.num_custom> fns{};
+            (([&]() {
+               if constexpr (kFieldLayout.is_first_custom[_is]) {
+                 using CleanF = std::remove_cvref_t<Fs>;
+                 fns[kFieldLayout.descs[_is].custom_idx] =
+                     select_custom_field_read_fn<CleanF, true>();
+               }
+             }()),
+             ...);
+            return fns;
+          } else {
+            return std::byte{0};
+          }
+        }(ValueList{}, std::make_index_sequence<kN>{});
+
+    static constexpr auto kAuxOps = []() consteval {
       if constexpr (kHasAuxStruct) {
-        out.aux_ops.extra_read_fn = kExtraReadFn;
-        out.aux_ops.required_mask_hi = mask_word(kRequiredMask, 1U);
-        out.plan.aux = MpReadPlan::AuxRef(&kBundled.aux_ops);
+        MpReadAuxOps ops{};
+        ops.extra_read_fn = kExtraReadFn;
+        ops.required_mask_hi = mask_word(kRequiredMask, 1U);
+        return ops;
+      } else {
+        return std::byte{0};
       }
-      out.plan.required_mask = mask_word(kRequiredMask, 0U);
-      out.plan.hash_mask = static_cast<std::uint16_t>(kTableMask);
-      out.plan.num_fields = static_cast<std::uint8_t>(kN);
-      out.plan.pos_extra = static_cast<std::int8_t>(kPosExtra);
-      out.plan.flags = static_cast<std::uint8_t>(
-          (kUseWordHash ? kMpReadPlanUseWordHash : 0U) |
-          (kAllNamesAscii ? kMpReadPlanAllNamesAscii : 0U) |
-          (kNoExtraFields ? kMpReadPlanNoExtraFields : 0U) |
-          (kFailFast ? kMpReadPlanFailFast : 0U) | kMpReadPlanSlotsMode |
-          ((kNamesBlobBytes > 65535U) ? kMpReadPlanWideNames : 0U));
-      return out;
+    }();
+
+    RFL_ALWAYS_INLINE static constexpr MpReadCustomArg
+    custom_arg() noexcept {
+      if constexpr (kUseSingleReadFn) {
+        return MpReadCustomArg(kSingleReadFn);
+      } else if constexpr (kHasCustomArr) {
+        return MpReadCustomArg(kCustomFns.data());
+      } else {
+        return MpReadCustomArg{};
+      }
+    }
+
+    RFL_ALWAYS_INLINE static constexpr MpReadAuxArg aux_arg() noexcept {
+      if constexpr (kHasAuxStruct) {
+        return MpReadAuxArg(&kAuxOps);
+      } else {
+        return MpReadAuxArg{};
+      }
+    }
+
+    RFL_ALWAYS_INLINE static constexpr MpReadPlanRef plan_ref() noexcept {
+      return MpReadPlanRef{
+          kPlanBlob.data(),
+          kPackedNames.data,
+          custom_arg(),
+          aux_arg(),
+          false,
+      };
     }
   };
 
   template <class CleanS>
   RFL_NOINLINE static bool read_struct_in_place_fn(MpReadCtx& _ctx,
                                                    void* _ptr) {
+    using Holder = ReadPlanHolder<CleanS, false>;
     const auto refs =
         direct::tie_flattened_fields(*static_cast<CleanS*>(_ptr));
-    return mp_read_struct_table(_ctx,
-                                &ReadPlanHolder<CleanS, false>::kBundled.plan,
-                                refs.ptrs, nullptr);
+    return mp_read_struct_table(_ctx, Holder::kPlanBlob.data(),
+                                Holder::packed_names_ptr(), refs.ptrs,
+                                Holder::custom_arg(), Holder::aux_arg());
   }
 
   template <class CleanS>
   RFL_NOINLINE static bool read_struct_in_place_ignored(
       MpReadCtx& _ctx, CleanS& _out, const std::string_view* _ignored_key) {
+    using Holder = ReadPlanHolder<CleanS, false>;
     const auto refs = direct::tie_flattened_fields(_out);
-    return mp_read_struct_table(_ctx,
-                                &ReadPlanHolder<CleanS, false>::kBundled.plan,
-                                refs.ptrs, _ignored_key);
+    return mp_read_struct_table_ignored(
+        _ctx, Holder::kPlanBlob.data(), Holder::packed_names_ptr(), refs.ptrs,
+        Holder::custom_arg(), Holder::aux_arg(), _ignored_key);
   }
 
   template <class CleanS>
@@ -1157,13 +1386,14 @@ struct DirectMsgPackRead {
       MpReadCtx& _ctx, std::optional<CleanS>& _out,
       const std::string_view* _ignored_key = nullptr) {
     using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
+    using Holder = ReadPlanHolder<CleanS, true>;
     constexpr bool kNeedFill =
         mp_struct_slots_need_fill<CleanS, ProcessorsType>();
     if constexpr (std::is_move_constructible_v<CleanS>) {
+      const MpReadPlanRef plan_ref = Holder::plan_ref();
       direct::ScopedDirectRawSlot<CleanS> raw_tmp;
       if (!read_struct_slots_into_raw<CleanS, kNeedFill>(
-              _ctx, &ReadPlanHolder<CleanS, true>::kBundled.plan,
-              raw_tmp.raw.ptr, _ignored_key)) {
+              _ctx, &plan_ref, raw_tmp.raw.ptr, _ignored_key)) {
         return false;
       }
       raw_tmp.raw.constructed = true;
@@ -1175,9 +1405,15 @@ struct DirectMsgPackRead {
       [&]<std::size_t... _is>(std::index_sequence<_is...>) {
         ((ptrs[_is] = std::addressof(direct::get_slot<_is>(flat_slots))), ...);
       }(std::make_index_sequence<M::kN>{});
-      if (!mp_read_struct_table(_ctx,
-                                &ReadPlanHolder<CleanS, true>::kBundled.plan,
-                                ptrs, _ignored_key)) {
+      const bool ok =
+          _ignored_key
+              ? mp_read_struct_table_ignored(
+                    _ctx, Holder::kPlanBlob.data(), Holder::packed_names_ptr(),
+                    ptrs, Holder::custom_arg(), Holder::aux_arg(), _ignored_key)
+              : mp_read_struct_table(_ctx, Holder::kPlanBlob.data(),
+                                     Holder::packed_names_ptr(), ptrs,
+                                     Holder::custom_arg(), Holder::aux_arg());
+      if (!ok) {
         return false;
       }
       if constexpr (kNeedFill) {
@@ -1205,8 +1441,9 @@ struct DirectMsgPackRead {
       const std::string_view* _ignored_key = nullptr) {
     using NTPlan = NamedTupleReadPlanHolder<NT>;
     direct::ScopedDirectRawSlot<NT> raw_tmp;
+    const MpReadPlanRef plan_ref = NTPlan::plan_ref();
     if (!read_named_tuple_slots_into_raw<NT, NTPlan::kHasOptionalFields>(
-            _ctx, &NTPlan::kBundled.plan, raw_tmp.raw.ptr, _ignored_key)) {
+            _ctx, &plan_ref, raw_tmp.raw.ptr, _ignored_key)) {
       return false;
     }
     raw_tmp.raw.constructed = true;
@@ -1429,6 +1666,8 @@ struct DirectMsgPackRead {
         if constexpr (kIsDirect) {
           if constexpr (kUseInPlaceStruct<CleanAlt>) {
             alt_val.emplace();
+            const MpFreshEmptyGuard fg(_ctx.fresh_empty,
+                                       fresh_empty_flag(*alt_val));
             ok = ignored ? read_struct_in_place_ignored(_ctx, *alt_val, ignored)
                          : read_struct_in_place_fn<CleanAlt>(
                                _ctx, std::addressof(*alt_val));
@@ -1645,10 +1884,23 @@ struct DirectMsgPackRead {
         return read_val_in_place(_ctx, _out.value());
       }
     } else if constexpr (rfl::internal::is_validator_v<U>) {
-      std::optional<U> tmp;
-      if (!read_val_opt(_ctx, tmp)) return false;
-      _out = std::move(*tmp);
-      return true;
+      using Inner = typename U::ValueType;
+      if constexpr (requires(U& _dst, Inner&& _v) {
+                      U::assign_validated_fast(_dst, std::move(_v));
+                    } && direct::is_default_init_safe<Inner>()) {
+        Inner val{};
+        const MpFreshEmptyGuard fg(_ctx.fresh_empty, fresh_empty_flag(val));
+        if (!read_val_in_place(_ctx, val)) return false;
+        if (U::assign_validated_fast(_out, std::move(val))) [[likely]] {
+          return true;
+        }
+        return mp_fail_validator_cold<U>(_ctx, std::move(val));
+      } else {
+        std::optional<U> tmp;
+        if (!read_val_opt(_ctx, tmp)) return false;
+        _out = std::move(*tmp);
+        return true;
+      }
     } else if constexpr (rfl::internal::is_literal_v<U> &&
                          !rfl::internal::has_read_reflector<U>) {
       std::optional<U> tmp;
@@ -1696,6 +1948,8 @@ struct DirectMsgPackRead {
         for (std::uint32_t i = 0; i < count; ++i) {
           if constexpr (direct::is_default_init_safe<E>()) {
             _out.emplace_back();
+            const MpFreshEmptyGuard fg(_ctx.fresh_empty,
+                                       fresh_empty_flag(_out.back()));
             if (!read_val_in_place(_ctx, _out.back())) {
               mp_wrap_elem_err(_ctx, i);
               return false;
@@ -1752,6 +2006,7 @@ struct DirectMsgPackRead {
         int& d;
         ~PopDepth() noexcept { --d; }
       } guard{_ctx.depth};
+      const MpFreshEmptyGuard fg(_ctx.fresh_empty, false);
       for (std::size_t i = 0; i < kN; ++i) {
         if (!read_val_in_place(_ctx, _out[i])) {
           if (!_ctx.hit_msgpackr_record && _ctx.err) {
@@ -1931,6 +2186,7 @@ struct DirectMsgPackRead {
                       U::emplace_validated_fast(_s, std::move(_v));
                     } && direct::is_default_init_safe<Inner>()) {
         Inner val{};
+        const MpFreshEmptyGuard fg(_ctx.fresh_empty, fresh_empty_flag(val));
         if (!read_val_in_place(_ctx, val)) return false;
         if (U::emplace_validated_fast(_out, std::move(val))) [[likely]] {
           return true;
@@ -1938,6 +2194,7 @@ struct DirectMsgPackRead {
         return mp_fail_validator_cold<U>(_ctx, std::move(val));
       } else if constexpr (direct::is_default_init_safe<Inner>()) {
         Inner val{};
+        const MpFreshEmptyGuard fg(_ctx.fresh_empty, fresh_empty_flag(val));
         if (!read_val_in_place(_ctx, val)) return false;
         auto res = U::from_value(std::move(val));
         if (!res) [[unlikely]] {
@@ -2006,6 +2263,7 @@ struct DirectMsgPackRead {
           }
 #endif
         }
+        const MpFreshEmptyGuard fg(_ctx.fresh_empty, fresh_empty_flag(*_out));
         return read_struct_in_place_fn<U>(_ctx, std::addressof(*_out));
       } else {
         return read_struct_slots(_ctx, _out, nullptr);
@@ -2020,31 +2278,14 @@ struct DirectMsgPackRead {
       _out.emplace();
       return true;
     } else if constexpr (direct::is_default_init_safe<U>()) {
-      return read_val_in_place(_ctx, _out.emplace());
+      auto& v = _out.emplace();
+      const MpFreshEmptyGuard fg(_ctx.fresh_empty, fresh_empty_flag(v));
+      return read_val_in_place(_ctx, v);
     } else {
       return read_fallback_opt(_ctx, _out);
     }
   }
 };
-
-template <class ProcessorsType>
-template <class T, bool _slots_mode>
-constinit const typename DirectMsgPackRead<ProcessorsType>::
-    template ReadPlanHolder<T, _slots_mode>::Bundled
-        DirectMsgPackRead<ProcessorsType>::ReadPlanHolder<
-            T, _slots_mode>::kBundled =
-            DirectMsgPackRead<ProcessorsType>::template ReadPlanHolder<
-                T, _slots_mode>::build_bundled();
-
-template <class ProcessorsType>
-template <class... FieldTypes>
-constinit const typename DirectMsgPackRead<ProcessorsType>::
-    template NamedTupleReadPlanHolder<rfl::NamedTuple<FieldTypes...>>::Bundled
-        DirectMsgPackRead<ProcessorsType>::NamedTupleReadPlanHolder<
-            rfl::NamedTuple<FieldTypes...>>::kBundled =
-            DirectMsgPackRead<ProcessorsType>::
-                template NamedTupleReadPlanHolder<
-                    rfl::NamedTuple<FieldTypes...>>::build_bundled();
 
 }  // namespace rfl::msgpack::native::internal
 

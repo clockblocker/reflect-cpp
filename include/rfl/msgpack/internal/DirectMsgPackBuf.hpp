@@ -1,6 +1,7 @@
 #ifndef RFL_MSGPACK_INTERNAL_DIRECTMSGPACKBUF_HPP_
 #define RFL_MSGPACK_INTERNAL_DIRECTMSGPACKBUF_HPP_
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -265,6 +266,10 @@ enum class MpFieldKind : std::uint8_t {
   VecF64,
   VecString,
   VecVecF64,
+  NonEmptyString,
+  OptNonEmptyString,
+  NonNegI64,
+  OptNonNegI64,
 };
 
 inline constexpr std::uint8_t kMpWriteAlwaysEmit = 0x01U;
@@ -390,22 +395,35 @@ RFL_API void mp_write_vec_arr_f64(DirectMsgPackBuf& _buf, const double* _data,
 // Zero-DOM Streaming Reader Context & Table ABI
 // ---------------------------------------------------------------------------
 
+template <class T>
+consteval void mp_pack_trivially_copyable_into(std::byte* _dst,
+                                               const T& _v) noexcept {
+  const auto bytes = std::bit_cast<std::array<std::byte, sizeof(T)>>(_v);
+  for (std::size_t i = 0; i < sizeof(T); ++i) {
+    _dst[i] = bytes[i];
+  }
+}
+
 struct MpReadCtx {
   const std::byte* p = nullptr;
   const std::byte* end = nullptr;
   const std::byte* start = nullptr;
+  const std::string_view* ignored_key = nullptr;
   ReadOptions opts{};
   int depth = 0;
   bool hit_msgpackr_record = false;
   bool check_eof_at_depth0 = false;
+  bool fresh_empty = false;
   std::optional<Error> err{};
 };
 
 struct MpReadPlan;
+struct MpReadPlanRef;
 
 using MpReadCustomFn = bool (*)(MpReadCtx& _ctx, void* _ptr);
 using MpReadSlotsIntoRawFn = bool (*)(MpReadCtx& _ctx,
-                                      const MpReadPlan* _plan, void* _raw_out,
+                                      const MpReadPlanRef* _plan,
+                                      void* _raw_out,
                                       const std::string_view* _ignored_key);
 using MpResetOptFn = void (*)(void* _ptr) noexcept;
 using MpResetAndRetieFn = void (*)(void* _obj, void** _ptrs) noexcept;
@@ -419,6 +437,7 @@ struct MpReadFieldDesc {
   std::uint8_t custom_idx = 0;
 };
 static_assert(sizeof(MpReadFieldDesc) == 2U);
+static_assert(std::has_unique_object_representations_v<MpReadFieldDesc>);
 
 inline constexpr std::uint8_t kMpReadPlanUseWordHash = 0x01U;
 inline constexpr std::uint8_t kMpReadPlanAllNamesAscii = 0x02U;
@@ -436,54 +455,41 @@ struct MpReadAuxOps {
   std::uint64_t resettable_mask_hi = 0ULL;
 };
 
+union MpReadCustomArg {
+  const MpReadCustomFn* fns;
+  MpReadCustomFn single_fn;
+  constexpr MpReadCustomArg() noexcept : fns(nullptr) {}
+  constexpr explicit MpReadCustomArg(const MpReadCustomFn* _fns) noexcept
+      : fns(_fns) {}
+  constexpr explicit MpReadCustomArg(const MpReadCustomFn _fn) noexcept
+      : single_fn(_fn) {}
+};
+static_assert(sizeof(MpReadCustomArg) == sizeof(void*));
+
+union MpReadAuxArg {
+  const MpReadAuxOps* ptr;
+  MpResetUnseenFn reset_fn;
+  constexpr MpReadAuxArg() noexcept : ptr(nullptr) {}
+  constexpr explicit MpReadAuxArg(const MpReadAuxOps* _p) noexcept : ptr(_p) {}
+  constexpr explicit MpReadAuxArg(const MpResetUnseenFn _fn) noexcept
+      : reset_fn(_fn) {}
+};
+static_assert(sizeof(MpReadAuxArg) == sizeof(void*));
+
+/// Compact 24-byte zero-pointer read-plan header packed at the start of each
+/// DTO's pure-`.rodata` `kPlanBlob` (followed in the same byte array by
+/// `MpReadFieldDesc[num_fields]` and, when `hash_mask != 0`, the open-addressed
+/// `StructKeyHashSlot[hash_mask + 1]` table).
 struct MpReadPlan {
-  const MpReadFieldDesc* fields = nullptr;
-  const void* packed_names = nullptr;
-  const void* hash_table = nullptr;
-  const MpReadCustomFn* custom_fns = nullptr;
-  union AuxRef {
-    const MpReadAuxOps* ptr;
-    MpResetUnseenFn reset_fn;
-    constexpr AuxRef() noexcept : ptr(nullptr) {}
-    constexpr explicit AuxRef(const MpReadAuxOps* _p) noexcept : ptr(_p) {}
-    constexpr explicit AuxRef(const MpResetUnseenFn _fn) noexcept
-        : reset_fn(_fn) {}
-  } aux{};
   std::uint64_t required_mask = 0ULL;
   std::uint64_t resettable_mask = 0ULL;
   std::uint16_t hash_mask = 0;
   std::uint8_t num_fields = 0;
   std::int8_t pos_extra = -1;
   std::uint8_t flags = 0;
-
-  RFL_ALWAYS_INLINE constexpr const MpReadFieldDesc* fields_ptr()
-      const noexcept {
-    return fields;
-  }
-
-  RFL_ALWAYS_INLINE constexpr const MpReadCustomFn* custom_fns_ptr()
-      const noexcept {
-    return custom_fns;
-  }
-
-  RFL_ALWAYS_INLINE constexpr const MpReadAuxOps* aux_ops_ptr() const noexcept {
-    return (flags & kMpReadPlanDirectResetFn) != 0U ? nullptr : aux.ptr;
-  }
-
-  RFL_ALWAYS_INLINE constexpr MpResetUnseenFn reset_unseen_fn() const noexcept {
-    if ((flags & kMpReadPlanDirectResetFn) != 0U) {
-      return aux.reset_fn;
-    }
-    return aux.ptr != nullptr ? aux.ptr->reset_unseen_fn : nullptr;
-  }
-
-  RFL_ALWAYS_INLINE constexpr const void* packed_names_ptr() const noexcept {
-    return packed_names;
-  }
-
-  RFL_ALWAYS_INLINE constexpr const void* hash_table_ptr() const noexcept {
-    return hash_table;
-  }
+  std::uint8_t has_custom = 0;
+  std::uint8_t reserved0 = 0;
+  std::uint8_t reserved1 = 0;
 
   RFL_ALWAYS_INLINE constexpr bool use_word_hash() const noexcept {
     return (flags & kMpReadPlanUseWordHash) != 0U;
@@ -509,11 +515,50 @@ struct MpReadPlan {
     return (flags & kMpReadPlanSlotsMode) != 0U;
   }
 
+  RFL_ALWAYS_INLINE constexpr bool direct_reset_fn() const noexcept {
+    return (flags & kMpReadPlanDirectResetFn) != 0U;
+  }
+
   RFL_ALWAYS_INLINE constexpr bool wide_names() const noexcept {
     return (flags & kMpReadPlanWideNames) != 0U;
   }
 };
-static_assert(sizeof(MpReadPlan) == 64U);
+static_assert(sizeof(MpReadPlan) == 24U);
+static_assert(std::has_unique_object_representations_v<MpReadPlan>);
+static_assert([]() consteval {
+  MpReadPlan p{};
+  p.num_fields = 0x11U;
+  p.pos_extra = 0x22;
+  p.flags = 0x33U;
+  p.has_custom = 0x44U;
+  const auto b = std::bit_cast<std::array<std::byte, sizeof(MpReadPlan)>>(p);
+  return b[18] == std::byte{0x11} && b[19] == std::byte{0x22} &&
+         b[20] == std::byte{0x33} && b[21] == std::byte{0x44};
+}());
+
+/// Ephemeral call-site descriptor tying a DTO's pure-`.rodata` `kPlanBlob` and
+/// shared `PackedFieldNames` table to optional custom-field / aux pointers
+/// with zero `.data.rel.ro` overhead for built-in and single-custom DTOs.
+struct MpReadPlanRef {
+  const std::byte* blob = nullptr;
+  const void* packed_names = nullptr;
+  MpReadCustomArg custom{};
+  MpReadAuxArg aux{};
+  bool fresh_empty = false;
+
+  RFL_ALWAYS_INLINE constexpr const MpReadAuxOps* aux_ops_ptr(
+      const std::uint8_t _flags) const noexcept {
+    return (_flags & kMpReadPlanDirectResetFn) != 0U ? nullptr : aux.ptr;
+  }
+
+  RFL_ALWAYS_INLINE constexpr MpResetUnseenFn reset_unseen_fn(
+      const std::uint8_t _flags) const noexcept {
+    if ((_flags & kMpReadPlanDirectResetFn) != 0U) {
+      return aux.reset_fn;
+    }
+    return aux.ptr != nullptr ? aux.ptr->reset_unseen_fn : nullptr;
+  }
+};
 
 // Type-erased root read entrypoints (single out-of-line framing + msgpackr
 // record normalization fallback, eliminating ~3.6 KB/DTO of template bloat).
@@ -531,15 +576,15 @@ RFL_API std::optional<Error> mp_read_root_node(const MsgPackDoc* _doc,
 
 RFL_API std::optional<Error> mp_read_root_struct_in_place(
     std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void* const* _ptrs) noexcept;
+    const MpReadPlanRef* _plan, void* const* _ptrs) noexcept;
 
 RFL_API std::optional<Error> mp_read_root_struct_in_place_resettable(
     std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void** _ptrs, void* _obj,
+    const MpReadPlanRef* _plan, void** _ptrs, void* _obj,
     MpResetAndRetieFn _reset_obj_fn) noexcept;
 
 RFL_API std::optional<Error> mp_read_root_node_struct_in_place(
-    const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlan* _plan,
+    const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlanRef* _plan,
     void* const* _ptrs) noexcept;
 
 /// Root in-place entrypoint matching `ResultBuilderAccess`: on failure,
@@ -547,17 +592,26 @@ RFL_API std::optional<Error> mp_read_root_node_struct_in_place(
 /// `false` so the caller reuses `Result<T>::destroy()` via
 /// `ResultBuilderAccess::destroy_value_to_uninit` +
 /// `mp_move_and_destroy_err_into` with zero per-DTO destructor thunks.
+RFL_API bool mp_read_root_struct_plain_into_buf(
+    std::span<const std::byte> _bytes, const ReadOptions& _opts,
+    const std::byte* _plan_blob, const void* _packed_names,
+    void* const* _ptrs, void* _err_buf) noexcept;
+
 RFL_API bool mp_read_root_struct_in_place_into_buf(
     std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void* const* _ptrs, void* _err_buf) noexcept;
+    const MpReadPlanRef* _plan, void* const* _ptrs, void* _err_buf) noexcept;
 
 RFL_API bool mp_read_root_struct_in_place_resettable_into_buf(
     std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void** _ptrs, void* _err_buf, void* _obj,
+    const MpReadPlanRef* _plan, void** _ptrs, void* _err_buf, void* _obj,
     MpResetAndRetieFn _reset_obj_fn) noexcept;
 
+RFL_API bool mp_read_root_node_struct_plain_into_buf(
+    const MsgPackDoc* _doc, std::uint32_t _idx, const std::byte* _plan_blob,
+    const void* _packed_names, void* const* _ptrs, void* _err_buf) noexcept;
+
 RFL_API bool mp_read_root_node_struct_in_place_into_buf(
-    const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlan* _plan,
+    const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlanRef* _plan,
     void* const* _ptrs, void* _err_buf) noexcept;
 
 RFL_API RFL_COLD void mp_move_and_destroy_err_into(void* _dst,
@@ -605,19 +659,25 @@ RFL_API RFL_COLD void mp_wrap_field_err(MpReadCtx& _ctx,
 /// `read_root_thunk`, and `std::optional<Error>` boilerplate at call sites.
 RFL_API bool mp_read_root_struct_slots_into_err(
     std::span<const std::byte> _bytes, const ReadOptions& _opts,
-    const MpReadPlan* _plan, void* _raw_out,
+    const MpReadPlanRef* _plan, void* _raw_out,
     MpReadSlotsIntoRawFn _slots_fn) noexcept;
 
 RFL_API bool mp_read_root_node_struct_slots_into_err(
-    const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlan* _plan,
+    const MsgPackDoc* _doc, std::uint32_t _idx, const MpReadPlanRef* _plan,
     void* _raw_out, MpReadSlotsIntoRawFn _slots_fn) noexcept;
 
 RFL_API RFL_COLD void mp_set_default_opt_err(MpReadCtx& _ctx) noexcept;
 
 // Core zero-DOM streaming reader primitives (RFL_API out-of-line)
-RFL_API bool mp_read_struct_table(MpReadCtx& _ctx, const MpReadPlan* _plan,
-                                  void* const* _ptrs,
-                                  const std::string_view* _ignored_key = nullptr);
+RFL_API bool mp_read_struct_table(MpReadCtx& _ctx, const std::byte* _plan_blob,
+                                  const void* _packed_names, void* const* _ptrs,
+                                  MpReadCustomArg _custom = {},
+                                  MpReadAuxArg _aux = {});
+
+RFL_API bool mp_read_struct_table_ignored(
+    MpReadCtx& _ctx, const std::byte* _plan_blob, const void* _packed_names,
+    void* const* _ptrs, MpReadCustomArg _custom, MpReadAuxArg _aux,
+    const std::string_view* _ignored_key);
 
 RFL_API bool mp_read_empty_struct(MpReadCtx& _ctx, bool _no_extra_fields,
                                   bool _fail_fast,

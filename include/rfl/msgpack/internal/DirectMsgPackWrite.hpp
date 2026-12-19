@@ -460,15 +460,6 @@ inline void mp_extra_keys_fn(DirectMsgPackBuf& _buf, const void* _ptr) {
 // Table-Driven Layer-A Direct MessagePack Writer
 // ---------------------------------------------------------------------------
 
-template <class T>
-consteval void mp_pack_trivially_copyable_into(std::byte* _dst,
-                                               const T& _v) noexcept {
-  const auto bytes = std::bit_cast<std::array<std::byte, sizeof(T)>>(_v);
-  for (std::size_t i = 0; i < sizeof(T); ++i) {
-    _dst[i] = bytes[i];
-  }
-}
-
 template <class ProcessorsType>
 struct DirectMsgPackWrite {
   static constexpr bool kAllRequired =

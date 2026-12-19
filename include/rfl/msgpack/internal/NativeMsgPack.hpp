@@ -252,8 +252,7 @@ struct Reader {
       if (k == internal::NodeKind::Uint) {
         return static_cast<U>(n.data.u_val);
       }
-      return error(
-          "Could not cast to numeric value. The type must be numeric.");
+      return error("Could not cast to double.");
 
     } else if constexpr (std::is_integral_v<U>) {
       if constexpr (std::is_unsigned_v<U>) {
@@ -266,7 +265,7 @@ struct Reader {
         }
         if (k == internal::NodeKind::Int) {
           if (n.data.i_val < 0) {
-            return error("Integer is out of range for the target type.");
+            return error("Could not cast to uint.");
           }
           const auto uv = static_cast<std::uint64_t>(n.data.i_val);
           if (uv > static_cast<std::uint64_t>(std::numeric_limits<U>::max())) {
@@ -274,8 +273,7 @@ struct Reader {
           }
           return static_cast<U>(uv);
         }
-        return error(
-            "Could not cast to numeric value. The type must be integral.");
+        return error("Could not cast to uint.");
       } else {
         if (k == internal::NodeKind::Int) {
           if (n.data.i_val <
@@ -293,8 +291,7 @@ struct Reader {
           }
           return static_cast<U>(n.data.u_val);
         }
-        return error(
-            "Could not cast to numeric value. The type must be integral.");
+        return error("Could not cast to int.");
       }
     } else {
       static_assert(rfl::always_false_v<T>, "Unsupported type.");

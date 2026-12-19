@@ -96,6 +96,7 @@ RFL_NOINLINE Result<T> read_direct_span_in_place(
     const std::span<const std::byte> _bytes,
     const ReadOptions& _opts) noexcept {
   using R = DirectMsgPackRead<ReaderPs>;
+  using Holder = typename R::template ReadPlanHolder<T, false>;
   using M = rfl::internal::direct::StructLayoutMeta<T, ReaderPs>;
   constexpr bool kNeedsResetOnRetry =
       (M::kPosExtra >= 0) || M::kHasDefaultVal || M::kDefaultIfMissing;
@@ -104,16 +105,29 @@ RFL_NOINLINE Result<T> read_direct_span_in_place(
   T* const obj = ::new (Builder::raw_storage(res)) T();
   Builder::mark_value(res);
   auto refs = rfl::internal::direct::tie_flattened_fields(*obj);
+  const bool fresh = R::fresh_empty_flag(*obj);
   alignas(Error) std::byte err_buf[sizeof(Error)];
   const bool ok = [&]() noexcept {
-    if constexpr (kNeedsResetOnRetry) {
-      return mp_read_root_struct_in_place_resettable_into_buf(
-          _bytes, _opts, &R::template ReadPlanHolder<T, false>::kBundled.plan,
-          refs.ptrs, err_buf, obj, &reset_and_retie_in_place_thunk<T>);
+    if constexpr (!kNeedsResetOnRetry && !Holder::kHasCustom &&
+                  !Holder::kDirectResetFn && !Holder::kHasAuxStruct) {
+      if (fresh) [[likely]] {
+        return mp_read_root_struct_plain_into_buf(
+            _bytes, _opts, Holder::kPlanBlob.data(), Holder::packed_names_ptr(),
+            refs.ptrs, err_buf);
+      }
+      const MpReadPlanRef plan_ref = Holder::plan_ref(false);
+      return mp_read_root_struct_in_place_into_buf(_bytes, _opts, &plan_ref,
+                                                   refs.ptrs, err_buf);
     } else {
-      return mp_read_root_struct_in_place_into_buf(
-          _bytes, _opts, &R::template ReadPlanHolder<T, false>::kBundled.plan,
-          refs.ptrs, err_buf);
+      const MpReadPlanRef plan_ref = Holder::plan_ref(fresh);
+      if constexpr (kNeedsResetOnRetry) {
+        return mp_read_root_struct_in_place_resettable_into_buf(
+            _bytes, _opts, &plan_ref, refs.ptrs, err_buf, obj,
+            &reset_and_retie_in_place_thunk<T>);
+      } else {
+        return mp_read_root_struct_in_place_into_buf(_bytes, _opts, &plan_ref,
+                                                     refs.ptrs, err_buf);
+      }
     }
   }();
   if (!ok) [[unlikely]] {
@@ -134,13 +148,16 @@ RFL_NOINLINE Result<T> read_direct_span_slots(
   bool ok = false;
   if constexpr (use_direct_root_struct_slots<T, ReaderPs>()) {
     constexpr bool kNeedFill = mp_struct_slots_need_fill<T, ReaderPs>();
+    const MpReadPlanRef plan_ref =
+        R::template ReadPlanHolder<T, true>::plan_ref();
     ok = mp_read_root_struct_slots_into_err(
-        _bytes, _opts, &R::template ReadPlanHolder<T, true>::kBundled.plan,
-        Builder::raw_storage(res), &read_struct_slots_into_raw<T, kNeedFill>);
+        _bytes, _opts, &plan_ref, Builder::raw_storage(res),
+        &read_struct_slots_into_raw<T, kNeedFill>);
   } else {
     using NTPlan = typename R::template NamedTupleReadPlanHolder<T>;
+    const MpReadPlanRef plan_ref = NTPlan::plan_ref();
     ok = mp_read_root_struct_slots_into_err(
-        _bytes, _opts, &NTPlan::kBundled.plan, Builder::raw_storage(res),
+        _bytes, _opts, &plan_ref, Builder::raw_storage(res),
         &read_named_tuple_slots_into_raw<T, NTPlan::kHasOptionalFields>);
   }
   if (ok) [[likely]] {
@@ -155,16 +172,32 @@ template <class T, class ReaderPs>
 RFL_NOINLINE Result<T> read_direct_node_in_place(
     const Reader::InputVarType& _var) noexcept {
   using R = DirectMsgPackRead<ReaderPs>;
+  using Holder = typename R::template ReadPlanHolder<T, false>;
   using Builder = rfl::internal::cpp20::ResultBuilderAccess;
   Result<T> res = Builder::make_uninit<T>();
   T* const obj = ::new (Builder::raw_storage(res)) T();
   Builder::mark_value(res);
   auto refs = rfl::internal::direct::tie_flattened_fields(*obj);
+  const bool fresh = R::fresh_empty_flag(*obj);
   alignas(Error) std::byte err_buf[sizeof(Error)];
-  if (!mp_read_root_node_struct_in_place_into_buf(
-          _var.doc, _var.idx,
-          &R::template ReadPlanHolder<T, false>::kBundled.plan, refs.ptrs,
-          err_buf)) [[unlikely]] {
+  const bool ok = [&]() noexcept {
+    if constexpr (!Holder::kHasCustom && !Holder::kDirectResetFn &&
+                  !Holder::kHasAuxStruct) {
+      if (fresh) [[likely]] {
+        return mp_read_root_node_struct_plain_into_buf(
+            _var.doc, _var.idx, Holder::kPlanBlob.data(),
+            Holder::packed_names_ptr(), refs.ptrs, err_buf);
+      }
+      const MpReadPlanRef plan_ref = Holder::plan_ref(false);
+      return mp_read_root_node_struct_in_place_into_buf(
+          _var.doc, _var.idx, &plan_ref, refs.ptrs, err_buf);
+    } else {
+      const MpReadPlanRef plan_ref = Holder::plan_ref(fresh);
+      return mp_read_root_node_struct_in_place_into_buf(
+          _var.doc, _var.idx, &plan_ref, refs.ptrs, err_buf);
+    }
+  }();
+  if (!ok) [[unlikely]] {
     Builder::destroy_value_to_uninit(res);
     mp_move_and_destroy_err_into(Builder::raw_storage(res), err_buf);
     Builder::mark_error(res);
@@ -181,13 +214,16 @@ RFL_NOINLINE Result<T> read_direct_node_slots(
   bool ok = false;
   if constexpr (use_direct_root_struct_slots<T, ReaderPs>()) {
     constexpr bool kNeedFill = mp_struct_slots_need_fill<T, ReaderPs>();
+    const MpReadPlanRef plan_ref =
+        R::template ReadPlanHolder<T, true>::plan_ref();
     ok = mp_read_root_node_struct_slots_into_err(
-        _var.doc, _var.idx, &R::template ReadPlanHolder<T, true>::kBundled.plan,
-        Builder::raw_storage(res), &read_struct_slots_into_raw<T, kNeedFill>);
+        _var.doc, _var.idx, &plan_ref, Builder::raw_storage(res),
+        &read_struct_slots_into_raw<T, kNeedFill>);
   } else {
     using NTPlan = typename R::template NamedTupleReadPlanHolder<T>;
+    const MpReadPlanRef plan_ref = NTPlan::plan_ref();
     ok = mp_read_root_node_struct_slots_into_err(
-        _var.doc, _var.idx, &NTPlan::kBundled.plan, Builder::raw_storage(res),
+        _var.doc, _var.idx, &plan_ref, Builder::raw_storage(res),
         &read_named_tuple_slots_into_raw<T, NTPlan::kHasOptionalFields>);
   }
   if (ok) [[likely]] {
@@ -211,16 +247,17 @@ RFL_NOINLINE Result<T> read_direct_span_generic(
         (M::kPosExtra >= 0) || M::kHasDefaultVal || M::kDefaultIfMissing;
     Result<T> res(std::in_place);
     auto refs = rfl::internal::direct::tie_flattened_fields(*res);
+    const MpReadPlanRef plan_ref =
+        R::template ReadPlanHolder<T, false>::plan_ref(
+            R::fresh_empty_flag(*res));
     auto err = [&]() noexcept {
       if constexpr (kNeedsResetOnRetry) {
         return mp_read_root_struct_in_place_resettable(
-            _bytes, _opts, &R::template ReadPlanHolder<T, false>::kBundled.plan,
-            refs.ptrs, std::addressof(*res),
+            _bytes, _opts, &plan_ref, refs.ptrs, std::addressof(*res),
             &reset_and_retie_in_place_thunk<T>);
       } else {
-        return mp_read_root_struct_in_place(
-            _bytes, _opts, &R::template ReadPlanHolder<T, false>::kBundled.plan,
-            refs.ptrs);
+        return mp_read_root_struct_in_place(_bytes, _opts, &plan_ref,
+                                            refs.ptrs);
       }
     }();
     if (err) [[unlikely]] {
@@ -246,9 +283,11 @@ RFL_NOINLINE Result<T> read_direct_node_generic(
   if constexpr (use_direct_root_struct_in_place<T, ReaderPs>()) {
     Result<T> res(std::in_place);
     auto refs = rfl::internal::direct::tie_flattened_fields(*res);
-    if (auto err = mp_read_root_node_struct_in_place(
-            _var.doc, _var.idx,
-            &R::template ReadPlanHolder<T, false>::kBundled.plan, refs.ptrs))
+    const MpReadPlanRef plan_ref =
+        R::template ReadPlanHolder<T, false>::plan_ref(
+            R::fresh_empty_flag(*res));
+    if (auto err = mp_read_root_node_struct_in_place(_var.doc, _var.idx,
+                                                     &plan_ref, refs.ptrs))
         [[unlikely]] {
       res = error(std::move(*err));
     }

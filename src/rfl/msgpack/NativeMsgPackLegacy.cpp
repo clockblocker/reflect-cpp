@@ -403,7 +403,7 @@ rfl::Result<Reader::InputObjectType> Reader::to_object(
   if (!_var.doc) return error("Null MessagePack document.");
   const auto& n = _var.doc->node(_var.idx);
   if (n.kind != internal::NodeKind::Map) {
-    return error("Could not cast to an object.");
+    return error("Could not cast to object!");
   }
   return InputObjectType{_var.doc, n.data.span_val.offset,
                          n.data.span_val.count};

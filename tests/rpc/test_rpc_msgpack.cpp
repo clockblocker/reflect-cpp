@@ -17,6 +17,7 @@
 #include <variant>
 #include <rfl.hpp>
 #include <rfl/WireMetadata.hpp>
+#include <rfl/json.hpp>
 #include <rfl/msgpack/Raw.hpp>
 #include <rfl/msgpack/native.hpp>
 #include <rfl/msgpack/transcode.hpp>
@@ -435,10 +436,17 @@ TEST(MsgPackNativeTest, RejectsMalformedDepthAndOversizedLengths) {
   // Trailing bytes
   EXPECT_FALSE(mp::read<int>(bytes_of({0x01, 0x02})).has_value());
 
-  // Negative integer to unsigned type matches JSON out-of-range error wording.
+  // Negative integer to unsigned type matches JSON unsigned type-cast wording
+  // (OBS status 401), while positive uint overflow retains out-of-range (402).
   const auto neg_to_u32 = mp::read<std::uint32_t>(mp::write(-1));
   ASSERT_FALSE(neg_to_u32.has_value());
-  EXPECT_NE(neg_to_u32.error().what().find("out of range"), std::string::npos);
+  EXPECT_EQ(neg_to_u32.error().what(), "Could not cast to uint.");
+
+  const auto pos_overflow_u32 =
+      mp::read<std::uint32_t>(mp::write(std::uint64_t{4294967296ULL}));
+  ASSERT_FALSE(pos_overflow_u32.has_value());
+  EXPECT_NE(pos_overflow_u32.error().what().find("out of range"),
+            std::string::npos);
 
   const auto u64_to_i32 =
       mp::read<std::int32_t>(mp::write(std::numeric_limits<std::uint64_t>::max()));
@@ -2903,7 +2911,7 @@ TEST(MsgPackDirectTableTest, Pass8PackedEnumDedupCustomAndWriteUnwrap) {
   using mp::internal::MpWritePlan;
 
   // 1. Compact MpReadPlan / MpWritePlan / MpWriteFieldDesc & pure-.rodata packed enum table
-  static_assert(sizeof(MpReadPlan) == 64U);
+  static_assert(sizeof(MpReadPlan) == 24U);
   static_assert(sizeof(MpWritePlan) == 16U);
   static_assert(sizeof(MpWriteFieldDesc) == 8U);
   static_assert(DirectMpEnumTable<Pass7ContigEnum>::kN == 3U);
@@ -3140,11 +3148,12 @@ TEST(MsgPackDirectTableTest, Pass9ZeroStackViewPackedBlobAndInlineReadPlan) {
   using mp::internal::MpWriteFieldDesc;
   using mp::internal::MpWritePlan;
 
-  // 1. Compact zero-offsetof plan structs, bit_cast packed write blob,
-  //    single-fn write fast path, single-COMDAT constinit kBundled read plan
-  static_assert(sizeof(MpReadPlan) == 64U);
+  // 1. Compact zero-offsetof plan structs, bit_cast packed write/read blobs,
+  //    single-fn write/read fast paths, pure-.rodata kPlanBlob read plan
+  static_assert(sizeof(MpReadPlan) == 24U);
   static_assert(sizeof(MpWritePlan) == 16U);
   static_assert(sizeof(MpWriteFieldDesc) == 8U);
+  static_assert(std::has_unique_object_representations_v<MpReadPlan>);
   static_assert(std::has_unique_object_representations_v<MpWritePlan>);
   static_assert(std::has_unique_object_representations_v<MpWriteFieldDesc>);
 
@@ -3166,41 +3175,42 @@ TEST(MsgPackDirectTableTest, Pass9ZeroStackViewPackedBlobAndInlineReadPlan) {
                     WDedupHolder::kFieldInfo.total_key_bytes);
   static_assert(WDedupHolder::extra_ops_ptr() == nullptr);
 
-  // Single-COMDAT constinit kBundled with genuine typed subobject pointers
+  // Pure-.rodata kPlanBlob + single-fn read custom_arg (zero .data.rel.ro)
   using RInlineHolder = DirectMsgPackRead<rfl::Processors<>>::
       template ReadPlanHolder<Pass9InlineSingleCustomDto, false>;
   static_assert(RInlineHolder::kFieldLayout.num_custom == 1U);
-  EXPECT_EQ(RInlineHolder::kBundled.plan.fields_ptr(),
-            RInlineHolder::kBundled.descs);
-  EXPECT_EQ(RInlineHolder::kBundled.plan.custom_fns_ptr(),
-            RInlineHolder::kBundled.custom_fns);
-  EXPECT_EQ(RInlineHolder::kBundled.plan.aux_ops_ptr(), nullptr);
+  static_assert(RInlineHolder::kUseSingleReadFn);
+  static_assert(!RInlineHolder::kHasCustomArr);
+  EXPECT_EQ(RInlineHolder::custom_arg().single_fn, RInlineHolder::kSingleReadFn);
+  EXPECT_EQ(RInlineHolder::aux_arg().ptr, nullptr);
 
-  // <= 64 fields with optional custom resettable (in-place): direct reset_fn in MpReadPlan::aux
+  // <= 64 fields with optional custom resettable (in-place): direct reset_fn in aux_arg
   using RDirectResetHolder = DirectMsgPackRead<rfl::Processors<>>::
       template ReadPlanHolder<Pass9WriteDedupDto, false>;
   static_assert(RDirectResetHolder::kDirectResetFn);
   static_assert(!RDirectResetHolder::kHasAuxStruct);
-  EXPECT_NE(RDirectResetHolder::kBundled.plan.flags & kMpReadPlanDirectResetFn,
-            0U);
-  EXPECT_EQ(RDirectResetHolder::kBundled.plan.aux_ops_ptr(), nullptr);
-  EXPECT_NE(RDirectResetHolder::kBundled.plan.reset_unseen_fn(), nullptr);
+  const auto dr_flags = static_cast<std::uint8_t>(RDirectResetHolder::kPlanBlob[20]);
+  EXPECT_NE(dr_flags & kMpReadPlanDirectResetFn, 0U);
+  EXPECT_EQ(RDirectResetHolder::plan_ref().aux_ops_ptr(dr_flags), nullptr);
+  EXPECT_NE(RDirectResetHolder::plan_ref().reset_unseen_fn(dr_flags), nullptr);
 
-  // > 4 fields: out-of-line descs inside single kBundled COMDAT
+  // > 4 fields: inline hash table + descs packed in pure-.rodata kPlanBlob
   using RWideHolder = DirectMsgPackRead<rfl::Processors<>>::
       template ReadPlanHolder<Pass9WideMap16Dto, false>;
-  EXPECT_EQ(RWideHolder::kBundled.plan.fields_ptr(),
-            RWideHolder::kBundled.descs);
-  EXPECT_EQ(RWideHolder::kBundled.plan.custom_fns_ptr(), nullptr);
-  EXPECT_EQ(RWideHolder::kBundled.plan.aux_ops_ptr(), nullptr);
+  static_assert(!RWideHolder::kHasCustom);
+  static_assert(!RWideHolder::kHasAuxStruct);
+  EXPECT_EQ(RWideHolder::custom_arg().fns, nullptr);
+  EXPECT_EQ(RWideHolder::aux_arg().ptr, nullptr);
 
-  // > 64 fields: hi required/resettable masks live in kBundled.aux_ops
+  // > 64 fields: hi required/resettable masks live in kAuxOps
   using ROver64Holder = DirectMsgPackRead<rfl::Processors<>>::
       template ReadPlanHolder<Pass9Over64FieldsDto, false>;
-  EXPECT_EQ(ROver64Holder::kBundled.plan.aux_ops_ptr(),
-            &ROver64Holder::kBundled.aux_ops);
-  EXPECT_EQ(ROver64Holder::kBundled.aux_ops.required_mask_hi, 1ULL);
-  EXPECT_EQ(ROver64Holder::kBundled.aux_ops.resettable_mask_hi, 2ULL);
+  static_assert(ROver64Holder::kHasAuxStruct);
+  const auto o64_flags = static_cast<std::uint8_t>(ROver64Holder::kPlanBlob[20]);
+  EXPECT_EQ(ROver64Holder::plan_ref().aux_ops_ptr(o64_flags),
+            &ROver64Holder::kAuxOps);
+  EXPECT_EQ(ROver64Holder::kAuxOps.required_mask_hi, 1ULL);
+  EXPECT_EQ(ROver64Holder::kAuxOps.resettable_mask_hi, 2ULL);
 
   // 2. Round-trip write dedup, inline single-custom, map16 (>15 fields), & >64 fields
   {
@@ -3562,24 +3572,30 @@ TEST(MsgPackDirectTableTest, Pass10PackedNamesOobAndFastOptWrite) {
   using RSimpleHolder = DirectMsgPackRead<rfl::Processors<>>::
       template ReadPlanHolder<Pass10FastOptAndPackedDto, false>;
   static_assert(RSimpleHolder::kFieldLayout.num_custom == 0U);
-  EXPECT_EQ(RSimpleHolder::kBundled.plan.packed_names_ptr(),
+  EXPECT_EQ(RSimpleHolder::packed_names_ptr(),
             static_cast<const void*>(
                 rfl::internal::DirectPackedFieldNames<
                     typename RSimpleHolder::Names>::kData.data));
-  EXPECT_FALSE(RSimpleHolder::kBundled.plan.wide_names());
+  EXPECT_EQ(static_cast<std::uint8_t>(RSimpleHolder::kPlanBlob[20]) &
+                mp::internal::kMpReadPlanWideNames,
+            0U);
 
   using RWideNamesHolder = DirectMsgPackRead<rfl::Processors<>>::
       template ReadPlanHolder<WideKeyAggDto, false>;
-  EXPECT_TRUE(RWideNamesHolder::kBundled.plan.wide_names());
+  EXPECT_NE(static_cast<std::uint8_t>(RWideNamesHolder::kPlanBlob[20]) &
+                mp::internal::kMpReadPlanWideNames,
+            0U);
 
   using TestNT =
       rfl::NamedTuple<rfl::Field<"alpha", int>, rfl::Field<"beta", std::string>,
                       rfl::Field<"gamma", double>>;
   using RNTHolder = DirectMsgPackRead<rfl::Processors<>>::
       template NamedTupleReadPlanHolder<TestNT>;
-  EXPECT_EQ(RNTHolder::kBundled.plan.packed_names_ptr(),
-            static_cast<const void*>(RNTHolder::kBundled.packed_names.data));
-  EXPECT_FALSE(RNTHolder::kBundled.plan.wide_names());
+  EXPECT_EQ(RNTHolder::plan_ref().packed_names,
+            static_cast<const void*>(RNTHolder::kPackedNames.data));
+  EXPECT_EQ(static_cast<std::uint8_t>(RNTHolder::kPlanBlob[20]) &
+                mp::internal::kMpReadPlanWideNames,
+            0U);
 
   // 2. Full + sparse + NoOptionals + reversed-key OOB round-trip (maps & records)
   for (const bool rec : {false, true}) {
@@ -3698,6 +3714,435 @@ TEST(MsgPackDirectTableTest, Pass10PackedNamesOobAndFastOptWrite) {
         << miss_dec.error().what();
     EXPECT_NE(miss_dec.error().what().find("levels"), std::string::npos)
         << miss_dec.error().what();
+  }
+}
+
+using Pass11NonEmptyStr = rfl::Validator<std::string, rfl::Size<rfl::Minimum<1>>>;
+using Pass11NonNegI64 = rfl::Validator<std::int64_t, rfl::Minimum<0>>;
+using Pass11NonNegF64 = rfl::Validator<double, rfl::Minimum<0.0>>;
+using Pass11NonIntNttpStr =
+    rfl::Validator<std::string, rfl::Size<rfl::Minimum<1ULL>>>;
+using Pass11NonIntNttpI64 = rfl::Validator<std::int64_t, rfl::Minimum<0LL>>;
+
+struct Pass11TrimmingValidator {
+  static rfl::Result<std::string> validate(std::string _s) {
+    while (!_s.empty() && _s.back() == ' ') _s.pop_back();
+    if (_s.empty()) return rfl::error("Trimmed string must be non-empty.");
+    return _s;
+  }
+};
+using Pass11TrimmedStr = rfl::Validator<std::string, Pass11TrimmingValidator>;
+
+struct Pass11KnownValidatorDto {
+  Pass11NonEmptyStr sceneName = Pass11NonEmptyStr::from_value("default").value();
+  std::optional<Pass11NonEmptyStr> sceneUuid;
+  Pass11NonNegI64 sceneItemId = Pass11NonNegI64::from_value(0).value();
+  std::optional<Pass11NonNegI64> delayMs;
+  std::uint32_t baseWidth = 0;
+  std::int32_t alignment = 0;
+  double fps = 0.0;
+};
+
+struct Pass11KnownValidatorSlotsDto {
+  Pass11NonEmptyStr sceneName;
+  std::optional<Pass11NonEmptyStr> sceneUuid;
+  Pass11NonNegI64 sceneItemId;
+  std::optional<Pass11NonNegI64> delayMs;
+  Pass11NonNegF64 gain;
+  Pass11NonIntNttpStr diagOnlyStr;
+  Pass11NonIntNttpI64 diagOnlyI64;
+  Pass11TrimmedStr trimmed;
+};
+
+struct Pass11InnerObj {
+  std::int32_t alignment = 0;
+  std::uint32_t width = 0;
+};
+
+struct Pass11ParityDto {
+  std::uint32_t baseWidth = 0;
+  std::uint16_t imageWidth = 0;
+  std::int32_t sceneItemId = 0;
+  double fps = 0.0;
+  Pass11InnerObj transform{};
+  Pass11NonEmptyStr sceneName = Pass11NonEmptyStr::from_value("x").value();
+  Pass11NonNegI64 nonNeg = Pass11NonNegI64::from_value(0).value();
+};
+
+struct Pass11NonEmptyDefaultChild {
+  std::optional<int> opt_i = 42;
+  rfl::Omittable<std::string> omit_s = std::string("preset");
+  std::optional<Pass11NonEmptyStr> opt_nes =
+      Pass11NonEmptyStr::from_value("init").value();
+  std::optional<Pass11NonNegI64> opt_nni =
+      Pass11NonNegI64::from_value(7).value();
+};
+
+struct Pass11NonEmptyDefaultParent {
+  Pass11NonEmptyDefaultChild child{};
+  std::optional<Pass11NonEmptyDefaultChild> opt_child;
+  std::vector<Pass11NonEmptyDefaultChild> vec_child;
+  std::array<Pass11NonEmptyDefaultChild, 2> arr_child{};
+  rfl::Rename<"rn", std::optional<int>> renamed_opt = 99;
+};
+
+struct Pass11RuntimeDefaultDto {
+  std::optional<int> maybe =
+      std::is_constant_evaluated() ? std::nullopt : std::optional<int>(123);
+  int req = 0;
+};
+
+struct Pass11TuInner {
+  int val = 0;
+};
+
+struct Pass11TuOuter {
+  Pass11TuInner inner{};
+};
+
+TEST(MsgPackDirectTableTest,
+     Pass11ZeroRelocReadPlanKnownValidatorsAndDiagnosticParity) {
+  namespace mp = rfl::msgpack::native;
+  using mp::internal::DirectMsgPackRead;
+  using mp::internal::MpFieldKind;
+  using mp::internal::MpReadPlan;
+
+  // 1. Pure-.rodata kPlanBlob + known-validator MpFieldKind dispatch
+  static_assert(sizeof(MpReadPlan) == 24U);
+  static_assert(std::has_unique_object_representations_v<MpReadPlan>);
+
+  using RKnownHolder = DirectMsgPackRead<rfl::Processors<>>::
+      template ReadPlanHolder<Pass11KnownValidatorDto, false>;
+  static_assert(RKnownHolder::kFieldLayout.num_custom == 0U);
+  static_assert(!RKnownHolder::kHasCustom);
+  static_assert(!RKnownHolder::kUseSingleReadFn);
+  static_assert(!RKnownHolder::kHasCustomArr);
+  static_assert(!RKnownHolder::kDirectResetFn);
+  static_assert(!RKnownHolder::kHasAuxStruct);
+  static_assert(RKnownHolder::kFieldLayout.descs[0].kind ==
+                MpFieldKind::NonEmptyString);
+  static_assert(RKnownHolder::kFieldLayout.descs[1].kind ==
+                MpFieldKind::OptNonEmptyString);
+  static_assert(RKnownHolder::kFieldLayout.descs[2].kind ==
+                MpFieldKind::NonNegI64);
+  static_assert(RKnownHolder::kFieldLayout.descs[3].kind ==
+                MpFieldKind::OptNonNegI64);
+
+  // *DiagOnly (non-int NTTPs) and custom normalizing validators stay Custom.
+  using RSlotsHolder = DirectMsgPackRead<rfl::Processors<>>::
+      template ReadPlanHolder<Pass11KnownValidatorSlotsDto, true>;
+  static_assert(RSlotsHolder::kFieldLayout.descs[0].kind ==
+                MpFieldKind::NonEmptyString);
+  static_assert(RSlotsHolder::kFieldLayout.descs[1].kind ==
+                MpFieldKind::OptNonEmptyString);
+  static_assert(RSlotsHolder::kFieldLayout.descs[2].kind ==
+                MpFieldKind::NonNegI64);
+  static_assert(RSlotsHolder::kFieldLayout.descs[3].kind ==
+                MpFieldKind::OptNonNegI64);
+  static_assert(RSlotsHolder::kFieldLayout.descs[4].kind == MpFieldKind::Custom);
+  static_assert(RSlotsHolder::kFieldLayout.descs[5].kind == MpFieldKind::Custom);
+  static_assert(RSlotsHolder::kFieldLayout.descs[6].kind == MpFieldKind::Custom);
+  static_assert(RSlotsHolder::kFieldLayout.descs[7].kind == MpFieldKind::Custom);
+  static_assert(RSlotsHolder::kHasCustomArr);
+  static_assert(!RSlotsHolder::kUseSingleReadFn);
+
+  // 2. Known-validator round-trip + error wording parity (in-place & slots,
+  //    maps & msgpackr records, Direct & DOM paths).
+  for (const bool rec : {false, true}) {
+    const mp::WriteOptions wopts{.msgpackr_records = rec};
+    const mp::ReadOptions ropts{.allow_msgpackr_records = true};
+
+    Pass11KnownValidatorDto dto;
+    dto.sceneName = Pass11NonEmptyStr::from_value("Main").value();
+    dto.sceneUuid = Pass11NonEmptyStr::from_value("uuid-1").value();
+    dto.sceneItemId = Pass11NonNegI64::from_value(0).value();
+    dto.delayMs = Pass11NonNegI64::from_value(250).value();
+    dto.baseWidth = 1920U;
+    dto.alignment = 5;
+    dto.fps = 59.94;
+    const auto wire = mp::write(dto, wopts);
+    const auto dec = mp::read<Pass11KnownValidatorDto>(wire, ropts);
+    ASSERT_TRUE(dec.has_value()) << dec.error().what();
+    EXPECT_EQ(dec->sceneName.value(), "Main");
+    ASSERT_TRUE(dec->sceneUuid.has_value());
+    EXPECT_EQ(dec->sceneUuid->value(), "uuid-1");
+    EXPECT_EQ(dec->sceneItemId.value(), 0);
+    ASSERT_TRUE(dec->delayMs.has_value());
+    EXPECT_EQ(dec->delayMs->value(), 250);
+
+    // Omitted and explicit-nil optional known validators
+    rfl::Generic::Object sparse;
+    sparse["sceneName"] = std::string("Sparse");
+    sparse["sceneUuid"] = std::nullopt;
+    sparse["sceneItemId"] = std::int64_t{42};
+    sparse["baseWidth"] = std::int64_t{1280};
+    sparse["alignment"] = std::int64_t{0};
+    sparse["fps"] = 30.0;
+    const auto sdec = mp::read<Pass11KnownValidatorDto>(
+        mp::write(rfl::Generic(sparse), wopts), ropts);
+    ASSERT_TRUE(sdec.has_value()) << sdec.error().what();
+    EXPECT_FALSE(sdec->sceneUuid.has_value());
+    EXPECT_FALSE(sdec->delayMs.has_value());
+
+    // Slots-mode DTO with known + DiagOnly + Minimum<0.0> + normalizing validator
+    rfl::Generic::Object sraw;
+    sraw["sceneName"] = std::string("SlotScene");
+    sraw["sceneUuid"] = std::string("slot-uuid");
+    sraw["sceneItemId"] = std::int64_t{9};
+    sraw["delayMs"] = std::nullopt;
+    sraw["gain"] = 1.5;
+    sraw["diagOnlyStr"] = std::string("ok");
+    sraw["diagOnlyI64"] = std::int64_t{0};
+    sraw["trimmed"] = std::string("keep   ");
+    const auto slots_dec = mp::read<Pass11KnownValidatorSlotsDto>(
+        mp::write(rfl::Generic(sraw), wopts), ropts);
+    ASSERT_TRUE(slots_dec.has_value()) << slots_dec.error().what();
+    EXPECT_EQ(slots_dec->sceneName.value(), "SlotScene");
+    ASSERT_TRUE(slots_dec->sceneUuid.has_value());
+    EXPECT_EQ(slots_dec->sceneUuid->value(), "slot-uuid");
+    EXPECT_EQ(slots_dec->sceneItemId.value(), 9);
+    EXPECT_FALSE(slots_dec->delayMs.has_value());
+    EXPECT_DOUBLE_EQ(slots_dec->gain.value(), 1.5);
+    EXPECT_EQ(slots_dec->diagOnlyStr.value(), "ok");
+    EXPECT_EQ(slots_dec->diagOnlyI64.value(), 0);
+    EXPECT_EQ(slots_dec->trimmed.value(), "keep");
+  }
+
+  // Known-validator exact error wording parity against rfl::json::read
+  {
+    const auto check_parity = [](const rfl::Generic& g) {
+      const auto mp_bytes = mp::write(g);
+      const auto json_str = rfl::json::write(g);
+      const auto mp_res = mp::read<Pass11ParityDto>(mp_bytes);
+      const auto json_res = rfl::json::read<Pass11ParityDto>(json_str);
+      ASSERT_FALSE(mp_res.has_value());
+      ASSERT_FALSE(json_res.has_value());
+      EXPECT_EQ(mp_res.error().what(), json_res.error().what());
+
+      // Also verify DOM Reader path (InputVarType) matches verbatim.
+      mp::internal::MsgPackDoc doc;
+      ASSERT_FALSE(mp::internal::parse_doc(mp_bytes, {}, doc, true).has_value());
+      const mp::Reader reader{};
+      const auto dom_res =
+          rfl::parsing::Parser<mp::Reader, mp::Writer, Pass11ParityDto,
+                               rfl::Processors<>>::
+              read(reader, mp::Reader::InputVarType{&doc, doc.root});
+      ASSERT_FALSE(dom_res.has_value());
+      EXPECT_EQ(dom_res.error().what(), json_res.error().what());
+    };
+
+    auto make_valid = []() {
+      rfl::Generic::Object o;
+      o["baseWidth"] = std::int64_t{1920};
+      o["imageWidth"] = std::int64_t{640};
+      o["sceneItemId"] = std::int64_t{3};
+      o["fps"] = 60.0;
+      rfl::Generic::Object tr;
+      tr["alignment"] = std::int64_t{5};
+      tr["width"] = std::int64_t{100};
+      o["transform"] = tr;
+      o["sceneName"] = std::string("Scene");
+      o["nonNeg"] = std::int64_t{0};
+      return o;
+    };
+
+    // Negative integer widths (-1, -33, -129, -32769, -2147483649) -> uint
+    // MUST return "Could not cast to uint." (OBS 401), never "out of range" (402).
+    for (const std::int64_t neg :
+         {std::int64_t{-1}, std::int64_t{-33}, std::int64_t{-129},
+          std::int64_t{-32769}, std::int64_t{-2147483649LL}}) {
+      auto o = make_valid();
+      o["baseWidth"] = neg;
+      check_parity(rfl::Generic(o));
+      auto o2 = make_valid();
+      o2["imageWidth"] = neg;
+      check_parity(rfl::Generic(o2));
+    }
+
+    // Positive uint overflow MUST retain "Integer is out of range for the target type."
+    {
+      auto o = make_valid();
+      o["baseWidth"] = std::int64_t{4294967296LL};
+      const auto res = mp::read<Pass11ParityDto>(mp::write(rfl::Generic(o)));
+      ASSERT_FALSE(res.has_value());
+      EXPECT_NE(res.error().what().find(
+                    "Integer is out of range for the target type."),
+                std::string::npos)
+          << res.error().what();
+      check_parity(rfl::Generic(o));
+
+      auto o2 = make_valid();
+      o2["imageWidth"] = std::int64_t{65536};
+      check_parity(rfl::Generic(o2));
+    }
+
+    // Fractional float -> uint and -> int MUST match "Could not cast to uint./int."
+    {
+      auto o = make_valid();
+      o["baseWidth"] = 0.5;
+      check_parity(rfl::Generic(o));
+
+      auto o2 = make_valid();
+      o2["sceneItemId"] = 0.5;
+      check_parity(rfl::Generic(o2));
+    }
+
+    // Non-numeric -> int, uint, double, object!
+    {
+      auto o1 = make_valid();
+      o1["sceneItemId"] = std::string("bad");
+      check_parity(rfl::Generic(o1));
+
+      auto o2 = make_valid();
+      o2["baseWidth"] = std::string("bad");
+      check_parity(rfl::Generic(o2));
+
+      auto o3 = make_valid();
+      o3["fps"] = std::string("bad");
+      check_parity(rfl::Generic(o3));
+
+      auto o4 = make_valid();
+      o4["transform"] = std::string("not-an-object");
+      check_parity(rfl::Generic(o4));
+
+      auto o5 = make_valid();
+      o5["transform"] = rfl::Generic::Array{};
+      check_parity(rfl::Generic(o5));
+
+      auto o6 = make_valid();
+      o6["baseWidth"] = std::nullopt;
+      check_parity(rfl::Generic(o6));
+
+      auto o7 = make_valid();
+      o7["sceneItemId"] = true;
+      check_parity(rfl::Generic(o7));
+
+      auto o8 = make_valid();
+      o8["fps"] = true;
+      check_parity(rfl::Generic(o8));
+    }
+
+    // Signed overflow/underflow -> out of range
+    {
+      auto o = make_valid();
+      o["sceneItemId"] = std::int64_t{-2147483649LL};
+      check_parity(rfl::Generic(o));
+    }
+
+    // Known validator errors (empty string, -1, INT64_MIN, wrong type)
+    {
+      auto o1 = make_valid();
+      o1["sceneName"] = std::string("");
+      check_parity(rfl::Generic(o1));
+
+      auto o2 = make_valid();
+      o2["nonNeg"] = std::int64_t{-1};
+      check_parity(rfl::Generic(o2));
+
+      auto o3 = make_valid();
+      o3["nonNeg"] = std::numeric_limits<std::int64_t>::min();
+      check_parity(rfl::Generic(o3));
+
+      auto o4 = make_valid();
+      o4["nonNeg"] = 0.5;
+      check_parity(rfl::Generic(o4));
+
+      auto o5 = make_valid();
+      o5["sceneName"] = std::nullopt;
+      check_parity(rfl::Generic(o5));
+    }
+  }
+
+  // 3. fresh_empty propagation with non-empty default initializers across
+  //    root, nested struct, optional, vector, array, TaggedUnion, Rename,
+  //    is_constant_evaluated() runtime defaults, DefaultIfMissing, and node reads.
+  {
+    const auto empty_map = mp::write(rfl::Generic(rfl::Generic::Object{}));
+
+    // Root & node read: omitted resettable fields MUST reset to std::nullopt!
+    const auto c_root = mp::read<Pass11NonEmptyDefaultChild>(empty_map);
+    ASSERT_TRUE(c_root.has_value()) << c_root.error().what();
+    EXPECT_FALSE(c_root->opt_i.has_value());
+    EXPECT_FALSE(c_root->omit_s.has_value());
+    EXPECT_FALSE(c_root->opt_nes.has_value());
+    EXPECT_FALSE(c_root->opt_nni.has_value());
+
+    mp::internal::MsgPackDoc edoc;
+    ASSERT_FALSE(mp::internal::parse_doc(empty_map, {}, edoc, true).has_value());
+    const auto c_node = mp::read<Pass11NonEmptyDefaultChild>(
+        mp::Reader::InputVarType{&edoc, edoc.root});
+    ASSERT_TRUE(c_node.has_value()) << c_node.error().what();
+    EXPECT_FALSE(c_node->opt_i.has_value());
+    EXPECT_FALSE(c_node->omit_s.has_value());
+    EXPECT_FALSE(c_node->opt_nes.has_value());
+    EXPECT_FALSE(c_node->opt_nni.has_value());
+
+    // DefaultIfMissing preserves non-empty defaults when omitted!
+    const auto c_dim =
+        mp::read<Pass11NonEmptyDefaultChild, rfl::DefaultIfMissing>(empty_map);
+    ASSERT_TRUE(c_dim.has_value()) << c_dim.error().what();
+    EXPECT_EQ(c_dim->opt_i, 42);
+    ASSERT_TRUE(c_dim->omit_s.has_value());
+    EXPECT_EQ(*c_dim->omit_s, "preset");
+    ASSERT_TRUE(c_dim->opt_nes.has_value());
+    EXPECT_EQ(c_dim->opt_nes->value(), "init");
+    ASSERT_TRUE(c_dim->opt_nni.has_value());
+    EXPECT_EQ(c_dim->opt_nni->value(), 7);
+
+    // Nested struct, optional<Child>, vector<Child>, array<Child,2>, Rename
+    rfl::Generic::Object parent_g;
+    parent_g["child"] = rfl::Generic::Object{};
+    parent_g["opt_child"] = rfl::Generic::Object{};
+    parent_g["vec_child"] = rfl::Generic::Array{rfl::Generic::Object{}};
+    parent_g["arr_child"] =
+        rfl::Generic::Array{rfl::Generic::Object{}, rfl::Generic::Object{}};
+    const auto p_dec =
+        mp::read<Pass11NonEmptyDefaultParent>(mp::write(rfl::Generic(parent_g)));
+    ASSERT_TRUE(p_dec.has_value()) << p_dec.error().what();
+    EXPECT_FALSE(p_dec->child.opt_i.has_value());
+    EXPECT_FALSE(p_dec->child.omit_s.has_value());
+    EXPECT_FALSE(p_dec->child.opt_nes.has_value());
+    EXPECT_FALSE(p_dec->child.opt_nni.has_value());
+    ASSERT_TRUE(p_dec->opt_child.has_value());
+    EXPECT_FALSE(p_dec->opt_child->opt_i.has_value());
+    ASSERT_EQ(p_dec->vec_child.size(), 1U);
+    EXPECT_FALSE(p_dec->vec_child[0].opt_i.has_value());
+    EXPECT_FALSE(p_dec->arr_child[0].opt_i.has_value());
+    EXPECT_FALSE(p_dec->arr_child[1].opt_i.has_value());
+    EXPECT_FALSE(p_dec->renamed_opt.value().has_value());
+
+    // Runtime std::is_constant_evaluated() default initializer
+    rfl::Generic::Object rt_g;
+    rt_g["req"] = std::int64_t{1};
+    const auto rt_dec =
+        mp::read<Pass11RuntimeDefaultDto>(mp::write(rfl::Generic(rt_g)));
+    ASSERT_TRUE(rt_dec.has_value()) << rt_dec.error().what();
+    EXPECT_FALSE(rt_dec->maybe.has_value());
+    EXPECT_EQ(rt_dec->req, 1);
+
+    // TaggedUnion with non-empty default child
+    using TuDefault = rfl::TaggedUnion<"type", Pass11NonEmptyDefaultChild>;
+    rfl::Generic::Object tu_g;
+    tu_g["type"] = std::string("Pass11NonEmptyDefaultChild");
+    const auto tu_dec = mp::read<TuDefault>(mp::write(rfl::Generic(tu_g)));
+    ASSERT_TRUE(tu_dec.has_value()) << tu_dec.error().what();
+    const auto* alt =
+        rfl::get_if<Pass11NonEmptyDefaultChild>(&tu_dec->variant());
+    ASSERT_NE(alt, nullptr);
+    EXPECT_FALSE(alt->opt_i.has_value());
+    EXPECT_FALSE(alt->opt_nes.has_value());
+
+    // TaggedUnion ignored_key MUST NOT leak into nested structs under NoExtraFields
+    using TuScoped = rfl::TaggedUnion<"type", Pass11TuOuter>;
+    rfl::Generic::Object tu_inner_bad;
+    tu_inner_bad["val"] = std::int64_t{7};
+    tu_inner_bad["type"] = std::string("sneaky_extra");
+    rfl::Generic::Object tu_outer_bad;
+    tu_outer_bad["type"] = std::string("Pass11TuOuter");
+    tu_outer_bad["inner"] = tu_inner_bad;
+    const auto tu_scoped_res = mp::read<TuScoped, rfl::NoExtraFields>(
+        mp::write(rfl::Generic(tu_outer_bad)));
+    EXPECT_FALSE(tu_scoped_res.has_value());
   }
 }
 

@@ -749,6 +749,10 @@ RFL_NOINLINE void mp_write_field_value_records(
       return;
     case MpFieldKind::SkipField:
     case MpFieldKind::ExtraFields:
+    case MpFieldKind::NonEmptyString:
+    case MpFieldKind::OptNonEmptyString:
+    case MpFieldKind::NonNegI64:
+    case MpFieldKind::OptNonNegI64:
       return;
   }
 }
@@ -1834,6 +1838,10 @@ void mp_write_struct_table(DirectMsgPackBuf& _buf, const std::byte* _plan_blob,
         goto sync_and_check;
       case MpFieldKind::SkipField:
       case MpFieldKind::ExtraFields:
+      case MpFieldKind::NonEmptyString:
+      case MpFieldKind::OptNonEmptyString:
+      case MpFieldKind::NonNegI64:
+      case MpFieldKind::OptNonNegI64:
         continue;
     }
 
