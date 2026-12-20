@@ -494,6 +494,89 @@ std::string DirectJsonBuf::to_string_large() const {
   return out;
 }
 
+void DirectJsonBuf::write_string(const char* const _s, const std::size_t _len) {
+  if (_len > (std::numeric_limits<std::size_t>::max)() - 8) [[unlikely]] {
+    grow(_len);
+  }
+  ensure(_len + 2);
+  *ptr++ = '"';
+  const std::size_t done = copy_clean_json_ascii(ptr, _s, _len);
+  ptr += done;
+  if (done == _len) [[likely]] {
+    *ptr++ = '"';
+    return;
+  }
+  write_string_slow(_s, _len, done);
+}
+
+void DirectJsonBuf::write_key(const std::string_view _name, const bool _comma) {
+  const std::size_t len = _name.size();
+  if (len > (std::numeric_limits<std::size_t>::max)() - 8) [[unlikely]] {
+    grow(len);
+  }
+  ensure(len + 4);
+  if (_comma) *ptr++ = ',';
+  *ptr++ = '"';
+  const std::size_t done = copy_clean_json_ascii(ptr, _name.data(), len);
+  ptr += done;
+  if (done == len) [[likely]] {
+    *ptr++ = '"';
+  } else {
+    write_string_slow(_name.data(), len, done);
+  }
+  put(':');
+}
+
+std::string write_direct_to_string_driver(DirectJsonWriteFn const _fn,
+                                          const void* const _obj) {
+  DirectJsonBuf buf;
+  _fn(buf, _obj);
+  return buf.to_string();
+}
+
+RFL_COLD void write_direct_via_tmp_cold(DirectJsonBuf& _buf,
+                                        DirectJsonWriteFn const _fn,
+                                        const void* const _obj) {
+  DirectJsonBuf tmp;
+  tmp.allow_inf_and_nan = _buf.allow_inf_and_nan;
+  _fn(tmp, _obj);
+  _buf.append(tmp.data, static_cast<std::size_t>(tmp.ptr - tmp.data));
+}
+
+char* copy_quoted_clean_json_ascii(char* const _dst, const char* const _s,
+                                   const std::size_t _len) noexcept {
+  *_dst = '"';
+  const std::size_t clean = copy_clean_json_ascii(_dst + 1, _s, _len);
+  if (clean == _len) [[likely]] {
+    _dst[_len + 1] = '"';
+    return _dst + _len + 2;
+  }
+  return nullptr;
+}
+
+RFL_COLD char* write_flat_str_escape_slow_cold(
+    DirectJsonBuf& _buf, char* p, const std::string& _str,
+    const std::size_t _rem_fixed, const std::size_t _dyn_rem,
+    const std::size_t _saved_off) {
+  *p++ = '"';
+  const std::size_t slen = _str.size();
+  const std::size_t clean = copy_clean_json_ascii(p, _str.data(), slen);
+  _buf.ptr = p + clean;
+  _buf.write_string_slow(_str.data(), slen, clean);
+  constexpr std::size_t kMaxSz = (std::numeric_limits<std::size_t>::max)();
+  const std::size_t rem_need =
+      (_dyn_rem > kMaxSz - _rem_fixed) ? kMaxSz : (_rem_fixed + _dyn_rem);
+  const std::size_t avail = static_cast<std::size_t>(_buf.end - _buf.ptr);
+  if (avail < rem_need) [[unlikely]] {
+    if (_buf.out_str_) {
+      _buf.ptr = _buf.data + _saved_off;
+      return nullptr;
+    }
+    _buf.grow(rem_need);
+  }
+  return _buf.ptr;
+}
+
 void DirectJsonBuf::to_string_into_large(std::string& _out) const {
   _out.clear();
   append_chunked_no_4k_alias(_out, data, size());
@@ -712,6 +795,35 @@ void DirectJsonBuf::finish_flags_stream(std::ostream& _stream,
   DirectJsonBuf buf;
   format_json_into_buf(buf, std::string_view(data, size()), _flag);
   buf.write_to_ostream(_stream);
+}
+
+void write_string_vector(DirectJsonBuf& _buf, const std::string* const _data,
+                         const std::size_t _n) {
+  constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
+  if (_n > 16U) {
+    _buf.reserve_hint(_n < (kMaxReserve / 16U) ? _n * 16U : kMaxReserve);
+  }
+  _buf.put('[');
+  for (std::size_t i = 0; i < _n; ++i) {
+    const std::size_t slen = _data[i].size();
+    if (slen > (std::numeric_limits<std::size_t>::max)() - 8U) [[unlikely]] {
+      _buf.grow(slen);
+    }
+    _buf.ensure(slen + 3U);
+    char* p = _buf.ptr;
+    if (i > 0U) *p++ = ',';
+    *p++ = '"';
+    const std::size_t clean = copy_clean_json_ascii(p, _data[i].data(), slen);
+    p += clean;
+    if (clean == slen) [[likely]] {
+      *p++ = '"';
+      _buf.ptr = p;
+    } else {
+      _buf.ptr = p;
+      _buf.write_string_slow(_data[i].data(), slen, clean);
+    }
+  }
+  _buf.put(']');
 }
 
 }  // namespace rfl::json::internal
