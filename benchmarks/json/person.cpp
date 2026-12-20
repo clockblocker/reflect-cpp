@@ -95,7 +95,7 @@ Person rapidjson_to_person(const rapidjson::Value &_val) {
   Person person;
   person.first_name = _val["first_name"].GetString();
   person.last_name = _val["last_name"].GetString();
-  person.children = rapidjson_to_children(_val["children"].GetObject());
+  person.children = rapidjson_to_children(_val["children"]);
   return person;
 }
 
@@ -144,101 +144,6 @@ static rfl::Result<Person> read_using_simdjson() {
 }
 
 // ----------------------------------------------------------------------------
-// yyjson
-
-rfl::Result<std::vector<Person>> yyjson_to_children(yyjson_val *_val);
-
-rfl::Result<Person> yyjson_to_person(yyjson_val *_val);
-
-rfl::Result<std::vector<Person>> yyjson_to_children(yyjson_val *_val) {
-  std::vector<Person> children;
-  yyjson_val *val;
-  yyjson_arr_iter iter;
-  yyjson_arr_iter_init(_val, &iter);
-  while ((val = yyjson_arr_iter_next(&iter))) {
-    auto r = yyjson_to_person(val);
-    if (!r) {
-      return rfl::error(r.error());
-    }
-    children.emplace_back(std::move(*r));
-  }
-  return children;
-}
-
-rfl::Result<Person> yyjson_to_person(yyjson_val *_val) {
-  Person person;
-
-  std::vector<rfl::Error> errors;
-  std::array<bool, 3> found;
-  std::fill(found.begin(), found.end(), false);
-
-  yyjson_obj_iter iter;
-  yyjson_obj_iter_init(_val, &iter);
-  yyjson_val *key;
-  while ((key = yyjson_obj_iter_next(&iter))) {
-    const auto name = std::string_view(yyjson_get_str(key));
-    const auto v = yyjson_obj_iter_get_val(key);
-    if (!std::get<0>(found) && name == "first_name") {
-      auto first_name = yyjson_get_str(v);
-      if (first_name == NULL) {
-        errors.push_back(rfl::Error(
-            "Error reading 'first_name': Could not cast to string."));
-        continue;
-      }
-      person.first_name = first_name;
-      std::get<0>(found) = true;
-    } else if (!std::get<1>(found) && name == "last_name") {
-      auto last_name = yyjson_get_str(v);
-      if (last_name == NULL) {
-        errors.push_back(
-            rfl::Error("Error reading 'last_name': Could not cast to string."));
-        continue;
-      }
-      person.last_name = last_name;
-      std::get<1>(found) = true;
-    } else if (!std::get<2>(found) && name == "children") {
-      auto children = yyjson_to_children(v);
-      if (!children) {
-        errors.push_back(
-            rfl::Error("Error reading 'children': " + children.error().what()));
-        continue;
-      }
-      person.children = std::move(*children);
-      std::get<2>(found) = true;
-    }
-  }
-  if (!std::get<0>(found)) {
-    errors.push_back(rfl::Error("'first_name' not found"));
-  }
-  if (!std::get<1>(found)) {
-    errors.push_back(rfl::Error("'last_name' not found"));
-  }
-  if (!std::get<2>(found)) {
-    errors.push_back(rfl::Error("'children' not found"));
-  }
-  if (errors.size() != 0) {
-    std::cout << "Some errors occurred:" << std::endl;
-    for (const auto &err : errors) {
-      std::cout << err.what() << std::endl;
-    }
-    return rfl::error(errors[0]);
-  }
-  return person;
-}
-
-static rfl::Result<Person> read_using_yyjson() {
-  yyjson_doc *doc = yyjson_read(json_string.c_str(), json_string.size(), 0);
-  if (!doc) {
-    std::cout << "Could not parse document!" << std::endl;
-    return rfl::error("Could not parse document");
-  }
-  yyjson_val *root = yyjson_doc_get_root(doc);
-  auto person = yyjson_to_person(root);
-  yyjson_doc_free(doc);
-  return person;
-}
-
-// ----------------------------------------------------------------------------
 
 static void BM_person_read_nlohmann(benchmark::State &state) {
   for (auto _ : state) {
@@ -269,16 +174,6 @@ static void BM_person_read_simdjson(benchmark::State &state) {
   }
 }
 BENCHMARK(BM_person_read_simdjson);
-
-static void BM_person_read_yyjson(benchmark::State &state) {
-  for (auto _ : state) {
-    const auto res = read_using_yyjson();
-    if (!res) {
-      std::cout << res.error().what() << std::endl;
-    }
-  }
-}
-BENCHMARK(BM_person_read_yyjson);
 
 static void BM_person_read_reflect_cpp(benchmark::State &state) {
   for (auto _ : state) {

@@ -2,6 +2,11 @@ project(reflect-cpp-json-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 
+# The direct codec regression cases exceed the MSVC COFF section limit.
+if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set_source_files_properties(test_direct_json_codec.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+endif()
+
 add_executable(
     reflect-cpp-json-tests 
     ${SOURCES}
