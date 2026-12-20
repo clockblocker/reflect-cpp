@@ -12,6 +12,7 @@ endif ()
 
 option(REFLECTCPP_BUILD_SHARED "Build shared library" ${BUILD_SHARED_LIBS})
 option(REFLECTCPP_HIDDEN_VISIBILITY "Compile static reflectcpp with hidden symbol visibility" OFF)
+option(REFLECTCPP_GC_SECTIONS "Compile static reflectcpp with function/data sections for linker dead-code stripping" OFF)
 option(REFLECTCPP_STRICT_WARNINGS "Enable strict compiler warnings" OFF)
 option(REFLECTCPP_INSTALL "Install reflect cpp" ${_REFLECTCPP_IS_TOP_LEVEL})
 
@@ -363,6 +364,11 @@ if (REFLECTCPP_BUILD_SHARED)
             "REFLECTCPP_HIDDEN_VISIBILITY=ON is ignored when REFLECTCPP_BUILD_SHARED=ON; "
             "shared builds require default symbol visibility for exported APIs.")
     endif ()
+    if (REFLECTCPP_GC_SECTIONS)
+        message(WARNING
+            "REFLECTCPP_GC_SECTIONS=ON is ignored when REFLECTCPP_BUILD_SHARED=ON; "
+            "per-function/data sections are only applied to static archive builds.")
+    endif ()
 else ()
     if (NOT _REFLECTCPP_IS_TOP_LEVEL AND NOT DEFINED CMAKE_POSITION_INDEPENDENT_CODE)
         set_target_properties(reflectcpp PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -373,6 +379,13 @@ else ()
             C_VISIBILITY_PRESET hidden
             VISIBILITY_INLINES_HIDDEN ON
         )
+    endif ()
+    if (REFLECTCPP_GC_SECTIONS)
+        if (MSVC)
+            target_compile_options(reflectcpp PRIVATE /Gy)
+        elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(reflectcpp PRIVATE -ffunction-sections -fdata-sections)
+        endif ()
     endif ()
 endif ()
 
