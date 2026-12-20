@@ -2,6 +2,7 @@
 #define RFL_PARSING_SCHEMA_TYPE_HPP_
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -33,6 +34,11 @@ struct RFL_API Type {
 
   struct Integer {};
 
+  struct BoundedInteger {
+    std::int64_t minimum_;
+    std::uint64_t maximum_;
+  };
+
   struct Float {};
 
   struct Double {};
@@ -41,6 +47,11 @@ struct RFL_API Type {
 
   struct AnyOf {
     std::vector<Type> types_;
+    /// True if a value may match only one of the types: always for a tagged
+    /// union, whose alternatives differ in their tag, and for other variants
+    /// when the VariantsAsOneOf processor is passed. JSON schema emits these
+    /// as oneOf instead of anyOf.
+    bool mutually_exclusive_ = false;
   };
 
   struct Deprecated {
@@ -116,8 +127,8 @@ struct RFL_API Type {
 
   using VariantType =
       rfl::Variant<Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
-                   UInt64, Integer, Float, Double, String, AnyOf, DefaultVal,
-                   Deprecated, Description, DescribedLiteral,
+                   UInt64, Integer, BoundedInteger, Float, Double, String,
+                   AnyOf, DefaultVal, Deprecated, Description, DescribedLiteral,
                    FixedSizeTypedArray, Literal, Object, Optional, Reference,
                    StringMap, Tuple, TypedArray, Validated>;
 
@@ -134,13 +145,80 @@ struct RFL_API Type {
   Type(const VariantType& _variant);
 
   /**
+   * @brief Move constructor from a variant.
+   *
+   * @param _variant The variant to move from.
+   */
+  Type(VariantType&& _variant) noexcept;
+
+  /// Out-of-line per-alternative constructors so callers constructing
+  /// `Type{Type::Foo{...}}` do not instantiate `Variant<25>` constructors or
+  /// `~Variant<25>()` inline in every `to_schema` translation unit.
+  Type(Boolean _v) noexcept;
+  Type(Bytestring _v) noexcept;
+  Type(Vectorstring _v) noexcept;
+  Type(Int32 _v) noexcept;
+  Type(Int64 _v) noexcept;
+  Type(UInt32 _v) noexcept;
+  Type(UInt64 _v) noexcept;
+  Type(Integer _v) noexcept;
+  Type(BoundedInteger _v) noexcept;
+  Type(Float _v) noexcept;
+  Type(Double _v) noexcept;
+  Type(String _v) noexcept;
+  Type(AnyOf _v);
+  Type(DefaultVal _v);
+  Type(Deprecated _v);
+  Type(Description _v);
+  Type(DescribedLiteral _v);
+  Type(FixedSizeTypedArray _v);
+  Type(Literal _v);
+  Type(Object _v);
+  Type(Optional _v);
+  Type(Reference _v);
+  Type(StringMap _v);
+  Type(Tuple _v);
+  Type(TypedArray _v);
+  Type(Validated _v);
+
+  /**
+   * @brief Copy constructor.
+   */
+  Type(const Type& _other);
+
+  /**
+   * @brief Move constructor.
+   */
+  Type(Type&& _other) noexcept;
+
+  /**
    * @brief Destructor.
    */
   ~Type();
 
+  /**
+   * @brief Copy assignment operator.
+   */
+  Type& operator=(const Type& _other);
+
+  /**
+   * @brief Move assignment operator.
+   */
+  Type& operator=(Type&& _other) noexcept;
+
   /// A type can be determined to be any of the above.
   VariantType variant_;
 };
+
+/// Sets the default value of the DefaultVal node in `_schema`.
+RFL_API void set_default_value(Generic _default, Type* _schema);
+
+/// Wraps `_inner` in a `Type::Description` node.
+RFL_API Type wrap_description(Type _inner, std::string _description);
+
+/// Wraps `_inner` in a `Type::Deprecated` node.
+RFL_API Type wrap_deprecated(Type _inner, std::string _deprecation_message,
+                             std::string _description);
 
 }  // namespace rfl::parsing::schema
 

@@ -26,6 +26,8 @@ SOFTWARE.
 
 #include "rfl/parsing/schema/Type.hpp"
 
+#include <utility>
+
 namespace rfl::parsing::schema {
 
 /// Requires a lot of template instantiation, so we do not want this to be
@@ -35,6 +37,62 @@ Type::Type() : variant_() {}
 
 Type::Type(const VariantType& _variant) : variant_(_variant) {}
 
+Type::Type(VariantType&& _variant) noexcept : variant_(std::move(_variant)) {}
+
+Type::Type(Boolean _v) noexcept : variant_(_v) {}
+Type::Type(Bytestring _v) noexcept : variant_(_v) {}
+Type::Type(Vectorstring _v) noexcept : variant_(_v) {}
+Type::Type(Int32 _v) noexcept : variant_(_v) {}
+Type::Type(Int64 _v) noexcept : variant_(_v) {}
+Type::Type(UInt32 _v) noexcept : variant_(_v) {}
+Type::Type(UInt64 _v) noexcept : variant_(_v) {}
+Type::Type(Integer _v) noexcept : variant_(_v) {}
+Type::Type(BoundedInteger _v) noexcept : variant_(_v) {}
+Type::Type(Float _v) noexcept : variant_(_v) {}
+Type::Type(Double _v) noexcept : variant_(_v) {}
+Type::Type(String _v) noexcept : variant_(_v) {}
+Type::Type(AnyOf _v) : variant_(std::move(_v)) {}
+Type::Type(DefaultVal _v) : variant_(std::move(_v)) {}
+Type::Type(Deprecated _v) : variant_(std::move(_v)) {}
+Type::Type(Description _v) : variant_(std::move(_v)) {}
+Type::Type(DescribedLiteral _v) : variant_(std::move(_v)) {}
+Type::Type(FixedSizeTypedArray _v) : variant_(std::move(_v)) {}
+Type::Type(Literal _v) : variant_(std::move(_v)) {}
+Type::Type(Object _v) : variant_(std::move(_v)) {}
+Type::Type(Optional _v) : variant_(std::move(_v)) {}
+Type::Type(Reference _v) : variant_(std::move(_v)) {}
+Type::Type(StringMap _v) : variant_(std::move(_v)) {}
+Type::Type(Tuple _v) : variant_(std::move(_v)) {}
+Type::Type(TypedArray _v) : variant_(std::move(_v)) {}
+Type::Type(Validated _v) : variant_(std::move(_v)) {}
+
+Type::Type(const Type& _other) = default;
+
+Type::Type(Type&& _other) noexcept = default;
+
 Type::~Type() = default;
+
+Type& Type::operator=(const Type& _other) = default;
+
+Type& Type::operator=(Type&& _other) noexcept = default;
+
+void set_default_value(Generic _default, Type* _schema) {
+  if (auto* def = rfl::get_if<Type::DefaultVal>(&_schema->variant_)) {
+    def->default_value_ = std::move(_default);
+  }
+}
+
+Type wrap_description(Type _inner, std::string _description) {
+  return Type{Type::Description{.description_ = std::move(_description),
+                                .type_ = Ref<Type>::make(std::move(_inner))}};
+}
+
+Type wrap_deprecated(Type _inner, std::string _deprecation_message,
+                     std::string _description) {
+  return Type{Type::Deprecated{
+      .deprecation_message_ = std::move(_deprecation_message),
+      .description_ = std::move(_description),
+      .type_ = Ref<Type>::make(std::move(_inner))}};
+}
 
 }  // namespace rfl::parsing::schema

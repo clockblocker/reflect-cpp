@@ -1,5 +1,6 @@
 #include "rfl/internal/strings/strings.hpp"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -23,38 +24,61 @@ char to_upper(const char ch) {
 
 std::string join(const std::string& _delimiter,
                  const std::vector<std::string>& _strings) {
-  if (_strings.size() == 0) {
+  if (_strings.empty()) {
     return "";
   }
-  auto res = _strings[0];
-  for (size_t i = 1; i < _strings.size(); ++i) {
-    res += _delimiter + _strings[i];
+  std::size_t total_size = _delimiter.size() * (_strings.size() - 1);
+  for (const auto& s : _strings) {
+    total_size += s.size();
+  }
+  std::string res;
+  res.reserve(total_size);
+  res.append(_strings[0]);
+  for (std::size_t i = 1; i < _strings.size(); ++i) {
+    res.append(_delimiter);
+    res.append(_strings[i]);
   }
   return res;
 }
 
 std::string replace_all(const std::string& _str, const std::string& _from,
                         const std::string& _to) {
-  auto str = _str;
-
-  size_t pos = 0;
-  while ((pos = str.find(_from, pos)) != std::string::npos) {
-    str.replace(pos, _from.length(), _to);
-    pos += _to.length();
+  if (_from.empty() || _from == _to) {
+    return _str;
   }
-  return str;
+  std::size_t found = _str.find(_from);
+  if (found == std::string::npos) {
+    return _str;
+  }
+  std::string result;
+  result.reserve(_str.size());
+  std::size_t pos = 0;
+  do {
+    result.append(_str, pos, found - pos);
+    result.append(_to);
+    pos = found + _from.size();
+    found = _str.find(_from, pos);
+  } while (found != std::string::npos);
+  result.append(_str, pos, _str.size() - pos);
+  return result;
 }
 
 std::vector<std::string> split(const std::string& _str,
                                const std::string& _delimiter) {
-  auto str = _str;
-  size_t pos = 0;
-  std::vector<std::string> result;
-  while ((pos = str.find(_delimiter)) != std::string::npos) {
-    result.emplace_back(str.substr(0, pos));
-    str.erase(0, pos + _delimiter.length());
+  if (_delimiter.empty()) {
+    return {_str};
   }
-  result.emplace_back(std::move(str));
+  std::vector<std::string> result;
+  std::size_t pos = 0;
+  while (true) {
+    const std::size_t found = _str.find(_delimiter, pos);
+    if (found == std::string::npos) {
+      result.emplace_back(_str, pos, _str.size() - pos);
+      break;
+    }
+    result.emplace_back(_str, pos, found - pos);
+    pos = found + _delimiter.size();
+  }
   return result;
 }
 

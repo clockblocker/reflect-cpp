@@ -1,7 +1,7 @@
 #ifndef RFL_ANYOF_HPP_
 #define RFL_ANYOF_HPP_
 
-#include <sstream>
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,13 +37,13 @@ struct AnyOf {
   /// @param _errors The list of errors from failed validations
   /// @return A formatted error message
   static std::string make_error_message(const std::vector<Error>& _errors) {
-    std::stringstream stream;
-    stream << "Expected at least one of the following validations to pass, but "
-              "none of them did:";
+    std::string msg =
+        "Expected at least one of the following validations to pass, but "
+        "none of them did:";
     for (size_t i = 0; i < _errors.size(); ++i) {
-      stream << "\n" << i + 1 << ") " << _errors.at(i).what();
+      msg += "\n" + std::to_string(i + 1) + ") " + _errors.at(i).what();
     }
-    return stream.str();
+    return msg;
   }
 
   template <class T, class Head, class... Tail>

@@ -4,14 +4,13 @@
 #include <bson/bson.h>
 
 #include <cstddef>
+#include <deque>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <variant>
-#include <vector>
 
-#include "../Box.hpp"
 #include "../Ref.hpp"
 #include "../always_false.hpp"
 #include "../common.hpp"
@@ -43,6 +42,28 @@ class RFL_API Writer {
   struct BSONOutputArray {
     BSONOutputArray(bson_array_builder_t* _val, ParentType _parent)
         : parent_(_parent), val_(_val) {}
+    BSONOutputArray(const BSONOutputArray&) = delete;
+    BSONOutputArray& operator=(const BSONOutputArray&) = delete;
+    BSONOutputArray(BSONOutputArray&& _other) noexcept
+        : parent_(_other.parent_), val_(_other.val_) {
+      _other.val_ = nullptr;
+    }
+    BSONOutputArray& operator=(BSONOutputArray&& _other) noexcept {
+      if (this != &_other) {
+        if (val_ != nullptr) {
+          bson_array_builder_destroy(val_);
+        }
+        parent_ = _other.parent_;
+        val_ = _other.val_;
+        _other.val_ = nullptr;
+      }
+      return *this;
+    }
+    ~BSONOutputArray() {
+      if (val_ != nullptr) {
+        bson_array_builder_destroy(val_);
+      }
+    }
     ParentType parent_;
     bson_array_builder_t* val_;
   };
@@ -71,7 +92,7 @@ class RFL_API Writer {
   OutputVarType null_as_root() const noexcept;
 
   template <class T>
-  OutputVarType value_as_root(const T& _var) const noexcept {
+  OutputVarType value_as_root(const T&) const noexcept {
     static_assert(rfl::always_false_v<T>,
                   "BSON only allows arrays or objects as its root.");
     return OutputVarType{};
@@ -237,8 +258,8 @@ class RFL_API Writer {
   /// called objects.
   bson_t* const doc_;
 
-  /// Contain all of the subdocuments.
-  const rfl::Ref<std::vector<rfl::Box<BSONType>>> subdocs_;
+  /// Stack of active subdocuments (pointer-stable across push/pop).
+  const rfl::Ref<std::deque<BSONType>> subdocs_;
 };
 
 }  // namespace bson
