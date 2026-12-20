@@ -45,7 +45,7 @@ struct is_std_span<std::span<T, Extent>> : std::true_type {};
 
 template <class R, class E>
 concept EnumOverrideContiguousRange =
-    (std::is_array_v<std::remove_cvref_t<R>> &&
+    (std::is_bounded_array_v<std::remove_cvref_t<R>> &&
      std::same_as<
          std::remove_cv_t<std::remove_extent_t<std::remove_cvref_t<R>>>,
          EnumOverride<E>>) ||
@@ -61,7 +61,11 @@ concept BorrowedEnumOverridesResult =
 
 template <class E>
 concept HasEnumOverridesVar = requires {
+  // Force Clang to instantiate the initializer and deduce the array bound for
+  // partial specializations declaring `static constexpr EnumOverride<E> overrides[]`.
+  sizeof(EnumNames<E>::overrides);
   requires EnumOverrideContiguousRange<decltype(EnumNames<E>::overrides), E>;
+  requires !std::is_member_object_pointer_v<decltype(&EnumNames<E>::overrides)>;
 };
 
 template <class E>
