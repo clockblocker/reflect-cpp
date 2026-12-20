@@ -849,7 +849,7 @@ struct DirectJsonReader {
       return p + 1;
     } else {
       std::conditional_t<_inplace, int, std::array<std::optional<E>, kN>>
-          slots{};
+          elem_slots{};
       for (std::size_t i = 0U; i < kN; ++i) {
         if (i > 0U) {
           p = skip_ws_fast(p, _end);
@@ -864,7 +864,7 @@ struct DirectJsonReader {
             p = read_val(p, _end, _out[i], _depth + 1);
           }
         } else {
-          p = read_val_opt(p, _end, slots[i], _depth + 1);
+          p = read_val_opt(p, _end, elem_slots[i], _depth + 1);
         }
         if (!p) [[unlikely]]
           return nullptr;
@@ -875,9 +875,9 @@ struct DirectJsonReader {
       if constexpr (!_inplace) {
         [&]<std::size_t... _is>(std::index_sequence<_is...>) {
           if constexpr (direct::is_rfl_array_v<ArrT>) {
-            _out.emplace(InnerArr{std::move(*slots[_is])...});
+            _out.emplace(InnerArr{std::move(*elem_slots[_is])...});
           } else {
-            _out.emplace(ArrT{std::move(*slots[_is])...});
+            _out.emplace(ArrT{std::move(*elem_slots[_is])...});
           }
         }(std::make_index_sequence<kN>{});
       }
@@ -938,7 +938,7 @@ struct DirectJsonReader {
           }(std::make_index_sequence<kSize>{});
         }
       };
-      auto slots = make_slots();
+      auto elem_slots = make_slots();
 
       auto fill_tail = [&]<std::size_t _from>() -> bool {
         return [&]<std::size_t... _is>(std::index_sequence<_is...>) {
@@ -968,7 +968,7 @@ struct DirectJsonReader {
                 return false;
               }
             } else {
-              auto& s = std::get<_j>(slots);
+              auto& s = std::get<_j>(elem_slots);
               using E =
                   typename std::remove_reference_t<decltype(s)>::value_type;
               if constexpr (std::is_default_constructible_v<E>) {
@@ -990,7 +990,7 @@ struct DirectJsonReader {
       auto commit_opt = [&]() {
         if constexpr (!_inplace) {
           [&]<std::size_t... _is>(std::index_sequence<_is...>) {
-            _out.emplace(std::move(*std::get<_is>(slots))...);
+            _out.emplace(std::move(*std::get<_is>(elem_slots))...);
           }(std::make_index_sequence<kSize>{});
         }
       };
@@ -1031,7 +1031,7 @@ struct DirectJsonReader {
             p = read_val(p, _end, std::get<_i>(_out), _depth + 1);
           }
         } else {
-          p = read_val_opt(p, _end, std::get<_i>(slots), _depth + 1);
+          p = read_val_opt(p, _end, std::get<_i>(elem_slots), _depth + 1);
         }
         if (!p) [[unlikely]]
           ok = false;
