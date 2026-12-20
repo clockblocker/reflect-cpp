@@ -36,6 +36,7 @@ option(REFLECTCPP_YAS "Enable yas support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_BOOST_SERIALIZATION "Enable Boost.Serialization support" ${REFLECTCPP_ALL_FORMATS})
 
 option(REFLECTCPP_BUILD_BENCHMARKS "Build benchmarks" OFF)
+option(REFLECTCPP_BUILD_EXAMPLES "Build examples" OFF)
 option(REFLECTCPP_BUILD_TESTS "Build tests" OFF)
 option(REFLECTCPP_CHECK_HEADERS "Make sure that all headers are self-contained" OFF)
 
@@ -764,6 +765,11 @@ if (REFLECTCPP_BUILD_TESTS)
     enable_testing()
     find_package(GTest CONFIG REQUIRED)
     add_subdirectory(tests)
+endif ()
+
+if (REFLECTCPP_BUILD_EXAMPLES)
+    enable_testing()
+    add_subdirectory(examples)
 endif ()
 
 if (REFLECTCPP_BUILD_BENCHMARKS)

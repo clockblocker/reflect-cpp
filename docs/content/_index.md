@@ -66,6 +66,7 @@
 ## Advanced topics
 
 {{< cards >}}
+  {{< card link="incremental_adoption" title="Incremental adoption & migration" icon="book-open" subtitle="Step-by-step path from manual JSON handlers to typed DTOs, exporter-only docs, bound handlers, and contract compatibility checks.">}}
   {{< card link="supported_formats/supporting_your_own_format" title="Supporting your own format" icon="book-open" subtitle="For supporting your own serialization and deserialization formats.">}}
   {{< card link="backwards_compatability" title="Maintaining backwards compatibility" icon="book-open" subtitle="Instructions for ensuring backwards-compatible APIs.">}}
   {{< card link="benchmarks" title="Benchmarks" icon="book-open" subtitle="Extensive benchmarks of popular serialization libraries.">}}
