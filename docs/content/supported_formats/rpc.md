@@ -288,12 +288,25 @@ Verify at startup that every procedure in a contract `rfl::rpc::Group<...>` has
 a registered handler:
 
 ```cpp
-using Api = rfl::rpc::Group<AddProc, CountStream>;
+using UsersGroup = rfl::rpc::Group<AddProc>;
+using StreamsGroup = rfl::rpc::Group<CountStream>;
+
+// Nested groups flatten automatically in Group<...> and MergeGroups<...>:
+using Api = rfl::rpc::Group<UsersGroup, StreamsGroup>;
 
 auto names = router.methods();                 // sorted registered method names
 bool ok = router.has_method("Add");            // O(1) lookup
 bool complete = router.has_all<Api>();         // true iff all procedures exist
 auto missing = router.missing_methods<Api>();  // static-lifetime string_views
+
+// Compile-time traits and procedure iteration:
+static_assert(rfl::rpc::ProcedureTraits<AddProc>::name() == "Add");
+static_assert(!rfl::rpc::ProcedureTraits<AddProc>::is_stream);
+rfl::rpc::for_each_procedure<Api>([](auto proc_tag) {
+  using Traits = typename decltype(proc_tag)::Traits;
+  const rfl::rpc::ProcedureInfo info = proc_tag;  // non-templated runtime view
+  // Traits::Payload, Traits::Success, Traits::Chunk, Traits::Errors
+});
 ```
 
 ## Structured validation & compile-time field paths (`<rfl/rpc/Validation.hpp>`)

@@ -20,6 +20,7 @@
 #include "../internal/StringLiteral.hpp"
 #include "../json/Raw.hpp"
 #include "../json/write.hpp"
+#include "../type_name_t.hpp"
 
 namespace rfl::rpc {
 
@@ -469,9 +470,273 @@ struct StreamProcedure {
   Output output;
 };
 
-/// A tuple of procedure contracts, ready for `rfl::rpc::to_schema<Group>()`.
-template <class... Procedures>
-using Group = std::tuple<Procedures...>;
+namespace internal {
+
+template <class T>
+struct is_std_tuple : std::false_type {};
+
+template <class... Ts>
+struct is_std_tuple<std::tuple<Ts...>> : std::true_type {};
+
+template <class... Tuples>
+struct TupleConcat;
+
+template <>
+struct TupleConcat<> {
+  using type = std::tuple<>;
+};
+
+template <class... Ts>
+struct TupleConcat<std::tuple<Ts...>> {
+  using type = std::tuple<Ts...>;
+};
+
+template <class... As, class... Bs, class... Rest>
+struct TupleConcat<std::tuple<As...>, std::tuple<Bs...>, Rest...>
+    : TupleConcat<std::tuple<As..., Bs...>, Rest...> {};
+
+template <class T>
+struct FlattenGroup {
+  using type = std::tuple<std::remove_cvref_t<T>>;
+};
+
+template <bool HasNested, class... Ts>
+struct FlattenTupleImpl {
+  using type = std::tuple<std::remove_cvref_t<Ts>...>;
+};
+
+template <class... Ts>
+struct FlattenTupleImpl<true, Ts...>
+    : TupleConcat<typename FlattenGroup<std::remove_cvref_t<Ts>>::type...> {};
+
+template <class... Ts>
+struct FlattenGroup<std::tuple<Ts...>>
+    : FlattenTupleImpl<(is_std_tuple<std::remove_cvref_t<Ts>>::value || ...),
+                       Ts...> {};
+
+template <class Output>
+struct ExtractOutputTraits {
+  using Success = Output;
+  using Errors = std::tuple<>;
+  static constexpr std::string_view discriminator = "_tag";
+};
+
+template <rfl::internal::StringLiteral Disc, class First, class... Rest>
+struct ExtractOutputTraits<TaggedUnion<Disc, First, Rest...>> {
+  using Success = First;
+  using Errors = std::tuple<Rest...>;
+  static constexpr std::string_view discriminator = Disc.string_view();
+};
+
+template <class P>
+struct TraitsPayload {
+  using type = std::remove_cvref_t<decltype(P::payload)>;
+};
+
+template <class P>
+  requires requires { typename P::Payload; }
+struct TraitsPayload<P> {
+  using type = typename P::Payload;
+};
+
+template <class P>
+struct TraitsOutput {
+  using type = Nothing;
+};
+
+template <class P>
+  requires requires { typename P::Output; }
+struct TraitsOutput<P> {
+  using type = typename P::Output;
+};
+
+template <class P>
+  requires(!requires { typename P::Output; } && requires { P::output; })
+struct TraitsOutput<P> {
+  using type = std::remove_cvref_t<decltype(P::output)>;
+};
+
+template <class P>
+struct TraitsSuccess {
+  using type = typename ExtractOutputTraits<typename TraitsOutput<P>::type>::Success;
+};
+
+template <class P>
+  requires requires { typename P::Success; }
+struct TraitsSuccess<P> {
+  using type = typename P::Success;
+};
+
+template <class P>
+  requires(!requires { typename P::Success; } && requires { typename P::Chunk; })
+struct TraitsSuccess<P> {
+  using type = Nothing;
+};
+
+template <class P>
+struct TraitsChunk {
+  using type = Nothing;
+};
+
+template <class P>
+  requires requires { typename P::Chunk; }
+struct TraitsChunk<P> {
+  using type = typename P::Chunk;
+};
+
+template <class P>
+struct TraitsErrors {
+  using type = typename ExtractOutputTraits<typename TraitsOutput<P>::type>::Errors;
+};
+
+template <class P>
+  requires requires { typename P::Errors; }
+struct TraitsErrors<P> {
+  using type = typename P::Errors;
+};
+
+template <class P, bool HasName = requires { P::name; }>
+struct ProcedureNameStorage {
+  static constexpr auto kFullLit = rfl::internal::get_type_name<P>();
+  static constexpr std::string_view kView = []() consteval {
+    const std::string_view full = kFullLit.string_view();
+    const auto sep = full.rfind("::");
+    return sep == std::string_view::npos ? full : full.substr(sep + 2);
+  }();
+};
+
+template <class P>
+struct ProcedureNameStorage<P, true> {
+  static constexpr std::string_view kView = []() consteval {
+    if constexpr (requires { P::name.string_view(); }) {
+      return P::name.string_view();
+    } else if constexpr (std::convertible_to<decltype(P::name),
+                                             std::string_view>) {
+      return std::string_view(P::name);
+    } else {
+      return std::string_view{};
+    }
+  }();
+};
+
+}  // namespace internal
+
+/// Flattens a single procedure contract, a `rfl::rpc::Group<...>`, or
+/// arbitrarily nested `std::tuple` / `rfl::rpc::Group` compositions into a
+/// single flat `std::tuple<Procs...>`.
+template <class GroupOrProc>
+using flatten_group_t =
+    typename internal::FlattenGroup<std::remove_cvref_t<GroupOrProc>>::type;
+
+/// A flat tuple of procedure contracts, ready for `rfl::rpc::to_manifest`,
+/// `rfl::rpc::to_schema`, `rfl::rpc::for_each_procedure`, and
+/// `Router::has_all` / `missing_methods`.
+///
+/// Supports nested group composition: passing sub-groups (`rfl::rpc::Group` or
+/// `std::tuple`) automatically flattens them in declaration order.
+template <class... ProceduresOrGroups>
+using Group = flatten_group_t<std::tuple<ProceduresOrGroups...>>;
+
+/// Composes one or more procedure groups (or individual procedures) into a
+/// single flattened `rfl::rpc::Group`.
+template <class... GroupsOrProcedures>
+using MergeGroups = flatten_group_t<std::tuple<GroupsOrProcedures...>>;
+
+/// Total number of procedures contained in a procedure contract or (possibly
+/// nested) procedure group.
+template <class GroupOrProc>
+inline constexpr std::size_t group_size_v =
+    std::tuple_size_v<flatten_group_t<GroupOrProc>>;
+
+/// Compile-time contract introspection for `rfl::rpc::Procedure`,
+/// `rfl::rpc::StreamProcedure`, and plain `{ payload, output }` RPC contract
+/// structs.
+template <class P>
+struct ProcedureTraits {
+  using ProcedureType = std::remove_cvref_t<P>;
+  static constexpr bool is_stream = requires { typename ProcedureType::Chunk; };
+  using Payload = typename internal::TraitsPayload<ProcedureType>::type;
+  using Success = typename internal::TraitsSuccess<ProcedureType>::type;
+  using Chunk = typename internal::TraitsChunk<ProcedureType>::type;
+  using Errors = typename internal::TraitsErrors<ProcedureType>::type;
+  using Output = typename internal::TraitsOutput<ProcedureType>::type;
+  static constexpr std::size_t error_count = std::tuple_size_v<Errors>;
+
+  static constexpr std::string_view name() noexcept {
+    return internal::ProcedureNameStorage<ProcedureType>::kView;
+  }
+
+  static constexpr std::string_view discriminator() noexcept {
+    return internal::ExtractOutputTraits<Output>::discriminator;
+  }
+};
+
+/// Non-templated runtime view of an RPC procedure contract, suitable for
+/// passing into shared formatting or registration helpers without per-procedure
+/// template instantiations.
+struct ProcedureInfo {
+  std::size_t index = 0;
+  std::string_view name{};
+  bool is_stream = false;
+  std::size_t error_count = 0;
+  std::string_view discriminator{};
+};
+
+/// Typed procedure tag passed to visitors in `rfl::rpc::for_each_procedure`.
+///
+/// Zero-size tag exposing `type`, `Traits`, `name()`, `is_stream`, `index`, and
+/// conversion to the non-templated `rfl::rpc::ProcedureInfo` runtime view.
+template <class Proc, std::size_t Index = 0>
+struct ProcedureTag {
+  using type = std::remove_cvref_t<Proc>;
+  using Traits = ProcedureTraits<type>;
+
+  static constexpr std::size_t index = Index;
+  static constexpr bool is_stream = Traits::is_stream;
+  static constexpr std::size_t error_count = Traits::error_count;
+
+  static constexpr std::string_view name() noexcept { return Traits::name(); }
+
+  static constexpr std::string_view discriminator() noexcept {
+    return Traits::discriminator();
+  }
+
+  static constexpr ProcedureInfo info() noexcept {
+    return ProcedureInfo{
+        .index = Index,
+        .name = Traits::name(),
+        .is_stream = Traits::is_stream,
+        .error_count = Traits::error_count,
+        .discriminator = Traits::discriminator(),
+    };
+  }
+
+  constexpr operator ProcedureInfo() const noexcept { return info(); }
+};
+
+namespace internal {
+
+template <class ProcTuple, std::size_t... _is, class Fn>
+constexpr void for_each_procedure_impl(std::index_sequence<_is...>, Fn&& _fn) {
+  (_fn(ProcedureTag<std::tuple_element_t<_is, ProcTuple>, _is>{}), ...);
+}
+
+}  // namespace internal
+
+/// Visits every procedure in a `rfl::rpc::Group<...>`, nested group
+/// composition, `std::tuple<...>`, or single procedure contract in declaration
+/// order, invoking `_fn(rfl::rpc::ProcedureTag<Proc, Index>{})`.
+template <class GroupOrProc, class Fn>
+constexpr void for_each_procedure(Fn&& _fn) {
+  using Flat = flatten_group_t<GroupOrProc>;
+  constexpr std::size_t kN = std::tuple_size_v<Flat>;
+  if constexpr (kN > 0) {
+    internal::for_each_procedure_impl<Flat>(std::make_index_sequence<kN>{},
+                                            std::forward<Fn>(_fn));
+  } else {
+    (void)_fn;
+  }
+}
 
 namespace internal {
 
