@@ -215,9 +215,57 @@ class Result {
     if (this == &_other) {
       return *this;
     }
-    destroy();
-    success_ = _other.success_;
-    copy_from_other(_other);
+    if (_other.success_) {
+      if constexpr (std::is_copy_assignable_v<T>) {
+        if (success_) {
+          get_t() = _other.get_t();
+          return *this;
+        }
+      }
+      if constexpr (std::is_nothrow_move_constructible_v<T>) {
+        T tmp(_other.get_t());
+        destroy();
+        new (&get_t()) T(std::move(tmp));
+        success_ = true;
+      } else if (!success_) {
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+        Error saved(std::move(get_err()));
+        destroy();
+        try {
+          new (&get_t()) T(_other.get_t());
+          success_ = true;
+        } catch (...) {
+          new (&get_err()) Error(std::move(saved));
+          success_ = false;
+          throw;
+        }
+#else
+        destroy();
+        new (&get_t()) T(_other.get_t());
+        success_ = true;
+#endif
+      } else {
+        destroy();
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+        try {
+          new (&get_t()) T(_other.get_t());
+          success_ = true;
+        } catch (...) {
+          new (&get_err()) Error();
+          success_ = false;
+          throw;
+        }
+#else
+        new (&get_t()) T(_other.get_t());
+        success_ = true;
+#endif
+      }
+    } else {
+      Error tmp(_other.get_err());
+      destroy();
+      new (&get_err()) Error(std::move(tmp));
+      success_ = false;
+    }
     return *this;
   }
 
@@ -263,10 +311,11 @@ class Result {
   ///
   /// @param _err The Unexpected<Error> object to copy the error from.
   /// @return Reference to this Result<T>.
-  Result<T>& operator=(const Unexpected<Error>& _err) noexcept {
+  Result<T>& operator=(const Unexpected<Error>& _err) {
+    Error tmp(_err.error());
     destroy();
+    new (&get_err()) Error(std::move(tmp));
     success_ = false;
-    new (&get_err()) Error(_err.error());
     return *this;
   }
 
