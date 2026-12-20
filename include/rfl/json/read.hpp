@@ -1,6 +1,13 @@
 #ifndef RFL_JSON_READ_HPP_
 #define RFL_JSON_READ_HPP_
 
+// Notorious GCC warning about uninitialized variables.
+// False positive, so we silence it.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+
 #include <iosfwd>
 #include <optional>
 #include <string>
@@ -66,13 +73,14 @@ consteval bool supports_positional_read() {
   using Ps = Processors<NoFieldNames>;
   if constexpr ((std::is_same_v<T, Seen> || ...)) {
     return true;
-  } else if constexpr (
-      !std::is_same_v<T, std::remove_cvref_t<T>> ||
-      Reader::has_custom_constructor<T> ||
-      rfl::internal::has_read_reflector<T> ||
-      !parsing::is_primary_parser_v<Parser<T, Ps>> ||
-      DirectJsonLegacyHooks<>::template has_read_hook_v<T, Ps> ||
-      DirectJsonLegacyHooks<>::template may_observe_moves_v<T, Ps>) {
+  } else if constexpr (!std::is_same_v<T, std::remove_cvref_t<T>> ||
+                       Reader::has_custom_constructor<T> ||
+                       rfl::internal::has_read_reflector<T> ||
+                       !parsing::is_primary_parser_v<Parser<T, Ps>> ||
+                       DirectJsonLegacyHooks<>::template has_read_hook_v<T,
+                                                                         Ps> ||
+                       DirectJsonLegacyHooks<>::template may_observe_moves_v<
+                           T, Ps>) {
     return false;
   } else if constexpr (std::is_floating_point_v<T> ||
                        (std::is_integral_v<T> && sizeof(T) <= 8) ||
@@ -190,12 +198,14 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
     return error(
         internal::DirectJsonDiag<ReaderProcessors>::template diagnose_root<T>(
             _json_str, 0));
-  } else if constexpr (std::is_same_v<Processors<Ps...>, Processors<NoFieldNames>>) {
+  } else if constexpr (std::is_same_v<Processors<Ps...>,
+                                      Processors<NoFieldNames>>) {
     if constexpr (internal::supports_positional_read<T>()) {
       std::optional<T> out;
       std::optional<Error> fast_err;
-      if (internal::DirectJsonReader<Processors<>, true>::template try_read_str<T>(
-              _json_str, out, fast_err) && !fast_err) {
+      if (internal::DirectJsonReader<Processors<>, true>::template try_read_str<
+              T>(_json_str, out, fast_err) &&
+          !fast_err) {
         return Result<T>(std::move(*out));
       }
     }
@@ -249,5 +259,9 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(std::istream& _stream,
 
 }  // namespace json
 }  // namespace rfl
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #endif
