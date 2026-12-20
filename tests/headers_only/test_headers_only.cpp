@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <rfl/DocCatalog.hpp>
 #include <rfl/Result.hpp>
 #include <rfl/Size.hpp>
 #include <rfl/Validator.hpp>
@@ -37,6 +38,37 @@ rfl::Result<int> make_result(const bool _ok) {
   if (_ok) return 42;
   return rfl::error("header-only failure");
 }
+
+struct HdrMeta {
+  std::string_view description{};
+  std::string_view category{};
+};
+
+struct HdrDefaults {
+  std::string_view category;
+  constexpr HdrMeta operator()(HdrMeta _m) const noexcept {
+    if (_m.category.empty()) _m.category = category;
+    return _m;
+  }
+};
+
+struct HdrProc {
+  using Payload = HeaderOnlyDto;
+  using Success = rfl::Nothing;
+};
+
+struct HdrSection {
+  static constexpr auto d = rfl::doc_builder<HdrMeta>(HdrDefaults{"core"});
+  static constexpr auto entries = rfl::doc_section(
+      d.proc<HdrProc>(
+          {.description = "Header-only proc"},
+          rfl::req_fields({
+              {rfl::field_key<&HeaderOnlyDto::id>(), "Identifier"},
+              {"label", "Human label"},
+          })));
+};
+
+struct HdrCatalog : rfl::DocCatalog<HdrSection> {};
 
 }  // namespace
 
@@ -131,5 +163,13 @@ int main() {
     ++introspect_count;
   });
   RFL_HDR_CHECK(introspect_count == 3);
+
+  // 6. Standalone header-only DocCatalog with checked field keys.
+  static_assert(HdrCatalog::validate_unique_keys());
+  static_assert(HdrCatalog::proc_meta<HdrProc>().category == "core");
+  static_assert(
+      rfl::constexpr_field_doc<HeaderOnlyDto, rfl::CatalogDocs<HdrCatalog>>(
+          0, "id")
+          ->description == "Identifier");
   return 0;
 }

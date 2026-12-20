@@ -340,13 +340,57 @@ struct DocCheckableFieldNames {
   }
 };
 
-// The name checks depend on the field count, not the DTO type.
-template <std::size_t kN>
-constexpr std::optional<std::string_view> find_invalid_field_doc_for_names(
-    const std::span<const FieldDoc> _docs,
+struct FieldDocSpanKeyAt {
+  std::span<const FieldDoc> docs;
+  constexpr std::string_view operator()(const std::size_t _i) const noexcept {
+    return docs[_i].name;
+  }
+};
+
+struct StringViewSpanKeyAt {
+  std::span<const std::string_view> names;
+  constexpr std::string_view operator()(const std::size_t _i) const noexcept {
+    return names[_i];
+  }
+};
+
+struct SingleNameKeyAt {
+  std::string_view name;
+  constexpr std::string_view operator()(const std::size_t) const noexcept {
+    return name;
+  }
+};
+
+// The name checks depend on the field count and key accessor, not the DTO type.
+template <std::size_t kN, class KeyAtFn>
+constexpr std::optional<std::string_view> find_invalid_field_key_for_names(
+    const std::size_t _count, KeyAtFn&& _key_at,
     const std::array<std::string_view, kN>& kRawNames,
     const std::span<const FieldWireMeta> wire_meta,
     const std::span<const FieldMeta> legacy_meta) noexcept {
+  const bool has_renames = !wire_meta.empty() || !legacy_meta.empty();
+  if (!has_renames) {
+    std::array<bool, kN> matched{};
+    for (std::size_t idx = 0; idx < _count; ++idx) {
+      const std::string_view name = _key_at(idx);
+      if (name.empty()) {
+        return name;
+      }
+      std::size_t found = kN;
+      for (std::size_t j = 0; j < kN; ++j) {
+        if (kRawNames[j] == name) {
+          found = j;
+          break;
+        }
+      }
+      if (found == kN || matched[found]) {
+        return name;
+      }
+      matched[found] = true;
+    }
+    return std::nullopt;
+  }
+
   std::array<std::string_view, kN> wire_names{};
   for (std::size_t i = 0; i < kN; ++i) {
     const auto mapped =
@@ -355,23 +399,23 @@ constexpr std::optional<std::string_view> find_invalid_field_doc_for_names(
   }
 
   std::array<bool, kN> matched{};
-  for (const auto& entry : _docs) {
-    if (entry.name.empty()) {
-      return entry.name;
+  for (std::size_t idx = 0; idx < _count; ++idx) {
+    const std::string_view name = _key_at(idx);
+    if (name.empty()) {
+      return name;
     }
-    const auto mapped =
-        lookup_wire_rename(entry.name, wire_meta, legacy_meta);
+    const auto mapped = lookup_wire_rename(name, wire_meta, legacy_meta);
     std::size_t found = kN;
     if (!mapped.empty()) {
       for (std::size_t j = 0; j < kN; ++j) {
-        if (wire_names[j] == mapped && kRawNames[j] == entry.name) {
+        if (wire_names[j] == mapped && kRawNames[j] == name) {
           found = j;
           break;
         }
       }
       if (found == kN) {
         for (std::size_t j = 0; j < kN; ++j) {
-          if (kRawNames[j] == entry.name) {
+          if (kRawNames[j] == name) {
             found = j;
             break;
           }
@@ -379,14 +423,14 @@ constexpr std::optional<std::string_view> find_invalid_field_doc_for_names(
       }
     } else {
       for (std::size_t j = 0; j < kN; ++j) {
-        if (wire_names[j] == entry.name) {
+        if (wire_names[j] == name) {
           found = j;
           break;
         }
       }
       if (found == kN) {
         for (std::size_t j = 0; j < kN; ++j) {
-          if (kRawNames[j] == entry.name) {
+          if (kRawNames[j] == name) {
             found = j;
             break;
           }
@@ -394,23 +438,28 @@ constexpr std::optional<std::string_view> find_invalid_field_doc_for_names(
       }
     }
     if (found == kN || matched[found]) {
-      return entry.name;
+      return name;
     }
     matched[found] = true;
   }
   return std::nullopt;
 }
 
-/// Validates `_docs` against the reflected fields of `T` (including flattened
-/// substruct fields and wire renames from `WireMetadata<T>` / `Metadata<T>`).
-/// Returns `std::nullopt` when all entries match distinct fields of `T`;
-/// otherwise returns the first invalid (empty, unknown, or duplicate) entry
-/// name. Rejects documenting the same wire-renamed field twice under both its
-/// C++ member name and its wire name while preserving swap-safe permutations.
-template <class T>
-constexpr std::optional<std::string_view> find_invalid_field_doc_for_type(
-    const std::span<const FieldDoc> _docs) noexcept {
-  if (_docs.empty()) {
+template <std::size_t kN>
+constexpr std::optional<std::string_view> find_invalid_field_doc_for_names(
+    const std::span<const FieldDoc> _docs,
+    const std::array<std::string_view, kN>& kRawNames,
+    const std::span<const FieldWireMeta> wire_meta,
+    const std::span<const FieldMeta> legacy_meta) noexcept {
+  return find_invalid_field_key_for_names(
+      _docs.size(), FieldDocSpanKeyAt{_docs}, kRawNames, wire_meta,
+      legacy_meta);
+}
+
+template <class T, class KeyAtFn>
+constexpr std::optional<std::string_view> find_invalid_field_key_for_type(
+    const std::size_t _count, KeyAtFn&& _key_at) noexcept {
+  if (_count == 0) {
     return std::nullopt;
   }
   using Raw = std::remove_cvref_t<T>;
@@ -421,7 +470,7 @@ constexpr std::optional<std::string_view> find_invalid_field_doc_for_type(
     constexpr auto kRawNames = DocCheckableFieldNames<Raw>::get();
     constexpr std::size_t kN = kRawNames.size();
     if constexpr (kN == 0) {
-      return _docs[0].name;
+      return _key_at(0);
     } else {
       std::span<const FieldWireMeta> wire_meta{};
       if constexpr (has_wire_metadata_v<Raw>) {
@@ -433,11 +482,124 @@ constexpr std::optional<std::string_view> find_invalid_field_doc_for_type(
         legacy_meta = get_constexpr_field_metadata_with_fallback<Raw>();
       }
 
-      return find_invalid_field_doc_for_names(
-          _docs, kRawNames, wire_meta, legacy_meta);
+      return find_invalid_field_key_for_names(
+          _count, _key_at, kRawNames, wire_meta, legacy_meta);
     }
   }
 }
+
+/// Validates `_docs` against the reflected fields of `T` (including flattened
+/// substruct fields and wire renames from `WireMetadata<T>` / `Metadata<T>`).
+/// Returns `std::nullopt` when all entries match distinct fields of `T`;
+/// otherwise returns the first invalid (empty, unknown, or duplicate) entry
+/// name. Rejects documenting the same wire-renamed field twice under both its
+/// C++ member name and its wire name while preserving swap-safe permutations.
+template <class T>
+constexpr std::optional<std::string_view> find_invalid_field_doc_for_type(
+    const std::span<const FieldDoc> _docs) noexcept {
+  return find_invalid_field_key_for_type<T>(_docs.size(),
+                                            FieldDocSpanKeyAt{_docs});
+}
+
+template <auto _rfl_mp>
+  requires std::is_member_object_pointer_v<decltype(_rfl_mp)>
+consteval std::string_view extract_member_ptr_name() noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+  constexpr std::string_view fn = __FUNCSIG__;
+  constexpr std::size_t close_pos = fn.rfind('>');
+  constexpr std::size_t slice_end =
+      (close_pos == std::string_view::npos) ? fn.size() : close_pos;
+  constexpr std::string_view slice = fn.substr(0, slice_end);
+#else
+  constexpr std::string_view fn = __PRETTY_FUNCTION__;
+  constexpr std::string_view kAnchor = "_rfl_mp = ";
+  constexpr std::size_t anchor_pos = fn.find(kAnchor);
+  constexpr std::size_t start_pos = (anchor_pos == std::string_view::npos)
+                                        ? 0
+                                        : anchor_pos + kAnchor.size();
+  constexpr std::size_t semi_pos = fn.find(';', start_pos);
+  constexpr std::size_t bracket_pos = fn.find(']', start_pos);
+  constexpr std::size_t end_pos =
+      (semi_pos != std::string_view::npos &&
+       (bracket_pos == std::string_view::npos || semi_pos < bracket_pos))
+          ? semi_pos
+          : ((bracket_pos != std::string_view::npos) ? bracket_pos : fn.size());
+  constexpr std::string_view slice = fn.substr(start_pos, end_pos - start_pos);
+#endif
+  auto is_ident = [](const char _c) constexpr noexcept {
+    return (_c >= 'a' && _c <= 'z') || (_c >= 'A' && _c <= 'Z') ||
+           (_c >= '0' && _c <= '9') || _c == '_';
+  };
+  std::size_t end = slice.size();
+  while (end > 0 && !is_ident(slice[end - 1])) {
+    --end;
+  }
+  std::size_t start = end;
+  while (start > 0 && is_ident(slice[start - 1])) {
+    --start;
+  }
+  return slice.substr(start, end - start);
+}
+
+template <class Extra>
+concept HasAutoDocExtraFieldName =
+    requires(const Extra& _e) {
+      requires std::is_convertible_v<decltype(rfl_doc_extra_field_name(_e)),
+                                     std::string_view>;
+    } ||
+    requires(const Extra& _e) {
+      requires std::is_convertible_v<decltype(_e.name), std::string_view>;
+    } ||
+    requires(const Extra& _e) {
+      requires std::is_convertible_v<decltype(_e.wire_name), std::string_view>;
+    } ||
+    requires(const Extra& _e) {
+      requires std::is_convertible_v<decltype(_e.wireName), std::string_view>;
+    } ||
+    requires(const Extra& _e) {
+      requires std::is_convertible_v<decltype(_e.field_name), std::string_view>;
+    };
+
+template <class Extra>
+constexpr std::string_view extract_doc_extra_field_name(
+    const Extra& _e) noexcept {
+  if constexpr (requires {
+                  requires std::is_convertible_v<
+                      decltype(rfl_doc_extra_field_name(_e)), std::string_view>;
+                }) {
+    return rfl_doc_extra_field_name(_e);
+  } else if constexpr (requires {
+                         requires std::is_convertible_v<decltype(_e.name),
+                                                        std::string_view>;
+                       }) {
+    return _e.name;
+  } else if constexpr (requires {
+                         requires std::is_convertible_v<decltype(_e.wire_name),
+                                                        std::string_view>;
+                       }) {
+    return _e.wire_name;
+  } else if constexpr (requires {
+                         requires std::is_convertible_v<decltype(_e.wireName),
+                                                        std::string_view>;
+                       }) {
+    return _e.wireName;
+  } else if constexpr (requires {
+                         requires std::is_convertible_v<decltype(_e.field_name),
+                                                        std::string_view>;
+                       }) {
+    return _e.field_name;
+  } else {
+    return {};
+  }
+}
+
+template <class Extra>
+struct AutoDocExtraSpanKeyAt {
+  std::span<const Extra> items;
+  constexpr std::string_view operator()(const std::size_t _i) const noexcept {
+    return extract_doc_extra_field_name(items[_i]);
+  }
+};
 
 template <class T, class Policy>
 constexpr std::optional<std::string_view> find_invalid_catalog_doc_impl() {
@@ -488,11 +650,120 @@ constexpr void assert_valid_constexpr_catalog_docs() noexcept {
       "its C++ member name and its wire rename).");
 }
 
-// Non-constexpr trap invoked only on invalid `rfl::checked_doc<T>(...)`
-// declarations so compile-time errors work identically under `-fno-exceptions`.
+// Non-constexpr trap invoked only on invalid `rfl::checked_doc<T>(...)`,
+// `rfl::FieldKey<T>`, `rfl::checked_field_names<T>(...)`, or
+// `rfl::checked_field_entries<T>(...)` declarations so compile-time errors work
+// identically under `-fno-exceptions`.
 inline void rfl_invalid_or_duplicate_field_doc_name() noexcept {}
 
 }  // namespace internal
+
+/// Extracts the compile-time C++ member name from a pointer-to-data-member
+/// (e.g. `rfl::field_key<&MyStruct::inputKind>()` -> `"inputKind"`).
+template <auto _member_ptr>
+  requires std::is_member_object_pointer_v<decltype(_member_ptr)>
+consteval std::string_view field_key() noexcept {
+  return internal::extract_member_ptr_name<_member_ptr>();
+}
+
+/// Returns true if `_name` matches a reflected, flattened, or wire-renamed
+/// field of `T`.
+template <class T>
+constexpr bool is_valid_field_doc_name(const std::string_view _name) noexcept {
+  return !internal::find_invalid_field_key_for_type<T>(
+              1, internal::SingleNameKeyAt{_name})
+              .has_value();
+}
+
+/// Compile-time-checked field key for `T`. Fails to compile immediately if
+/// constructed with an empty or unknown field name (honoring `rfl::Flatten`,
+/// `rfl::NamedTuple`/`rfl::Readonly`, and `rfl::WireMetadata`/`rfl::Metadata`
+/// renames). Implicitly converts to `std::string_view`.
+template <class T>
+struct FieldKey {
+  std::string_view value{};
+
+  consteval FieldKey(const std::string_view _name) noexcept : value(_name) {
+    if (!is_valid_field_doc_name<T>(_name)) {
+      internal::rfl_invalid_or_duplicate_field_doc_name();
+    }
+  }
+
+  consteval FieldKey(const char* _name) noexcept
+      : FieldKey(_name ? std::string_view(_name) : std::string_view{}) {}
+
+  constexpr operator std::string_view() const noexcept { return value; }
+};
+
+/// Returns the first invalid (empty, unknown, or duplicate) field name in
+/// `_names` for `T`, or `std::nullopt` when all names match distinct fields of
+/// `T`.
+template <class T>
+constexpr std::optional<std::string_view> find_invalid_field_name(
+    const std::span<const std::string_view> _names) noexcept {
+  return internal::find_invalid_field_key_for_type<T>(
+      _names.size(), internal::StringViewSpanKeyAt{_names});
+}
+
+/// Declaration-site compile-time-checked list of field names for `T` (e.g.,
+/// hidden field lists or field subsets). Rejects empty, unknown, or duplicate
+/// field names at compile time.
+template <class T, std::size_t _n>
+consteval std::array<std::string_view, _n> checked_field_names(
+    const std::string_view (&_names)[_n]) noexcept {
+  std::array<std::string_view, _n> out{};
+  for (std::size_t i = 0; i < _n; ++i) {
+    out[i] = _names[i];
+  }
+  if (find_invalid_field_name<T>(out).has_value()) {
+    internal::rfl_invalid_or_duplicate_field_doc_name();
+  }
+  return out;
+}
+
+/// Declaration-site compile-time-checked list of extensible per-field entries
+/// for `T` using a custom field-name projection `_proj` (either a callable or a
+/// pointer-to-member such as `&MyExtra::wireName`).
+template <class T, class Entry, std::size_t _n, class Proj>
+consteval std::array<Entry, _n> checked_field_entries(
+    const Entry (&_entries)[_n], Proj _proj) noexcept {
+  std::array<Entry, _n> out{};
+  for (std::size_t i = 0; i < _n; ++i) {
+    out[i] = _entries[i];
+  }
+  const auto invalid = internal::find_invalid_field_key_for_type<T>(
+      _n, [&](const std::size_t _i) noexcept -> std::string_view {
+        if constexpr (std::is_member_object_pointer_v<Proj>) {
+          return out[_i].*_proj;
+        } else {
+          return _proj(out[_i]);
+        }
+      });
+  if (invalid.has_value()) {
+    internal::rfl_invalid_or_duplicate_field_doc_name();
+  }
+  return out;
+}
+
+/// Declaration-site compile-time-checked list of extensible per-field entries
+/// for `T`, automatically extracting the field name from
+/// `rfl_doc_extra_field_name(entry)`, `.name`, `.wire_name`, `.wireName`, or
+/// `.field_name`.
+template <class T, class Entry, std::size_t _n>
+  requires internal::HasAutoDocExtraFieldName<Entry>
+consteval std::array<Entry, _n> checked_field_entries(
+    const Entry (&_entries)[_n]) noexcept {
+  std::array<Entry, _n> out{};
+  for (std::size_t i = 0; i < _n; ++i) {
+    out[i] = _entries[i];
+  }
+  if (internal::find_invalid_field_key_for_type<T>(
+          _n, internal::AutoDocExtraSpanKeyAt<Entry>{out})
+          .has_value()) {
+    internal::rfl_invalid_or_duplicate_field_doc_name();
+  }
+  return out;
+}
 
 /// Declaration-site compile-time-checked field documentation bundle. Fails to
 /// compile immediately if any `FieldDoc::name` is empty, does not match a
