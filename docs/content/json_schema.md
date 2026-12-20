@@ -440,3 +440,20 @@ struct rfl::Documentation<AudioTracks, MyCatalog> {
 
 - **ODR safety & zero runtime leakage:** Runtime TUs never include `<rfl/Documentation.hpp>` or `my_docs.hpp`, and runtime parser headers bridge to `<rfl/Documentation.hpp>` through a forward-only hook without including it. Exporter TUs pass `rfl::CatalogDocs<MyCatalog>` (or `rfl::CatalogDocsOnly<MyCatalog>`), instantiating distinct template specializations and requiring `MyCatalog` to be complete at the point of use.
 - **Public documentation & wire-metadata queries:** `rfl::wire_metadata<T>()`, `rfl::wire_struct_default_if_missing_v<T>`, `rfl::field_docs<T, Policy>()`, `rfl::constexpr_field_docs<T, Policy>()`, `rfl::constexpr_field_doc<T, Policy>(index, wire_name, raw_name)`, `rfl::struct_doc<T, Policy>()`, `rfl::constexpr_struct_description<T, Policy>()`, `rfl::find_field_doc(...)`, `rfl::validate_field_docs<T, Policy>()`, `rfl::field_docs_are_valid_v<T, Policy>`, and `rfl::find_invalid_field_doc<T, Policy>()`.
+
+## Opt-in unqualified schema names (`rfl::UnqualifiedSchemaNames`)
+
+By default, `rfl::json::to_schema` emits namespace-qualified sanitized `$defs` keys (such as `my__ns__ExportConfig`) unless `rfl::SchemaName<T>` is specialized explicitly. To infer clean unqualified identifiers (`ExportConfig`) for plain non-template named structs and reflected enums without repeating `rfl::SchemaName<T>` on every DTO, pass the opt-in marker processor `rfl::UnqualifiedSchemaNames` (`<rfl/UnqualifiedSchemaNames.hpp>` / `<rfl/SchemaName.hpp>`):
+
+```cpp
+const auto schema = rfl::json::to_schema<my::ns::ExportConfig,
+                                         rfl::UnqualifiedSchemaNames>();
+const auto documented =
+    rfl::json::to_schema<my::ns::ExportConfig, rfl::UnqualifiedSchemaNames,
+                         rfl::CatalogDocs<MyCatalog>>();
+```
+
+- **Precedence & safety:** Explicit `rfl::SchemaName<T>` always wins. Inferred names route through private per-type definition keys, so cross-namespace collisions (`ns1::Foo` and `ns2::Foo` in the same schema) fail loudly with `Duplicate schema name: Foo` until disambiguated with `rfl::SchemaName<T>`, while recursive self-references remain intact.
+- **Conservative fallback:** Templates (`Box<int>`), anonymous/local/unnamed types, projected `rfl::NamedTuple` aliases (`Partial`/`Pick`/`Omit`/`Extend`), `rfl::Readonly<T>`, and non-reflected enums do not infer unqualified names and preserve their existing behavior unless `rfl::SchemaName<T>` is specialized explicitly.
+- **Zero runtime cost:** `rfl::UnqualifiedSchemaNames` is a marker processor stripped by `Processors` and `DirectJson`.
+- **Public queries (`<rfl/SchemaName.hpp>`):** `rfl::has_schema_name_v<T>`, `rfl::schema_name<T>()`, `rfl::inferred_schema_name<T>()` (`constexpr std::string_view`), `rfl::has_inferred_schema_name_v<T>`, and `rfl::resolved_schema_name<T, Ps...>()` (returning the exact `$defs` name published under `Ps...`, or empty for inline-only types without explicit `rfl::SchemaName<T>`).
