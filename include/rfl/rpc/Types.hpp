@@ -413,12 +413,25 @@ class ChunkSink {
   explicit ChunkSink(raw_emit_fn _emit) : emit_(std::move(_emit)) {}
 
   /// Emits a single chunk element in its own Chunk frame.
-  void emit(const ChunkType& _chunk) const {
+  /// Qt-safe alternative when Qt's `emit` keyword macro is active.
+  void send(const ChunkType& _chunk) const {
     std::vector<json::Raw> batch;
     batch.push_back(
         json::Raw::from_trusted_string(json::write<WirePs...>(_chunk)));
     emit_(std::move(batch));
   }
+
+#ifdef emit
+#pragma push_macro("emit")
+#undef emit
+#define RFL_RESTORE_EMIT_MACRO_
+#endif
+  /// Emits a single chunk element in its own Chunk frame.
+  void emit(const ChunkType& _chunk) const { send(_chunk); }
+#ifdef RFL_RESTORE_EMIT_MACRO_
+#undef RFL_RESTORE_EMIT_MACRO_
+#pragma pop_macro("emit")
+#endif
 
   /// Emits a non-empty batch of chunk elements in one Chunk frame.
   void emit_batch(const std::vector<ChunkType>& _chunks) const {
