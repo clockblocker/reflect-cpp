@@ -5,11 +5,11 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
-#include <variant>
 
 #include "../StringLiteral.hpp"
 #include "Types.hpp"
@@ -32,76 +32,296 @@ struct TypedResultDisabledErrCtor {};
 /// Move-friendly typed outcome (`T` value or `E` domain error) suitable for
 /// typed RPC handlers and domain helper functions.
 ///
-/// Uses `std::get_if` exclusively so it compiles cleanly under
-/// `-fno-exceptions -fno-rtti`. When `T` matches `EmptyTag` (default
-/// `rfl::Nothing`), default construction (`return {};`) produces a success
-/// outcome.
+/// Backed by a direct tagged union (`union { T value_; E error_; }; bool
+/// has_value_;`) rather than `std::variant`, avoiding `std::__do_visit`
+/// indirect dispatch tables, enabling SROA, preserving triviality when `T` and
+/// `E` are trivial, and compiling cleanly under `-fno-exceptions -fno-rtti`.
+/// When `T` matches `EmptyTag` (default `rfl::Nothing`), default construction
+/// (`return {};`) produces a success outcome.
 template <class T, class E, class EmptyTag = Nothing>
 class TypedResult {
+  static constexpr bool kTrivDtor =
+      std::is_trivially_destructible_v<T> &&
+      std::is_trivially_destructible_v<E>;
+  static constexpr bool kTrivCopyCtor =
+      std::is_trivially_copy_constructible_v<T> &&
+      std::is_trivially_copy_constructible_v<E>;
+  static constexpr bool kTrivMoveCtor =
+      std::is_trivially_move_constructible_v<T> &&
+      std::is_trivially_move_constructible_v<E>;
+  static constexpr bool kCopyCtor =
+      std::is_copy_constructible_v<T> && std::is_copy_constructible_v<E>;
+  static constexpr bool kMoveCtor =
+      std::is_move_constructible_v<T> && std::is_move_constructible_v<E>;
+  static constexpr bool kCopyAssign =
+      kCopyCtor && std::is_copy_assignable_v<T> &&
+      std::is_copy_assignable_v<E>;
+  static constexpr bool kMoveAssign =
+      kMoveCtor && std::is_move_assignable_v<T> &&
+      std::is_move_assignable_v<E>;
+  static constexpr bool kTrivCopyAssign =
+      kTrivDtor && kTrivCopyCtor && std::is_trivially_copy_assignable_v<T> &&
+      std::is_trivially_copy_assignable_v<E>;
+  static constexpr bool kTrivMoveAssign =
+      kTrivDtor && kTrivMoveCtor && std::is_trivially_move_assignable_v<T> &&
+      std::is_trivially_move_assignable_v<E>;
+
  public:
   using value_type = T;
   using error_type = E;
   using empty_tag = EmptyTag;
 
-  static TypedResult ok(T _value) noexcept(
-      std::is_nothrow_move_constructible_v<T>) {
+  static TypedResult ok(const T& _value) noexcept(
+      std::is_nothrow_copy_constructible_v<T>)
+    requires std::is_copy_constructible_v<T>
+  {
+    return TypedResult(std::in_place_index<0>, _value);
+  }
+
+  static TypedResult ok(T&& _value) noexcept(
+      std::is_nothrow_move_constructible_v<T>)
+    requires std::is_move_constructible_v<T>
+  {
     return TypedResult(std::in_place_index<0>, std::move(_value));
   }
 
-  static TypedResult err(E _error) noexcept(
-      std::is_nothrow_move_constructible_v<E>) {
+  template <class... Args>
+    requires std::is_constructible_v<T, Args...>
+  static TypedResult ok(std::in_place_t, Args&&... _args) noexcept(
+      std::is_nothrow_constructible_v<T, Args...>) {
+    return TypedResult(std::in_place_index<0>, std::forward<Args>(_args)...);
+  }
+
+  static TypedResult err(const E& _error) noexcept(
+      std::is_nothrow_copy_constructible_v<E>)
+    requires std::is_copy_constructible_v<E>
+  {
+    return TypedResult(std::in_place_index<1>, _error);
+  }
+
+  static TypedResult err(E&& _error) noexcept(
+      std::is_nothrow_move_constructible_v<E>)
+    requires std::is_move_constructible_v<E>
+  {
     return TypedResult(std::in_place_index<1>, std::move(_error));
   }
 
-  TypedResult(std::conditional_t<std::is_same_v<T, E>,
-                                 internal::TypedResultDisabledValCtor, T>
-                  _value) noexcept(std::is_nothrow_move_constructible_v<T>)
-    requires(!std::is_same_v<T, E>)
-      : storage_(std::in_place_index<0>, std::move(_value)) {}
+  template <class... Args>
+    requires std::is_constructible_v<E, Args...>
+  static TypedResult err(std::in_place_t, Args&&... _args) noexcept(
+      std::is_nothrow_constructible_v<E, Args...>) {
+    return TypedResult(std::in_place_index<1>, std::forward<Args>(_args)...);
+  }
+
+  template <class... Args>
+    requires std::is_constructible_v<T, Args...>
+  explicit TypedResult(std::in_place_t, Args&&... _args) noexcept(
+      std::is_nothrow_constructible_v<T, Args...>)
+      : value_(std::forward<Args>(_args)...), has_value_(true) {}
+
+  template <class... Args>
+    requires std::is_constructible_v<T, Args...>
+  explicit TypedResult(std::in_place_index_t<0>, Args&&... _args) noexcept(
+      std::is_nothrow_constructible_v<T, Args...>)
+      : value_(std::forward<Args>(_args)...), has_value_(true) {}
+
+  template <class... Args>
+    requires std::is_constructible_v<E, Args...>
+  explicit TypedResult(std::in_place_index_t<1>, Args&&... _args) noexcept(
+      std::is_nothrow_constructible_v<E, Args...>)
+      : error_(std::forward<Args>(_args)...), has_value_(false) {}
+
+  TypedResult(const std::conditional_t<std::is_same_v<T, E>,
+                                       internal::TypedResultDisabledValCtor,
+                                       T>& _value) noexcept(
+      std::is_nothrow_copy_constructible_v<T>)
+    requires(!std::is_same_v<T, E> && std::is_copy_constructible_v<T>)
+      : value_(_value), has_value_(true) {}
 
   TypedResult(std::conditional_t<std::is_same_v<T, E>,
-                                 internal::TypedResultDisabledErrCtor, E>
-                  _error) noexcept(std::is_nothrow_move_constructible_v<E>)
-    requires(!std::is_same_v<T, E>)
-      : storage_(std::in_place_index<1>, std::move(_error)) {}
+                                 internal::TypedResultDisabledValCtor,
+                                 T>&& _value) noexcept(
+      std::is_nothrow_move_constructible_v<T>)
+    requires(!std::is_same_v<T, E> && std::is_move_constructible_v<T>)
+      : value_(std::move(_value)), has_value_(true) {}
+
+  TypedResult(const std::conditional_t<std::is_same_v<T, E>,
+                                       internal::TypedResultDisabledErrCtor,
+                                       E>& _error) noexcept(
+      std::is_nothrow_copy_constructible_v<E>)
+    requires(!std::is_same_v<T, E> && std::is_copy_constructible_v<E>)
+      : error_(_error), has_value_(false) {}
+
+  TypedResult(std::conditional_t<std::is_same_v<T, E>,
+                                 internal::TypedResultDisabledErrCtor,
+                                 E>&& _error) noexcept(
+      std::is_nothrow_move_constructible_v<E>)
+    requires(!std::is_same_v<T, E> && std::is_move_constructible_v<E>)
+      : error_(std::move(_error)), has_value_(false) {}
 
   TypedResult() noexcept(std::is_nothrow_default_constructible_v<T>)
     requires std::is_same_v<T, EmptyTag>
-      : storage_(std::in_place_index<0>) {}
+      : value_(), has_value_(true) {}
 
-  explicit operator bool() const noexcept { return storage_.index() == 0U; }
-  bool has_value() const noexcept { return storage_.index() == 0U; }
+  TypedResult(const TypedResult&)
+    requires(kTrivCopyCtor)
+  = default;
 
-  T& value() & noexcept { return *std::get_if<0>(&storage_); }
-  const T& value() const& noexcept { return *std::get_if<0>(&storage_); }
-  T&& value() && noexcept { return std::move(*std::get_if<0>(&storage_)); }
-  const T&& value() const&& noexcept {
-    return std::move(*std::get_if<0>(&storage_));
+  TypedResult(const TypedResult& _other) noexcept(
+      std::is_nothrow_copy_constructible_v<T> &&
+      std::is_nothrow_copy_constructible_v<E>)
+    requires(kCopyCtor && !kTrivCopyCtor)
+      : has_value_(_other.has_value_) {
+    if (has_value_) {
+      std::construct_at(std::addressof(value_), _other.value_);
+    } else {
+      std::construct_at(std::addressof(error_), _other.error_);
+    }
   }
 
-  T& operator*() & noexcept { return value(); }
-  const T& operator*() const& noexcept { return value(); }
-  T&& operator*() && noexcept { return std::move(*this).value(); }
-  const T&& operator*() const&& noexcept { return std::move(*this).value(); }
+  TypedResult(const TypedResult&)
+    requires(!kCopyCtor)
+  = delete;
 
-  T* operator->() noexcept { return std::get_if<0>(&storage_); }
-  const T* operator->() const noexcept { return std::get_if<0>(&storage_); }
+  TypedResult(TypedResult&&)
+    requires(kTrivMoveCtor)
+  = default;
 
-  E& error() & noexcept { return *std::get_if<1>(&storage_); }
-  const E& error() const& noexcept { return *std::get_if<1>(&storage_); }
-  E&& error() && noexcept { return std::move(*std::get_if<1>(&storage_)); }
-  const E&& error() const&& noexcept {
-    return std::move(*std::get_if<1>(&storage_));
+  TypedResult(TypedResult&& _other) noexcept(
+      std::is_nothrow_move_constructible_v<T> &&
+      std::is_nothrow_move_constructible_v<E>)
+    requires(kMoveCtor && !kTrivMoveCtor)
+      : has_value_(_other.has_value_) {
+    if (has_value_) {
+      std::construct_at(std::addressof(value_), std::move(_other.value_));
+    } else {
+      std::construct_at(std::addressof(error_), std::move(_other.error_));
+    }
   }
+
+  TypedResult& operator=(const TypedResult&)
+    requires(kTrivCopyAssign)
+  = default;
+
+  TypedResult& operator=(const TypedResult& _other) noexcept(
+      std::is_nothrow_copy_constructible_v<T> &&
+      std::is_nothrow_copy_constructible_v<E> &&
+      std::is_nothrow_copy_assignable_v<T> &&
+      std::is_nothrow_copy_assignable_v<E>)
+    requires(kCopyAssign && !kTrivCopyAssign)
+  {
+    if (this == &_other) {
+      return *this;
+    }
+    if (has_value_ && _other.has_value_) {
+      value_ = _other.value_;
+    } else if (!has_value_ && !_other.has_value_) {
+      error_ = _other.error_;
+    } else if (has_value_) {
+      if constexpr (std::is_nothrow_copy_constructible_v<E> ||
+                    !std::is_nothrow_move_constructible_v<E>) {
+        std::destroy_at(std::addressof(value_));
+        std::construct_at(std::addressof(error_), _other.error_);
+      } else {
+        E tmp(_other.error_);
+        std::destroy_at(std::addressof(value_));
+        std::construct_at(std::addressof(error_), std::move(tmp));
+      }
+      has_value_ = false;
+    } else {
+      if constexpr (std::is_nothrow_copy_constructible_v<T> ||
+                    !std::is_nothrow_move_constructible_v<T>) {
+        std::destroy_at(std::addressof(error_));
+        std::construct_at(std::addressof(value_), _other.value_);
+      } else {
+        T tmp(_other.value_);
+        std::destroy_at(std::addressof(error_));
+        std::construct_at(std::addressof(value_), std::move(tmp));
+      }
+      has_value_ = true;
+    }
+    return *this;
+  }
+
+  TypedResult& operator=(const TypedResult&)
+    requires(!kCopyAssign)
+  = delete;
+
+  TypedResult& operator=(TypedResult&&)
+    requires(kTrivMoveAssign)
+  = default;
+
+  TypedResult& operator=(TypedResult&& _other) noexcept(
+      std::is_nothrow_move_constructible_v<T> &&
+      std::is_nothrow_move_constructible_v<E> &&
+      std::is_nothrow_move_assignable_v<T> &&
+      std::is_nothrow_move_assignable_v<E>)
+    requires(kMoveAssign && !kTrivMoveAssign)
+  {
+    if (this == &_other) {
+      return *this;
+    }
+    if (has_value_ && _other.has_value_) {
+      value_ = std::move(_other.value_);
+    } else if (!has_value_ && !_other.has_value_) {
+      error_ = std::move(_other.error_);
+    } else if (has_value_) {
+      std::destroy_at(std::addressof(value_));
+      std::construct_at(std::addressof(error_), std::move(_other.error_));
+      has_value_ = false;
+    } else {
+      std::destroy_at(std::addressof(error_));
+      std::construct_at(std::addressof(value_), std::move(_other.value_));
+      has_value_ = true;
+    }
+    return *this;
+  }
+
+  TypedResult& operator=(TypedResult&&)
+    requires(!kMoveAssign && !kCopyAssign)
+  = delete;
+
+  ~TypedResult()
+    requires(kTrivDtor)
+  = default;
+
+  ~TypedResult() noexcept
+    requires(!kTrivDtor)
+  {
+    if (has_value_) {
+      std::destroy_at(std::addressof(value_));
+    } else {
+      std::destroy_at(std::addressof(error_));
+    }
+  }
+
+  explicit operator bool() const noexcept { return has_value_; }
+  bool has_value() const noexcept { return has_value_; }
+
+  T& value() & noexcept { return value_; }
+  const T& value() const& noexcept { return value_; }
+  T&& value() && noexcept { return std::move(value_); }
+  const T&& value() const&& noexcept { return std::move(value_); }
+
+  T& operator*() & noexcept { return value_; }
+  const T& operator*() const& noexcept { return value_; }
+  T&& operator*() && noexcept { return std::move(value_); }
+  const T&& operator*() const&& noexcept { return std::move(value_); }
+
+  T* operator->() noexcept { return std::addressof(value_); }
+  const T* operator->() const noexcept { return std::addressof(value_); }
+
+  E& error() & noexcept { return error_; }
+  const E& error() const& noexcept { return error_; }
+  E&& error() && noexcept { return std::move(error_); }
+  const E&& error() const&& noexcept { return std::move(error_); }
 
  private:
-  template <std::size_t _idx, class Arg>
-  explicit TypedResult(std::in_place_index_t<_idx> _tag, Arg&& _arg) noexcept(
-      std::is_nothrow_constructible_v<std::variant<T, E>,
-                                      std::in_place_index_t<_idx>, Arg&&>)
-      : storage_(_tag, std::forward<Arg>(_arg)) {}
-
-  std::variant<T, E> storage_;
+  union {
+    T value_;
+    E error_;
+  };
+  bool has_value_;
 };
 
 /// Returns `true` if two or more procedures in `GroupOrProc` (after flattening
@@ -314,12 +534,53 @@ consteval void wrong_context_parameter_error() {
       "parameter type does not match ExpectedContext&.");
 }
 
-template <class Proc, class ActualReturn, class ExpectedReturn>
+template <class Proc, class ActualReturn, class ExpectedOutcome,
+          class ExpectedSuccess, bool _allow_void>
 consteval void check_typed_return_type() {
   static_assert(
-      std::is_same_v<ActualReturn, ExpectedReturn>,
+      std::is_same_v<ActualReturn, ExpectedOutcome> ||
+          std::is_same_v<ActualReturn, ExpectedSuccess> ||
+          (_allow_void && std::is_void_v<ActualReturn>),
       "rfl::rpc::bind_group: typed handler for Proc returned ActualReturn, "
-      "expected ExpectedReturn.");
+      "expected ExpectedOutcome or infallible ExpectedSuccess.");
+}
+
+template <class Adapter, class Success>
+inline typename Adapter::RawResult encode_infallible_success(Success&& _val) {
+  if constexpr (requires {
+                  Adapter::template encode_success<Success>(std::move(_val));
+                }) {
+    return Adapter::template encode_success<Success>(std::move(_val));
+  } else {
+    using Expected = typename Adapter::template TypedOutcome<Success>;
+    if constexpr (requires { Expected::ok(std::move(_val)); }) {
+      return Adapter::template encode_outcome<Success>(
+          Expected::ok(std::move(_val)));
+    } else {
+      return Adapter::template encode_outcome<Success>(
+          Expected(std::move(_val)));
+    }
+  }
+}
+
+template <class Adapter, class Success>
+inline typename Adapter::RawResult encode_infallible_empty_success() {
+  if constexpr (!std::is_void_v<Success> &&
+                requires {
+                  Adapter::template encode_success<Success>(Success{});
+                }) {
+    return Adapter::template encode_success<Success>(Success{});
+  } else {
+    using Expected = typename Adapter::template TypedOutcome<Success>;
+    if constexpr (requires { Expected{}; }) {
+      return Adapter::template encode_outcome<Success>(Expected{});
+    } else if constexpr (requires { Expected::ok(Success{}); }) {
+      return Adapter::template encode_outcome<Success>(
+          Expected::ok(Success{}));
+    } else {
+      return Adapter::template encode_outcome<Success>(Expected(Success{}));
+    }
+  }
 }
 
 template <class Proc, class ActualReturn, class ExpectedReturn>
@@ -331,41 +592,60 @@ consteval void check_raw_return_type() {
 }
 
 template <class Proc, class Adapter, class Call, bool _has_context,
-          class... Args>
+          class MakeCtx, class... Args>
 inline typename Adapter::RawResult invoke_typed_with_diag(
-    const Call& _call, auto& _ctx_or_dummy, const Args&... _args) {
+    const Call& _call, const MakeCtx& _make_ctx, const Args&... _args) {
   using Tag = Of<Proc>;
   using Params = typename ProcedureTraits<Proc>::Payload;
   using Success = typename ProcedureTraits<Proc>::Success;
   using Expected = typename Adapter::template TypedOutcome<Success>;
   using ContextT = adapter_context_t<Adapter>;
+  using CtxRef = std::conditional_t<_has_context, ContextT, Nothing>&;
+  constexpr bool kEmptySuccess = is_adapter_empty_payload_v<Adapter, Success>;
 
-  if constexpr (_has_context && requires { _call(Tag{}, _args..., _ctx_or_dummy); }) {
-    using Actual = decltype(_call(Tag{}, _args..., _ctx_or_dummy));
-    check_typed_return_type<Proc, Actual, Expected>();
+  if constexpr (_has_context &&
+                requires(CtxRef _c) { _call(Tag{}, _args..., _c); }) {
+    using Actual = decltype(_call(Tag{}, _args..., std::declval<CtxRef>()));
+    check_typed_return_type<Proc, Actual, Expected, Success, kEmptySuccess>();
     if constexpr (std::is_same_v<Actual, Expected>) {
+      decltype(auto) ctx = _make_ctx();
       return Adapter::template encode_outcome<Success>(
-          _call(Tag{}, _args..., _ctx_or_dummy));
+          _call(Tag{}, _args..., ctx));
+    } else if constexpr (std::is_same_v<Actual, Success>) {
+      decltype(auto) ctx = _make_ctx();
+      return encode_infallible_success<Adapter, Success>(
+          _call(Tag{}, _args..., ctx));
+    } else if constexpr (kEmptySuccess && std::is_void_v<Actual>) {
+      decltype(auto) ctx = _make_ctx();
+      _call(Tag{}, _args..., ctx);
+      return encode_infallible_empty_success<Adapter, Success>();
     } else {
       return adapter_invalid_result<Adapter>();
     }
   } else if constexpr (requires { _call(Tag{}, _args...); }) {
     using Actual = decltype(_call(Tag{}, _args...));
-    check_typed_return_type<Proc, Actual, Expected>();
+    check_typed_return_type<Proc, Actual, Expected, Success, kEmptySuccess>();
     if constexpr (std::is_same_v<Actual, Expected>) {
       return Adapter::template encode_outcome<Success>(_call(Tag{}, _args...));
+    } else if constexpr (std::is_same_v<Actual, Success>) {
+      return encode_infallible_success<Adapter, Success>(
+          _call(Tag{}, _args...));
+    } else if constexpr (kEmptySuccess && std::is_void_v<Actual>) {
+      _call(Tag{}, _args...);
+      return encode_infallible_empty_success<Adapter, Success>();
     } else {
       return adapter_invalid_result<Adapter>();
     }
   } else {
+    (void)_make_ctx;
     // Distinguish specific signature mismatches from genuinely missing handlers.
     if constexpr (sizeof...(Args) == 0U) {
       if constexpr ((_has_context &&
-                     (requires {
-                       _call(Tag{}, AnyConstRefProbe{}, _ctx_or_dummy);
+                     (requires(CtxRef _c) {
+                       _call(Tag{}, AnyConstRefProbe{}, _c);
                      } ||
-                      requires {
-                        _call(Tag{}, AnyMutRefProbe{}, _ctx_or_dummy);
+                      requires(CtxRef _c) {
+                        _call(Tag{}, AnyMutRefProbe{}, _c);
                       })) ||
                     requires { _call(Tag{}, AnyConstRefProbe{}); } ||
                     requires { _call(Tag{}, AnyMutRefProbe{}); }) {
@@ -381,16 +661,16 @@ inline typename Adapter::RawResult invoke_typed_with_diag(
       }
     } else {
       if constexpr (requires { _call(Tag{}); } ||
-                    (_has_context && requires { _call(Tag{}, _ctx_or_dummy); })) {
+                    (_has_context && requires(CtxRef _c) { _call(Tag{}, _c); })) {
         missing_payload_parameter_error<Proc, Params>();
       } else if constexpr (requires { _call(Tag{}, AnyConstRefProbe{}); } ||
                            requires { _call(Tag{}, AnyMutRefProbe{}); } ||
                            (_has_context &&
-                            (requires {
-                              _call(Tag{}, AnyConstRefProbe{}, _ctx_or_dummy);
+                            (requires(CtxRef _c) {
+                              _call(Tag{}, AnyConstRefProbe{}, _c);
                             } ||
-                             requires {
-                               _call(Tag{}, AnyMutRefProbe{}, _ctx_or_dummy);
+                             requires(CtxRef _c) {
+                               _call(Tag{}, AnyMutRefProbe{}, _c);
                              }))) {
         wrong_payload_parameter_error<Proc, Params>();
       } else if constexpr (_has_context &&
@@ -440,7 +720,7 @@ typename Adapter::RawResult dispatch_bound_with_session(
     constexpr bool kHasContext = !std::is_void_v<ContextT>;
     constexpr bool kEmpty = is_adapter_empty_payload_v<Adapter, Params>;
 
-    auto make_ctx = [&]() {
+    auto make_ctx = [&]() -> decltype(auto) {
       if constexpr (kHasContext) {
         return Adapter::make_context(_request, _session);
       } else {
@@ -449,16 +729,15 @@ typename Adapter::RawResult dispatch_bound_with_session(
     };
 
     if constexpr (kEmpty) {
-      auto ctx = make_ctx();
-      return invoke_typed_with_diag<Proc, Adapter, Call, kHasContext>(call, ctx);
+      return invoke_typed_with_diag<Proc, Adapter, Call, kHasContext>(
+          call, make_ctx);
     } else {
       auto parsed = Adapter::template parse_params<Params>(_request);
       if (!parsed) [[unlikely]] {
         return Adapter::encode_parse_error(_request, parsed.error());
       }
-      auto ctx = make_ctx();
       return invoke_typed_with_diag<Proc, Adapter, Call, kHasContext>(
-          call, ctx, *parsed);
+          call, make_ctx, *parsed);
     }
   }
 }
@@ -485,7 +764,7 @@ typename Adapter::RawResult dispatch_bound_no_session(
     constexpr bool kHasContext = !std::is_void_v<ContextT>;
     constexpr bool kEmpty = is_adapter_empty_payload_v<Adapter, Params>;
 
-    auto make_ctx = [&]() {
+    auto make_ctx = [&]() -> decltype(auto) {
       if constexpr (kHasContext) {
         return Adapter::make_context(_request);
       } else {
@@ -494,16 +773,15 @@ typename Adapter::RawResult dispatch_bound_no_session(
     };
 
     if constexpr (kEmpty) {
-      auto ctx = make_ctx();
-      return invoke_typed_with_diag<Proc, Adapter, Call, kHasContext>(call, ctx);
+      return invoke_typed_with_diag<Proc, Adapter, Call, kHasContext>(
+          call, make_ctx);
     } else {
       auto parsed = Adapter::template parse_params<Params>(_request);
       if (!parsed) [[unlikely]] {
         return Adapter::encode_parse_error(_request, parsed.error());
       }
-      auto ctx = make_ctx();
       return invoke_typed_with_diag<Proc, Adapter, Call, kHasContext>(
-          call, ctx, *parsed);
+          call, make_ctx, *parsed);
     }
   }
 }

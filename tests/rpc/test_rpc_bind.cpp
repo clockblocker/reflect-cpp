@@ -521,4 +521,522 @@ TEST(rpc_bind, bind_router_registers_group_in_single_call) {
   EXPECT_NE(r_err->find(R"("NotFoundErr")"), std::string::npos);
 }
 
+// ---------------------------------------------------------------------------
+// Tagged-Union TypedResult Traits, Move Accounting & Lifecycle Tests
+// ---------------------------------------------------------------------------
+
+struct NonAssignableVal {
+  const int x;
+};
+
+struct OnlyCopyableVal {
+  int x = 0;
+  OnlyCopyableVal(int _x) : x(_x) {}
+  OnlyCopyableVal(const OnlyCopyableVal&) = default;
+  OnlyCopyableVal(OnlyCopyableVal&&) = delete;
+  OnlyCopyableVal& operator=(const OnlyCopyableVal&) = default;
+  OnlyCopyableVal& operator=(OnlyCopyableVal&&) = delete;
+};
+
+struct NoDefaultVal {
+  int x;
+  explicit NoDefaultVal(int _x) : x(_x) {}
+};
+
+struct NoDefaultErr {
+  int code;
+  explicit NoDefaultErr(int _code) : code(_code) {}
+};
+
+// Triviality & special-member preservation
+using TrivResult = rfl::rpc::TypedResult<int, int>;
+static_assert(std::is_trivially_destructible_v<TrivResult>);
+static_assert(std::is_trivially_copy_constructible_v<TrivResult>);
+static_assert(std::is_trivially_move_constructible_v<TrivResult>);
+static_assert(std::is_trivially_copy_assignable_v<TrivResult>);
+static_assert(std::is_trivially_move_assignable_v<TrivResult>);
+static_assert(std::is_trivially_copyable_v<TrivResult>);
+static_assert(std::is_nothrow_move_constructible_v<TrivResult>);
+
+using MoveOnlyResult = rfl::rpc::TypedResult<std::unique_ptr<int>, CustomError>;
+static_assert(!std::is_copy_constructible_v<MoveOnlyResult>);
+static_assert(!std::is_copy_assignable_v<MoveOnlyResult>);
+static_assert(std::is_move_constructible_v<MoveOnlyResult>);
+static_assert(std::is_move_assignable_v<MoveOnlyResult>);
+static_assert(std::is_nothrow_move_constructible_v<MoveOnlyResult>);
+
+using NonAssignResult = rfl::rpc::TypedResult<NonAssignableVal, int>;
+static_assert(std::is_trivially_copy_constructible_v<NonAssignResult>);
+static_assert(std::is_trivially_move_constructible_v<NonAssignResult>);
+static_assert(std::is_trivially_copyable_v<NonAssignResult>);
+static_assert(!std::is_copy_assignable_v<NonAssignResult>);
+static_assert(!std::is_move_assignable_v<NonAssignResult>);
+
+using OnlyCopyResult = rfl::rpc::TypedResult<OnlyCopyableVal, int>;
+static_assert(std::is_copy_constructible_v<OnlyCopyResult>);
+static_assert(std::is_move_constructible_v<OnlyCopyResult>);  // falls back to copy
+
+struct LifetimeStats {
+  int ctors = 0;
+  int copies = 0;
+  int moves = 0;
+  int copy_assigns = 0;
+  int move_assigns = 0;
+  int dtors = 0;
+  int live = 0;
+  bool throw_on_copy = false;
+
+  void reset() { *this = LifetimeStats{}; }
+};
+
+template <int _tag>
+struct Tracked {
+  static inline LifetimeStats stats{};
+  int id = 0;
+
+  explicit Tracked(int _id) : id(_id) {
+    ++stats.ctors;
+    ++stats.live;
+  }
+
+  Tracked(const Tracked& _other) : id(_other.id) {
+#if defined(__cpp_exceptions)
+    if (stats.throw_on_copy) {
+      throw 123;
+    }
+#endif
+    ++stats.copies;
+    ++stats.live;
+  }
+
+  Tracked(Tracked&& _other) noexcept : id(_other.id) {
+    _other.id = -1;
+    ++stats.moves;
+    ++stats.live;
+  }
+
+  Tracked& operator=(const Tracked& _other) {
+#if defined(__cpp_exceptions)
+    if (stats.throw_on_copy) {
+      throw 123;
+    }
+#endif
+    id = _other.id;
+    ++stats.copy_assigns;
+    return *this;
+  }
+
+  Tracked& operator=(Tracked&& _other) noexcept {
+    id = _other.id;
+    _other.id = -1;
+    ++stats.move_assigns;
+    return *this;
+  }
+
+  ~Tracked() {
+    ++stats.dtors;
+    --stats.live;
+  }
+};
+
+using TrackedVal = Tracked<0>;
+using TrackedErr = Tracked<1>;
+using TrackedRes = rfl::rpc::TypedResult<TrackedVal, TrackedErr>;
+
+static TrackedRes make_implicit_rvalue_val(int _v) { return TrackedVal(_v); }
+static TrackedRes make_in_place_val(int _v) {
+  return TrackedRes::ok(std::in_place, _v);
+}
+static TrackedRes make_in_place_err(int _e) {
+  return TrackedRes::err(std::in_place, _e);
+}
+static CustomOutcome<PingResponse> make_brace_init_val() {
+  return {PingResponse{"braced"}};
+}
+
+TEST(rpc_bind, typed_result_move_counts_and_in_place) {
+  // 1. in_place factories construct directly with 0 copies and 0 moves
+  TrackedVal::stats.reset();
+  TrackedErr::stats.reset();
+  {
+    auto ok = make_in_place_val(42);
+    ASSERT_TRUE(ok.has_value());
+    EXPECT_EQ(ok->id, 42);
+    EXPECT_EQ(TrackedVal::stats.ctors, 1);
+    EXPECT_EQ(TrackedVal::stats.copies, 0);
+    EXPECT_EQ(TrackedVal::stats.moves, 0);
+    EXPECT_EQ(TrackedVal::stats.live, 1);
+
+    auto err = make_in_place_err(99);
+    ASSERT_FALSE(err.has_value());
+    EXPECT_EQ(err.error().id, 99);
+    EXPECT_EQ(TrackedErr::stats.ctors, 1);
+    EXPECT_EQ(TrackedErr::stats.copies, 0);
+    EXPECT_EQ(TrackedErr::stats.moves, 0);
+    EXPECT_EQ(TrackedErr::stats.live, 1);
+  }
+  EXPECT_EQ(TrackedVal::stats.live, 0);
+  EXPECT_EQ(TrackedErr::stats.live, 0);
+
+  // 2. Implicit return of rvalue T performs 1 move (not 2) and 0 copies
+  TrackedVal::stats.reset();
+  {
+    auto ok = make_implicit_rvalue_val(7);
+    ASSERT_TRUE(ok.has_value());
+    EXPECT_EQ(ok.value().id, 7);
+    EXPECT_EQ(TrackedVal::stats.ctors, 1);
+    EXPECT_EQ(TrackedVal::stats.copies, 0);
+    EXPECT_EQ(TrackedVal::stats.moves, 1);
+  }
+  EXPECT_EQ(TrackedVal::stats.live, 0);
+
+  // 3. ok(T&&) / err(E&&) perform 1 move and 0 copies
+  TrackedVal::stats.reset();
+  TrackedErr::stats.reset();
+  {
+    auto ok = TrackedRes::ok(TrackedVal(11));
+    EXPECT_EQ(ok->id, 11);
+    EXPECT_EQ(TrackedVal::stats.copies, 0);
+    EXPECT_EQ(TrackedVal::stats.moves, 1);
+
+    auto err = TrackedRes::err(TrackedErr(22));
+    EXPECT_EQ(err.error().id, 22);
+    EXPECT_EQ(TrackedErr::stats.copies, 0);
+    EXPECT_EQ(TrackedErr::stats.moves, 1);
+  }
+  EXPECT_EQ(TrackedVal::stats.live, 0);
+  EXPECT_EQ(TrackedErr::stats.live, 0);
+
+  // 4. ok(const T&) / err(const E&) perform 1 copy and 0 moves
+  TrackedVal::stats.reset();
+  TrackedErr::stats.reset();
+  {
+    const TrackedVal v(33);
+    const TrackedErr e(44);
+    auto ok = TrackedRes::ok(v);
+    auto err = TrackedRes::err(e);
+    EXPECT_EQ(ok->id, 33);
+    EXPECT_EQ(err.error().id, 44);
+    EXPECT_EQ(TrackedVal::stats.copies, 1);
+    EXPECT_EQ(TrackedVal::stats.moves, 0);
+    EXPECT_EQ(TrackedErr::stats.copies, 1);
+    EXPECT_EQ(TrackedErr::stats.moves, 0);
+  }
+  EXPECT_EQ(TrackedVal::stats.live, 0);
+  EXPECT_EQ(TrackedErr::stats.live, 0);
+
+  // 5. Same T and E via in_place / in_place_index, brace-init, NoDefault, OnlyCopyable
+  rfl::rpc::TypedResult<int, int> ip_val(std::in_place, 5);
+  rfl::rpc::TypedResult<int, int> ip0(std::in_place_index<0>, 6);
+  rfl::rpc::TypedResult<int, int> ip1(std::in_place_index<1>, 7);
+  EXPECT_TRUE(ip_val.has_value() && *ip_val == 5);
+  EXPECT_TRUE(ip0.has_value() && *ip0 == 6);
+  EXPECT_FALSE(ip1.has_value());
+  EXPECT_EQ(ip1.error(), 7);
+
+  auto braced = make_brace_init_val();
+  ASSERT_TRUE(braced.has_value());
+  EXPECT_EQ(braced->pong, "braced");
+  auto braced_ok = CustomOutcome<PingResponse>::ok({"braced2"});
+  EXPECT_EQ(braced_ok->pong, "braced2");
+
+  rfl::rpc::TypedResult<NoDefaultVal, NoDefaultErr> nd_ok(std::in_place, 12);
+  rfl::rpc::TypedResult<NoDefaultVal, NoDefaultErr> nd_err(
+      std::in_place_index<1>, 34);
+  EXPECT_EQ(nd_ok->x, 12);
+  EXPECT_EQ(nd_err.error().code, 34);
+
+  OnlyCopyResult oc1(OnlyCopyableVal(88));
+  OnlyCopyResult oc2(std::move(oc1));
+  EXPECT_EQ(oc2->x, 88);
+}
+
+TEST(rpc_bind, typed_result_copy_and_move_assignment_all_transitions) {
+  TrackedVal::stats.reset();
+  TrackedErr::stats.reset();
+  {
+    auto v1 = TrackedRes::ok(std::in_place, 1);
+    auto v2 = TrackedRes::ok(std::in_place, 2);
+    auto e1 = TrackedRes::err(std::in_place, 10);
+    auto e2 = TrackedRes::err(std::in_place, 20);
+
+    // Copy transitions: val->val, val->err, err->err, err->val
+    v1 = v2;
+    ASSERT_TRUE(v1.has_value());
+    EXPECT_EQ(v1->id, 2);
+
+    v1 = e1;
+    ASSERT_FALSE(v1.has_value());
+    EXPECT_EQ(v1.error().id, 10);
+
+    v1 = e2;
+    ASSERT_FALSE(v1.has_value());
+    EXPECT_EQ(v1.error().id, 20);
+
+    v1 = v2;
+    ASSERT_TRUE(v1.has_value());
+    EXPECT_EQ(v1->id, 2);
+
+    // Self copy-assignment (both value and error states)
+    auto& v1_ref = v1;
+    v1 = v1_ref;
+    ASSERT_TRUE(v1.has_value());
+    EXPECT_EQ(v1->id, 2);
+    auto& e1_ref = e1;
+    e1 = e1_ref;
+    ASSERT_FALSE(e1.has_value());
+    EXPECT_EQ(e1.error().id, 10);
+
+    // Move transitions: val->val, val->err, err->err, err->val
+    auto mv_a = TrackedRes::ok(std::in_place, 100);
+    auto mv_b = TrackedRes::ok(std::in_place, 200);
+    auto me_a = TrackedRes::err(std::in_place, 300);
+    auto me_b = TrackedRes::err(std::in_place, 400);
+
+    mv_a = std::move(mv_b);
+    ASSERT_TRUE(mv_a.has_value());
+    EXPECT_EQ(mv_a->id, 200);
+
+    mv_a = std::move(me_a);
+    ASSERT_FALSE(mv_a.has_value());
+    EXPECT_EQ(mv_a.error().id, 300);
+
+    mv_a = std::move(me_b);
+    ASSERT_FALSE(mv_a.has_value());
+    EXPECT_EQ(mv_a.error().id, 400);
+
+    mv_a = TrackedRes::ok(std::in_place, 500);
+    ASSERT_TRUE(mv_a.has_value());
+    EXPECT_EQ(mv_a->id, 500);
+
+    // Self move-assignment
+    auto& mv_a_ref = mv_a;
+    mv_a = std::move(mv_a_ref);
+    ASSERT_TRUE(mv_a.has_value());
+    EXPECT_EQ(mv_a->id, 500);
+  }
+  EXPECT_EQ(TrackedVal::stats.live, 0);
+  EXPECT_EQ(TrackedErr::stats.live, 0);
+
+#if defined(__cpp_exceptions)
+  // Strong exception safety when cross-state copy-assignment throws
+  TrackedVal::stats.reset();
+  TrackedErr::stats.reset();
+  {
+    auto dst = TrackedRes::ok(std::in_place, 77);
+    const auto src_err = TrackedRes::err(std::in_place, 88);
+    TrackedErr::stats.throw_on_copy = true;
+    EXPECT_THROW(dst = src_err, int);
+    TrackedErr::stats.throw_on_copy = false;
+    ASSERT_TRUE(dst.has_value());
+    EXPECT_EQ(dst->id, 77);
+  }
+  EXPECT_EQ(TrackedVal::stats.live, 0);
+  EXPECT_EQ(TrackedErr::stats.live, 0);
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// Lazy make_context & Infallible Direct Return Tests
+// ---------------------------------------------------------------------------
+
+struct PerfAdapter {
+  using RawRequest = CustomRawRequest;
+  using RawSession = CustomSession;
+  using RawResult = CustomRawResult;
+  using Context = CustomContext;
+  using EmptyPayload = test_rpc_bind::EmptyPayload;
+
+  template <class Success>
+  using TypedOutcome = CustomOutcome<Success>;
+
+  static inline int make_context_calls = 0;
+  static inline int encode_outcome_calls = 0;
+  static inline int encode_success_calls = 0;
+
+  static void reset_counters() {
+    make_context_calls = 0;
+    encode_outcome_calls = 0;
+    encode_success_calls = 0;
+  }
+
+  static Context make_context(const RawRequest& _req,
+                              const RawSession& _session) noexcept {
+    ++make_context_calls;
+    return Context{_session, _req.trace_id};
+  }
+
+  template <class Params>
+  static rfl::Result<Params> parse_params(const RawRequest& _req) {
+    const std::string_view src =
+        _req.has_body ? std::string_view(_req.body) : std::string_view("{}");
+    return rfl::json::read<Params>(src);
+  }
+
+  static RawResult encode_parse_error(const RawRequest&,
+                                      const rfl::Error& _err) {
+    return RawResult{400, {}, _err.what()};
+  }
+
+  template <class Success>
+  static RawResult encode_success(Success&& _val) {
+    ++encode_success_calls;
+    if constexpr (std::is_same_v<Success, EmptyPayload>) {
+      return RawResult{200, "DIRECT_EMPTY", {}};
+    } else {
+      return RawResult{200, "DIRECT:" + rfl::json::write(_val), {}};
+    }
+  }
+
+  template <class Success>
+  static RawResult encode_outcome(TypedOutcome<Success>&& _outcome) {
+    ++encode_outcome_calls;
+    if (!_outcome) {
+      return RawResult{_outcome.error().code, {},
+                       std::move(_outcome).error().message};
+    }
+    if constexpr (std::is_same_v<Success, EmptyPayload>) {
+      return RawResult{200, "OUTCOME_EMPTY", {}};
+    } else {
+      return RawResult{200, "OUTCOME:" + rfl::json::write(*_outcome), {}};
+    }
+  }
+};
+
+using InfalliblePingProc =
+    rfl::rpc::Procedure<"InfalliblePing", EmptyPayload, PingResponse>;
+using InfallibleVoidProc =
+    rfl::rpc::Procedure<"InfallibleVoid", SetGainRequest, EmptyPayload>;
+using InfallibleCtxValProc =
+    rfl::rpc::Procedure<"InfallibleCtxVal", GetGainRequest, GetGainResponse>;
+using InfallibleCtxVoidProc =
+    rfl::rpc::Procedure<"InfallibleCtxVoid", EmptyPayload, EmptyPayload>;
+using FallibleNoCtxProc =
+    rfl::rpc::Procedure<"FallibleNoCtx", GetGainRequest, GetGainResponse>;
+
+static int g_void_calls = 0;
+
+static PingResponse HandlePerf(rfl::rpc::Of<InfalliblePingProc>) {
+  return PingResponse{.pong = "fast"};
+}
+
+static void HandlePerf(rfl::rpc::Of<InfallibleVoidProc>,
+                       const SetGainRequest&) {
+  ++g_void_calls;
+}
+
+static GetGainResponse HandlePerf(rfl::rpc::Of<InfallibleCtxValProc>,
+                                  const GetGainRequest&,
+                                  CustomContext& _ctx) {
+  return GetGainResponse{.gain_db = static_cast<double>(_ctx.trace_id)};
+}
+
+static void HandlePerf(rfl::rpc::Of<InfallibleCtxVoidProc>,
+                       CustomContext& _ctx) {
+  g_void_calls += _ctx.trace_id;
+}
+
+static CustomOutcome<GetGainResponse> HandlePerf(
+    rfl::rpc::Of<FallibleNoCtxProc>, const GetGainRequest& _req) {
+  if (_req.channel.empty()) {
+    return CustomError{400, "empty"};
+  }
+  return GetGainResponse{.gain_db = 9.0};
+}
+
+// Fallback infallible handlers on MinimalAdapter (no encode_success method)
+static PingResponse HandleMinimalInfallible(
+    rfl::rpc::Of<PlainHealthCheck>) {
+  return PingResponse{.pong = "fallback-ok"};
+}
+
+static void HandleMinimalInfallible(rfl::rpc::Of<MinimalNoopProc>) {
+  ++g_void_calls;
+}
+
+TEST(rpc_bind, bind_group_lazy_context_and_infallible_direct_returns) {
+  struct PerfGroup {
+    using Procedures [[maybe_unused]] =
+        rfl::rpc::Group<InfalliblePingProc, InfallibleVoidProc,
+                        InfallibleCtxValProc, InfallibleCtxVoidProc,
+                        FallibleNoCtxProc>;
+  };
+
+  const auto table = rfl::rpc::bind_group<PerfGroup, PerfAdapter>(
+      RFL_RPC_OVERLOAD_SET(HandlePerf));
+  const CustomSession sess{.user = "bob"};
+  g_void_calls = 0;
+
+  // 1. Infallible value return without Context&: make_context NOT called, encode_success IS called
+  PerfAdapter::reset_counters();
+  {
+    const auto res = table.find("InfalliblePing")(CustomRawRequest{}, sess);
+    EXPECT_EQ(res.status, 200);
+    EXPECT_EQ(res.body, R"(DIRECT:{"pong":"fast"})");
+    EXPECT_EQ(PerfAdapter::make_context_calls, 0);
+    EXPECT_EQ(PerfAdapter::encode_success_calls, 1);
+    EXPECT_EQ(PerfAdapter::encode_outcome_calls, 0);
+  }
+
+  // 2. Infallible void return without Context&: make_context NOT called, encode_success IS called
+  PerfAdapter::reset_counters();
+  {
+    const auto res = table.find("InfallibleVoid")(
+        CustomRawRequest{R"({"channel":"ch1","gain_db":1.0})", true, 5}, sess);
+    EXPECT_EQ(res.status, 200);
+    EXPECT_EQ(res.body, "DIRECT_EMPTY");
+    EXPECT_EQ(g_void_calls, 1);
+    EXPECT_EQ(PerfAdapter::make_context_calls, 0);
+    EXPECT_EQ(PerfAdapter::encode_success_calls, 1);
+    EXPECT_EQ(PerfAdapter::encode_outcome_calls, 0);
+  }
+
+  // 3. Infallible value return WITH Context&: make_context called once, encode_success called
+  PerfAdapter::reset_counters();
+  {
+    const auto res = table.find("InfallibleCtxVal")(
+        CustomRawRequest{R"({"channel":"ch1"})", true, 12}, sess);
+    EXPECT_EQ(res.status, 200);
+    EXPECT_EQ(res.body, R"(DIRECT:{"gain_db":12.0})");
+    EXPECT_EQ(PerfAdapter::make_context_calls, 1);
+    EXPECT_EQ(PerfAdapter::encode_success_calls, 1);
+    EXPECT_EQ(PerfAdapter::encode_outcome_calls, 0);
+  }
+
+  // 4. Infallible void return WITH Context&: make_context called once, encode_success called
+  PerfAdapter::reset_counters();
+  {
+    const auto res = table.find("InfallibleCtxVoid")(
+        CustomRawRequest{{}, false, 7}, sess);
+    EXPECT_EQ(res.status, 200);
+    EXPECT_EQ(res.body, "DIRECT_EMPTY");
+    EXPECT_EQ(g_void_calls, 8);
+    EXPECT_EQ(PerfAdapter::make_context_calls, 1);
+    EXPECT_EQ(PerfAdapter::encode_success_calls, 1);
+    EXPECT_EQ(PerfAdapter::encode_outcome_calls, 0);
+  }
+
+  // 5. Fallible outcome return without Context&: make_context NOT called, encode_outcome called
+  PerfAdapter::reset_counters();
+  {
+    const auto res = table.find("FallibleNoCtx")(
+        CustomRawRequest{R"({"channel":"ch1"})", true, 3}, sess);
+    EXPECT_EQ(res.status, 200);
+    EXPECT_EQ(res.body, R"(OUTCOME:{"gain_db":9.0})");
+    EXPECT_EQ(PerfAdapter::make_context_calls, 0);
+    EXPECT_EQ(PerfAdapter::encode_success_calls, 0);
+    EXPECT_EQ(PerfAdapter::encode_outcome_calls, 1);
+  }
+
+  // 6. Fallback to encode_outcome when Adapter omits encode_success
+  using MinimalInfGroup = rfl::rpc::Group<PlainHealthCheck, MinimalNoopProc>;
+  const auto min_table =
+      rfl::rpc::bind_procedures<MinimalInfGroup, MinimalAdapter>(
+          RFL_RPC_OVERLOAD_SET(HandleMinimalInfallible));
+  EXPECT_EQ(min_table.find("PlainHealthCheck")("{}"),
+            R"({"pong":"fallback-ok"})");
+  EXPECT_EQ(min_table.find("Noop")("{}"), "OK");
+  EXPECT_EQ(g_void_calls, 9);
+}
+
 }  // namespace test_rpc_bind
