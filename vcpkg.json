@@ -40,6 +40,10 @@
         {
           "name": "simdjson",
           "version>=": "3.9.3"
+        },
+        {
+          "name": "yyjson",
+          "version>=": "0.12.0"
         }
       ]
     },
@@ -125,13 +129,8 @@
       ]
     },
     "json": {
-      "description": "Enable JSON support",
-      "dependencies": [
-        {
-          "name": "yyjson",
-          "version>=": "0.12.0"
-        }
-      ]
+      "description": "Enable JSON support (built-in zero-dependency engine)",
+      "dependencies": []
     },
     "msgpack": {
       "description": "Enable msgpack support",

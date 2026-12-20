@@ -18,7 +18,7 @@ namespace rfl {
 /// aborts immediately on the first unexpected key with zero DOM allocation
 /// without scanning or validating syntax/trailing bytes after that key on the
 /// default (`flag == 0`) direct JSON fast path for eligible root structs
-/// (DOM/fallback paths, non-zero `yyjson` flags, and non-JSON formats still
+/// (DOM/fallback paths, non-zero `ReadFlag`s, and non-JSON formats still
 /// validate the full document).
 ///
 /// This is useful both for strict schema validation and for speculative

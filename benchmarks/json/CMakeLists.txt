@@ -3,15 +3,18 @@ project(reflect-cpp-json-benchmarks LANGUAGES CXX)
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 
 add_executable(
-    reflect-cpp-json-benchmarks 
+    reflect-cpp-json-benchmarks
     ${SOURCES}
 )
 target_precompile_headers(reflect-cpp-json-benchmarks PRIVATE [["rfl.hpp"]] <iostream> <string> <functional>)
 
 target_include_directories(reflect-cpp-json-benchmarks SYSTEM PRIVATE "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include")
 
+find_package(yyjson CONFIG REQUIRED)
+
 target_link_libraries(
     reflect-cpp-json-benchmarks
-    PRIVATE 
+    PRIVATE
     reflectcpp
+    yyjson::yyjson
 )

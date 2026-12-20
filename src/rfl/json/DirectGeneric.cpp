@@ -36,8 +36,8 @@ struct DirectGenericCtx {
 };
 
 /// Fused JSON number scanner for rfl::Generic: produces `int64_t` for exact
-/// integers in [INT64_MIN, INT64_MAX] (including `-0` -> `int64_t{0}` matching
-/// yyjson) and `double` for fractional/exponential/out-of-i64-range numbers.
+/// integers in [INT64_MIN, INT64_MAX] (including bare `-0` -> `int64_t{0}`)
+/// and `double` for fractional/exponential/out-of-i64-range numbers.
 RFL_ALWAYS_INLINE const char* scan_generic_number(const char* p,
                                                   const char* const _end,
                                                   Generic& _out) noexcept {
@@ -53,8 +53,17 @@ RFL_ALWAYS_INLINE const char* scan_generic_number(const char* p,
   }
   const unsigned d0 =
       static_cast<unsigned>(static_cast<unsigned char>(*p) - '0');
-  if (d0 > 9U) [[unlikely]]
+  if (d0 > 9U) [[unlikely]] {
+    if (direct_reader_allow_inf_nan_flag()) {
+      double dv = 0.0;
+      const char* nxt = finish_scan_f64_fail_cold(start, _end, false, dv);
+      if (nxt) {
+        _out.get().emplace<double>(dv);
+        return nxt;
+      }
+    }
     return nullptr;
+  }
   ++p;
 
   if (d0 == 0U) {
@@ -136,6 +145,132 @@ const char* read_generic_array(const char* p, const char* const _end,
                                Generic::Array& _arr, const int _depth,
                                DirectGenericCtx& _ctx);
 
+/// Iterative arbitrary-depth fallback for `rfl::Generic` when nesting reaches
+/// `kGenericMaxDepth` (prevents stack overflow while supporting arbitrary
+/// valid RFC 8259 depth without any secondary parser).
+RFL_COLD const char* read_generic_iterative(const char* p,
+                                            const char* const _end,
+                                            Generic& _root) {
+  struct Frame {
+    bool is_obj;
+    std::string pending_key;
+    std::vector<std::pair<std::string, Generic>> obj_items;
+    Generic::Array arr_items;
+  };
+  std::vector<Frame> stack;
+  stack.reserve(64);
+
+  auto attach = [&](Generic&& _v) {
+    if (stack.empty()) {
+      _root = std::move(_v);
+    } else if (stack.back().is_obj) {
+      stack.back().obj_items.emplace_back(std::move(stack.back().pending_key),
+                                          std::move(_v));
+      stack.back().pending_key.clear();
+    } else {
+      stack.back().arr_items.push_back(std::move(_v));
+    }
+  };
+
+  auto read_key = [&](std::string& _key) -> bool {
+    if (p >= _end || *p != '"') return false;
+    p = scan_string_into_fast(p, _end, _key);
+    if (!p) return false;
+    p = skip_ws_fast(p, _end);
+    if (p >= _end || *p != ':') return false;
+    ++p;
+    return true;
+  };
+
+  for (;;) {
+    p = skip_ws_fast(p, _end);
+    if (p >= _end) return nullptr;
+    const char c = *p;
+    if (c == '{') {
+      p = skip_ws_fast(p + 1, _end);
+      if (p >= _end) return nullptr;
+      if (*p == '}') {
+        ++p;
+        Generic empty_obj;
+        empty_obj.get().emplace<Generic::Object>();
+        attach(std::move(empty_obj));
+      } else {
+        stack.push_back(Frame{true, {}, {}, {}});
+        if (!read_key(stack.back().pending_key)) return nullptr;
+        continue;
+      }
+    } else if (c == '[') {
+      p = skip_ws_fast(p + 1, _end);
+      if (p >= _end) return nullptr;
+      if (*p == ']') {
+        ++p;
+        Generic empty_arr;
+        empty_arr.get().emplace<Generic::Array>();
+        attach(std::move(empty_arr));
+      } else {
+        stack.push_back(Frame{false, {}, {}, {}});
+        continue;
+      }
+    } else {
+      Generic val;
+      if (c == '"') {
+        auto& s = val.get().emplace<std::string>();
+        p = scan_string_into_fast(p, _end, s);
+      } else if (c == 't' && static_cast<std::size_t>(_end - p) >= 4 &&
+                 std::memcmp(p, "true", 4) == 0) {
+        val.get().emplace<bool>(true);
+        p += 4;
+      } else if (c == 'f' && static_cast<std::size_t>(_end - p) >= 5 &&
+                 std::memcmp(p, "false", 5) == 0) {
+        val.get().emplace<bool>(false);
+        p += 5;
+      } else if (c == 'n' && static_cast<std::size_t>(_end - p) >= 4 &&
+                 std::memcmp(p, "null", 4) == 0) {
+        val.get().emplace<std::nullopt_t>(std::nullopt);
+        p += 4;
+      } else {
+        p = scan_generic_number(p, _end, val);
+      }
+      if (!p) return nullptr;
+      attach(std::move(val));
+    }
+
+    while (!stack.empty()) {
+      p = skip_ws_fast(p, _end);
+      if (p >= _end) return nullptr;
+      if (stack.back().is_obj) {
+        if (*p == '}') {
+          ++p;
+          Generic done;
+          auto& obj = done.get().emplace<Generic::Object>();
+          auto& items = stack.back().obj_items;
+          obj.assign_moved(items.begin(), items.end());
+          stack.pop_back();
+          attach(std::move(done));
+          continue;
+        }
+        if (*p != ',') return nullptr;
+        p = skip_ws_fast(p + 1, _end);
+        if (!read_key(stack.back().pending_key)) return nullptr;
+        break;
+      } else {
+        if (*p == ']') {
+          ++p;
+          Generic done;
+          done.get().emplace<Generic::Array>(std::move(stack.back().arr_items));
+          stack.pop_back();
+          attach(std::move(done));
+          continue;
+        }
+        if (*p != ',') return nullptr;
+        ++p;
+        break;
+      }
+    }
+    if (stack.empty()) return p;
+  }
+}
+
 RFL_ALWAYS_INLINE const char* read_generic_value_inline(
     const char* p, const char* const _end, Generic& _out, const int _depth,
     DirectGenericCtx& _ctx) {
@@ -157,14 +292,14 @@ RFL_ALWAYS_INLINE const char* read_generic_value_inline(
   }
   if (c == '{') {
     if (_depth >= kGenericMaxDepth) [[unlikely]] {
-      return signal_direct_bailout();
+      return read_generic_iterative(p, _end, _out);
     }
     auto& obj = _out.get().emplace<Generic::Object>();
     return read_generic_object(p + 1, _end, obj, _depth + 1, _ctx);
   }
   if (c == '[') {
     if (_depth >= kGenericMaxDepth) [[unlikely]] {
-      return signal_direct_bailout();
+      return read_generic_iterative(p, _end, _out);
     }
     auto& arr = _out.get().emplace<Generic::Array>();
     return read_generic_array(p + 1, _end, arr, _depth + 1, _ctx);
@@ -191,7 +326,9 @@ RFL_ALWAYS_INLINE const char* read_generic_value_inline(
       _out.get().emplace<std::nullopt_t>(std::nullopt);
       return p + 4;
     }
-    return nullptr;
+    return direct_reader_allow_inf_nan_flag()
+               ? scan_generic_number(p, _end, _out)
+               : nullptr;
   }
   return scan_generic_number(p, _end, _out);
 }
@@ -483,8 +620,11 @@ const char* stream_read_generic_value(const char* _p, const char* _end,
   return read_generic_value_inline(_p, _end, _out, _depth, ctx);
 }
 
-bool try_read_generic_direct(const std::string_view _json_str, Generic& _out) {
-  DirectBailoutGuard bailout_guard(false);
+namespace {
+
+bool try_read_generic_direct_impl(const std::string_view _json_str,
+                                  Generic& _out, const bool _strict_inf_nan) {
+  DirectRootStateGuard root_guard(_strict_inf_nan);
   const char* const end = _json_str.data() + _json_str.size();
   const char* p = stream_read_generic_value(_json_str.data(), end, _out, 0);
   if (!p) [[unlikely]] {
@@ -492,6 +632,36 @@ bool try_read_generic_direct(const std::string_view _json_str, Generic& _out) {
   }
   p = skip_ws_fast(p, end);
   return p == end;
+}
+
+}  // namespace
+
+bool try_read_generic_direct(const std::string_view _json_str, Generic& _out) {
+  return try_read_generic_direct_impl(_json_str, _out,
+                                      /*_strict_inf_nan=*/true);
+}
+
+Result<Generic> read_generic_direct_result(const std::string_view _json_str,
+                                           const ReadFlag _flag) {
+  std::string pre_storage;
+  std::string_view sv = _json_str;
+  std::string err_msg;
+  if (_flag & (allow_bom | allow_comments | allow_trailing_commas)) {
+    if (!preprocess_json_read_flags(_json_str, _flag, pre_storage, sv,
+                                    err_msg)) {
+      return error(std::move(err_msg));
+    }
+  }
+  DirectAllowInfNanGuard inf_guard((_flag & allow_inf_and_nan) != 0U);
+  Generic out;
+  if (try_read_generic_direct_impl(sv, out, /*_strict_inf_nan=*/false))
+      [[likely]] {
+    return Result<Generic>(std::move(out));
+  }
+  if (!validate_json_syntax_cold(sv, err_msg, _flag & allow_inf_and_nan)) {
+    return error(std::move(err_msg));
+  }
+  return error("Could not parse document: invalid JSON value");
 }
 
 void write_generic_into_buf(DirectJsonBuf& _buf, const Generic& _val) {
@@ -502,6 +672,14 @@ std::string write_generic_direct_str(const Generic& _val) {
   DirectJsonBuf buf;
   write_generic_impl(buf, _val);
   return buf.to_string();
+}
+
+std::string write_generic_direct_flags_str(const Generic& _val,
+                                           const WriteFlag _flag) {
+  DirectJsonBuf buf;
+  buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
+  write_generic_impl(buf, _val);
+  return buf.finish_flags_str(_flag);
 }
 
 void write_generic_direct_into(const Generic& _val, std::string& _out) {
@@ -522,10 +700,35 @@ void write_generic_direct_into(const Generic& _val, std::string& _out) {
   }
 }
 
+void write_generic_direct_flags_into(const Generic& _val, std::string& _out,
+                                     const WriteFlag _flag) {
+  if (_flag == 0U) [[likely]] {
+    write_generic_direct_into(_val, _out);
+    return;
+  }
+  DirectJsonBuf buf;
+  buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
+  write_generic_impl(buf, _val);
+  buf.finish_flags_into(_flag, _out);
+}
+
 void write_generic_direct_stream(const Generic& _val, std::ostream& _stream) {
   DirectJsonBuf buf;
   write_generic_impl(buf, _val);
   buf.write_to_ostream(_stream);
+}
+
+void write_generic_direct_flags_stream(const Generic& _val,
+                                       std::ostream& _stream,
+                                       const WriteFlag _flag) {
+  if (_flag == 0U) [[likely]] {
+    write_generic_direct_stream(_val, _stream);
+    return;
+  }
+  DirectJsonBuf buf;
+  buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
+  write_generic_impl(buf, _val);
+  buf.finish_flags_stream(_stream, _flag);
 }
 
 }  // namespace rfl::json::internal

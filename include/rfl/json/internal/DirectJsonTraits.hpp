@@ -31,7 +31,7 @@ struct DirectJsonLegacyHooks {
 };
 
 // ---------------------------------------------------------------------------
-// JSON-specific root eligibility (Reader-free so writer TUs skip yyjson/base64)
+// JSON-specific root eligibility (Reader-free so writer TUs skip DOM/base64)
 // ---------------------------------------------------------------------------
 
 template <bool _is_write, class T, class ProcessorsType>

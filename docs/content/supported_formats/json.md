@@ -62,7 +62,7 @@ writes directly into `buffer`'s existing storage whenever `buffer.size() >= 4096
 and `buffer` does not directly alias `obj`, avoiding both an intermediate
 staging copy and repeated reallocations. Smaller payloads, initially empty
 buffers, non-zero flags (such as `rfl::json::pretty`), and DOM fallback paths
-stage into a stack/thread-local (or `yyjson`) buffer and assign into `buffer`,
+stage into a stack/thread-local buffer and assign into `buffer`,
 preserving `buffer.capacity()` across calls whenever the serialized payload
 fits.
 

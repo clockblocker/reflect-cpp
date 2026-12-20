@@ -32,8 +32,58 @@ SOFTWARE.
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
+
+#include "rfl/internal/cold.hpp"
 
 namespace rfl {
+
+namespace {
+
+thread_local int g_generic_destroy_depth = 0;
+
+RFL_COLD void drain_generic_iterative(Generic& _root) noexcept {
+  auto is_nonempty_container = [](const Generic& _g) noexcept {
+    if (const auto* obj = std::get_if<Generic::Object>(&_g.get())) {
+      return !obj->empty();
+    }
+    if (const auto* arr = std::get_if<Generic::Array>(&_g.get())) {
+      return !arr->empty();
+    }
+    return false;
+  };
+  try {
+    std::vector<Generic> worklist;
+    auto drain_children = [&](Generic& _node) {
+      if (auto* obj = std::get_if<Generic::Object>(&_node.get())) {
+        for (auto& kv : *obj) {
+          if (is_nonempty_container(kv.second)) {
+            worklist.push_back(std::move(kv.second));
+            kv.second.get().emplace<std::nullopt_t>(std::nullopt);
+          }
+        }
+        obj->clear();
+      } else if (auto* arr = std::get_if<Generic::Array>(&_node.get())) {
+        for (auto& elem : *arr) {
+          if (is_nonempty_container(elem)) {
+            worklist.push_back(std::move(elem));
+            elem.get().emplace<std::nullopt_t>(std::nullopt);
+          }
+        }
+        arr->clear();
+      }
+    };
+    drain_children(_root);
+    while (!worklist.empty()) {
+      Generic cur = std::move(worklist.back());
+      worklist.pop_back();
+      drain_children(cur);
+    }
+  } catch (...) {
+  }
+}
+
+}  // namespace
 
 Generic::Generic() noexcept : value_(std::nullopt) {}
 
@@ -50,7 +100,25 @@ Generic::Generic(const ReflectionType& _r) : value_(from_reflection_type(_r)) {}
 Generic::Generic(ReflectionType&& _r) noexcept
     : value_(from_reflection_type(std::move(_r))) {}
 
-Generic::~Generic() = default;
+Generic::~Generic() {
+  if (const auto* obj = std::get_if<Object>(&value_)) {
+    if (obj->empty()) return;
+  } else if (const auto* arr = std::get_if<Array>(&value_)) {
+    if (arr->empty()) return;
+  } else {
+    return;
+  }
+  struct DepthGuard {
+    int& d;
+    explicit DepthGuard(int& _d) noexcept : d(_d) { ++d; }
+    ~DepthGuard() noexcept { --d; }
+  };
+  const DepthGuard guard(g_generic_destroy_depth);
+  if (guard.d >= 64) [[unlikely]] {
+    drain_generic_iterative(*this);
+  }
+  value_.emplace<std::nullopt_t>(std::nullopt);
+}
 
 Generic::VariantType Generic::from_reflection_type(
     const ReflectionType& _r) noexcept {

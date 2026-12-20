@@ -18,6 +18,7 @@
 #include "../../internal/bind_to_tuple.hpp"
 #include "../../internal/cold.hpp"
 #include "../../internal/has_reflector.hpp"
+#include "../../internal/noinline.hpp"
 #include "../../parsing/cold_errors.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
@@ -191,6 +192,51 @@ RFL_ALWAYS_INLINE Error finish_no_extra_fast_err(
 }
 
 // ---------------------------------------------------------------------------
+// Bounded O(1)-Prefix Vector Pre-Sizing Helper
+// ---------------------------------------------------------------------------
+
+/// Estimates a bounded initial capacity for arrays of small delimited elements
+/// (GeoJSON pairs, fixed tuples/arrays, small trivially-copyable structs) by
+/// scanning at most 128 bytes from `_p` (zero full-buffer rescan, zero hot-loop
+/// overhead):
+/// - Tiny arrays whose closing `_close` + `]` appears within 128 bytes reserve
+///   the exact observed element count (no wasted memory on 1..N-element arrays).
+/// - Malformed inputs lacking at least 2 closing delimiters within 128 bytes
+///   stay capped at a tiny reserve (`4`), preventing speculative allocation.
+/// - Valid larger arrays reserve up to `_max_cap`, clamped by `rem / avg_bytes`
+///   and `rem / _min_elem_bytes + 1`.
+RFL_NOINLINE inline std::size_t estimate_small_vec_init_cap(
+    const char* const _p, const char* const _end, const char _open,
+    const char _close, const std::size_t _min_elem_bytes,
+    const std::size_t _max_cap) noexcept {
+  const std::size_t rem = static_cast<std::size_t>(_end - _p);
+  if (rem == 0U || *_p != _open) [[unlikely]] {
+    return 4U;
+  }
+  const std::size_t max_possible = rem / _min_elem_bytes + 1U;
+  const std::size_t sample = rem < 128U ? rem : 128U;
+  std::size_t elems = 0U;
+  for (std::size_t k = 0U; k + 1U < sample; ++k) {
+    if (_p[k] == _close) {
+      ++elems;
+      if (_p[k + 1U] == ']') {
+        return elems < _max_cap ? elems : _max_cap;
+      }
+    }
+  }
+  if (elems < 2U) {
+    const std::size_t small_cap = (elems == 1U) ? 8U : 4U;
+    return max_possible < small_cap ? max_possible : small_cap;
+  }
+  const std::size_t avg = sample / elems;
+  const std::size_t denom = avg > _min_elem_bytes ? avg : _min_elem_bytes;
+  const std::size_t est = rem / denom + 1U;
+  std::size_t cap = est < _max_cap ? est : _max_cap;
+  if (max_possible < cap) cap = max_possible;
+  return cap > 4U ? cap : 4U;
+}
+
+// ---------------------------------------------------------------------------
 // GeoJSON Coordinate-Pair Vector Fast Loop
 // ---------------------------------------------------------------------------
 
@@ -205,26 +251,46 @@ inline constexpr bool is_direct_geojson_pair_v =
 template <class E, class A>
 RFL_ALWAYS_INLINE const char* read_geojson_pair_vector(
     const char* p, const char* const _end, std::vector<E, A>& _vec) {
-  if (_vec.capacity() == 0) _vec.reserve(16U);
+  if (_vec.capacity() == 0) {
+    _vec.reserve(estimate_small_vec_init_cap(p, _end, '[', ']', 6U, 128U));
+  }
+  if (p >= _end || *p != '[') [[unlikely]] {
+    return nullptr;
+  }
+  ++p;
   for (;;) {
-    if (p >= _end || *p != '[') [[unlikely]] {
-      return nullptr;
+    if (p < _end && static_cast<unsigned char>(*p) <= 0x20U) [[unlikely]] {
+      p = skip_ws_slow(p, _end);
     }
-    p = skip_ws_fast(p + 1, _end);
     double d0 = 0.0;
     p = scan_f64_fast(p, _end, d0);
     if (!p) [[unlikely]] {
       return nullptr;
     }
-    p = skip_ws_fast(p, _end);
-    if (p >= _end || *p != ',') [[unlikely]] {
-      return nullptr;
+    if (static_cast<std::size_t>(_end - p) >= 2U && p[0] == ',' &&
+        static_cast<unsigned char>(p[1]) > 0x20U) [[likely]] {
+      ++p;
+    } else {
+      p = skip_ws_fast(p, _end);
+      if (p >= _end || *p != ',') [[unlikely]] {
+        return nullptr;
+      }
+      p = skip_ws_fast(p + 1, _end);
     }
-    p = skip_ws_fast(p + 1, _end);
     double d1 = 0.0;
     p = scan_f64_fast(p, _end, d1);
     if (!p) [[unlikely]] {
       return nullptr;
+    }
+    if (static_cast<std::size_t>(_end - p) >= 3U && p[0] == ']' &&
+        p[1] == ',' && p[2] == '[') [[likely]] {
+      p += 3;
+      if constexpr (std::is_same_v<E, std::array<double, 2>>) {
+        _vec.push_back(std::array<double, 2>{d0, d1});
+      } else {
+        _vec.emplace_back(d0, d1);
+      }
+      continue;
     }
     p = skip_ws_fast(p, _end);
     if (p >= _end || *p != ']') [[unlikely]] {
@@ -239,6 +305,10 @@ RFL_ALWAYS_INLINE const char* read_geojson_pair_vector(
     p = skip_ws_fast(p, _end);
     if (p < _end && *p == ',') [[likely]] {
       p = skip_ws_fast(p + 1, _end);
+      if (p >= _end || *p != '[') [[unlikely]] {
+        return nullptr;
+      }
+      ++p;
       continue;
     }
     if (p < _end && *p == ']') return p + 1;

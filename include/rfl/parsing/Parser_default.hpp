@@ -216,11 +216,11 @@ struct Parser {
 
     } else if constexpr (is_duration_v<T>) {
       using U = std::remove_cvref_t<T>;
-      return ParserDuration<R, W, typename U::rep, typename U::period,
-                            ProcessorsType>::read(_r, _var);
+      return ParserDuration<R, W, U, ProcessorsType>::read(_r, _var);
 
     } else if constexpr (is_filepath_v<T>) {
-      return ParserFilepath<R, W, Processors<>>::read(_r, _var);
+      return ParserFilepath<R, W, Processors<>>::template read<
+          std::remove_cvref_t<T>>(_r, _var);
 
     } else if constexpr (is_skip_v<T>) {
       using U = std::remove_cvref_t<T>;
@@ -233,8 +233,8 @@ struct Parser {
                         ProcessorsType>::read(_r, _var);
 
     } else if constexpr (is_time_point_v<T>) {
-      return ParserTimePoint<R, W, typename std::remove_cvref_t<T>::duration,
-                             Processors<>>::read(_r, _var);
+      return ParserTimePoint<R, W, std::remove_cvref_t<T>, Processors<>>::read(
+          _r, _var);
 
     } else if constexpr (is_default_val_v<T>) {
       return ParserDefaultVal<R, W, T, ProcessorsType>::read(_r, _var);
@@ -444,8 +444,7 @@ struct Parser {
 
     } else if constexpr (is_duration_v<T>) {
       using U = std::remove_cvref_t<T>;
-      ParserDuration<R, W, typename U::rep, typename U::period,
-                     ProcessorsType>::write(_w, _var, _parent);
+      ParserDuration<R, W, U, ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (is_filepath_v<T>) {
       ParserFilepath<R, W, Processors<>>::write(_w, _var, _parent);
@@ -461,8 +460,8 @@ struct Parser {
                  ProcessorsType>::write(_w, _var, _parent);
 
     } else if constexpr (is_time_point_v<T>) {
-      ParserTimePoint<R, W, typename std::remove_cvref_t<T>::duration,
-                      Processors<>>::write(_w, _var, _parent);
+      ParserTimePoint<R, W, std::remove_cvref_t<T>, Processors<>>::write(
+          _w, _var, _parent);
 
     } else if constexpr (is_default_val_v<T>) {
       ParserDefaultVal<R, W, T, ProcessorsType>::write(_w, _var, _parent);
@@ -630,8 +629,7 @@ struct Parser {
       return ParserExpected<R, W, U, ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_duration_v<U>) {
-      return ParserDuration<R, W, typename U::rep, typename U::period,
-                            ProcessorsType>::to_schema(_definitions);
+      return ParserDuration<R, W, U, ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_filepath_v<U>) {
       return ParserFilepath<R, W, Processors<>>::to_schema(_definitions);
@@ -646,8 +644,7 @@ struct Parser {
                         ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_time_point_v<U>) {
-      return ParserTimePoint<R, W, typename U::duration,
-                             Processors<>>::to_schema(_definitions);
+      return ParserTimePoint<R, W, U, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (is_default_val_v<U>) {
       return ParserDefaultVal<R, W, U, ProcessorsType>::to_schema(_definitions);

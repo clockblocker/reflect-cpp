@@ -6,21 +6,18 @@
 #include <cstring>
 #include <iosfwd>
 #include <limits>
-#include <memory>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
 
+#include "../../Bytestring.hpp"
 #include "../../TaggedUnion.hpp"
 #include "../../Tuple.hpp"
 #include "../../Variant.hpp"
 #include "../../enums.hpp"
 #include "../../internal/DirectFieldNames.hpp"
-#include "../../internal/always_inline.hpp"
-#include "../../internal/bind_to_tuple.hpp"
 #include "../../internal/cold.hpp"
 #include "../../internal/direct/KeyHash.hpp"
 #include "../../internal/direct/StructMeta.hpp"
@@ -50,7 +47,6 @@
 #include "DirectJsonFastWriters.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
-#include "DirectJsonTraits.hpp"
 #include "stream_io.hpp"
 
 namespace rfl::json::internal {
@@ -71,7 +67,8 @@ struct DirectJsonWriter {
     auto w = Writer();
     parsing::Parser<Reader, Writer, U, ProcessorsType>::write(
         w, _v, typename ParentType::Root{});
-    const std::string s = write_doc_to_string(w.doc(), 0);
+    const std::string s = write_doc_to_string(
+        w.doc(), _buf.allow_inf_and_nan ? allow_inf_and_nan : 0U);
     _buf.append(s.data(), s.size());
   }
 
@@ -240,7 +237,8 @@ struct DirectJsonWriter {
         parsing::Parser<Reader, Writer, WrapperType, ProcessorsType>::write(
             w, wrapped, root);
       }
-      const std::string s = write_doc_to_string(w.doc(), 0);
+      const std::string s = write_doc_to_string(
+          w.doc(), _buf.allow_inf_and_nan ? allow_inf_and_nan : 0U);
       _buf.append(s.data(), s.size());
     }
   }
@@ -268,6 +266,9 @@ struct DirectJsonWriter {
       DirectJsonFastWriters<ProcessorsType>::write_bounded_val(_buf, _v);
     } else if constexpr (std::is_same_v<U, std::string>) {
       _buf.write_string(_v.data(), _v.size());
+    } else if constexpr (std::is_same_v<U, Bytestring>) {
+      const auto enc = rfl::internal::encode_base64(_v);
+      _buf.write_string(enc.data(), enc.size());
     } else if constexpr (std::is_same_v<U, Generic>) {
       write_generic_into_buf(_buf, _v);
     } else if constexpr (direct::is_optional_v<U>) {
@@ -363,7 +364,7 @@ struct DirectJsonWriter {
         const std::string* const data = _v.data();
         for (std::size_t i = 0; i < n; ++i) {
           const std::size_t slen = data[i].size();
-          if (slen > std::numeric_limits<std::size_t>::max() - 8U)
+          if (slen > (std::numeric_limits<std::size_t>::max)() - 8U)
               [[unlikely]] {
             _buf.grow(slen);
           }
@@ -424,6 +425,31 @@ struct DirectJsonWriter {
         }
         _buf.put(']');
       } else {
+        if constexpr (direct::direct_std_vector_any<E>::value) {
+          using Inner = typename direct::direct_std_vector_any<E>::elem_type;
+          constexpr std::size_t kInnerMax =
+              direct_max_serialized_bytes<Inner, ProcessorsType>();
+          if constexpr (kInnerMax > 0 && !std::is_same_v<Inner, bool>) {
+            if (!_buf.out_str_ && n > 1U) {
+              std::size_t total = 0U;
+              constexpr std::size_t kEstPerInner = (kInnerMax >> 1) + 2U;
+              constexpr std::size_t kCapElems = kMaxReserve / kEstPerInner;
+              const std::size_t scan_n = n < 4096U ? n : 4096U;
+              for (std::size_t k = 0; k < scan_n; ++k) {
+                const std::size_t sz = _v[k].size();
+                if (sz >= kCapElems - total) {
+                  total = kCapElems;
+                  break;
+                }
+                total += sz;
+              }
+              if (total > 32U) {
+                const std::size_t est = total * kEstPerInner + scan_n * 3U;
+                _buf.reserve_hint(est < kMaxReserve ? est : kMaxReserve);
+              }
+            }
+          }
+        }
         _buf.put('[');
         const E* const data = _v.data();
         write_val(_buf, data[0]);
@@ -543,6 +569,14 @@ struct DirectJsonWriter {
   }
 
   template <class T>
+  static std::string write_str_flags(const T& _obj, const WriteFlag _flag) {
+    DirectJsonBuf buf;
+    buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
+    write_val(buf, _obj);
+    return buf.finish_flags_str(_flag);
+  }
+
+  template <class T>
   static void write_into(const T& _obj, std::string& _out) {
     DirectJsonBuf buf;
     const bool direct = _out.size() >= sizeof(buf.stack_) &&
@@ -559,10 +593,28 @@ struct DirectJsonWriter {
   }
 
   template <class T>
+  static void write_into_flags(const T& _obj, std::string& _out,
+                               const WriteFlag _flag) {
+    DirectJsonBuf buf;
+    buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
+    write_val(buf, _obj);
+    buf.finish_flags_into(_flag, _out);
+  }
+
+  template <class T>
   static void write_stream(const T& _obj, std::ostream& _stream) {
     DirectJsonBuf buf;
     write_val(buf, _obj);
     buf.write_to_ostream(_stream);
+  }
+
+  template <class T>
+  static void write_stream_flags(const T& _obj, std::ostream& _stream,
+                                 const WriteFlag _flag) {
+    DirectJsonBuf buf;
+    buf.allow_inf_and_nan = (_flag & allow_inf_and_nan) != 0U;
+    write_val(buf, _obj);
+    buf.finish_flags_stream(_stream, _flag);
   }
 };
 

@@ -822,8 +822,86 @@ char* write_f64_schubfach_slow(char* _buf, const std::uint64_t _raw) noexcept {
   return write_f64_exp_inline(exp_dec, end);
 }
 
+RFL_COLD char* write_f64_non_fixed14_cold(
+    char* const _buf, const std::uint64_t _sig_dec,
+    const std::int32_t _dot_ofs) noexcept {
+  const bool pre_zero = (_dot_ofs > -6 && _dot_ofs <= 0);
+  if (pre_zero) {
+    std::memcpy(_buf, "0.000000", 8);
+  }
+  char* const dst =
+      _buf + (pre_zero ? static_cast<std::size_t>(2 - _dot_ofs) : 1U);
+  char* const num_end = write_u64_len_16_to_17_trim(_sig_dec, dst);
+  if (pre_zero) {
+    return num_end;
+  }
+  if (_dot_ofs > 0 && _dot_ofs <= 21) [[likely]] {
+    const std::int32_t written =
+        static_cast<std::int32_t>(num_end - (_buf + 1));
+    if (_dot_ofs < written) [[likely]] {
+      if (_dot_ofs <= 3) [[likely]] {
+        _buf[0] = _buf[1];
+        if (_dot_ofs >= 2) _buf[1] = _buf[2];
+        if (_dot_ofs == 3) _buf[2] = _buf[3];
+      } else if (_dot_ofs < 8) {
+        std::uint32_t a4, b4;
+        std::memcpy(&a4, _buf + 1, 4);
+        std::memcpy(&b4, _buf + 1 + (_dot_ofs - 4), 4);
+        std::memcpy(_buf, &a4, 4);
+        std::memcpy(_buf + (_dot_ofs - 4), &b4, 4);
+      } else {
+        std::uint64_t a8, b8;
+        std::memcpy(&a8, _buf + 1, 8);
+        std::memcpy(&b8, _buf + 1 + (_dot_ofs - 8), 8);
+        std::memcpy(_buf, &a8, 8);
+        std::memcpy(_buf + (_dot_ofs - 8), &b8, 8);
+      }
+      _buf[_dot_ofs] = '.';
+      return num_end;
+    }
+    for (std::int32_t i = 0; i < written; ++i) {
+      _buf[i] = _buf[i + 1];
+    }
+    std::memset(_buf + written, '0', 20);
+    _buf[_dot_ofs] = '.';
+    _buf[_dot_ofs + 1] = '0';
+    return _buf + _dot_ofs + 2;
+  }
+  char* const end = num_end - (num_end == _buf + 2 ? 1 : 0);
+  _buf[0] = _buf[1];
+  _buf[1] = '.';
+  return write_f64_exp_inline(_dot_ofs - 1, end);
+}
+
 char* write_f64_hot(char* _buf, const double _v) noexcept {
   return write_f64_raw(_buf, _v);
+}
+
+char* write_f64_pairs_chunk_hot(char* _p, const double* const _vals,
+                                const std::size_t _cnt,
+                                const bool _leading_comma) noexcept {
+  if (_cnt == 0U) [[unlikely]] {
+    return _p;
+  }
+  char* p = _p;
+  if (_leading_comma) *p++ = ',';
+  *p++ = '[';
+  for (std::size_t j = 0;;) {
+    char* next = write_f64_raw(p, _vals[j * 2U]);
+    if (!next) [[unlikely]] return nullptr;
+    p = next;
+    *p++ = ',';
+    next = write_f64_raw(p, _vals[j * 2U + 1U]);
+    if (!next) [[unlikely]] return nullptr;
+    p = next;
+    if (++j < _cnt) [[likely]] {
+      std::memcpy(p, "],[", 3);
+      p += 3;
+    } else {
+      *p++ = ']';
+      return p;
+    }
+  }
 }
 
 #if defined(__APPLE__) || defined(__unix__) || defined(__unix) || \
