@@ -40,6 +40,10 @@
         {
           "name": "simdjson",
           "version>=": "3.9.3"
+        },
+        {
+          "name": "yyjson",
+          "version>=": "0.12.0"
         }
       ]
     },

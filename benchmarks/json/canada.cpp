@@ -1,6 +1,7 @@
 #include <benchmark/benchmark.h>
 #include <rapidjson/document.h>
 #include <simdjson.h>
+#include <yyjson.h>
 
 #include <iostream>
 #include <nlohmann/json.hpp>
