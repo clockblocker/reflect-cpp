@@ -12,6 +12,10 @@ add_executable(
     ${SOURCES}
 )
 target_precompile_headers(reflect-cpp-json-tests PRIVATE [["rfl.hpp"]] <iostream> <string> <functional> <gtest/gtest.h>)
+set_source_files_properties(
+    test_validator_schema_type.cpp
+    PROPERTIES SKIP_PRECOMPILE_HEADERS ON
+)
 
 target_include_directories(reflect-cpp-json-tests SYSTEM PRIVATE "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include")
 

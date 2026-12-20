@@ -269,3 +269,27 @@ const std::string json_schema = rfl::json::to_schema<Person>(rfl::json::pretty);
 ```
 
 `rfl::Deprecated` behaves like a thin wrapper around the underlying type, just like `rfl::Description`. You can access the underlying value using `.get()`, `.value()`, `operator()()`, `operator*()`, `operator->()`, or the assignment operator.
+
+## Custom validator schema types and map size bounds
+
+- **Map / object size constraints:** `rfl::Size<rfl::Minimum<N>>`, `rfl::Size<rfl::Maximum<N>>`, and `rfl::Size<rfl::EqualTo<N>>` on `std::map<std::string, T>`, `std::unordered_map<std::string, T>`, `rfl::Object<T>`, or custom validators whose schema type is `Type::StringMap` emit JSON Schema `minProperties` and `maxProperties`.
+- **Empty `AllOf` identity:** A custom validator whose `to_schema()` returns an empty `ValidationType::AllOf{}` acts as a schema identity (preserving the underlying schema without emitting invalid `{"allOf":[]}`), and empty `AllOf{}` branches inside multi-validator `rfl::AllOf` stacks are stripped automatically.
+- **Custom base schema types (`to_schema_type`):** Custom validators (for example, validated wrappers around encoded JSON strings or dynamic payloads that restrict values to JSON objects or specific schema unions) may define a static template `to_schema_type` returning `rfl::parsing::schema::Type` to override the base schema type while still composing `to_schema()` (and single-override multi-validator `rfl::Validator<T, V1, V2, ...>` stacks). Using a dependent `SchemaType` template parameter keeps DTO headers free of `#include <rfl/parsing/schema/Type.hpp>`:
+
+```cpp
+struct StringMapPayloadConstraint {
+  static rfl::Result<std::string> validate(std::string _v) noexcept;
+
+  template <class T>
+  static rfl::parsing::schema::ValidationType to_schema() {
+    return rfl::parsing::schema::ValidationType{
+        rfl::parsing::schema::ValidationType::AllOf{}};
+  }
+
+  template <class T, class SchemaType>
+  static SchemaType to_schema_type() {
+    return SchemaType{typename SchemaType::StringMap{
+        rfl::Ref<SchemaType>::make(SchemaType{typename SchemaType::String{}})}};
+  }
+};
+```
