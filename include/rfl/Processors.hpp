@@ -56,9 +56,9 @@ auto apply_metadata_renames_nt(NTTmpl<PFs...>&& _processed) {
   if constexpr (kOffset <= kRawN) {
     static_assert(
         metadata_validate_wire_trait_names<MetaTarget>(kRawNames, kOffset),
-        "rfl::Metadata<T>::fields specifies a wire trait "
-        "(rename/default_if_missing/skip_read/skip_write) for an unknown "
-        "field name.");
+        "rfl::WireMetadata<T>::fields / rfl::Metadata<T>::fields specifies a "
+        "wire trait (rename/default_if_missing/skip_read/skip_write) for an "
+        "unknown field name.");
   }
   if constexpr (!metadata_has_field_renames_v<MetaTarget>) {
     return std::move(_processed);
@@ -95,7 +95,7 @@ auto apply_metadata_renames_nt(NTTmpl<PFs...>&& _processed) {
 template <class T, class RawNT, class ProcessedNT>
 auto apply_metadata_renames(ProcessedNT&& _processed) {
   using MetaTarget = metadata_target_t<T>;
-  if constexpr (!metadata_has_field_wire_traits_v<MetaTarget>) {
+  if constexpr (!metadata_needs_wire_processing_v<MetaTarget>) {
     return std::forward<ProcessedNT>(_processed);
   } else {
     auto owned = std::forward<ProcessedNT>(_processed);

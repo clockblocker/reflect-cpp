@@ -393,11 +393,11 @@ struct DirectFieldNames {
       direct_field_names::extract_flattened_name_views<CleanT>();
 
   static_assert(
-      !metadata_has_field_wire_traits_v<CleanT> ||
+      !metadata_needs_wire_processing_v<CleanT> ||
           metadata_validate_wire_trait_names<CleanT>(raw_views_),
-      "rfl::Metadata<T>::fields specifies a wire trait "
-      "(rename/default_if_missing/skip_read/skip_write) for an unknown "
-      "field name.");
+      "rfl::WireMetadata<T>::fields / rfl::Metadata<T>::fields specifies a "
+      "wire trait (rename/default_if_missing/skip_read/skip_write) for an "
+      "unknown field name.");
 
   static constexpr auto meta_flags_ = []() constexpr {
     if constexpr (metadata_has_wire_traits_v<CleanT>) {
