@@ -13,12 +13,13 @@
 #include <utility>
 #include <vector>
 
+#include "../../common.hpp"
 #include "../../internal/Error.hpp"
 #include "../../internal/always_inline.hpp"
 #include "../../internal/bind_to_tuple.hpp"
 #include "../../internal/cold.hpp"
+#include "../../internal/direct/KeyMatch.hpp"
 #include "../../internal/has_reflector.hpp"
-#include "../../parsing/cold_errors.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
 
@@ -28,10 +29,13 @@ namespace rfl::json::internal {
 // Zero-DOM NoExtraFields / FailFast Error Collector
 // ---------------------------------------------------------------------------
 
-struct DirectFastErrNoExtra {
-  static constexpr std::size_t kInlineViewsCap = 16U;
+struct DirectFastErrBasic {
   std::uint64_t missing_mask = 0;
-  std::string_view inline_views[kInlineViewsCap]{};
+};
+
+struct DirectFastErrNoExtra : DirectFastErrBasic {
+  static constexpr std::size_t kInlineViewsCap = 16U;
+  std::string_view inline_views[kInlineViewsCap];
   // Lazily heap-allocated ONLY on escaped keys or >16 unknown keys;
   // always nullptr on the happy path and on <=16 unescaped unknown keys.
   std::vector<std::string>* extra_keys = nullptr;
@@ -48,10 +52,8 @@ struct DirectFastErrNoExtra {
   DirectFastErrNoExtra(const DirectFastErrNoExtra&) = delete;
   DirectFastErrNoExtra& operator=(const DirectFastErrNoExtra&) = delete;
 
-  RFL_COLD static void destroy_extra_keys_cold(
-      std::vector<std::string>* const _p) noexcept {
-    delete _p;
-  }
+  RFL_API RFL_COLD static void destroy_extra_keys_cold(
+      std::vector<std::string>* _p) noexcept;
 
   RFL_ALWAYS_INLINE void record_unused_view(const std::string_view _sv) {
     if (!using_vec && view_count < kInlineViewsCap) [[likely]] {
@@ -62,133 +64,230 @@ struct DirectFastErrNoExtra {
     spill_unused_view_cold(_sv);
   }
 
-  RFL_COLD void ensure_extra_keys() {
-    if (!extra_keys) {
-      extra_keys = new std::vector<std::string>();
-      extra_keys->reserve(static_cast<std::size_t>(view_count) + 4U);
-      for (std::size_t i = 0; i < view_count; ++i) {
-        extra_keys->emplace_back(inline_views[i]);
-      }
-      using_vec = true;
-    }
-    has_unused_key = true;
-  }
-
-  RFL_COLD void spill_unused_view_cold(const std::string_view _sv) {
-    ensure_extra_keys();
-    extra_keys->emplace_back(_sv);
-  }
-
-  RFL_COLD void record_unused_owned_cold(std::string&& _key) {
-    ensure_extra_keys();
-    extra_keys->push_back(std::move(_key));
-  }
+  RFL_API RFL_COLD void ensure_extra_keys();
+  RFL_API RFL_COLD void spill_unused_view_cold(std::string_view _sv);
+  RFL_API RFL_COLD void record_unused_owned_cold(std::string&& _key);
 };
 
-template <bool _with_default>
-RFL_COLD Error finalize_no_extra_error_cold(
-    const DirectFastErrNoExtra& _fe, const std::string_view* const _names,
-    const std::size_t _n) {
-  const std::size_t key_cnt = _fe.using_vec
-                                  ? _fe.extra_keys->size()
-                                  : static_cast<std::size_t>(_fe.view_count);
-  const std::size_t miss_cnt =
-      static_cast<std::size_t>(std::popcount(_fe.missing_mask));
-  const std::size_t total = key_cnt + miss_cnt;
-  if (total == 1U && key_cnt == 1U) {
-    const std::string_view key = _fe.using_vec
-                                     ? std::string_view((*_fe.extra_keys)[0])
-                                     : _fe.inline_views[0];
-    if constexpr (_with_default) {
-      return parsing::make_unused_field_with_default_error(key);
-    } else {
-      return Error::make_lazy_unused_field(key);
-    }
-  }
+RFL_API RFL_COLD Error finalize_no_extra_error_cold(
+    const DirectFastErrNoExtra& _fe, const void* _packed_names, std::size_t _n,
+    bool _with_default);
 
-  constexpr std::size_t kErrLimit = 10U;
-  std::string what;
-  what.reserve(24U + (total < kErrLimit ? total : kErrLimit) *
-                         (_with_default ? 128U : 48U));
-  what.append("Found ");
-  what.append(std::to_string(total));
-  what.append(" errors:");
+// ---------------------------------------------------------------------------
+// Out-of-Line Shared Slow-Key Resolver & Error Wrapper (DirectJsonDiag.cpp)
+// ---------------------------------------------------------------------------
 
-  std::vector<rfl::internal::ErrorDetail> details;
-  details.reserve(total);
+using DirectReadExtraFn = const char* (*)(std::string_view _key, const char* _p,
+                                          const char* _end, void* _storage,
+                                          int _depth);
 
-  std::size_t err_idx = 0U;
-  auto append_one = [&](const std::string_view _seg, const std::string_view _p1,
-                        const std::string_view _p2) {
-    std::string msg;
-    msg.reserve(_p1.size() + _seg.size() + _p2.size());
-    msg.append(_p1);
-    msg.append(_seg);
-    msg.append(_p2);
-    if (err_idx < kErrLimit) {
-      what.push_back('\n');
-      what.append(std::to_string(err_idx + 1U));
-      what.append(") ");
-      if (msg.find('\n') == std::string::npos) [[likely]] {
-        what.append(msg);
-      } else {
-        for (const char ch : msg) {
-          if (ch == '\n')
-            what.append("\n    ");
-          else
-            what.push_back(ch);
-        }
-      }
-    }
-    ++err_idx;
-    rfl::internal::ErrorDetail det;
-    det.path.emplace_back(std::string(_seg));
-    det.message = std::move(msg);
-    details.push_back(std::move(det));
-  };
+inline constexpr std::uint8_t kDirectSlowNoExtraFields = 1U << 0;
+inline constexpr std::uint8_t kDirectSlowFailFast = 1U << 1;
 
-  constexpr std::string_view kUnusedPrefix = "Value named '";
-  constexpr std::string_view kUnusedSuffix =
-      _with_default
-          ? "' not used. Remove the rfl::NoExtraFields processor or add "
-            "rfl::ExtraFields to avoid this error message."
-          : "' not used.";
-  if (_fe.using_vec) {
-    for (const auto& k : *_fe.extra_keys) {
-      append_one(k, kUnusedPrefix, kUnusedSuffix);
-    }
-  } else {
-    for (std::size_t i = 0; i < key_cnt; ++i) {
-      append_one(_fe.inline_views[i], kUnusedPrefix, kUnusedSuffix);
-    }
-  }
+struct DirectStructSlowDesc {
+  rfl::internal::direct::StructKeyMatchDesc key_match;
+  DirectReadExtraFn read_extra;
+  std::uint8_t flags;
+};
 
-  std::uint64_t m = _fe.missing_mask;
-  while (m != 0ULL) {
-    const auto i = static_cast<std::size_t>(std::countr_zero(m));
-    m &= (m - 1ULL);
-    if (i < _n) append_one(_names[i], "Field named '", "' not found.");
-  }
+struct DirectStructSlowArgs {
+  void* storage;
+  std::uint64_t seen_lo;
+  std::uint64_t seen_hi;
+  const std::string_view* ignore_key;
+  DirectFastErrNoExtra* no_extra_out;
+  int depth;
+  bool ignored_key_seen;
+};
 
-  if (total > kErrLimit) {
-    what.append(
-        "\n...\nMore than 10 errors occurred, but I am only showing "
-        "the first 10.");
-  }
-  return Error(std::move(what), std::move(details));
+struct DirectNextFieldResult {
+  const char* p;
+  /// >= 0: unseen known field index to read;
+  /// -1: object closed ('}') cleanly;
+  /// -2: parse error (return nullptr);
+  /// -3: fast-error short-circuit (return p).
+  int idx;
+};
+
+RFL_API DirectNextFieldResult resolve_struct_key_slow(
+    const DirectStructSlowDesc& _desc, const void* _packed_names,
+    const rfl::internal::direct::StructKeyHashSlot* _hash_table, const char* _p,
+    const char* _end, DirectStructSlowArgs& _args);
+
+RFL_API RFL_COLD void wrap_definitive_field_error_if_set_cold(
+    std::string_view _field_name);
+
+RFL_API RFL_COLD void wrap_definitive_field_error_packed_if_set_cold(
+    const void* _packed_names, std::size_t _uidx);
+
+// ---------------------------------------------------------------------------
+// Table-Driven Direct JSON Struct Reader Descriptor & Driver (DirectJsonDiag.cpp)
+// ---------------------------------------------------------------------------
+
+/// Low 4 bits encode base primitive kind (0..14); bits 4..5 encode target
+/// storage mode:
+///   0x00 = InPlace (`T*`, integral writes via memcpy for alias safety)
+///   0x10 = Opt     (`std::optional<T>*`, accepts `null` -> reset)
+///   0x20 = Slot    (`std::optional<T>*`, rejects `null`; used for
+///                   non-inplace required fields and in-place `Omittable<T>`)
+///   0x30 = SlotOpt (`std::optional<std::optional<T>>*`, accepts `null` ->
+///                   emplace(nullopt))
+/// Special sentinel values:
+///   0xFD = SingleLiteral
+///   0xFE = Custom (`desc.custom_fn(p, _end, field_ptr, _depth)`, or when
+///          `desc.custom_fn == nullptr`, a built-in known-validator tag in
+///          `desc.lit_len` — eliminating per-field PIE relocations without
+///          disturbing the 0..12 primitive table switch).
+///   0xFF = Skip   (`kMetaSkipReadMask`: `skip_json_value_fast`)
+enum class DirectJsonFieldKind : std::uint8_t {
+  BaseBool = 0,
+  BaseI8 = 1,
+  BaseI16 = 2,
+  BaseI32 = 3,
+  BaseI64 = 4,
+  BaseU8 = 5,
+  BaseU16 = 6,
+  BaseU32 = 7,
+  BaseU64 = 8,
+  BaseF32 = 9,
+  BaseF64 = 10,
+  BaseString = 11,
+  BaseRaw = 12,
+  BaseNonEmptyString = 13,
+  BaseNonNegI64 = 14,
+
+  ModeInPlace = 0x00U,
+  ModeOpt = 0x10U,
+  ModeSlot = 0x20U,
+  ModeSlotOpt = 0x30U,
+
+  SingleLiteral = 0xFDU,
+  Custom = 0xFEU,
+  Skip = 0xFFU,
+};
+
+enum class DirectJsonKnownValidatorTag : std::uint8_t {
+  None = 0,
+  NonEmptyStringInPlace = 1,
+  NonEmptyStringOpt = 2,
+  NonEmptyStringSlot = 3,
+  NonEmptyStringSlotOpt = 4,
+  NonNegI64InPlace = 5,
+  NonNegI64Opt = 6,
+  NonNegI64Slot = 7,
+  NonNegI64SlotOpt = 8,
+};
+
+constexpr DirectJsonFieldKind make_json_field_kind(
+    const DirectJsonFieldKind _mode, const DirectJsonFieldKind _base) noexcept {
+  return static_cast<DirectJsonFieldKind>(static_cast<std::uint8_t>(_mode) |
+                                          static_cast<std::uint8_t>(_base));
 }
 
-template <bool _fail_fast, bool _with_default>
-RFL_ALWAYS_INLINE Error finish_no_extra_fast_err(
-    const DirectFastErrNoExtra& _fe, const std::string_view* const _names,
-    const std::size_t _n) {
-  if constexpr (_fail_fast && !_with_default) {
-    if (!_fe.using_vec) [[likely]] {
-      return Error::make_lazy_unused_field(_fe.inline_views[0]);
-    }
+using DirectJsonFieldReadFn = const char* (*)(const char* _p, const char* _end,
+                                              void* _field_ptr, int _depth);
+
+struct DirectJsonReadFieldDesc {
+  DirectJsonFieldReadFn custom_fn;
+  std::uint16_t key_off;
+  std::uint16_t key_len;
+  DirectJsonFieldKind kind;
+  std::uint8_t lit_len;
+  std::uint16_t lit_off;
+};
+
+static_assert(sizeof(DirectJsonReadFieldDesc) == 16U);
+
+constexpr DirectJsonReadFieldDesc make_json_prim_field_desc(
+    const std::uint16_t _key_off, const std::uint16_t _key_len,
+    const DirectJsonFieldKind _mode, const DirectJsonFieldKind _base) noexcept {
+  const auto m = static_cast<std::uint8_t>(_mode);
+  const auto b = static_cast<std::uint8_t>(_base);
+  if (b == static_cast<std::uint8_t>(DirectJsonFieldKind::BaseNonEmptyString)) {
+    const auto tag = static_cast<std::uint8_t>(
+        static_cast<std::uint8_t>(
+            DirectJsonKnownValidatorTag::NonEmptyStringInPlace) +
+        (m >> 4));
+    return DirectJsonReadFieldDesc{nullptr, _key_off, _key_len,
+                                   DirectJsonFieldKind::Custom, tag, 0U};
   }
-  return finalize_no_extra_error_cold<_with_default>(_fe, _names, _n);
+  if (b == static_cast<std::uint8_t>(DirectJsonFieldKind::BaseNonNegI64)) {
+    const auto tag = static_cast<std::uint8_t>(
+        static_cast<std::uint8_t>(
+            DirectJsonKnownValidatorTag::NonNegI64InPlace) +
+        (m >> 4));
+    return DirectJsonReadFieldDesc{nullptr, _key_off, _key_len,
+                                   DirectJsonFieldKind::Custom, tag, 0U};
+  }
+  return DirectJsonReadFieldDesc{nullptr, _key_off, _key_len,
+                                 make_json_field_kind(_mode, _base), 0U, 0U};
 }
+
+inline constexpr std::uint8_t kDirectPlanUseCursor = 1U << 0;
+inline constexpr std::uint8_t kDirectPlanHasOptional = 1U << 1;
+inline constexpr std::uint8_t kDirectPlanNoExtraFields = 1U << 2;
+inline constexpr std::uint8_t kDirectPlanFailFast = 1U << 3;
+inline constexpr std::uint8_t kDirectPlanEmbedNames = 1U << 4;
+
+struct DirectJsonReadStructPlan {
+  DirectStructSlowDesc slow_desc;
+  std::uint64_t required_mask;
+  std::uint16_t n_fields;
+  std::uint8_t flags;
+  std::uint8_t pad[5]{};
+};
+
+static_assert(sizeof(DirectJsonReadStructPlan) %
+                  alignof(DirectJsonReadFieldDesc) ==
+              0U);
+
+/// Single packed standard-layout COMDAT bundle holding the plan header,
+/// per-field descriptors, and `"key":` / literal byte blob contiguously so each
+/// struct emits only ONE `.data.rel.ro` COMDAT section with zero internal
+/// relocations.
+template <std::size_t _kN, std::size_t _kBlobBytes>
+struct DirectJsonReadPlanStorage {
+  DirectJsonReadStructPlan plan;
+  DirectJsonReadFieldDesc fields[_kN];
+  char key_blob[_kBlobBytes];
+};
+
+using DirectJsonReadPlanStorageSample = DirectJsonReadPlanStorage<1U, 8U>;
+static_assert(offsetof(DirectJsonReadPlanStorageSample, plan) == 0U);
+static_assert(offsetof(DirectJsonReadPlanStorageSample, fields) ==
+              sizeof(DirectJsonReadStructPlan));
+static_assert(offsetof(DirectJsonReadPlanStorageSample, key_blob) ==
+              sizeof(DirectJsonReadStructPlan) +
+                  sizeof(DirectJsonReadFieldDesc));
+
+/// Optional cold extension passed only for TaggedUnion `_ignore_key` or
+/// `kLeafStraightLine` cold fall-through resume.
+struct DirectJsonTableExt {
+  const std::string_view* ignore_key = nullptr;
+  std::uint64_t init_seen = 0ULL;
+  std::size_t init_next_idx = 0U;
+  bool has_resume = false;
+  bool init_finished = false;
+};
+
+/// Exactly 16 bytes so SysV x86-64 / AAPCS64 return it in registers (`rax:rdx`
+/// / `x0:x1`) without hidden `sret` stack traffic. Deferred fast-error state is
+/// already carried in `_fast_err_out`.
+struct DirectJsonTableReadResult {
+  const char* p;
+  std::uint64_t seen_mask;
+};
+
+static_assert(sizeof(DirectJsonTableReadResult) == 16U);
+
+RFL_API DirectJsonTableReadResult read_json_struct_table(
+    const char* _p, const char* _end, const void* _plan_bundle,
+    void* const* _field_ptrs, int _depth, DirectFastErrBasic* _fast_err_out);
+
+RFL_API DirectJsonTableReadResult read_json_struct_table_ext(
+    const char* _p, const char* _end, const void* _plan_bundle,
+    void* const* _field_ptrs, int _depth, DirectFastErrBasic* _fast_err_out,
+    const DirectJsonTableExt* _ext);
 
 // ---------------------------------------------------------------------------
 // GeoJSON Coordinate-Pair Vector Fast Loop

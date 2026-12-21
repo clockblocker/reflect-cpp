@@ -49,6 +49,137 @@ namespace rfl::json {
 
 namespace internal {
 
+namespace {
+
+inline constexpr int kMaxRawFastDepth = 1024;
+
+const char* scan_raw_canonical_string(const char* p,
+                                      const char* const _end) noexcept {
+  if (p >= _end || *p != '"') return nullptr;
+  ++p;
+  while (p < _end) {
+    p = find_json_str_special(p, _end);
+    if (p >= _end) return nullptr;
+    if (*p == '"') return p + 1;
+    if (*p == '\\') {
+      ++p;
+      if (p >= _end) return nullptr;
+      switch (*p) {
+        case '"':
+        case '\\':
+        case 'b':
+        case 'f':
+        case 'n':
+        case 'r':
+        case 't':
+          ++p;
+          continue;
+        default:
+          // `\/` and `\uXXXX` are canonicalized by `read_raw_json_slow`.
+          return nullptr;
+      }
+    }
+    // Control (< 0x20) or non-ASCII (>= 0x80): validate UTF-8 in slow path.
+    return nullptr;
+  }
+  return nullptr;
+}
+
+const char* scan_raw_canonical_fast(const char* p, const char* const _end,
+                                    const int _depth) noexcept {
+  if (p >= _end || _depth >= kMaxRawFastDepth) return nullptr;
+  const char c = *p;
+  if (c == '"') {
+    return scan_raw_canonical_string(p, _end);
+  }
+  if (c == '{') {
+    ++p;
+    if (p < _end && *p == '}') return p + 1;
+    while (p < _end) {
+      p = scan_raw_canonical_string(p, _end);
+      if (!p || p >= _end || *p != ':') return nullptr;
+      p = scan_raw_canonical_fast(p + 1, _end, _depth + 1);
+      if (!p || p >= _end) return nullptr;
+      if (*p == ',') {
+        ++p;
+        continue;
+      }
+      return *p == '}' ? p + 1 : nullptr;
+    }
+    return nullptr;
+  }
+  if (c == '[') {
+    ++p;
+    if (p < _end && *p == ']') return p + 1;
+    while (p < _end) {
+      p = scan_raw_canonical_fast(p, _end, _depth + 1);
+      if (!p || p >= _end) return nullptr;
+      if (*p == ',') {
+        ++p;
+        continue;
+      }
+      return *p == ']' ? p + 1 : nullptr;
+    }
+    return nullptr;
+  }
+  if ((c >= '0' && c <= '9') || c == '-') {
+    const char* q = p;
+    const bool neg = (*q == '-');
+    if (neg) {
+      ++q;
+      if (q >= _end) return nullptr;
+    }
+    if (*q == '0') {
+      if (neg) return nullptr;  // `-0` canonicalized by `read_raw_json_slow`
+      ++q;
+      if (q < _end && *q >= '0' && *q <= '9') return nullptr;
+    } else if (*q >= '1' && *q <= '9') {
+      const char* const digits = q++;
+      while (q < _end && *q >= '0' && *q <= '9') ++q;
+      if (static_cast<std::size_t>(q - digits) > 300U) return nullptr;
+    } else {
+      return nullptr;
+    }
+    if (q < _end && (*q == '.' || *q == 'e' || *q == 'E')) return nullptr;
+    return q;
+  }
+  if (c == 't') {
+    return (static_cast<std::size_t>(_end - p) >= 4 &&
+            std::memcmp(p, "true", 4) == 0)
+               ? p + 4
+               : nullptr;
+  }
+  if (c == 'f') {
+    return (static_cast<std::size_t>(_end - p) >= 5 &&
+            std::memcmp(p, "false", 5) == 0)
+               ? p + 5
+               : nullptr;
+  }
+  if (c == 'n') {
+    return (static_cast<std::size_t>(_end - p) >= 4 &&
+            std::memcmp(p, "null", 4) == 0)
+               ? p + 4
+               : nullptr;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+RFL_API const char* read_raw_json_slow(const char* p, const char* const _end,
+                                       std::string& _out);
+
+RFL_API const char* read_raw_json_fast(const char* const _p,
+                                       const char* const _end,
+                                       const int _depth, std::string& _out) {
+  if (const char* const q = scan_raw_canonical_fast(_p, _end, _depth))
+      [[likely]] {
+    _out.assign(_p, static_cast<std::size_t>(q - _p));
+    return q;
+  }
+  return read_raw_json_slow(_p, _end, _out);
+}
+
 RFL_API const char* read_raw_json_slow(const char* p, const char* const _end,
                                        std::string& _out) {
   if (!p || p >= _end) return nullptr;

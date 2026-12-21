@@ -151,38 +151,9 @@ struct DirectJsonBuf {
     write_double_slow(_v);
   }
 
-  RFL_ALWAYS_INLINE void write_string_body_and_close(const char* _s,
-                                                     const std::size_t _len) {
-    const std::size_t done = copy_clean_json_ascii(ptr, _s, _len);
-    ptr += done;
-    if (done == _len) [[likely]] {
-      *ptr++ = '"';
-      return;
-    }
-    write_string_slow(_s, _len, done);
-  }
+  RFL_API void write_string(const char* _s, std::size_t _len);
 
-  RFL_ALWAYS_INLINE void write_string(const char* _s, const std::size_t _len) {
-    if (_len > (std::numeric_limits<std::size_t>::max)() - 8) [[unlikely]] {
-      grow(_len);
-    }
-    ensure(_len + 2);
-    *ptr++ = '"';
-    write_string_body_and_close(_s, _len);
-  }
-
-  RFL_ALWAYS_INLINE void write_key(const std::string_view _name,
-                                   const bool _comma) {
-    const std::size_t len = _name.size();
-    if (len > (std::numeric_limits<std::size_t>::max)() - 8) [[unlikely]] {
-      grow(len);
-    }
-    ensure(len + 4);
-    if (_comma) *ptr++ = ',';
-    *ptr++ = '"';
-    write_string_body_and_close(_name.data(), len);
-    put(':');
-  }
+  RFL_API void write_key(std::string_view _name, bool _comma);
 
   RFL_ALWAYS_INLINE std::size_t size() const noexcept {
     return static_cast<std::size_t>(ptr - data);
@@ -245,6 +216,39 @@ struct DirectJsonBuf {
   RFL_API void finish_flags_stream(std::ostream& _stream,
                                    WriteFlag _flag) const;
 };
+
+using DirectJsonWriteFn = void (*)(DirectJsonBuf&, const void*);
+
+/// Out-of-line stack-buffer + string-finalization driver for outlined direct
+/// JSON writers, avoiding per-DTO 4 KiB buffer setup, `to_string()`, and
+/// exception-unwind landing pads at every `write_str<T>` call site.
+RFL_API std::string write_direct_to_string_driver(DirectJsonWriteFn _fn,
+                                                  const void* _obj);
+
+/// Shared cold fallback for direct-bound `out_str_` reuse when a flat-string
+/// struct exceeds remaining capacity or hits an escaped string spill.
+RFL_API RFL_COLD void write_direct_via_tmp_cold(DirectJsonBuf& _buf,
+                                                DirectJsonWriteFn _fn,
+                                                const void* _obj);
+
+/// Out-of-line hot SSE2/SWAR quoted clean-ASCII writer for single-ensure
+/// flat-string struct serializers. Returns `_dst + _len + 2` when all bytes are
+/// clean ASCII, or `nullptr` if escaping is needed (handled by
+/// `write_flat_str_escape_slow_cold`).
+RFL_API char* copy_quoted_clean_json_ascii(char* _dst, const char* _s,
+                                           std::size_t _len) noexcept;
+
+/// Shared cold escape slow path for single-ensure flat-string struct
+/// serializers (returns nullptr only when bound `_buf.out_str_` needs staging
+/// spill via `write_direct_via_tmp_cold`).
+RFL_API RFL_COLD char* write_flat_str_escape_slow_cold(
+    DirectJsonBuf& _buf, char* _p, const std::string& _str,
+    std::size_t _rem_fixed, std::size_t _dyn_rem, std::size_t _saved_off);
+
+/// Out-of-line JSON array writer for non-empty `std::vector<std::string>`
+/// (eliminates duplicated SSE2/SWAR string-vector loops across consumer TUs).
+RFL_API void write_string_vector(DirectJsonBuf& _buf, const std::string* _data,
+                                 std::size_t _n);
 
 }  // namespace rfl::json::internal
 
