@@ -526,3 +526,22 @@ const auto documented =
 - **Conservative fallback:** Templates (`Box<int>`), anonymous/local/unnamed types, projected `rfl::NamedTuple` aliases (`Partial`/`Pick`/`Omit`/`Extend`), `rfl::Readonly<T>`, and non-reflected enums do not infer unqualified names and preserve their existing behavior unless `rfl::SchemaName<T>` is specialized explicitly.
 - **Zero runtime cost:** `rfl::UnqualifiedSchemaNames` is a marker processor stripped by `Processors` and `DirectJson`.
 - **Public queries (`<rfl/SchemaName.hpp>`):** `rfl::has_schema_name_v<T>`, `rfl::schema_name<T>()`, `rfl::inferred_schema_name<T>()` (`constexpr std::string_view`), `rfl::has_inferred_schema_name_v<T>`, and `rfl::resolved_schema_name<T, Ps...>()` (returning the exact `$defs` name published under `Ps...`, or empty for inline-only types without explicit `rfl::SchemaName<T>`).
+
+## Typed field and wire-type introspection (`<rfl/introspect.hpp>`)
+
+For custom schema exporters, protocol catalogs, or documentation generators, `<rfl/introspect.hpp>` exposes compile-time and runtime typed field traversal and wire-type classification without relying on `rfl::internal` or re-parsing JSON Schema:
+
+- **Typed field traversal:** `rfl::for_each_field<T, Ps...>(visitor)` walks every reflected field of a struct, `rfl::NamedTuple`, `rfl::Readonly<T>`, or `rfl::Nothing` after applying processors `Ps...`, `rfl::WireMetadata<T>`, `rfl::Metadata<T>`, and documentation policies (`rfl::CatalogDocs<C>`, `rfl::CatalogDocsOnly<C>`, `rfl::MetadataDocs`, `rfl::NoDocs`). Each invocation receives a `rfl::FieldDescriptor` (inheriting from the non-templated `rfl::FieldInfo` runtime view) exposing processed wire `name`, pre-processor `raw_name`, `index`, `presence` (`rfl::FieldPresence::{Required, Optional, Omittable, DefaultVal}`), `nullable`, `skip_read`, `skip_write`, `description`, `deprecation_message`, `wire_type`, unwrapped `ValueType`, `ValidatedType`, and validator `Constraints` (plus `for_each_constraint(...)`).
+- **Public wire-type classification:** `rfl::WireTypeInfo<T>`, `rfl::WireTypeKind`, `rfl::WireTypeSummary`, `rfl::LiteralInfo<T>`, and `rfl::is_reflected_struct_v<T>` classify unwrapped wire shapes (scalars, bytes, enums, literals, arrays/fixed arrays, maps/objects, reflected structs, variants/tagged unions, `rfl::Generic`, `rfl::json::Raw`, custom `ReflectionType`/`Reflector`) with cycle-safe depth guards.
+
+```cpp
+#include <rfl/introspect.hpp>
+#include <rfl/SnakeCaseToCamelCase.hpp>
+
+rfl::for_each_field<MyRequest, rfl::SnakeCaseToCamelCase>([](const auto& fd) {
+  using ValueT = typename std::remove_cvref_t<decltype(fd)>::ValueType;
+  using Wire = rfl::WireTypeInfo<ValueT>;
+  // fd.name, fd.raw_name, fd.presence, fd.nullable, fd.wire_type,
+  // fd.description, fd.deprecation_message, fd.for_each_constraint(...)
+});
+```
