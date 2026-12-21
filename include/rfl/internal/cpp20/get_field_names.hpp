@@ -3,6 +3,7 @@
 
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
 
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -11,6 +12,7 @@
 #endif
 
 #include "../../Literal.hpp"
+#include "../StringLiteral.hpp"
 #include "../concat_literals.hpp"
 #include "../is_flatten_field.hpp"
 #include "../is_rename.hpp"
@@ -71,10 +73,7 @@ consteval auto get_field_name_str_view() {
 template <class T, auto ptr>
 consteval auto get_field_name_str_lit() {
   constexpr auto name = get_field_name_str_view<T, ptr>();
-  const auto to_str_lit = [&]<auto... Ns>(std::index_sequence<Ns...>) {
-    return StringLiteral<sizeof...(Ns) + 1>{name[Ns]...};
-  };
-  return to_str_lit(std::make_index_sequence<name.size()>{});
+  return StringLiteral<name.size() + 1>(name);
 }
 
 template <class T>

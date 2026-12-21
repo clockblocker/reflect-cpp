@@ -4,9 +4,11 @@
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
 
 #include <concepts>
+#include <string_view>
 #include <utility>
 
 #include "../../../Literal.hpp"
+#include "../../StringLiteral.hpp"
 #include "../Names.hpp"
 #include "../is_flag_enum.hpp"
 #include "enchantum.hpp"
@@ -88,16 +90,11 @@ template <enchantum::Enum EnumType>
 consteval auto get_enum_names() {
   return []<std::size_t... Is>(std::index_sequence<Is...>) {
     constexpr auto& entries = enchantum::entries<EnumType>;
-    constexpr auto to_str_lit =
-        []<std::size_t... Js>(const char* name, std::index_sequence<Js...>) {
-          return StringLiteral<sizeof...(Js) + 1>{name[Js]...};
-        };
-    return Names<EnumType,
-                 Literal<to_str_lit(
-                     entries[Is].second.data(),
-                     std::make_index_sequence<entries[Is].second.size()>{})...>,
-                 entries.size(), is_flag_enum<EnumType>,
-                 entries[Is].first...>{};
+    return Names<
+        EnumType,
+        Literal<StringLiteral<entries[Is].second.size() + 1>(std::string_view(
+            entries[Is].second.data(), entries[Is].second.size()))...>,
+        entries.size(), is_flag_enum<EnumType>, entries[Is].first...>{};
   }(std::make_index_sequence<enchantum::count<EnumType>>{});
 }
 }  // namespace rfl::internal::enums::cpp20
