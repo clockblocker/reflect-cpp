@@ -36,12 +36,7 @@ namespace internal {
 
 template <class T>
 struct AsProcedureTuple {
-  using type = std::tuple<T>;
-};
-
-template <class... Ps>
-struct AsProcedureTuple<std::tuple<Ps...>> {
-  using type = std::tuple<Ps...>;
+  using type = flatten_group_t<T>;
 };
 
 template <class Output>
