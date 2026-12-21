@@ -44,6 +44,8 @@ struct StringMapKey {
         return Reflector<Key>::to(static_cast<const ReflType&>(_name));
       } catch (const std::exception& e) {
         return error(e.what());
+      } catch (...) {
+        return error("Unknown exception while converting map key.");
       }
     } else if constexpr (std::is_enum_v<Key>) {
       return rfl::string_to_enum<Key,

@@ -1,6 +1,7 @@
 #ifndef RFL_ALLOF_HPP_
 #define RFL_ALLOF_HPP_
 
+#include <exception>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -46,6 +47,27 @@ struct AllOf {
   /// @return The value if all constraints pass, otherwise an error
   template <class T>
   static rfl::Result<T> validate(T _value) noexcept {
+    constexpr bool all_noexcept =
+        noexcept(C::validate(std::move(_value))) &&
+        (noexcept(Cs::validate(std::move(_value))) && ...) &&
+        std::is_nothrow_move_constructible_v<T> &&
+        (!std::is_move_assignable_v<T> || std::is_nothrow_move_assignable_v<T>);
+    if constexpr (all_noexcept) {
+      return validate_body(std::move(_value));
+    } else {
+      try {
+        return validate_body(std::move(_value));
+      } catch (const std::exception& e) {
+        return error(e.what());
+      } catch (...) {
+        return error("Unknown exception during validation.");
+      }
+    }
+  }
+
+ private:
+  template <class T>
+  static rfl::Result<T> validate_body(T _value) {
     if constexpr (sizeof...(Cs) == 0) {
       return C::validate(std::move(_value));
     } else if constexpr (std::is_move_assignable_v<T>) {
@@ -67,6 +89,7 @@ struct AllOf {
     }
   }
 
+ public:
   /// Converts the validator to a JSON schema type.
   /// @return A ValidationType representing all-of schema
   template <class T>
