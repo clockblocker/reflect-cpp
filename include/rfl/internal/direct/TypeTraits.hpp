@@ -832,9 +832,9 @@ RFL_ALWAYS_INLINE bool range_overlaps_out(const void* _ptr,
   const auto obj_lo = reinterpret_cast<std::uintptr_t>(std::addressof(_out));
   const auto obj_hi = obj_lo + sizeof(std::string);
   if (p_lo < obj_hi && obj_lo < p_hi) return true;
-  if (!_out.empty()) {
+  if (_out.capacity() > 0U) {
     const auto buf_lo = reinterpret_cast<std::uintptr_t>(_out.data());
-    const auto buf_hi = buf_lo + _out.size();
+    const auto buf_hi = buf_lo + _out.capacity();
     if (p_lo < buf_hi && buf_lo < p_hi) return true;
   }
   return false;
