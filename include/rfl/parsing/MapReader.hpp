@@ -5,11 +5,11 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/has_reflection_type_v.hpp"
+#include "FieldErrors.hpp"
 #include "Parser_base.hpp"
 #include "StringMapKey.hpp"
 #include "wrap_error.hpp"
@@ -30,9 +30,9 @@ class MapReader {
    *
    * @param _r The reader to use.
    * @param _map The map to write to.
-   * @param _errors The vector to collect errors in.
+   * @param _errors The error collector.
    */
-  MapReader(const R* _r, MapType* _map, std::vector<Error>* _errors)
+  MapReader(const R* _r, MapType* _map, FieldErrors<ProcessorsType>* _errors)
       : r_(_r), map_(_map), errors_(_errors) {}
 
   ~MapReader() = default;
@@ -45,6 +45,7 @@ class MapReader {
    */
   void read(const std::string_view& _name,
             const InputVarType& _var) const noexcept {
+    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
     auto res = get_pair(_name, _var);
     if (res) {
       map_->emplace(std::move(*res));
@@ -126,7 +127,7 @@ class MapReader {
   MapType* map_;
 
   /// Collects any errors we may have come across.
-  std::vector<Error>* errors_;
+  FieldErrors<ProcessorsType>* errors_;
 };
 
 }  // namespace rfl::parsing

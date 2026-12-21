@@ -8,6 +8,8 @@
 #include "../Ref.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/fail_fast_v.hpp"
+#include "FieldErrors.hpp"
 #include "MapReader.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
@@ -97,7 +99,7 @@ struct MapParser {
       }
       return map;
     } else {
-      std::vector<Error> errors;
+      FieldErrors<ProcessorsType> errors;
       const auto map_reader =
           MapReader<R, W, MapType, ProcessorsType>(&_r, &map, &errors);
       if constexpr (schemaful::IsSchemafulReader<R>) {
@@ -111,8 +113,14 @@ struct MapParser {
           return error(std::move(*err));
         }
       }
-      if (errors.size() != 0) {
-        return error(to_single_error(std::move(errors)));
+      if constexpr (internal::fail_fast_v<ProcessorsType>) {
+        if (auto err = std::move(errors).error()) {
+          return error(std::move(*err));
+        }
+      } else {
+        if (errors.size() != 0) {
+          return error(to_single_error(std::move(errors)));
+        }
       }
       return map;
     }
