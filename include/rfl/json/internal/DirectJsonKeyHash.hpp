@@ -73,6 +73,7 @@ struct DirectStructKeyLookup : direct::StructKeyTable<CleanS, CasePipeline> {
   struct KeyColonMeta {
     bool all_simple = true;
     std::size_t total_bytes = 0;
+    std::size_t min_len = 65535U;
     std::size_t max_len = 0;
     std::array<std::uint16_t, kN> off{};
     std::array<std::uint16_t, kN> len{};
@@ -85,6 +86,7 @@ struct DirectStructKeyLookup : direct::StructKeyTable<CleanS, CasePipeline> {
       if (!is_simple_json_key(Names::names_[i])) {
         m.all_simple = false;
         m.total_bytes = 0;
+        m.min_len = 0;
         m.max_len = 0;
         m.off = {};
         m.len = {};
@@ -95,33 +97,44 @@ struct DirectStructKeyLookup : direct::StructKeyTable<CleanS, CasePipeline> {
       m.off[i] = static_cast<std::uint16_t>(m.total_bytes);
       m.len[i] = static_cast<std::uint16_t>(l);
       m.total_bytes += l;
+      if (l < m.min_len) m.min_len = l;
       if (l > m.max_len) m.max_len = l;
     }
+    if (m.max_len == 0U) m.min_len = 0U;
     return m;
   }();
 
   static constexpr bool kAllSimpleKeys = kMeta.all_simple;
   static constexpr std::size_t kKeyColonTotalBytes = kMeta.total_bytes;
+  static constexpr std::size_t kMinKeyColonLen = kMeta.min_len;
   static constexpr std::size_t kMaxKeyColonLen = kMeta.max_len;
   static constexpr bool kUseCursorTable = kAllSimpleKeys &&
                                           (kKeyColonTotalBytes > 0U) &&
                                           (kKeyColonTotalBytes <= 65535U);
-  static constexpr auto kKeyColonOff = kMeta.off;
-  static constexpr auto kKeyColonLen = kMeta.len;
 
-  static constexpr auto kKeyColonBuf = []() consteval {
+  /// Single packed `.rodata` blob combining offsets, lengths, and `"key":`
+  /// bytes so each struct emits one COMDAT symbol instead of three.
+  struct PackedKeyColon {
+    std::array<std::uint16_t, kN> off{};
+    std::array<std::uint16_t, kN> len{};
     std::array<char, kUseCursorTable ? (kKeyColonTotalBytes + 8U) : 8U> buf{};
+  };
+
+  static constexpr PackedKeyColon kKeyColon = []() consteval {
+    PackedKeyColon out{};
+    out.off = kMeta.off;
+    out.len = kMeta.len;
     if constexpr (kUseCursorTable) {
       std::size_t pos = 0;
       for (std::size_t i = 0; i < kN; ++i) {
-        if (kKeyColonLen[i] == 0U) continue;
-        buf[pos++] = '"';
-        for (const char c : Names::names_[i]) buf[pos++] = c;
-        buf[pos++] = '"';
-        buf[pos++] = ':';
+        if (out.len[i] == 0U) continue;
+        out.buf[pos++] = '"';
+        for (const char c : Names::names_[i]) out.buf[pos++] = c;
+        out.buf[pos++] = '"';
+        out.buf[pos++] = ':';
       }
     }
-    return buf;
+    return out;
   }();
 };
 
