@@ -34,8 +34,10 @@ struct Validator {
   static Result<Validator> from_value(const T& _value) noexcept {
     try {
       return wrap_validated(ValidationType::validate(_value));
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(e.what());
+    } catch (...) {
+      return error("Unknown exception during validation.");
     }
   }
 
@@ -46,8 +48,10 @@ struct Validator {
   static Result<Validator> from_value(T&& _value) noexcept {
     try {
       return wrap_validated(ValidationType::validate(std::move(_value)));
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(e.what());
+    } catch (...) {
+      return error("Unknown exception during validation.");
     }
   }
 

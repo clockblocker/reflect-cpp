@@ -45,8 +45,10 @@ struct ParserSkip {
       try {
         return internal::Skip<T, _skip_serialization, _skip_deserialization>(
             std::remove_cvref_t<T>());
-      } catch (std::exception& e) {
+      } catch (const std::exception& e) {
         return error(e.what());
+      } catch (...) {
+        return error("Unknown exception while default-constructing skipped field.");
       }
     } else {
       const auto to_skip = [&](auto&& _t) {
