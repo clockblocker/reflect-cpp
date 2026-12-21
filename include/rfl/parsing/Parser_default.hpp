@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_PARSER_DEFAULT_HPP_
 #define RFL_PARSING_PARSER_DEFAULT_HPP_
 
+#include <concepts>
 #include <map>
 #include <string>
 #include <type_traits>
@@ -77,7 +78,106 @@
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "tagged_union_wrapper_no_ptr.hpp"
 
+namespace rfl {
+template <class C, class... Cs>
+struct AllOf;
+}  // namespace rfl
+
 namespace rfl::parsing {
+
+namespace validator_schema_detail {
+
+template <class V, class ReflectionType>
+concept HasSchemaTypeHook2Def =
+    requires(std::map<std::string, schema::Type>* _defs) {
+      {
+        V::template to_schema_type<ReflectionType, schema::Type>(_defs)
+      } -> std::same_as<schema::Type>;
+    };
+
+template <class V, class ReflectionType>
+concept HasSchemaTypeHook1Def =
+    requires(std::map<std::string, schema::Type>* _defs) {
+      {
+        V::template to_schema_type<ReflectionType>(_defs)
+      } -> std::same_as<schema::Type>;
+    };
+
+template <class V, class ReflectionType>
+concept HasSchemaTypeHook2 = requires {
+  {
+    V::template to_schema_type<ReflectionType, schema::Type>()
+  } -> std::same_as<schema::Type>;
+};
+
+template <class V, class ReflectionType>
+concept HasSchemaTypeHook1 = requires {
+  {
+    V::template to_schema_type<ReflectionType>()
+  } -> std::same_as<schema::Type>;
+};
+
+template <class V, class ReflectionType>
+concept HasDirectSchemaTypeHook =
+    HasSchemaTypeHook2Def<V, ReflectionType> ||
+    HasSchemaTypeHook1Def<V, ReflectionType> ||
+    HasSchemaTypeHook2<V, ReflectionType> ||
+    HasSchemaTypeHook1<V, ReflectionType>;
+
+template <class V, class ReflectionType>
+schema::Type invoke_direct_schema_type_hook(
+    std::map<std::string, schema::Type>* _definitions) {
+  if constexpr (HasSchemaTypeHook2Def<V, ReflectionType>) {
+    return V::template to_schema_type<ReflectionType, schema::Type>(
+        _definitions);
+  } else if constexpr (HasSchemaTypeHook1Def<V, ReflectionType>) {
+    return V::template to_schema_type<ReflectionType>(_definitions);
+  } else if constexpr (HasSchemaTypeHook2<V, ReflectionType>) {
+    return V::template to_schema_type<ReflectionType, schema::Type>();
+  } else {
+    return V::template to_schema_type<ReflectionType>();
+  }
+}
+
+template <class V, class ReflectionType>
+struct ValidatorSchemaTypeTraits {
+  static constexpr std::size_t count =
+      HasDirectSchemaTypeHook<V, ReflectionType> ? 1 : 0;
+
+  static schema::Type invoke(
+      std::map<std::string, schema::Type>* _definitions) {
+    return invoke_direct_schema_type_hook<V, ReflectionType>(_definitions);
+  }
+};
+
+template <class ReflectionType, class Head, class... Tail>
+schema::Type invoke_first_schema_type_hook(
+    std::map<std::string, schema::Type>* _definitions) {
+  if constexpr (ValidatorSchemaTypeTraits<Head, ReflectionType>::count > 0) {
+    return ValidatorSchemaTypeTraits<Head, ReflectionType>::invoke(
+        _definitions);
+  } else {
+    static_assert(sizeof...(Tail) > 0,
+                  "Internal error: invoke_first_schema_type_hook called with "
+                  "no matching to_schema_type() hook.");
+    return invoke_first_schema_type_hook<ReflectionType, Tail...>(_definitions);
+  }
+}
+
+template <class ReflectionType, class C, class... Cs>
+struct ValidatorSchemaTypeTraits<rfl::AllOf<C, Cs...>, ReflectionType> {
+  static constexpr std::size_t count =
+      (ValidatorSchemaTypeTraits<C, ReflectionType>::count + ... +
+       ValidatorSchemaTypeTraits<Cs, ReflectionType>::count);
+
+  static schema::Type invoke(
+      std::map<std::string, schema::Type>* _definitions) {
+    return invoke_first_schema_type_hook<ReflectionType, C, Cs...>(
+        _definitions);
+  }
+};
+
+}  // namespace validator_schema_detail
 
 template <class X>
 struct fallback_generic_reader {
@@ -818,10 +918,23 @@ struct Parser {
     using Type = schema::Type;
     using ReflectionType = std::remove_cvref_t<typename U::ReflectionType>;
     using ValidationType = std::remove_cvref_t<typename U::ValidationType>;
+    using HookTraits =
+        validator_schema_detail::ValidatorSchemaTypeTraits<ValidationType,
+                                                           ReflectionType>;
+    static_assert(
+        HookTraits::count <= 1,
+        "At most one validator in rfl::AllOf / rfl::Validator may define "
+        "to_schema_type().");
+    auto base_type = [&]() -> Type {
+      if constexpr (HookTraits::count == 1) {
+        return HookTraits::invoke(_definitions);
+      } else {
+        return Parser<R, W, ReflectionType, ProcessorsType>::to_schema(
+            _definitions);
+      }
+    }();
     return Type{Type::Validated{
-        .type_ = Ref<Type>::make(
-            Parser<R, W, ReflectionType, ProcessorsType>::to_schema(
-                _definitions)),
+        .type_ = Ref<Type>::make(std::move(base_type)),
         .validation_ = ValidationType::template to_schema<ReflectionType>()}};
   }
 
