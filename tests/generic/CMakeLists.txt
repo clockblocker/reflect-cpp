@@ -8,6 +8,19 @@ add_executable(
     ${SOURCES}
 )
 
+# These files define RFL_ENUM_RANGE_MIN / RFL_ENUM_RANGE_MAX before #include <rfl.hpp>,
+# so they must not receive a precompiled rfl.hpp or be merged into a unity batch.
+set_source_files_properties(
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_enum_range.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_enum_range_min_max.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_enum_range_size.cpp"
+    PROPERTIES
+        SKIP_PRECOMPILE_HEADERS ON
+        SKIP_UNITY_BUILD_INCLUSION ON
+)
+
+target_precompile_headers(reflect-cpp-generic-tests PRIVATE <gtest/gtest.h> <functional> <iostream> <optional> <string> <vector> [["rfl/json.hpp"]])
+
 target_include_directories(reflect-cpp-generic-tests SYSTEM PRIVATE "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include")
 
 target_link_libraries(reflect-cpp-generic-tests PRIVATE reflectcpp_tests_crt)

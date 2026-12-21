@@ -6,6 +6,8 @@
 #include "write_and_read.hpp"
 
 
+namespace test_movable {
+
 struct MoveableType {
     int x;
 
@@ -24,3 +26,5 @@ TEST(json, test_moveable) {
     write_and_read(
         moveable, R"(2)");
 }
+
+}  // namespace test_movable

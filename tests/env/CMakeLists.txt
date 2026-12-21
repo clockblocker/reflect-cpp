@@ -6,7 +6,7 @@ add_executable(
     reflect-cpp-env-tests
     ${SOURCES}
 )
-target_precompile_headers(reflect-cpp-env-tests PRIVATE [["rfl.hpp"]] <iostream> <string> <functional> <gtest/gtest.h>)
+target_precompile_headers(reflect-cpp-env-tests PRIVATE <gtest/gtest.h> <functional> <iostream> <optional> <string> <vector> [["rfl/env.hpp"]] [["rfl/json.hpp"]])
 
 target_include_directories(reflect-cpp-env-tests SYSTEM PRIVATE "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include")
 
