@@ -38,6 +38,18 @@ RFL_API char* write_f64_schubfach_slow(char* _buf, std::uint64_t _raw) noexcept;
 /// Out-of-line hot Schubfach IEEE-754 double formatter.
 RFL_API char* write_f64_hot(char* _buf, double _v) noexcept;
 
+/// Out-of-line cold helper for fixed-point dot_ofs <= 0 or >= 5 and scientific
+/// notation, keeping inline `write_f64_raw` compact for hot scalar/pair loops.
+RFL_API RFL_COLD char* write_f64_non_fixed14_cold(
+    char* _buf, std::uint64_t _sig_dec, std::int32_t _dot_ofs) noexcept;
+
+/// Out-of-line batch formatter for `[d0,d1]` coordinate pairs (`_vals` holds
+/// `2 * _cnt` doubles `[d0, d1, d0, d1, ...]`). Hoists table pointers and
+/// callee-saved registers across a chunk of pairs; returns nullptr on NaN/Inf.
+RFL_API char* write_f64_pairs_chunk_hot(char* _buf, const double* _vals,
+                                        std::size_t _cnt,
+                                        bool _leading_comma) noexcept;
+
 /// Cold exact decimal-to-double fallback (`std::from_chars` / Apple
 /// `strtod_l`). Sets `*_out_of_range = true` (when non-null) if the valid
 /// decimal token overflowed/underflowed or could not be parsed by the fallback.
@@ -239,6 +251,83 @@ inline char* write_i64_fast(char* _p, const std::int64_t _v) noexcept {
   return write_i64_inline(_p, _v);
 }
 
+RFL_ALWAYS_INLINE std::uint16_t load_digits2(const std::uint32_t _v) noexcept {
+  std::uint16_t u;
+  std::memcpy(&u, kDigits200 + static_cast<std::size_t>(_v) * 2U, 2);
+  return u;
+}
+
+/// Emits the trailing 4..12 digits (`ddee` and `ffgghhii`) of a 16/17-digit
+/// significand using packed 32/64-bit stores and trims trailing zeros.
+RFL_ALWAYS_INLINE char* write_f64_tail_digits_trim(
+    char* const _tail, const std::uint32_t _bb, const std::uint32_t _cc,
+    const std::uint32_t _ddee, const std::uint32_t _ffgghhii) noexcept {
+  if (_ffgghhii != 0U) {
+    const std::uint32_t dd = (_ddee * 5243U) >> 19;
+    const std::uint32_t ee = _ddee - dd * 100U;
+    const std::uint32_t ffgg = static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(_ffgghhii) * 109951163ULL) >> 40);
+    const std::uint32_t hhii = _ffgghhii - ffgg * 10000U;
+    const std::uint32_t ff = (ffgg * 5243U) >> 19;
+    const std::uint32_t gg = ffgg - ff * 100U;
+    if constexpr (std::endian::native == std::endian::little) {
+      const std::uint64_t mid8 =
+          static_cast<std::uint64_t>(load_digits2(dd)) |
+          (static_cast<std::uint64_t>(load_digits2(ee)) << 16) |
+          (static_cast<std::uint64_t>(load_digits2(ff)) << 32) |
+          (static_cast<std::uint64_t>(load_digits2(gg)) << 48);
+      std::memcpy(_tail, &mid8, 8);
+    } else {
+      std::memcpy(_tail + 0, kDigits200 + dd * 2U, 2);
+      std::memcpy(_tail + 2, kDigits200 + ee * 2U, 2);
+      std::memcpy(_tail + 4, kDigits200 + ff * 2U, 2);
+      std::memcpy(_tail + 6, kDigits200 + gg * 2U, 2);
+    }
+    if (hhii != 0U) {
+      const std::uint32_t hh = (hhii * 5243U) >> 19;
+      const std::uint32_t ii = hhii - hh * 100U;
+      if constexpr (std::endian::native == std::endian::little) {
+        const std::uint32_t tail4 =
+            static_cast<std::uint32_t>(load_digits2(hh)) |
+            (static_cast<std::uint32_t>(load_digits2(ii)) << 16);
+        std::memcpy(_tail + 8, &tail4, 4);
+      } else {
+        std::memcpy(_tail + 8, kDigits200 + hh * 2U, 2);
+        std::memcpy(_tail + 10, kDigits200 + ii * 2U, 2);
+      }
+      const std::uint32_t tz1 = kDecTrailingZeroTable[hh];
+      const std::uint32_t tz2 = kDecTrailingZeroTable[ii];
+      const std::uint32_t tz = ii ? tz2 : (tz1 + 2U);
+      return _tail + 12 - tz;
+    }
+    const std::uint32_t tz1 = kDecTrailingZeroTable[ff];
+    const std::uint32_t tz2 = kDecTrailingZeroTable[gg];
+    const std::uint32_t tz = gg ? tz2 : (tz1 + 2U);
+    return _tail + 8 - tz;
+  }
+  if (_ddee != 0U) {
+    const std::uint32_t dd = (_ddee * 5243U) >> 19;
+    const std::uint32_t ee = _ddee - dd * 100U;
+    if constexpr (std::endian::native == std::endian::little) {
+      const std::uint32_t mid4 =
+          static_cast<std::uint32_t>(load_digits2(dd)) |
+          (static_cast<std::uint32_t>(load_digits2(ee)) << 16);
+      std::memcpy(_tail, &mid4, 4);
+    } else {
+      std::memcpy(_tail + 0, kDigits200 + dd * 2U, 2);
+      std::memcpy(_tail + 2, kDigits200 + ee * 2U, 2);
+    }
+    const std::uint32_t tz1 = kDecTrailingZeroTable[dd];
+    const std::uint32_t tz2 = kDecTrailingZeroTable[ee];
+    const std::uint32_t tz = ee ? tz2 : (tz1 + 2U);
+    return _tail + 4 - tz;
+  }
+  const std::uint32_t tz1 = kDecTrailingZeroTable[_bb];
+  const std::uint32_t tz2 = kDecTrailingZeroTable[_cc];
+  const std::uint32_t tz = _cc ? tz2 : (tz1 + tz2);
+  return _tail - tz;
+}
+
 /// Writes 16- or 17-digit significand `_val` (`10^15 <= _val < 10^17`) and
 /// trims trailing zeros without hardware divisions.
 RFL_ALWAYS_INLINE char* write_u64_len_16_to_17_trim(const std::uint64_t _val,
@@ -255,50 +344,16 @@ RFL_ALWAYS_INLINE char* write_u64_len_16_to_17_trim(const std::uint64_t _val,
   const std::uint32_t cc = abbcc - abb * 100U;
   _buf[0] = static_cast<char>(a + '0');
   _buf += (a > 0U);
-  std::memcpy(_buf + 0, kDigits200 + bb * 2U, 2);
-  std::memcpy(_buf + 2, kDigits200 + cc * 2U, 2);
-
-  if (ffgghhii != 0U) {
-    const std::uint32_t dd = (ddee * 5243U) >> 19;
-    const std::uint32_t ee = ddee - dd * 100U;
-    const std::uint32_t ffgg = static_cast<std::uint32_t>(
-        (static_cast<std::uint64_t>(ffgghhii) * 109951163ULL) >> 40);
-    const std::uint32_t hhii = ffgghhii - ffgg * 10000U;
-    const std::uint32_t ff = (ffgg * 5243U) >> 19;
-    const std::uint32_t gg = ffgg - ff * 100U;
-    std::memcpy(_buf + 4, kDigits200 + dd * 2U, 2);
-    std::memcpy(_buf + 6, kDigits200 + ee * 2U, 2);
-    std::memcpy(_buf + 8, kDigits200 + ff * 2U, 2);
-    std::memcpy(_buf + 10, kDigits200 + gg * 2U, 2);
-    if (hhii != 0U) {
-      const std::uint32_t hh = (hhii * 5243U) >> 19;
-      const std::uint32_t ii = hhii - hh * 100U;
-      std::memcpy(_buf + 12, kDigits200 + hh * 2U, 2);
-      std::memcpy(_buf + 14, kDigits200 + ii * 2U, 2);
-      const std::uint32_t tz1 = kDecTrailingZeroTable[hh];
-      const std::uint32_t tz2 = kDecTrailingZeroTable[ii];
-      const std::uint32_t tz = ii ? tz2 : (tz1 + 2U);
-      return _buf + 16 - tz;
-    }
-    const std::uint32_t tz1 = kDecTrailingZeroTable[ff];
-    const std::uint32_t tz2 = kDecTrailingZeroTable[gg];
-    const std::uint32_t tz = gg ? tz2 : (tz1 + 2U);
-    return _buf + 12 - tz;
+  if constexpr (std::endian::native == std::endian::little) {
+    const std::uint32_t head4 =
+        static_cast<std::uint32_t>(load_digits2(bb)) |
+        (static_cast<std::uint32_t>(load_digits2(cc)) << 16);
+    std::memcpy(_buf, &head4, 4);
+  } else {
+    std::memcpy(_buf + 0, kDigits200 + bb * 2U, 2);
+    std::memcpy(_buf + 2, kDigits200 + cc * 2U, 2);
   }
-  if (ddee != 0U) {
-    const std::uint32_t dd = (ddee * 5243U) >> 19;
-    const std::uint32_t ee = ddee - dd * 100U;
-    std::memcpy(_buf + 4, kDigits200 + dd * 2U, 2);
-    std::memcpy(_buf + 6, kDigits200 + ee * 2U, 2);
-    const std::uint32_t tz1 = kDecTrailingZeroTable[dd];
-    const std::uint32_t tz2 = kDecTrailingZeroTable[ee];
-    const std::uint32_t tz = ee ? tz2 : (tz1 + 2U);
-    return _buf + 8 - tz;
-  }
-  const std::uint32_t tz1 = kDecTrailingZeroTable[bb];
-  const std::uint32_t tz2 = kDecTrailingZeroTable[cc];
-  const std::uint32_t tz = cc ? tz2 : (tz1 + tz2);
-  return _buf + 4 - tz;
+  return write_f64_tail_digits_trim(_buf + 4, bb, cc, ddee, ffgghhii);
 }
 
 RFL_ALWAYS_INLINE char* write_f64_exp_inline(std::int32_t _exp,
@@ -348,21 +403,29 @@ RFL_ALWAYS_INLINE char* write_f64_raw(char* _buf, const double _v) noexcept {
   }
 
   const std::uint64_t sig_bin = sig_raw | (std::uint64_t{1} << 52);
+  const std::uint32_t exp_biased = exp_raw - 1023U;
+
+  // Fast bit-test exact integer double in [1, 2^53 - 1]. When exp_biased < 52
+  // and the shifted fractional bits are non-zero, sig_raw != 0 is guaranteed.
+  if (exp_biased < 52U) {
+    if ((raw << (12U + exp_biased)) == 0ULL) [[unlikely]] {
+      const std::uint64_t iv = sig_bin >> (52U - exp_biased);
+      _buf = write_u64_fast(_buf, iv);
+      std::memcpy(_buf, ".0", 2);
+      return _buf + 2;
+    }
+  } else {
+    if (exp_biased == 52U) [[unlikely]] {
+      _buf = write_u64_fast(_buf, sig_bin);
+      std::memcpy(_buf, ".0", 2);
+      return _buf + 2;
+    }
+    if (sig_raw == 0ULL) [[unlikely]] {
+      return write_f64_schubfach_slow(_buf - sign, raw);
+    }
+  }
+
   const std::int32_t exp_bin = static_cast<std::int32_t>(exp_raw) - 1023 - 52;
-
-  // Fast bit-test exact integer double in [1, 2^53 - 1]
-  if (exp_bin <= 0 && exp_bin >= -52 &&
-      (exp_bin == 0 || (sig_bin << (64 + exp_bin)) == 0ULL)) {
-    const std::uint64_t iv = sig_bin >> (-exp_bin);
-    _buf = write_u64_fast(_buf, iv);
-    std::memcpy(_buf, ".0", 2);
-    return _buf + 2;
-  }
-
-  // Fast single-multiply Schubfach path (handles >99.9999% of normal doubles)
-  if (sig_raw == 0ULL) [[unlikely]] {
-    return write_f64_schubfach_slow(_buf - sign, raw);
-  }
 
   const std::int32_t k = (exp_bin * 315653) >> 20;
   const std::int32_t h = exp_bin + ((-k * 217707) >> 16);
@@ -388,8 +451,8 @@ RFL_ALWAYS_INLINE char* write_f64_raw(char* _buf, const double _v) noexcept {
   const std::uint64_t t1 = c + half_ulp;
   const bool w0_inside = (t1 >= kT0);
 
-  if (s_lo == (std::uint64_t{1} << 63) || half_ulp == c || (kT0 - t1) <= 1ULL)
-      [[unlikely]] {
+  if ((s_lo == (std::uint64_t{1} << 63)) | (half_ulp == c) |
+      ((kT0 - t1) <= 1ULL)) [[unlikely]] {
     return write_f64_schubfach_slow(_buf - sign, raw);
   }
 
@@ -400,55 +463,36 @@ RFL_ALWAYS_INLINE char* write_f64_raw(char* _buf, const double _v) noexcept {
   const std::int32_t sig_len = 16 + (sig_dec >= 10000000000000000ULL ? 1 : 0);
   const std::int32_t dot_ofs = sig_len + k;
 
-  const bool pre_zero = (dot_ofs > -6 && dot_ofs <= 0);
-  if (pre_zero) {
-    std::memcpy(_buf, "0.000000", 8);
-  }
-  char* const dst =
-      _buf + (pre_zero ? static_cast<std::size_t>(2 - dot_ofs) : 1U);
-  char* const num_end = write_u64_len_16_to_17_trim(sig_dec, dst);
-  if (pre_zero) {
-    return num_end;
-  }
-
-  if (dot_ofs > 0 && dot_ofs <= 21) [[likely]] {
-    const std::int32_t written =
-        static_cast<std::int32_t>(num_end - (_buf + 1));
-    if (dot_ofs < written) [[likely]] {
-      if (dot_ofs <= 3) [[likely]] {
-        _buf[0] = _buf[1];
-        if (dot_ofs >= 2) _buf[1] = _buf[2];
-        if (dot_ofs == 3) _buf[2] = _buf[3];
-      } else if (dot_ofs < 8) {
-        std::uint32_t a4, b4;
-        std::memcpy(&a4, _buf + 1, 4);
-        std::memcpy(&b4, _buf + 1 + (dot_ofs - 4), 4);
-        std::memcpy(_buf, &a4, 4);
-        std::memcpy(_buf + (dot_ofs - 4), &b4, 4);
-      } else {
-        std::uint64_t a8, b8;
-        std::memcpy(&a8, _buf + 1, 8);
-        std::memcpy(&b8, _buf + 1 + (dot_ofs - 8), 8);
-        std::memcpy(_buf, &a8, 8);
-        std::memcpy(_buf + (dot_ofs - 8), &b8, 8);
+  if constexpr (std::endian::native == std::endian::little) {
+    if (dot_ofs >= 1 && dot_ofs <= 4) [[likely]] {
+      const std::uint32_t abbccddee =
+          static_cast<std::uint32_t>(div_1e8(sig_dec));
+      const std::uint32_t ffgghhii = static_cast<std::uint32_t>(
+          sig_dec - static_cast<std::uint64_t>(abbccddee) * 100000000ULL);
+      const std::uint32_t abbcc = abbccddee / 10000U;
+      const std::uint32_t ddee = abbccddee - abbcc * 10000U;
+      const std::uint32_t abb = static_cast<std::uint32_t>(
+          (static_cast<std::uint64_t>(abbcc) * 167773ULL) >> 24);
+      const std::uint32_t a = (abb * 41U) >> 12;
+      const std::uint32_t bb = abb - a * 100U;
+      const std::uint32_t cc = abbcc - abb * 100U;
+      std::uint64_t head =
+          static_cast<std::uint64_t>(load_digits2(bb)) |
+          (static_cast<std::uint64_t>(load_digits2(cc)) << 16);
+      if (a > 0U) {
+        head = (head << 8) | static_cast<std::uint64_t>('0' + a);
       }
-      _buf[dot_ofs] = '.';
-      return num_end;
+      const unsigned shift = static_cast<unsigned>(dot_ofs) * 8U;
+      const std::uint64_t lo_mask = (std::uint64_t{1} << shift) - 1ULL;
+      const std::uint64_t with_dot =
+          (head & lo_mask) | (std::uint64_t{'.'} << shift) |
+          ((head & ~lo_mask) << 8);
+      std::memcpy(_buf, &with_dot, 8);
+      return write_f64_tail_digits_trim(_buf + 5 + (a > 0U), bb, cc, ddee,
+                                        ffgghhii);
     }
-    for (std::int32_t i = 0; i < written; ++i) {
-      _buf[i] = _buf[i + 1];
-    }
-    std::memset(_buf + written, '0', 20);
-    _buf[dot_ofs] = '.';
-    _buf[dot_ofs + 1] = '0';
-    return _buf + dot_ofs + 2;
   }
-
-  // Scientific notation (`dot_ofs <= -6 || dot_ofs > 21`)
-  char* const end = num_end - (num_end == _buf + 2 ? 1 : 0);
-  _buf[0] = _buf[1];
-  _buf[1] = '.';
-  return write_f64_exp_inline(dot_ofs - 1, end);
+  return write_f64_non_fixed14_cold(_buf, sig_dec, dot_ofs);
 }
 
 // ============================================================================

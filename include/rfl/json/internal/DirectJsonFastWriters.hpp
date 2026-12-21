@@ -709,14 +709,45 @@ struct DirectJsonFastWriters {
           _buf.grow(need);
         }
       }
-      char* p = _buf.ptr;
-      const bool allow_inf_nan = _buf.allow_inf_and_nan;
-      for (std::size_t j = 0; j < cnt; ++j, ++i) {
-        if (i > 0) *p++ = ',';
-        p = write_bounded_raw<kInlineF64, kInlineInt>(p, _data[i],
-                                                      allow_inf_nan);
+      if constexpr (std::is_same_v<E, std::tuple<double, double>> ||
+                    std::is_same_v<E, std::pair<double, double>> ||
+                    std::is_same_v<E, std::array<double, 2>>) {
+        constexpr std::size_t kPairBatch = 64U;
+        if (cnt > kPairBatch) cnt = kPairBatch;
+        double vals[kPairBatch * 2U];
+        for (std::size_t j = 0; j < cnt; ++j) {
+          if constexpr (std::is_same_v<E, std::array<double, 2>>) {
+            vals[j * 2U] = _data[i + j][0];
+            vals[j * 2U + 1U] = _data[i + j][1];
+          } else {
+            vals[j * 2U] = std::get<0>(_data[i + j]);
+            vals[j * 2U + 1U] = std::get<1>(_data[i + j]);
+          }
+        }
+        char* const next = rfl::internal::numconv::write_f64_pairs_chunk_hot(
+            _buf.ptr, vals, cnt, i > 0);
+        if (next) [[likely]] {
+          _buf.ptr = next;
+          i += cnt;
+          continue;
+        }
+        char* p = _buf.ptr;
+        const bool allow_inf_nan = _buf.allow_inf_and_nan;
+        for (std::size_t j = 0; j < cnt; ++j, ++i) {
+          if (i > 0) *p++ = ',';
+          p = write_bounded_raw<false, false>(p, _data[i], allow_inf_nan);
+        }
+        _buf.ptr = p;
+      } else {
+        char* p = _buf.ptr;
+        const bool allow_inf_nan = _buf.allow_inf_and_nan;
+        for (std::size_t j = 0; j < cnt; ++j, ++i) {
+          if (i > 0) *p++ = ',';
+          p = write_bounded_raw<kInlineF64, kInlineInt>(p, _data[i],
+                                                        allow_inf_nan);
+        }
+        _buf.ptr = p;
       }
-      _buf.ptr = p;
     }
     _buf.put(']');
   }
