@@ -11,6 +11,7 @@ if (_REFLECTCPP_IS_TOP_LEVEL AND NOT DEFINED CMAKE_EXPORT_COMPILE_COMMANDS)
 endif ()
 
 option(REFLECTCPP_BUILD_SHARED "Build shared library" ${BUILD_SHARED_LIBS})
+option(REFLECTCPP_HIDDEN_VISIBILITY "Compile static reflectcpp with hidden symbol visibility" OFF)
 option(REFLECTCPP_STRICT_WARNINGS "Enable strict compiler warnings" OFF)
 option(REFLECTCPP_INSTALL "Install reflect cpp" ${_REFLECTCPP_IS_TOP_LEVEL})
 
@@ -37,6 +38,24 @@ option(REFLECTCPP_BUILD_TESTS "Build tests" OFF)
 option(REFLECTCPP_CHECK_HEADERS "Make sure that all headers are self-contained" OFF)
 
 option(REFLECTCPP_USE_BUNDLED_DEPENDENCIES "Use the bundled dependencies" ON)
+if (DEFINED REFLECTCPP_USE_BUNDLED_YYJSON AND NOT "${REFLECTCPP_USE_BUNDLED_YYJSON}" STREQUAL "")
+    if (REFLECTCPP_USE_BUNDLED_YYJSON)
+        set(_REFLECTCPP_USE_BUNDLED_YYJSON ON)
+    else ()
+        set(_REFLECTCPP_USE_BUNDLED_YYJSON OFF)
+    endif ()
+else ()
+    set(_REFLECTCPP_USE_BUNDLED_YYJSON ${REFLECTCPP_USE_BUNDLED_DEPENDENCIES})
+endif ()
+if (NOT DEFINED REFLECTCPP_YYJSON_TARGET)
+    set(REFLECTCPP_YYJSON_TARGET "" CACHE STRING "Existing CMake target providing external yyjson (requires REFLECTCPP_USE_BUNDLED_YYJSON=OFF)")
+endif ()
+
+if (_REFLECTCPP_USE_BUNDLED_YYJSON AND NOT "${REFLECTCPP_YYJSON_TARGET}" STREQUAL "")
+    message(FATAL_ERROR
+        "REFLECTCPP_YYJSON_TARGET is set to '${REFLECTCPP_YYJSON_TARGET}', but REFLECTCPP_USE_BUNDLED_YYJSON is ON. "
+        "Set REFLECTCPP_USE_BUNDLED_YYJSON=OFF to link against an external yyjson target.")
+endif ()
 
 option(REFLECTCPP_USE_CPP26_REFLECTION "Use standard C++ reflection (requires C++-26)" OFF)
 option(REFLECTCPP_USE_STD_EXPECTED "Use std::expected instead of the built-in Result type (requires C++-23)" OFF)
@@ -78,12 +97,19 @@ if(REFLECTCPP_BUILD_BENCHMARKS)
     set(REFLECTCPP_BOOST_SERIALIZATION ON CACHE BOOL "" FORCE)
 endif()
 
+if(REFLECTCPP_JSON OR REFLECTCPP_AVRO OR REFLECTCPP_CBOR OR REFLECTCPP_UBJSON)
+    set(_REFLECTCPP_NEEDS_JSON_IMPL ON)
+else()
+    set(_REFLECTCPP_NEEDS_JSON_IMPL OFF)
+endif()
+
 if (
     _REFLECTCPP_IS_TOP_LEVEL AND (
         REFLECTCPP_BUILD_TESTS OR
         REFLECTCPP_BUILD_BENCHMARKS OR
         REFLECTCPP_CHECK_HEADERS OR
-        (REFLECTCPP_JSON AND NOT REFLECTCPP_USE_BUNDLED_DEPENDENCIES) OR
+        (_REFLECTCPP_NEEDS_JSON_IMPL AND NOT _REFLECTCPP_USE_BUNDLED_YYJSON) OR
+        NOT REFLECTCPP_USE_BUNDLED_DEPENDENCIES OR
         REFLECTCPP_AVRO OR
         REFLECTCPP_BOOST_SERIALIZATION OR
         REFLECTCPP_BSON OR
@@ -103,12 +129,6 @@ if (
 )
     # enable vcpkg per default if features other than JSON are required
     set(REFLECTCPP_USE_VCPKG_DEFAULT ON)
-endif()
-
-if(REFLECTCPP_JSON OR REFLECTCPP_AVRO OR REFLECTCPP_CBOR OR REFLECTCPP_UBJSON)
-    set(_REFLECTCPP_NEEDS_JSON_IMPL ON)
-else()
-    set(_REFLECTCPP_NEEDS_JSON_IMPL OFF)
 endif()
 
 option(REFLECTCPP_USE_VCPKG "Use VCPKG to download and build dependencies" ${REFLECTCPP_USE_VCPKG_DEFAULT})
@@ -162,7 +182,7 @@ if (REFLECTCPP_USE_VCPKG AND _REFLECTCPP_IS_TOP_LEVEL)
         list(APPEND VCPKG_MANIFEST_FEATURES "flexbuffers")
     endif()
 
-    if (_REFLECTCPP_NEEDS_JSON_IMPL AND NOT REFLECTCPP_USE_BUNDLED_DEPENDENCIES)
+    if (_REFLECTCPP_NEEDS_JSON_IMPL AND NOT _REFLECTCPP_USE_BUNDLED_YYJSON)
         list(APPEND VCPKG_MANIFEST_FEATURES "json")
     endif()
 
@@ -234,21 +254,55 @@ endif()
 
 add_library(reflectcpp::reflectcpp ALIAS reflectcpp)
 
+# Header-only interface target for TUs using pure header reflection (e.g.
+# rfl::to_view, rfl::enums) or OBJECT libraries compiled before final linking.
+# Propagates core reflection (ctre/enchantum) and JSON (yyjson) headers,
+# compile features, and compile definitions without linking compiled objects
+# (non-JSON format backend headers such as YAML/XML/TOML are not propagated);
+# final binaries/DSOs using out-of-line symbols (e.g. rfl::Generic or format
+# readers/writers) must link reflectcpp::reflectcpp.
+add_library(reflectcpp_headers INTERFACE)
+add_library(reflectcpp::headers ALIAS reflectcpp_headers)
+set_target_properties(reflectcpp_headers PROPERTIES EXPORT_NAME headers)
+
 if (REFLECTCPP_USE_CPP26_REFLECTION)
     if (CMAKE_VERSION VERSION_GREATER_EQUAL 3.30)
         target_compile_features(reflectcpp PUBLIC cxx_std_26)
+        target_compile_features(reflectcpp_headers INTERFACE cxx_std_26)
     else ()
         target_compile_features(reflectcpp PUBLIC cxx_std_23)
+        target_compile_features(reflectcpp_headers INTERFACE cxx_std_23)
         if (CMAKE_VERSION VERSION_GREATER_EQUAL 3.25)
             set_target_properties(reflectcpp PROPERTIES CXX_STANDARD 26)
         endif ()
     endif ()
 elseif (REFLECTCPP_USE_STD_EXPECTED)
     target_compile_features(reflectcpp PUBLIC cxx_std_23)
+    target_compile_features(reflectcpp_headers INTERFACE cxx_std_23)
 else ()
     target_compile_features(reflectcpp PUBLIC cxx_std_20)
+    target_compile_features(reflectcpp_headers INTERFACE cxx_std_20)
 endif ()
 set_target_properties(reflectcpp PROPERTIES CXX_STANDARD_REQUIRED ON)
+
+if (REFLECTCPP_BUILD_SHARED)
+    if (REFLECTCPP_HIDDEN_VISIBILITY)
+        message(WARNING
+            "REFLECTCPP_HIDDEN_VISIBILITY=ON is ignored when REFLECTCPP_BUILD_SHARED=ON; "
+            "shared builds require default symbol visibility for exported APIs.")
+    endif ()
+else ()
+    if (NOT _REFLECTCPP_IS_TOP_LEVEL AND NOT DEFINED CMAKE_POSITION_INDEPENDENT_CODE)
+        set_target_properties(reflectcpp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif ()
+    if (REFLECTCPP_HIDDEN_VISIBILITY)
+        set_target_properties(reflectcpp PROPERTIES
+            CXX_VISIBILITY_PRESET hidden
+            C_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN ON
+        )
+    endif ()
+endif ()
 
 if (NOT _REFLECTCPP_IS_TOP_LEVEL)
     set_target_properties(reflectcpp PROPERTIES
@@ -283,25 +337,41 @@ else()
     endif()
 endif()
 
-if(REFLECTCPP_BUILD_SHARED AND REFLECTCPP_USE_BUNDLED_DEPENDENCIES AND _REFLECTCPP_NEEDS_JSON_IMPL)
-    target_compile_definitions(reflectcpp
-        PRIVATE
-            YYJSON_EXPORTS
-        INTERFACE
-            YYJSON_IMPORTS
-    )
-endif()
+if (_REFLECTCPP_NEEDS_JSON_IMPL)
+    if (_REFLECTCPP_USE_BUNDLED_YYJSON)
+        target_compile_definitions(reflectcpp PUBLIC REFLECTCPP_USE_BUNDLED_YYJSON=1)
+        target_compile_definitions(reflectcpp_headers INTERFACE REFLECTCPP_USE_BUNDLED_YYJSON=1)
+        if (REFLECTCPP_BUILD_SHARED)
+            target_compile_definitions(reflectcpp
+                PRIVATE
+                    YYJSON_EXPORTS
+                INTERFACE
+                    YYJSON_IMPORTS
+            )
+            target_compile_definitions(reflectcpp_headers INTERFACE YYJSON_IMPORTS)
+        elseif (NOT WIN32)
+            target_compile_definitions(reflectcpp PUBLIC REFLECTCPP_YYJSON_HIDDEN)
+            target_compile_definitions(reflectcpp_headers INTERFACE REFLECTCPP_YYJSON_HIDDEN)
+        endif ()
+    else ()
+        target_compile_definitions(reflectcpp PUBLIC REFLECTCPP_USE_BUNDLED_YYJSON=0)
+        target_compile_definitions(reflectcpp_headers INTERFACE REFLECTCPP_USE_BUNDLED_YYJSON=0)
+    endif ()
+endif ()
 
 if(REFLECTCPP_BUILD_SHARED)
     target_compile_definitions(reflectcpp PUBLIC RFL_BUILD_SHARED)
+    target_compile_definitions(reflectcpp_headers INTERFACE RFL_BUILD_SHARED)
 endif()
 
 if(REFLECTCPP_USE_CPP26_REFLECTION)
     target_compile_definitions(reflectcpp PUBLIC REFLECTCPP_USE_CPP26_REFLECTION)
+    target_compile_definitions(reflectcpp_headers INTERFACE REFLECTCPP_USE_CPP26_REFLECTION)
 endif()
 
 if(REFLECTCPP_USE_STD_EXPECTED)
     target_compile_definitions(reflectcpp PUBLIC REFLECTCPP_USE_STD_EXPECTED)
+    target_compile_definitions(reflectcpp_headers INTERFACE REFLECTCPP_USE_STD_EXPECTED)
 endif()
 
 set(REFLECT_CPP_SOURCES
@@ -321,16 +391,26 @@ target_include_directories(
     reflectcpp ${_REFLECTCPP_INCLUDE_SYSTEM} INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
+target_include_directories(
+    reflectcpp_headers ${_REFLECTCPP_INCLUDE_SYSTEM} INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
 
 if (REFLECTCPP_USE_BUNDLED_DEPENDENCIES)
-    target_include_directories(
-        reflectcpp SYSTEM PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/rfl/thirdparty>)
+    if (_REFLECTCPP_USE_BUNDLED_YYJSON)
+        target_include_directories(
+            reflectcpp SYSTEM PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/rfl/thirdparty>)
+        target_include_directories(
+            reflectcpp_headers SYSTEM INTERFACE
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/rfl/thirdparty>)
+    endif ()
 else ()
     if (NOT TARGET ctre::ctre)
         find_package(ctre CONFIG REQUIRED)
     endif ()
     target_link_libraries(reflectcpp PUBLIC ctre::ctre)
+    target_link_libraries(reflectcpp_headers INTERFACE ctre::ctre)
 endif ()
 
 if (NOT REFLECTCPP_USE_BUNDLED_DEPENDENCIES)
@@ -338,28 +418,67 @@ if (NOT REFLECTCPP_USE_BUNDLED_DEPENDENCIES)
         find_package(enchantum CONFIG REQUIRED)
     endif ()
     target_link_libraries(reflectcpp PUBLIC enchantum::enchantum)
+    target_link_libraries(reflectcpp_headers INTERFACE enchantum::enchantum)
 endif ()
 
 if (_REFLECTCPP_NEEDS_JSON_IMPL)
     list(APPEND REFLECT_CPP_SOURCES
         src/reflectcpp_json.cpp
     )
-    if (REFLECTCPP_USE_BUNDLED_DEPENDENCIES)
+    if (_REFLECTCPP_USE_BUNDLED_YYJSON)
         list(APPEND REFLECT_CPP_SOURCES
             src/yyjson.c
         )
         set_source_files_properties(src/yyjson.c PROPERTIES
             LANGUAGE CXX
             SKIP_PRECOMPILE_HEADERS ON
+            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/include/rfl/thirdparty"
         )
         if ((_REFLECTCPP_IS_TOP_LEVEL OR REFLECTCPP_STRICT_WARNINGS) AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
             set_property(SOURCE src/yyjson.c APPEND PROPERTY COMPILE_OPTIONS -w)
         endif ()
-    else ()
-        if (NOT TARGET yyjson::yyjson)
-            find_package(yyjson CONFIG REQUIRED)
+        if (NOT REFLECTCPP_BUILD_SHARED AND NOT WIN32)
+            set_property(SOURCE src/yyjson.c APPEND PROPERTY COMPILE_DEFINITIONS "yyjson_api=")
+            if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+                set_property(SOURCE src/yyjson.c APPEND PROPERTY COMPILE_OPTIONS -fvisibility=hidden)
+            endif ()
         endif ()
-        target_link_libraries(reflectcpp PUBLIC yyjson::yyjson)
+    else ()
+        if (DEFINED REFLECTCPP_YYJSON_TARGET AND NOT "${REFLECTCPP_YYJSON_TARGET}" STREQUAL "")
+            set(_REFLECTCPP_YYJSON_TARGET "${REFLECTCPP_YYJSON_TARGET}")
+            if (NOT TARGET "${_REFLECTCPP_YYJSON_TARGET}")
+                message(FATAL_ERROR
+                    "REFLECTCPP_YYJSON_TARGET '${_REFLECTCPP_YYJSON_TARGET}' does not name an existing CMake target.")
+            endif ()
+            if (REFLECTCPP_INSTALL AND NOT "${_REFLECTCPP_YYJSON_TARGET}" STREQUAL "yyjson::yyjson")
+                message(FATAL_ERROR
+                    "REFLECTCPP_YYJSON_TARGET='${_REFLECTCPP_YYJSON_TARGET}' cannot be used with REFLECTCPP_INSTALL=ON; "
+                    "set REFLECTCPP_INSTALL=OFF for subproject embedding or use yyjson::yyjson.")
+            endif ()
+        else ()
+            set(_REFLECTCPP_YYJSON_TARGET yyjson::yyjson)
+            if (NOT TARGET yyjson::yyjson)
+                find_package(yyjson CONFIG REQUIRED)
+                # Promote directory-scoped imported yyjson::yyjson to global so CMake 3.20-3.25
+                # resolves $<TARGET_PROPERTY:yyjson::yyjson,...> on reflectcpp::headers in parent directories.
+                if (TARGET yyjson::yyjson)
+                    set(_rfl_yyjson_real yyjson::yyjson)
+                    get_target_property(_rfl_yyjson_aliased "${_rfl_yyjson_real}" ALIASED_TARGET)
+                    if (_rfl_yyjson_aliased)
+                        set(_rfl_yyjson_real "${_rfl_yyjson_aliased}")
+                    endif ()
+                    get_target_property(_rfl_yyjson_imported "${_rfl_yyjson_real}" IMPORTED)
+                    if (_rfl_yyjson_imported)
+                        set_target_properties("${_rfl_yyjson_real}" PROPERTIES IMPORTED_GLOBAL TRUE)
+                    endif ()
+                endif ()
+            endif ()
+        endif ()
+        target_link_libraries(reflectcpp PUBLIC ${_REFLECTCPP_YYJSON_TARGET})
+        target_include_directories(reflectcpp_headers SYSTEM INTERFACE
+            $<TARGET_PROPERTY:${_REFLECTCPP_YYJSON_TARGET},INTERFACE_INCLUDE_DIRECTORIES>)
+        target_compile_definitions(reflectcpp_headers INTERFACE
+            $<TARGET_PROPERTY:${_REFLECTCPP_YYJSON_TARGET},INTERFACE_COMPILE_DEFINITIONS>)
     endif ()
 endif ()
 
@@ -685,6 +804,11 @@ if (REFLECTCPP_INSTALL)
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
         )
     endif ()
+
+    install(
+        TARGETS reflectcpp_headers
+        EXPORT reflectcpp-exports
+    )
 
     install(
         EXPORT reflectcpp-exports
