@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <rfl/DocCatalog.hpp>
 #include <rfl/Result.hpp>
 #include <rfl/Size.hpp>
 #include <rfl/Validator.hpp>
@@ -9,6 +10,7 @@
 #include <rfl/enums.hpp>
 #include <rfl/internal/DirectFieldNames.hpp>
 #include <rfl/internal/PackedFieldNames.hpp>
+#include <rfl/introspect.hpp>
 #include <rfl/to_view.hpp>
 #include <string>
 #include <string_view>
@@ -36,6 +38,37 @@ rfl::Result<int> make_result(const bool _ok) {
   if (_ok) return 42;
   return rfl::error("header-only failure");
 }
+
+struct HdrMeta {
+  std::string_view description{};
+  std::string_view category{};
+};
+
+struct HdrDefaults {
+  std::string_view category;
+  constexpr HdrMeta operator()(HdrMeta _m) const noexcept {
+    if (_m.category.empty()) _m.category = category;
+    return _m;
+  }
+};
+
+struct HdrProc {
+  using Payload = HeaderOnlyDto;
+  using Success = rfl::Nothing;
+};
+
+struct HdrSection {
+  static constexpr auto d = rfl::doc_builder<HdrMeta>(HdrDefaults{"core"});
+  static constexpr auto entries = rfl::doc_section(
+      d.proc<HdrProc>(
+          {.description = "Header-only proc"},
+          rfl::req_fields({
+              {rfl::field_key<&HeaderOnlyDto::id>(), "Identifier"},
+              {"label", "Human label"},
+          })));
+};
+
+struct HdrCatalog : rfl::DocCatalog<HdrSection> {};
 
 }  // namespace
 
@@ -109,5 +142,34 @@ int main() {
   const auto view = rfl::to_view(dto);
   RFL_HDR_CHECK(*view.get<"id">() == 7);
   RFL_HDR_CHECK(*view.get<"label">() == "hello");
+
+  // 5. Standalone wire-type introspection without optional codec headers.
+  static_assert(rfl::is_reflected_struct_v<HeaderOnlyDto>);
+  static_assert(rfl::wire_type_kind_v<HeaderOnlyMode> ==
+                rfl::WireTypeKind::Enum);
+  static_assert(rfl::WireTypeInfo<std::vector<std::string>>::element_kind ==
+                rfl::WireTypeKind::String);
+  static_assert(rfl::WireTypeInfo<rfl::Generic>::is_any);
+  static_assert(rfl::WireTypeInfo<rfl::json::Raw>::is_raw_json);
+  int introspect_count = 0;
+  rfl::for_each_field<HeaderOnlyDto>([&](const rfl::FieldInfo& _info) {
+    if (_info.name == "id") {
+      RFL_HDR_CHECK(_info.wire_type.kind == rfl::WireTypeKind::Integer);
+    } else if (_info.name == "label") {
+      RFL_HDR_CHECK(_info.wire_type.kind == rfl::WireTypeKind::String);
+    } else if (_info.name == "score") {
+      RFL_HDR_CHECK(_info.wire_type.kind == rfl::WireTypeKind::Floating);
+    }
+    ++introspect_count;
+  });
+  RFL_HDR_CHECK(introspect_count == 3);
+
+  // 6. Standalone header-only DocCatalog with checked field keys.
+  static_assert(HdrCatalog::validate_unique_keys());
+  static_assert(HdrCatalog::proc_meta<HdrProc>().category == "core");
+  static_assert(
+      rfl::constexpr_field_doc<HeaderOnlyDto, rfl::CatalogDocs<HdrCatalog>>(
+          0, "id")
+          ->description == "Identifier");
   return 0;
 }

@@ -163,7 +163,7 @@ TEST(rpc, nested_groups_work_in_router_manifest_and_schema) {
 
   router.add_stream<TailLogs>(
       [](rfl::rpc::ChunkSink<LogChunk>& _sink) {
-        _sink.emit(LogChunk{.line = "ok"});
+        _sink.send(LogChunk{.line = "ok"});
         return rfl::Nothing{};
       });
   EXPECT_TRUE(router.has_all<RawNested>());
