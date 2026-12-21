@@ -33,6 +33,7 @@ SOFTWARE.
 #include "rfl/capnproto/is_named_type.hpp"
 #include "rfl/capnproto/schema/CapnProtoTypes.hpp"
 #include "rfl/capnproto/schema/Type.hpp"
+#include "rfl/parsing/schema/unwrap.hpp"
 // #include "rfl/internal/strings/strings.hpp"
 // #include "rfl/json.hpp"
 #include "rfl/parsing/schemaful/tuple_to_object.hpp"
@@ -139,6 +140,15 @@ schema::Type reference_to_capnproto_schema_type(
   }
 }
 
+inline bool is_literal_type(const parsing::schema::Type& _type) {
+  return parsing::schema::unwrap_type(_type).variant_.visit(
+      [](const auto& _v) -> bool {
+        using T = std::remove_cvref_t<decltype(_v)>;
+        return std::is_same_v<T, parsing::schema::Type::Literal> ||
+               std::is_same_v<T, parsing::schema::Type::DescribedLiteral>;
+      });
+}
+
 schema::Type string_map_to_capnproto_schema_type(
     const parsing::schema::Type::StringMap& _map,
     const std::map<std::string, parsing::schema::Type>& _definitions,
@@ -151,12 +161,7 @@ schema::Type string_map_to_capnproto_schema_type(
     if constexpr (std::is_same_v<T, Type::Reference>) {
       const auto it = _definitions.find(_value.type_name);
       return _cnp_types->enums_.contains(_value.type_name) ||
-             (it != _definitions.end() &&
-              it->second.variant_.visit([](const auto& _definition) {
-                return std::is_same_v<
-                    std::remove_cvref_t<decltype(_definition)>,
-                    parsing::schema::Type::Literal>;
-              }));
+             (it != _definitions.end() && is_literal_type(it->second));
     } else {
       return !std::is_same_v<T, Type::Data> && !std::is_same_v<T, Type::Text> &&
              !std::is_same_v<T, Type::List> && !std::is_same_v<T, Type::Map> &&

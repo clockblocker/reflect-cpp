@@ -29,15 +29,18 @@ SOFTWARE.
 #include "rfl/avro/schema/Type.hpp"
 #include "rfl/json.hpp"
 #include "rfl/parsing/schemaful/tuple_to_object.hpp"
+#include "rfl/parsing/schema/unwrap.hpp"
 
 namespace rfl::avro {
 
 inline bool is_named_type(const parsing::schema::Type& _type) {
-  return _type.variant_.visit([&](const auto& _v) -> bool {
-    using T = std::remove_cvref_t<decltype(_v)>;
-    return std::is_same<T, parsing::schema::Type::Object>() ||
-           std::is_same<T, parsing::schema::Type::Literal>();
-  });
+  return parsing::schema::unwrap_type(_type).variant_.visit(
+      [](const auto& _v) -> bool {
+        using T = std::remove_cvref_t<decltype(_v)>;
+        return std::is_same_v<T, parsing::schema::Type::Object> ||
+               std::is_same_v<T, parsing::schema::Type::Literal> ||
+               std::is_same_v<T, parsing::schema::Type::DescribedLiteral>;
+      });
 }
 
 schema::Type type_to_avro_schema_type(
