@@ -3,20 +3,18 @@
 
 #include <type_traits>
 
-#include "../element_index.hpp"
-
 namespace rfl::internal::variant {
 
 template <class T, class... AlternativeTypes>
-static constexpr bool is_alternative_type() {
-  return internal::element_index<std::remove_cvref_t<T>,
-                                 std::remove_cvref_t<AlternativeTypes>...>() !=
-         -1;
-}
+inline constexpr bool is_alternative_type_v =
+    (std::is_same_v<std::remove_cvref_t<T>,
+                    std::remove_cvref_t<AlternativeTypes>> ||
+     ...);
 
 template <class T, class... AlternativeTypes>
-constexpr bool is_alternative_type_v =
-    is_alternative_type<T, AlternativeTypes...>();
+static constexpr bool is_alternative_type() noexcept {
+  return is_alternative_type_v<T, AlternativeTypes...>;
+}
 
 }  // namespace rfl::internal::variant
 
