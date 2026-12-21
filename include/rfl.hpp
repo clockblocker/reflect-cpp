@@ -74,6 +74,7 @@
 #include "rfl/ToAllCaps.hpp"
 #include "rfl/TransformEnumNames.hpp"
 #include "rfl/UnderlyingEnums.hpp"
+#include "rfl/UnqualifiedSchemaNames.hpp"
 #include "rfl/Validator.hpp"
 #include "rfl/Variant.hpp"
 #include "rfl/VariantsAsOneOf.hpp"
