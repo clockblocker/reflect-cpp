@@ -104,7 +104,7 @@ struct DirectFlattenOneMember<M, _depth> {
       !is_named_tuple_v<Sub> && !requires { typename Sub::RflReadonlyTag; } &&
       !std::is_empty_v<Sub> && !has_reflection_type_v<Sub> &&
       !has_read_reflector<Sub> && !has_write_reflector<Sub> &&
-      !metadata_has_field_wire_traits_v<metadata_target_t<Sub>>;
+      !metadata_needs_wire_processing_v<metadata_target_t<Sub>>;
   using Expanded = DirectFlattenExpandSub<Sub, _depth, kCanFlattenSub>;
   static constexpr bool ok = Expanded::ok;
   using type = typename Expanded::type;
@@ -180,15 +180,16 @@ struct Processed<StructType, Processors<Ps...>> {
 };
 
 // Marker processors leave the tuple type unchanged unless out-of-band
-// rfl::Metadata<T> specifies field wire traits (rename, default_if_missing,
-// skip_read, or skip_write), which Processors::process applies and validates.
+// rfl::WireMetadata<T> / rfl::Metadata<T> specifies field wire traits
+// (rename, default_if_missing, skip_read, or skip_write), which
+// Processors::process applies and validates.
 // For plain aggregate DTOs without field wire traits we only need the
 // resulting NamedTuple type, so pair field names and member types directly
 // without instantiating a pointer view, Processors::process, or remove_ptrs_nt.
 template <class T, class... Ps>
   requires(all_marker_processors_v<Ps...> && std::is_class_v<T> &&
            std::is_aggregate_v<T> && !is_named_tuple_v<T> &&
-           !metadata_has_field_wire_traits_v<metadata_target_t<T>>)
+           !metadata_needs_wire_processing_v<metadata_target_t<T>>)
 struct Processed<T, Processors<Ps...>>
     : DirectNamedTupleFromMembers<T, member_type_list_t<T>> {};
 

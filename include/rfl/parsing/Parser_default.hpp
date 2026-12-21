@@ -21,6 +21,7 @@
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
 #include "../internal/default_if_missing_v.hpp"
+#include "../internal/doc_hooks_fwd.hpp"
 #include "../internal/exceptions.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
@@ -975,6 +976,8 @@ struct Parser {
           Type{Type::Integer{}};  // Placeholder to avoid infinite loop.
 
       using MetaType = unwrap_tagged_union_wrapper_t<U>;
+      using DocHooks = internal::DocSchemaHooks<
+          internal::explicit_doc_policy_t<ProcessorsType>>;
 
       if constexpr (internal::has_reflection_type_v<U>) {
         (*_definitions)[key] =
@@ -994,11 +997,21 @@ struct Parser {
         // the wrapper that holds the alternative by value instead.
         using DefaultsType = tagged_union_wrapper_no_ptr_t<U>;
 
-        std::span<const FieldMeta> field_meta;
+        constexpr bool kHasDirectDocs =
+            DocHooks::template kHasDirectDocs<MetaType>;
+        constexpr bool kHasFlattenDocs =
+            DocHooks::template kHasFlattenDocs<MetaType>;
+        using FlattenOwner =
+            std::conditional_t<kHasFlattenDocs, MetaType, void>;
+
+        internal::FieldDocLookup doc_lookup;
         std::span<const std::string_view> raw_names_span;
-        if constexpr (internal::has_field_metadata_v<MetaType>) {
-          field_meta = internal::get_field_metadata<MetaType>();
-          if constexpr (!std::is_same_v<ProcessorsType, Processors<>> ||
+        if constexpr (kHasDirectDocs) {
+          DocHooks::template assert_valid_docs<MetaType>();
+          doc_lookup = DocHooks::template make_lookup<MetaType>();
+        }
+        if constexpr (kHasDirectDocs || kHasFlattenDocs) {
+          if constexpr (!internal::all_marker_processors_v<ProcessorsType> ||
                         internal::metadata_has_field_renames_v<MetaType>) {
             using RawNT = internal::ptr_named_tuple_t<U>;
             if constexpr (RawNT::size() > 0 &&
@@ -1020,6 +1033,19 @@ struct Parser {
             }
           }
         }
+        constexpr std::size_t kFlattenOffset = []() consteval -> std::size_t {
+          if constexpr (!kHasFlattenDocs ||
+                        internal::all_marker_processors_v<ProcessorsType>) {
+            return 0;
+          } else {
+            using RawNT = internal::ptr_named_tuple_t<U>;
+            constexpr std::size_t kPrefix =
+                NamedTupleType::size() >= RawNT::size()
+                    ? (NamedTupleType::size() - RawNT::size())
+                    : 0;
+            return kPrefix + internal::metadata_field_offset_v<U>;
+          }
+        }();
         using SchemaMetaTraits = typename LazySchemaMetaTraits<
             U, NamedTupleType,
             internal::metadata_has_wire_traits_v<MetaType>>::type;
@@ -1039,20 +1065,22 @@ struct Parser {
           auto view =
               ProcessorsType::template process<DefaultsType>(to_view(defaults));
           (*_definitions)[key] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::template to_schema<
-                  decltype(view), SchemaMetaTraits>(
-                  _definitions, &view, field_meta, raw_names_span);
+              Parser<R, W, NamedTupleType, ProcessorsType>::
+                  template to_schema_with_docs<decltype(view), SchemaMetaTraits,
+                                               FlattenOwner, kFlattenOffset>(
+                      _definitions, &view, doc_lookup, raw_names_span);
         } else {
           (*_definitions)[key] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::template to_schema<
-                  void, SchemaMetaTraits>(_definitions,
-                                          static_cast<void*>(nullptr),
-                                          field_meta, raw_names_span);
+              Parser<R, W, NamedTupleType, ProcessorsType>::
+                  template to_schema_with_docs<void, SchemaMetaTraits,
+                                               FlattenOwner, kFlattenOffset>(
+                      _definitions, static_cast<void*>(nullptr), doc_lookup,
+                      raw_names_span);
         }
       }
 
-      if constexpr (internal::has_struct_description_v<MetaType>) {
-        auto desc = internal::get_struct_description<MetaType>();
+      if constexpr (DocHooks::template kHasStructDoc<MetaType>) {
+        auto desc = DocHooks::template struct_doc<MetaType>();
         if (!desc.empty()) {
           (*_definitions)[key] = schema::wrap_description(
               std::move((*_definitions)[key]), std::move(desc));
@@ -1125,6 +1153,7 @@ struct Parser {
              internal::metadata_target_t<T>>) ||
             requires { T{}; },
         "A struct with rfl::DefaultVal fields or "
+        "rfl::WireMetadata<T>::default_if_missing / "
         "rfl::Metadata<T>::default_if_missing = true must be "
         "default-constructible, because the default values come "
         "from a default-constructed instance.");
@@ -1173,7 +1202,7 @@ struct Parser {
             : ((internal::metadata_struct_default_if_missing_v<MetaTarget> ||
                 internal::metadata_has_field_defaults_v<MetaTarget> ||
                 internal::metadata_has_field_skip_read_v<MetaTarget>)
-                   ? "rfl::Metadata<T> enables default values"
+                   ? "rfl::WireMetadata<T> / rfl::Metadata<T> enables default values"
                    : "it is read with rfl::DefaultIfMissing");
     return Error(
         "Could not default-construct " + type_name_t<T>().str() +
