@@ -713,6 +713,23 @@ struct DirectJsonReader {
       }
     } else if constexpr (std::is_same_v<E, std::string>) {
       if (_vec.capacity() == 0) _vec.reserve(4U);
+    } else if constexpr (std::is_trivially_copyable_v<E> && sizeof(E) <= 64U &&
+                         (direct::is_array_v<E> || direct::is_rfl_array_v<E> ||
+                          direct::is_tuple_v<E> || direct::is_rfl_tuple_v<E> ||
+                          direct::is_pair_v<E> ||
+                          is_direct_struct_v<E, ProcessorsType>)) {
+      if (_vec.capacity() == 0) {
+        constexpr char kOpen =
+            is_direct_struct_v<E, ProcessorsType> ? kStructStart : '[';
+        constexpr char kClose = (kOpen == '{') ? '}' : ']';
+        constexpr std::size_t kMinElemBytes =
+            is_direct_struct_v<E, ProcessorsType> ? 3U : 5U;
+        constexpr std::size_t kMaxInitBytes = 2048U;
+        constexpr std::size_t kMaxCap =
+            (kMaxInitBytes / sizeof(E)) > 16U ? (kMaxInitBytes / sizeof(E)) : 16U;
+        _vec.reserve(estimate_small_vec_init_cap(p, _end, kOpen, kClose,
+                                                 kMinElemBytes, kMaxCap));
+      }
     }
 
     for (;;) {
