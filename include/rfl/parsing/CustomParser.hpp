@@ -36,8 +36,10 @@ struct CustomParser {
           };
           return rfl::apply(class_from_ptrs, ptr_field_tuple);
         }
-      } catch (std::exception& e) {
+      } catch (const std::exception& e) {
         return error(e.what());
+      } catch (...) {
+        return error("Unknown exception in CustomParser.");
       }
     };
     return Parser<R, W, CustomParserHelperStruct, ProcessorsType>::read(_r,

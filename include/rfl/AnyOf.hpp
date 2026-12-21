@@ -1,9 +1,11 @@
 #ifndef RFL_ANYOF_HPP_
 #define RFL_ANYOF_HPP_
 
+#include <exception>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,25 @@ struct AnyOf {
   /// @return The value if at least one constraint passes, otherwise an error
   template <class T>
   static rfl::Result<T> validate(const T& _value) noexcept {
+    constexpr bool all_noexcept = std::is_nothrow_move_constructible_v<T> &&
+                                  noexcept(C::validate(_value)) &&
+                                  (noexcept(Cs::validate(_value)) && ...);
+    if constexpr (all_noexcept) {
+      return validate_body(_value);
+    } else {
+      try {
+        return validate_body(_value);
+      } catch (const std::exception& e) {
+        return error(e.what());
+      } catch (...) {
+        return error("Unknown exception during validation.");
+      }
+    }
+  }
+
+ private:
+  template <class T>
+  static rfl::Result<T> validate_body(const T& _value) {
     auto res = C::validate(_value);
     if (res) {
       return res;
@@ -44,6 +65,7 @@ struct AnyOf {
     return error(make_error_message(errors));
   }
 
+ public:
   /// Converts the validator to a JSON schema type.
   /// @return A ValidationType representing any-of schema
   template <class T>
