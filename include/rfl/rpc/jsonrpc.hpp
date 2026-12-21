@@ -2121,33 +2121,33 @@ class Peer {
 
     struct MixedBatchState {
       std::mutex mu{};
-      std::vector<std::optional<std::string>> slots;
+      std::vector<std::optional<std::string>> reply_slots;
       std::atomic<std::size_t> remaining;
-      std::function<void(std::string)> emit;
+      std::function<void(std::string)> emit_fn;
       std::function<void()> on_done;
 
       MixedBatchState(const std::size_t _n,
                       std::function<void(std::string)> _emit_fn,
                       std::function<void()> _done_fn)
-          : slots(_n),
+          : reply_slots(_n),
             remaining(_n),
-            emit(std::move(_emit_fn)),
+            emit_fn(std::move(_emit_fn)),
             on_done(std::move(_done_fn)) {}
 
       void complete_slot(const std::size_t _idx,
                          std::optional<std::string> _reply) {
         if (_reply.has_value()) {
           std::lock_guard<std::mutex> lock(mu);
-          slots[_idx] = std::move(_reply);
+          reply_slots[_idx] = std::move(_reply);
         }
         if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
           std::vector<std::string> replies;
-          replies.reserve(slots.size());
-          for (auto& s : slots) {
+          replies.reserve(reply_slots.size());
+          for (auto& s : reply_slots) {
             if (s.has_value()) replies.push_back(std::move(*s));
           }
-          if (!replies.empty() && emit) {
-            emit(encode_batch(replies));
+          if (!replies.empty() && emit_fn) {
+            emit_fn(encode_batch(replies));
           }
           if (on_done) on_done();
         }
