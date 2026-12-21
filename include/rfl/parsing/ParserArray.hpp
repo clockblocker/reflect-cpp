@@ -15,7 +15,7 @@
 #include "Parent.hpp"
 #include "Parser_base.hpp"
 #include "call_destructors_on_array_where_necessary.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl::parsing {
 
@@ -121,12 +121,13 @@ struct ParserArray {
    * @param _definitions The map of definitions to add to.
    * @return The schema type for std::array.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     using U = std::remove_cvref_t<T>;
-    return schema::Type{schema::Type::FixedSizeTypedArray{
+    return SchemaType{typename SchemaType::FixedSizeTypedArray{
         .size_ = _size,
-        .type_ = Ref<schema::Type>::make(
+        .type_ = Ref<SchemaType>::make(
             Parser<R, W, U, ProcessorsType>::to_schema(_definitions))}};
   }
 };

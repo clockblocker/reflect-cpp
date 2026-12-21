@@ -18,6 +18,7 @@
 #include "internal/FastBuiltinValidator.hpp"
 #include "internal/HasValidation.hpp"
 #include "internal/exceptions.hpp"
+#include "internal/is_validator.hpp"
 
 namespace rfl {
 
@@ -342,6 +343,10 @@ struct DirectKnownValidatorTrait<Validator<T, V>> {
     return DirectKnownValidatorKind::None;
   }();
 };
+
+template <class T, class V, class... Vs>
+  requires HasValidation<AllOf<V, Vs...>, T>
+class is_validator<Validator<T, V, Vs...>> : public std::true_type {};
 
 }  // namespace internal
 

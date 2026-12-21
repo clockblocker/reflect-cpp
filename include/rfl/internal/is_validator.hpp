@@ -3,8 +3,6 @@
 
 #include <type_traits>
 
-#include "../Validator.hpp"
-
 namespace rfl::internal {
 
 template <class T>
@@ -12,9 +10,6 @@ class is_validator;
 
 template <class T>
 class is_validator : public std::false_type {};
-
-template <class T, class V, class... Vs>
-class is_validator<Validator<T, V, Vs...>> : public std::true_type {};
 
 template <class T>
 constexpr bool is_validator_v =

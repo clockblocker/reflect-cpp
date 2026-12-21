@@ -19,7 +19,7 @@
 #include "TaggedUnionWrapper.hpp"
 #include "cold_errors.hpp"
 #include "is_tagged_union_wrapper.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "tagged_union_wrapper_no_ptr.hpp"
@@ -126,16 +126,17 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) noexcept {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) noexcept {
     if constexpr (schemaful::IsSchemafulReader<R> &&
                   schemaful::IsSchemafulWriter<W>) {
       return Parser<R, W, Variant<AlternativeTypes...>,
                     ProcessorsType>::to_schema(_definitions);
     } else {
       // The tags are unique, so a value can match at most one alternative.
-      return schema::Type{schema::Type::AnyOf{
-          .types_ = std::vector<schema::Type>(
+      return SchemaType{typename SchemaType::AnyOf{
+          .types_ = std::vector<SchemaType>(
               {Parser<R, W,
                       decltype(wrap_if_necessary<AlternativeTypes>(
                           std::declval<AlternativeTypes>())),

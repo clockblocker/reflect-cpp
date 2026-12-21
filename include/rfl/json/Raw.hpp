@@ -18,7 +18,7 @@
 #include "../parsing/AreReaderAndWriter.hpp"
 #include "../parsing/Parent.hpp"
 #include "../parsing/Parser.hpp"
-#include "../parsing/schema/Type.hpp"
+#include "../parsing/schema/Type_fwd.hpp"
 #include "Reader.hpp"
 #include "Writer.hpp"
 
@@ -127,8 +127,9 @@ struct Parser<json::Reader, json::Writer, json::Raw, ProcessorsType> {
     }
   }
 
-  static schema::Type to_schema(std::map<std::string, schema::Type>*) {
-    return schema::Type{schema::Type::Any{}};
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(std::map<std::string, std::type_identity_t<SchemaType>>*) {
+    return SchemaType{typename SchemaType::Any{}};
   }
 };
 
@@ -151,8 +152,9 @@ struct Parser<generic::Reader, generic::Writer, json::Raw, ProcessorsType> {
         _w, g, _parent);
   }
 
-  static schema::Type to_schema(std::map<std::string, schema::Type>*) {
-    return schema::Type{schema::Type::Any{}};
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(std::map<std::string, std::type_identity_t<SchemaType>>*) {
+    return SchemaType{typename SchemaType::Any{}};
   }
 };
 
@@ -180,8 +182,9 @@ struct Parser<internal::generic::PtrReader, internal::generic::FastWriter,
            ProcessorsType>::write(_w, g, _parent);
   }
 
-  static schema::Type to_schema(std::map<std::string, schema::Type>*) {
-    return schema::Type{schema::Type::Any{}};
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(std::map<std::string, std::type_identity_t<SchemaType>>*) {
+    return SchemaType{typename SchemaType::Any{}};
   }
 };
 

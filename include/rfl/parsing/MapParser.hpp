@@ -22,7 +22,7 @@
 #include "SupportsTypedMapReader.hpp"
 #include "SupportsTypedMapWriter.hpp"
 #include "TypedMapReader.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "to_single_error_message.hpp"
@@ -86,9 +86,10 @@ struct MapParser {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return schema::Type{schema::Type::StringMap{Ref<schema::Type>::make(
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    return SchemaType{typename SchemaType::StringMap{Ref<SchemaType>::make(
         Parser<R, W, ValueType, ProcessorsType>::to_schema(_definitions))}};
   }
 

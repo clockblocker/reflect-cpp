@@ -8,7 +8,7 @@
 #include "../internal/has_to_class_method_v.hpp"
 #include "../internal/to_ptr_field_tuple.hpp"
 #include "Parser.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl {
 namespace parsing {
@@ -70,8 +70,9 @@ struct CustomParser {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     return Parser<R, W, CustomParserHelperStruct, ProcessorsType>::to_schema(
         _definitions);
   }

@@ -2,6 +2,7 @@
 #define RFL_PARSING_PARSER_NAMED_TUPLE_HPP_
 
 #include <map>
+#include <type_traits>
 #include <span>
 #include <string>
 #include <utility>
@@ -15,7 +16,7 @@
 #include "NamedTupleParser.hpp"
 #include "Parser_base.hpp"
 #include "make_type_name.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl::parsing {
 
@@ -36,11 +37,21 @@ struct Parser<R, W, NamedTuple<FieldTypes...>, ProcessorsType>
       /*_no_field_names=*/internal::no_field_names_v<ProcessorsType>,
       ProcessorsType, FieldTypes...>;
 
-  using Base::to_schema;
   using Base::to_schema_with_docs;
 
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) noexcept {
+  template <typename View = void, class MetaTraits = void,
+            class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions, View* _view,
+      const std::span<const FieldMeta> _field_meta = {},
+      const std::span<const std::string_view> _raw_names = {}) noexcept {
+    return Base::template to_schema<View, MetaTraits>(_definitions, _view,
+                                                      _field_meta, _raw_names);
+  }
+
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) noexcept {
     using NT = NamedTuple<FieldTypes...>;
     using DocHooks = internal::DocSchemaHooks<
         internal::explicit_doc_policy_t<ProcessorsType>>;
@@ -52,7 +63,7 @@ struct Parser<R, W, NamedTuple<FieldTypes...>, ProcessorsType>
       if constexpr (DocHooks::template kHasStructDoc<NT>) {
         auto desc = DocHooks::template struct_doc<NT>();
         if (!desc.empty()) {
-          s = schema::wrap_description(std::move(s), std::move(desc));
+          s = wrap_description(std::move(s), std::move(desc));
         }
       }
       return s;
@@ -62,10 +73,10 @@ struct Parser<R, W, NamedTuple<FieldTypes...>, ProcessorsType>
       if (!name.empty()) {
         const auto key = definition_key<NT>(name);
         if (_definitions->find(key) == _definitions->end()) {
-          (*_definitions)[key] = schema::Type{schema::Type::Integer{}};
+          (*_definitions)[key] = SchemaType{typename SchemaType::Integer{}};
           (*_definitions)[key] = build_inline();
         }
-        return schema::Type{schema::Type::Reference{name}};
+        return SchemaType{typename SchemaType::Reference{name}};
       }
     }
     return build_inline();

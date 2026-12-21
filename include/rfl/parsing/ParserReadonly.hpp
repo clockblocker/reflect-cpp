@@ -2,6 +2,7 @@
 #define RFL_PARSING_PARSER_READONLY_HPP_
 
 #include <map>
+#include <type_traits>
 #include <span>
 #include <string>
 #include <utility>
@@ -15,7 +16,7 @@
 #include "Parser_base.hpp"
 #include "Parser_named_tuple.hpp"
 #include "make_type_name.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl::parsing {
 
@@ -38,8 +39,9 @@ struct Parser<R, W, internal::ReadonlyNamedTuple<FieldTypes...>,
     InnerParser::write(_w, _ro.named_tuple(), _parent);
   }
 
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) noexcept {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) noexcept {
     using DocHooks = internal::DocSchemaHooks<
         internal::explicit_doc_policy_t<ProcessorsType>>;
     constexpr bool kRoHasDirectDocs =
@@ -53,7 +55,7 @@ struct Parser<R, W, internal::ReadonlyNamedTuple<FieldTypes...>,
         if constexpr (DocHooks::template kHasStructDoc<RoType>) {
           auto desc = DocHooks::template struct_doc<RoType>();
           if (!desc.empty()) {
-            s = schema::wrap_description(std::move(s), std::move(desc));
+            s = wrap_description(std::move(s), std::move(desc));
           }
         }
         return s;
@@ -66,10 +68,10 @@ struct Parser<R, W, internal::ReadonlyNamedTuple<FieldTypes...>,
       if (!name.empty()) {
         const auto key = definition_key<RoType>(name);
         if (_definitions->find(key) == _definitions->end()) {
-          (*_definitions)[key] = schema::Type{schema::Type::Integer{}};
+          (*_definitions)[key] = SchemaType{typename SchemaType::Integer{}};
           (*_definitions)[key] = build_inline();
         }
-        return schema::Type{schema::Type::Reference{name}};
+        return SchemaType{typename SchemaType::Reference{name}};
       }
     }
     return build_inline();

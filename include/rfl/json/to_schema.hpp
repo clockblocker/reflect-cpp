@@ -5,6 +5,7 @@
 
 #include "../Processors.hpp"
 #include "../internal/default_if_missing_v.hpp"
+#include "../parsing/schema/Type.hpp"
 #include "../parsing/schema/make.hpp"
 #include "Flags.hpp"
 #include "Reader.hpp"

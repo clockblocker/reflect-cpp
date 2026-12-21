@@ -86,7 +86,7 @@
 #include "call_destructors_where_necessary.hpp"
 #include "is_string_map.hpp"
 #include "make_type_name.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "tagged_union_wrapper_no_ptr.hpp"
@@ -616,10 +616,11 @@ struct Parser {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     using U = std::remove_cvref_t<T>;
-    using Type = schema::Type;
+    using Type = SchemaType;
 
     if constexpr (internal::is_basic_type_v<U>) {
       using BasicProcessors =
@@ -774,7 +775,7 @@ struct Parser {
       return make_reference<U>(_definitions);
 
     } else if constexpr (internal::is_literal_v<U>) {
-      return Type{Type::Literal{.values_ = U::strings()}};
+      return Type{typename Type::Literal{.values_ = U::strings()}};
 
     } else if constexpr (internal::is_validator_v<U>) {
       return make_validated<U>(_definitions);
@@ -846,34 +847,34 @@ struct Parser {
                                   ProcessedNT>;
   };
 
-  template <class U>
-  static schema::Type make_deprecated(
-      std::map<std::string, schema::Type>* _definitions) {
-    return schema::wrap_deprecated(
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType make_deprecated(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    return wrap_deprecated(
         Parser<R, W, std::remove_cvref_t<typename U::Type>,
                ProcessorsType>::to_schema(_definitions),
         typename U::DeprecationMessage().str(), typename U::Content().str());
   }
 
-  template <class U>
-  static schema::Type make_description(
-      std::map<std::string, schema::Type>* _definitions) {
-    return schema::wrap_description(
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType make_description(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    return wrap_description(
         Parser<R, W, std::remove_cvref_t<typename U::Type>,
                ProcessorsType>::to_schema(_definitions),
         typename U::Content().str());
   }
 
-  template <class U>
-  static schema::Type make_reference(
-      std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType make_reference(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    using Type = SchemaType;
     const auto name = make_type_name<U, ProcessorsType>();
     const auto& key = definition_key<U, ProcessorsType>(name);
 
     if (_definitions->find(key) == _definitions->end()) {
       (*_definitions)[key] =
-          Type{Type::Integer{}};  // Placeholder to avoid infinite loop.
+          Type{typename Type::Integer{}};  // Placeholder to avoid infinite loop.
 
       using MetaType = unwrap_tagged_union_wrapper_t<U>;
       using DocHooks = internal::DocSchemaHooks<
@@ -982,21 +983,21 @@ struct Parser {
       if constexpr (DocHooks::template kHasStructDoc<MetaType>) {
         auto desc = DocHooks::template struct_doc<MetaType>();
         if (!desc.empty()) {
-          (*_definitions)[key] = schema::wrap_description(
+          (*_definitions)[key] = wrap_description(
               std::move((*_definitions)[key]), std::move(desc));
         }
       }
     }
-    return Type{Type::Reference{name}};
+    return Type{typename Type::Reference{name}};
   }
 
-  template <class U>
-  static schema::Type make_validated(
-      std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType make_validated(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    using Type = SchemaType;
     using ReflectionType = std::remove_cvref_t<typename U::ReflectionType>;
     using ValidationType = std::remove_cvref_t<typename U::ValidationType>;
-    return Type{Type::Validated{
+    return Type{typename Type::Validated{
         .type_ = Ref<Type>::make(
             Parser<R, W, ReflectionType, ProcessorsType>::to_schema(
                 _definitions)),
