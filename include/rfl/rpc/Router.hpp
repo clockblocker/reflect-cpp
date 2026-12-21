@@ -126,12 +126,7 @@ using procedure_chunk_t = typename ProcedureChunk<Procedure>::type;
 
 template <class T>
 struct AsRouterProcTuple {
-  using type = std::tuple<T>;
-};
-
-template <class... Ps>
-struct AsRouterProcTuple<std::tuple<Ps...>> {
-  using type = std::tuple<Ps...>;
+  using type = flatten_group_t<T>;
 };
 
 /// Deduces the parameter list of a non-overloaded callable / lambda / function.
@@ -1424,11 +1419,12 @@ class Router {
   ControlCallback on_eof_{};
 };
 
-/// Emits the JSON Schema for a procedure group (`rfl::rpc::Group<...>` or
-/// `std::tuple<...>`), suitable for Effect/TypeScript schema code generation.
+/// Emits the JSON Schema for a procedure group (`rfl::rpc::Group<...>`, nested
+/// group composition, `std::tuple<...>`, or a single procedure contract),
+/// suitable for Effect/TypeScript schema code generation.
 template <class Procedures, class... Ps>
 std::string to_schema(const json::WriteFlag _flag = 0) {
-  return json::to_schema<Procedures, Ps...>(_flag);
+  return json::to_schema<flatten_group_t<Procedures>, Ps...>(_flag);
 }
 
 /// Emits the JSON Schema for a procedure group using customizable
@@ -1436,7 +1432,7 @@ std::string to_schema(const json::WriteFlag _flag = 0) {
 /// `SchemaOptions::openai_strict()`).
 template <class Procedures, class... Ps>
 std::string to_schema(const json::SchemaOptions& _options) {
-  return json::to_schema<Procedures, Ps...>(_options);
+  return json::to_schema<flatten_group_t<Procedures>, Ps...>(_options);
 }
 
 }  // namespace rfl::rpc
