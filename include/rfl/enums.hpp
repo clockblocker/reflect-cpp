@@ -60,23 +60,23 @@ constexpr auto get_enum_range() {
 template <class EnumType>
 std::string enum_to_string(const EnumType _enum) {
   if constexpr (internal::enums::is_flag_enum<EnumType>) {
-    // Iterates through the enum bit by bit and matches it against the flags.
-    using T = std::underlying_type_t<EnumType>;
-    auto val = static_cast<T>(_enum);
-    int i = 0;
+    using RawT = std::underlying_type_t<EnumType>;
+    using UnsignedT =
+        typename std::conditional_t<std::is_same_v<RawT, bool>,
+                                    std::type_identity<unsigned char>,
+                                    std::make_unsigned<RawT>>::type;
+    using WorkT = std::conditional_t<(sizeof(UnsignedT) < sizeof(unsigned int)),
+                                     unsigned int, UnsignedT>;
+    WorkT val = static_cast<UnsignedT>(static_cast<RawT>(_enum));
+    if (val == 0) {
+      return internal::enums::to_string(static_cast<EnumType>(0));
+    }
     std::vector<std::string> flags;
     while (val != 0) {
-      const auto bit = val & static_cast<T>(1);
-      if (bit == 1) {
-        auto str = internal::enums::to_string(
-            static_cast<EnumType>(static_cast<T>(1) << i));
-        flags.emplace_back(std::move(str));
-      }
-      ++i;
-      val >>= 1;
-    }
-    if (flags.empty()) {
-      return internal::enums::to_string(static_cast<EnumType>(0));
+      const WorkT bit = val & (WorkT{0} - val);
+      flags.emplace_back(internal::enums::to_string(static_cast<EnumType>(
+          static_cast<RawT>(static_cast<UnsignedT>(bit)))));
+      val &= val - WorkT{1};
     }
     return internal::strings::join("|", flags);
   } else {
@@ -149,8 +149,14 @@ Result<EnumType> string_to_enum(const std::string_view _str) {
   };
 
   if constexpr (internal::enums::is_flag_enum<EnumType>) {
-    using T = std::underlying_type_t<EnumType>;
-    auto res = static_cast<T>(0);
+    using RawT = std::underlying_type_t<EnumType>;
+    using UnsignedT =
+        typename std::conditional_t<std::is_same_v<RawT, bool>,
+                                    std::type_identity<unsigned char>,
+                                    std::make_unsigned<RawT>>::type;
+    using WorkT = std::conditional_t<(sizeof(UnsignedT) < sizeof(unsigned int)),
+                                     unsigned int, UnsignedT>;
+    WorkT res = 0;
     std::string_view remaining = _str;
     while (true) {
       const auto pos = remaining.find('|');
@@ -159,13 +165,14 @@ Result<EnumType> string_to_enum(const std::string_view _str) {
       if (!r) {
         return r;
       }
-      res = static_cast<T>(res | static_cast<T>(*r));
+      res |= static_cast<UnsignedT>(static_cast<RawT>(*r));
       if (pos == std::string_view::npos) {
         break;
       }
       remaining.remove_prefix(pos + 1);
     }
-    return static_cast<EnumType>(res);
+    return static_cast<EnumType>(
+        static_cast<RawT>(static_cast<UnsignedT>(res)));
   } else {
     return cast_numbers_or_names(_str);
   }
