@@ -4,14 +4,13 @@
 #include <bson/bson.h>
 
 #include <cstddef>
+#include <deque>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <variant>
-#include <vector>
 
-#include "../Box.hpp"
 #include "../Ref.hpp"
 #include "../always_false.hpp"
 #include "../common.hpp"
@@ -25,6 +24,26 @@ namespace bson {
 class RFL_API Writer {
   struct BSONType {
     bson_t val_;
+  };
+
+  /// Pointer-stable high-water subdocument stack avoiding per-object Box
+  /// allocations and deque chunk thrashing across repeated push/pop cycles.
+  struct SubdocStack {
+    std::deque<BSONType> pool_{};
+    std::size_t depth_ = 0;
+
+    BSONType& push() {
+      if (depth_ == pool_.size()) {
+        pool_.emplace_back();
+      }
+      return pool_[depth_++];
+    }
+
+    void pop() noexcept {
+      if (depth_ > 0) {
+        --depth_;
+      }
+    }
   };
 
   struct IsArray {
@@ -237,8 +256,8 @@ class RFL_API Writer {
   /// called objects.
   bson_t* const doc_;
 
-  /// Contain all of the subdocuments.
-  const rfl::Ref<std::vector<rfl::Box<BSONType>>> subdocs_;
+  /// Pointer-stable high-water stack of active subdocuments.
+  const rfl::Ref<SubdocStack> subdocs_;
 };
 
 }  // namespace bson
