@@ -61,8 +61,9 @@ namespace rfl::json::internal {
 // Direct Monomorphized Reader (Zero-DOM single-pass reader)
 // ---------------------------------------------------------------------------
 
-template <class ProcessorsType>
+template <class ProcessorsType, bool _positional = false>
 struct DirectJsonReader {
+  static constexpr char kStructStart = _positional ? '[' : '{';
   using ProcessorsT = ProcessorsType;
   static constexpr bool kAllRequired =
       rfl::internal::no_optionals_v<ProcessorsType>;
@@ -427,16 +428,23 @@ struct DirectJsonReader {
         return signal_direct_bailout();
       }
     } else if constexpr (direct::is_direct_empty_struct_v<U>) {
-      if (p >= _end || *p != '{') [[unlikely]]
+      if constexpr (_positional) {
+        if (p >= _end || *p != '[') [[unlikely]]
+          return nullptr;
+        p = skip_ws_fast(p + 1, _end);
+        return (p < _end && *p == ']') ? (p + 1) : nullptr;
+      } else {
+        if (p >= _end || *p != '{') [[unlikely]]
+          return nullptr;
+        const char* const obj_start = p;
+        p = skip_ws_fast(p + 1, _end);
+        if (p < _end && *p == '}') [[likely]]
+          return p + 1;
+        if constexpr (!kNoExtraFields) {
+          return skip_json_value_cold(obj_start, _end, _depth);
+        }
         return nullptr;
-      const char* const obj_start = p;
-      p = skip_ws_fast(p + 1, _end);
-      if (p < _end && *p == '}') [[likely]]
-        return p + 1;
-      if constexpr (!kNoExtraFields) {
-        return skip_json_value_cold(obj_start, _end, _depth);
       }
-      return nullptr;
     } else if constexpr (std::is_move_assignable_v<U>) {
       if constexpr (direct::is_default_init_safe<U>()) {
         return read_fallback_slice(p, _end, _out, _depth);
@@ -490,7 +498,7 @@ struct DirectJsonReader {
       return read_via_reflector_opt(p, _end, _slot, _depth);
     } else if constexpr (direct::is_default_init_safe<U>()) {
       if constexpr (is_direct_struct_v<U, ProcessorsType>) {
-        if (p >= _end || *p != '{') [[unlikely]]
+        if (p >= _end || *p != kStructStart) [[unlikely]]
           return nullptr;
       }
       if constexpr (kDefaultIfMissing || rfl::internal::has_default_val_v<U>) {
@@ -639,7 +647,9 @@ struct DirectJsonReader {
                                     !std::is_trivially_copyable_v<E>)) {
       if (kObserveMoves || _depth <= 3) {
         constexpr std::uint8_t kElemMask =
-            direct_json_token_mask<E, ProcessorsType>();
+            _positional
+                ? (is_direct_struct_v<E, ProcessorsType> ? kTokArr : kTokAny)
+                : direct_json_token_mask<E, ProcessorsType>();
         if ((leading_char_token_mask(*p) & kElemMask) == 0U) [[unlikely]] {
           return nullptr;
         }
@@ -1572,20 +1582,67 @@ struct DirectJsonReader {
     }
   }
 
+  // NoFieldNames encodes each struct as an array in declaration order.
+  // Leave short rows (including omitted optionals) to the normal parser so
+  // its defaulting rules and field diagnostics remain authoritative.
+  template <bool _inplace, class S, class Target>
+  static const char* read_positional_fields(const char* p,
+                                             const char* const _end,
+                                             Target& _target, const int _depth) {
+    auto fields = [&]() {
+      if constexpr (_inplace)
+        return direct::tie_flattened_fields(_target);
+      else
+        return direct::DirectFlatSlots<direct::flattened_field_type_list_t<S>>{};
+    }();
+    auto next = [&]<std::size_t I>() {
+      if constexpr (I != 0) {
+        if (p >= _end || *p != ',') [[unlikely]]
+          return false;
+        p = skip_ws_fast(p + 1, _end);
+      }
+      if (p >= _end || *p == ']') [[unlikely]]
+        return false;
+      auto& field = direct::get_slot<I>(fields);
+      if constexpr (_inplace)
+        p = read_val(p, _end, field, _depth);
+      else
+        p = read_val_opt(p, _end, field, _depth);
+      if (!p) [[unlikely]]
+        return false;
+      p = skip_ws_fast(p, _end);
+      return true;
+    };
+    constexpr auto size = rfl::internal::direct_flattened_field_count_v<S>;
+    const bool ok = [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+      return (next.template operator()<Is>() && ...);
+    }(std::make_index_sequence<size>{});
+    if (!ok || p >= _end || *p != ']') [[unlikely]]
+      return nullptr;
+    if constexpr (!_inplace) {
+      _target.emplace(direct::reconstruct_from_slots<S, 0>(fields));
+    }
+    return p + 1;
+  }
+
   template <bool _inplace, class S, class Target>
   static const char* read_struct(
       const char* p, const char* const _end, Target& _target, const int _depth,
       const std::string_view* const _ignore_key = nullptr,
       DirectFastErr* const _fast_err_out = nullptr,
       const bool _fresh_default = false) {
-    if (p >= _end || *p != '{') [[unlikely]]
+    if (p >= _end || *p != kStructStart) [[unlikely]]
       return nullptr;
     if (_depth >= kMaxReadDepth) [[unlikely]]
       return signal_direct_depth_exceeded();
     p = skip_ws_fast(p + 1, _end);
-    return read_struct_fields<_inplace, S>(p, _end, _target, _depth + 1,
-                                           _ignore_key, _fast_err_out,
-                                           _inplace ? _fresh_default : false);
+    if constexpr (_positional) {
+      return read_positional_fields<_inplace, S>(p, _end, _target, _depth + 1);
+    } else {
+      return read_struct_fields<_inplace, S>(p, _end, _target, _depth + 1,
+                                             _ignore_key, _fast_err_out,
+                                             _inplace ? _fresh_default : false);
+    }
   }
 
   // --- TaggedUnion & Untagged Variant Readers (DirectJsonReaderVariants.hpp)
@@ -1641,7 +1698,7 @@ struct DirectJsonReader {
       return false;
     };
     constexpr bool kCanFastErr = []() consteval {
-      if constexpr (is_direct_struct_v<T, ProcessorsType>) {
+      if constexpr (!_positional && is_direct_struct_v<T, ProcessorsType>) {
         using M = StructMeta<T>;
         constexpr bool kUnseenNonReqNothrow =
             []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {

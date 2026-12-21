@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "../NoFieldNames.hpp"
 #include "../Processors.hpp"
 #include "../Result.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
@@ -55,6 +56,49 @@ inline constexpr bool use_direct_json_reader_v =
       rfl::internal::direct::fail_fast_has_user_reflection<T>()) &&
     is_direct_json_read_root_v<T, Processors<Ps...>> &&
     !DirectJsonLegacyHooks<>::template has_read_hook_v<T, Processors<Ps...>>;
+
+// A positional read may retry through the DOM for missing fields or errors.
+// Check the entire type graph first so user parsers, reflectors, legacy hooks,
+// and user-defined destructors are never bypassed or invoked twice. Stop at
+// cycles such as vector<Person>.
+template <class T, class... Seen>
+consteval bool supports_positional_read() {
+  using Ps = Processors<NoFieldNames>;
+  if constexpr ((std::is_same_v<T, Seen> || ...)) {
+    return true;
+  } else if constexpr (
+      !std::is_same_v<T, std::remove_cvref_t<T>> ||
+      Reader::has_custom_constructor<T> ||
+      rfl::internal::has_read_reflector<T> ||
+      !parsing::is_primary_parser_v<Parser<T, Ps>> ||
+      DirectJsonLegacyHooks<>::template has_read_hook_v<T, Ps> ||
+      DirectJsonLegacyHooks<>::template may_observe_moves_v<T, Ps>) {
+    return false;
+  } else if constexpr (std::is_floating_point_v<T> ||
+                       (std::is_integral_v<T> && sizeof(T) <= 8) ||
+                       std::is_same_v<T, std::string> ||
+                       rfl::internal::is_literal_v<T>) {
+    return true;
+  } else if constexpr (direct::is_optional_v<T> ||
+                       direct::direct_std_vector_any<T>::value ||
+                       direct::is_array_v<T>) {
+    return supports_positional_read<typename T::value_type, Seen..., T>();
+  } else if constexpr (direct::is_tuple_v<T> || direct::is_pair_v<T>) {
+    return []<class... Fields>(rfl::internal::MemberTypeList<Fields...>) {
+      return (supports_positional_read<Fields, Seen..., T>() && ...);
+    }(direct::type_pack_t<T>{});
+  } else if constexpr (is_direct_struct_v<T, Processors<>>) {
+    return []<class... Fields>(rfl::internal::MemberTypeList<Fields...>) {
+      return std::is_trivially_destructible_v<T> ==
+                 (std::is_trivially_destructible_v<Fields> && ...) &&
+             std::is_nothrow_move_constructible_v<T> ==
+                 (std::is_nothrow_move_constructible_v<Fields> && ...) &&
+             (supports_positional_read<Fields, Seen..., T>() && ...);
+    }(rfl::internal::member_type_list_t<T>{});
+  } else {
+    return false;
+  }
+}
 
 template <class T, class... Ps>
 using direct_json_reader_processors_t = std::conditional_t<
@@ -146,6 +190,16 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
     return error(
         internal::DirectJsonDiag<ReaderProcessors>::template diagnose_root<T>(
             _json_str, 0));
+  } else if constexpr (std::is_same_v<Processors<Ps...>, Processors<NoFieldNames>>) {
+    if constexpr (internal::supports_positional_read<T>()) {
+      std::optional<T> out;
+      std::optional<Error> fast_err;
+      if (internal::DirectJsonReader<Processors<>, true>::template try_read_str<T>(
+              _json_str, out, fast_err) && !fast_err) {
+        return Result<T>(std::move(*out));
+      }
+    }
+    return internal::read_dom_fallback<T, Ps...>(_json_str, 0);
   } else {
     return internal::read_dom_fallback<T, Ps...>(_json_str, 0);
   }
