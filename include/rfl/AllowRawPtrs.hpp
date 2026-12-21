@@ -1,6 +1,8 @@
 #ifndef RFL_ALLOWRAWPTRS_HPP_
 #define RFL_ALLOWRAWPTRS_HPP_
 
+#include <utility>
+
 namespace rfl {
 
 /// A processor that instructs parsers to allow raw pointers in structs.
@@ -11,6 +13,8 @@ namespace rfl {
 /// Usage: rfl::json::read<MyStruct, AllowRawPtrs>(json_str)
 struct AllowRawPtrs {
  public:
+  static constexpr bool is_marker_processor = true;
+
   /// Identity process function - returns the named tuple unchanged.
   /// The actual raw pointer handling happens in the parser, not here.
   /// @tparam StructType The struct type being processed
@@ -18,7 +22,7 @@ struct AllowRawPtrs {
   /// @return The same named tuple (unchanged)
   template <class StructType>
   static auto process(auto&& _named_tuple) {
-    return _named_tuple;
+    return std::forward<decltype(_named_tuple)>(_named_tuple);
   }
 };
 
