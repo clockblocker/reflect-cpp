@@ -158,19 +158,122 @@ consteval std::string_view void_ptr_array_signature() noexcept {
   return __PRETTY_FUNCTION__;
 }
 
-constexpr std::string_view extract_member_ident(
-    std::string_view _item) noexcept {
-  while (!_item.empty() && (_item.back() == ' ' || _item.back() == ')')) {
-    _item.remove_suffix(1);
+constexpr std::size_t find_char(const std::string_view _sv, const char _ch,
+                                const std::size_t _pos = 0) noexcept {
+  if (_pos >= _sv.size()) {
+    return std::string_view::npos;
   }
-  std::size_t sep = _item.size();
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_char_memchr)
+  const char* const found =
+      __builtin_char_memchr(_sv.data() + _pos, _ch, _sv.size() - _pos);
+  return found ? static_cast<std::size_t>(found - _sv.data())
+               : std::string_view::npos;
+#else
+  for (std::size_t i = _pos; i < _sv.size(); ++i) {
+    if (_sv[i] == _ch) {
+      return i;
+    }
+  }
+  return std::string_view::npos;
+#endif
+#else
+  for (std::size_t i = _pos; i < _sv.size(); ++i) {
+    if (_sv[i] == _ch) {
+      return i;
+    }
+  }
+  return std::string_view::npos;
+#endif
+}
+
+constexpr bool starts_with_at(const std::string_view _sv,
+                              const std::size_t _pos,
+                              const std::string_view _prefix) noexcept {
+  if (_prefix.size() > _sv.size() - _pos) {
+    return false;
+  }
+  if (_prefix.empty()) {
+    return true;
+  }
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_memcmp)
+  return __builtin_memcmp(_sv.data() + _pos, _prefix.data(), _prefix.size()) ==
+         0;
+#else
+  for (std::size_t i = 0; i < _prefix.size(); ++i) {
+    if (_sv[_pos + i] != _prefix[i]) {
+      return false;
+    }
+  }
+  return true;
+#endif
+#else
+  for (std::size_t i = 0; i < _prefix.size(); ++i) {
+    if (_sv[_pos + i] != _prefix[i]) {
+      return false;
+    }
+  }
+  return true;
+#endif
+}
+
+constexpr bool is_cpp_ident_start(const unsigned char _c) noexcept {
+  return (_c >= 'a' && _c <= 'z') || (_c >= 'A' && _c <= 'Z') || _c == '_' ||
+         _c == '$' || _c >= 0x80u;
+}
+
+constexpr bool is_cpp_ident_cont(const unsigned char _c) noexcept {
+  return (_c >= 'a' && _c <= 'z') || (_c >= 'A' && _c <= 'Z') ||
+         (_c >= '0' && _c <= '9') || _c == '_' || _c == '$' || _c >= 0x80u;
+}
+
+constexpr bool is_valid_cpp_ident(const std::string_view _name) noexcept {
+  if (_name.empty()) {
+    return false;
+  }
+  const char* const p = _name.data();
+  const std::size_t n = _name.size();
+  const unsigned char c0 = static_cast<unsigned char>(p[0]);
+  if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_' ||
+        c0 == '$' || c0 >= 0x80u)) {
+    return false;
+  }
+  for (std::size_t i = 1; i < n; ++i) {
+    const unsigned char c = static_cast<unsigned char>(p[i]);
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 0x80u)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+struct IdentBounds {
+  std::size_t start = 0;
+  std::size_t len = 0;
+};
+
+constexpr IdentBounds extract_member_ident_bounds(
+    const std::string_view _item) noexcept {
+  std::size_t end = _item.size();
+  while (end > 0 && (_item[end - 1] == ' ' || _item[end - 1] == ')')) {
+    --end;
+  }
+  std::size_t sep = end;
   while (sep > 0 && _item[sep - 1] != '.' && _item[sep - 1] != ':') {
     --sep;
   }
   if (sep == 0) {
     return {};
   }
-  return _item.substr(sep);
+  return {sep, end - sep};
+}
+
+constexpr std::string_view extract_member_ident(
+    const std::string_view _item) noexcept {
+  const auto bounds = extract_member_ident_bounds(_item);
+  return _item.substr(bounds.start, bounds.len);
 }
 
 template <std::size_t _n>
@@ -181,55 +284,57 @@ consteval std::array<std::string_view, _n> parse_void_ptr_array_field_names(
   // ('[with auto _ptrs = ...VoidPtrArray<N>{const void* [N]{((const void*)(&
   // ...))}}; ...]') emit only fixed internal tokens before the second '{'
   // after '=', so this anchor is unaffected by arbitrary user type names T.
-  const std::size_t bracket = _sig.find('[');
+  const std::size_t bracket = find_char(_sig, '[');
   if (bracket == std::string_view::npos) {
     return names;
   }
-  const std::size_t eq = _sig.find('=', bracket);
+  const std::size_t eq = find_char(_sig, '=', bracket);
   if (eq == std::string_view::npos) {
     return names;
   }
-  const std::size_t b1 = _sig.find('{', eq);
+  const std::size_t b1 = find_char(_sig, '{', eq);
   if (b1 == std::string_view::npos) {
     return names;
   }
-  const std::size_t b2 = _sig.find('{', b1 + 1);
+  const std::size_t b2 = find_char(_sig, '{', b1 + 1);
   if (b2 == std::string_view::npos) {
     return names;
   }
 
   std::size_t pos = b2 + 1;
-  // Fast path (taken for all Clang signatures): when no parentheses, angle
-  // brackets, or quotes appear in the element list, split directly via
-  // string_view::find (intrinsic memchr in constexpr) instead of stepping
-  // character-by-character in the compiler's constant evaluator.
-  const bool simple = (_sig.find('(', pos) == std::string_view::npos) &&
-                      (_sig.find('<', pos) == std::string_view::npos) &&
-                      (_sig.find('"', pos) == std::string_view::npos) &&
-                      (_sig.find('\'', pos) == std::string_view::npos);
-  if (simple) {
-    for (std::size_t i = 0; i < _n; ++i) {
-      const std::size_t end =
-          (i + 1 < _n) ? _sig.find(',', pos) : _sig.find('}', pos);
-      if (end == std::string_view::npos) {
-        return names;
-      }
-      names[i] = extract_member_ident(_sig.substr(pos, end - pos));
-      pos = end + 1;
-    }
-    return names;
-  }
-
-  const auto is_ident_char = [](const char _c) noexcept {
-    const auto u = static_cast<unsigned char>(_c);
-    return (_c >= 'a' && _c <= 'z') || (_c >= 'A' && _c <= 'Z') ||
-           (_c >= '0' && _c <= '9') || _c == '_' || _c == '$' || u >= 0x80u;
-  };
+  std::string_view prefix{};
+  std::string_view suffix{};
 
   for (std::size_t i = 0; i < _n; ++i) {
     while (pos < _sig.size() && _sig[pos] == ' ') {
       ++pos;
     }
+
+    // Fast path: once entry 0 (or an earlier fallback entry) establishes the
+    // common member-access prefix and trailing cast suffix (e.g.
+    // '&...fake_object<T>.object_.' on Clang or
+    // '((const volatile void*)(& ...::' + '))' on GCC), skip the repeated
+    // prefix in O(1) via __builtin_memcmp and locate the delimiter via
+    // __builtin_char_memchr. Any prefix/suffix mismatch or non-identifier
+    // character (e.g. inherited base qualification or nested member) falls
+    // back seamlessly to the full balanced-delimiter scanner below.
+    if (!prefix.empty() && starts_with_at(_sig, pos, prefix)) {
+      const std::size_t id_start = pos + prefix.size();
+      const char delim = (i + 1 < _n) ? ',' : '}';
+      const std::size_t end = find_char(_sig, delim, id_start);
+      if (end != std::string_view::npos && end >= id_start + suffix.size() &&
+          (suffix.empty() ||
+           starts_with_at(_sig, end - suffix.size(), suffix))) {
+        const std::string_view ident =
+            _sig.substr(id_start, end - id_start - suffix.size());
+        if (is_valid_cpp_ident(ident)) {
+          names[i] = ident;
+          pos = (delim == ',') ? (end + 1) : end;
+          continue;
+        }
+      }
+    }
+
     int p_depth = 0;
     int c_depth = 0;
     int s_depth = 0;
@@ -258,12 +363,14 @@ consteval std::array<std::string_view, _n> parse_void_ptr_array_field_names(
       // never perturb template angle-bracket depth or split a field entry.
       if (ch == 'o' && _sig.size() - cur > 8 &&
           _sig.substr(cur, 8) == "operator" &&
-          (cur == pos || !is_ident_char(_sig[cur - 1]))) {
+          (cur == pos ||
+           !is_cpp_ident_cont(static_cast<unsigned char>(_sig[cur - 1])))) {
         std::size_t op = cur + 8;
         while (op < _sig.size() && _sig[op] == ' ') {
           ++op;
         }
-        if (op < _sig.size() && !is_ident_char(_sig[op])) {
+        if (op < _sig.size() &&
+            !is_cpp_ident_cont(static_cast<unsigned char>(_sig[op]))) {
           const std::string_view rem = _sig.substr(op);
           std::size_t op_len = 0;
           if (rem.starts_with("<<=") || rem.starts_with(">>=") ||
@@ -325,33 +432,16 @@ consteval std::array<std::string_view, _n> parse_void_ptr_array_field_names(
       ++cur;
     }
 
-    names[i] = extract_member_ident(_sig.substr(pos, cur - pos));
+    const std::string_view item = _sig.substr(pos, cur - pos);
+    const auto bounds = extract_member_ident_bounds(item);
+    names[i] = item.substr(bounds.start, bounds.len);
+    if (bounds.len > 0) {
+      prefix = item.substr(0, bounds.start);
+      suffix = item.substr(bounds.start + bounds.len);
+    }
     pos = (cur < _sig.size() && _sig[cur] == ',') ? (cur + 1) : cur;
   }
   return names;
-}
-
-constexpr bool is_valid_cpp_ident(const std::string_view _name) noexcept {
-  if (_name.empty()) {
-    return false;
-  }
-  const auto is_start = [](const char _c) noexcept {
-    const auto u = static_cast<unsigned char>(_c);
-    return (_c >= 'a' && _c <= 'z') || (_c >= 'A' && _c <= 'Z') || _c == '_' ||
-           _c == '$' || u >= 0x80u;
-  };
-  const auto is_cont = [&](const char _c) noexcept {
-    return is_start(_c) || (_c >= '0' && _c <= '9');
-  };
-  if (!is_start(_name.front())) {
-    return false;
-  }
-  for (std::size_t i = 1; i < _name.size(); ++i) {
-    if (!is_cont(_name[i])) {
-      return false;
-    }
-  }
-  return true;
 }
 
 template <std::size_t _n>
@@ -365,15 +455,48 @@ consteval bool all_field_names_valid(
   return true;
 }
 
-template <auto _ptrs, std::size_t _n>
-consteval std::array<std::string_view, _n> extract_and_validate_field_names() {
-  constexpr std::string_view kSig = void_ptr_array_signature<_ptrs>();
-  constexpr auto kNames = parse_void_ptr_array_field_names<_n>(kSig);
+template <class Type, std::size_t _n>
+#if defined(__GNUC__) && !defined(__clang__)
+[[gnu::no_sanitize_undefined]]
+#endif
+consteval std::string_view compute_void_ptr_array_signature() noexcept {
+  constexpr auto kMeta = apply_to_fields_impl<const Type, _n>(
+      get_fake_object<Type>(), MakeFieldMetaPack{});
+  return void_ptr_array_signature<kMeta.ptrs>();
+}
+
+// Evaluates and validates field names once per struct as a class-template
+// static constexpr member instead of inside a consteval function body, so
+// Clang evaluates parse_void_ptr_array_field_names once (not once during
+// instantiation and again during EvaluateAsConstantExpr) and canonicalizes
+// VoidPtrArray<N> as an NTTP only once (inside void_ptr_array_signature).
+template <class Type, std::size_t _n>
+struct ParsedFieldNames {
+  static constexpr std::array<std::string_view, _n> kNames =
+      parse_void_ptr_array_field_names<_n>(
+          compute_void_ptr_array_signature<Type, _n>());
   static_assert(all_field_names_valid(kNames),
                 "Failed to extract C++20 struct field names from compiler "
                 "signature. Please use GCC, Clang, or MSVC or switch to the "
                 "rfl::Field-syntax.");
-  return kNames;
+};
+
+// Preserves the direct <_ptrs, _n> NTTP entry point used by opt-in callers
+// such as <rfl/members.hpp>, backed by a class-template static constexpr
+// member so parsing and validation still execute strictly once.
+template <auto _ptrs, std::size_t _n>
+struct ParsedFieldNamesFromPtrs {
+  static constexpr std::array<std::string_view, _n> kNames =
+      parse_void_ptr_array_field_names<_n>(void_ptr_array_signature<_ptrs>());
+  static_assert(all_field_names_valid(kNames),
+                "Failed to extract C++20 struct field names from compiler "
+                "signature. Please use GCC, Clang, or MSVC or switch to the "
+                "rfl::Field-syntax.");
+};
+
+template <auto _ptrs, std::size_t _n>
+consteval std::array<std::string_view, _n> extract_and_validate_field_names() {
+  return ParsedFieldNamesFromPtrs<_ptrs, _n>::kNames;
 }
 
 template <class Type>
@@ -385,16 +508,14 @@ consteval auto compute_field_name_views_impl() {
     return std::array<std::string_view, 0>{};
   } else {
     constexpr std::size_t kNumFields = num_fields<Type>;
-    constexpr auto kMeta = apply_to_fields_impl<const Type, kNumFields>(
-        get_fake_object<Type>(), MakeFieldMetaPack{});
-    using Meta = decltype(kMeta);
+    using Meta = decltype(apply_to_fields_impl<const Type, kNumFields>(
+        std::declval<const Type&>(), MakeFieldMetaPack{}));
     if constexpr (!Meta::kHasFlatten && !Meta::kHasRename) {
-      return extract_and_validate_field_names<kMeta.ptrs, kNumFields>();
+      return ParsedFieldNames<Type, kNumFields>::kNames;
     } else if constexpr (Meta::kNeedsRawNames) {
-      constexpr auto kRaw =
-          extract_and_validate_field_names<kMeta.ptrs, kNumFields>();
       return resolve_renamed_or_flattened_views(
-          typename Meta::Types{}, std::make_index_sequence<kNumFields>(), kRaw);
+          typename Meta::Types{}, std::make_index_sequence<kNumFields>(),
+          ParsedFieldNames<Type, kNumFields>::kNames);
     } else {
       constexpr std::array<std::string_view, kNumFields> kEmptyRaw{};
       return resolve_renamed_or_flattened_views(
