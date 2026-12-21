@@ -1,6 +1,8 @@
 #ifndef RFL_VALIDATOR_HPP_
 #define RFL_VALIDATOR_HPP_
 
+#include <compare>
+#include <concepts>
 #include <cstddef>
 #include <exception>
 #include <string_view>
@@ -164,7 +166,11 @@ struct Validator {
   /// Equality operator for comparing with other Validators.
   /// @param _other The other validator to compare with
   /// @return true if the underlying values are equal
-  bool operator==(const Validator& _other) const {
+  bool operator==(const Validator& _other) const
+    requires requires(const T& _a, const T& _b) {
+      { _a == _b } -> std::convertible_to<bool>;
+    }
+  {
     return value() == _other.value();
   }
 
@@ -229,6 +235,7 @@ struct Validator {
 /// @param _v2 The second validator to compare
 /// @return The ordering relationship between the underlying values
 template <class T, class V, class... Vs>
+  requires requires(const T& _a, const T& _b) { _a <=> _b; }
 inline auto operator<=>(const Validator<T, V, Vs...>& _v1,
                         const Validator<T, V, Vs...>& _v2) {
   return _v1.value() <=> _v2.value();
@@ -243,6 +250,7 @@ inline auto operator<=>(const Validator<T, V, Vs...>& _v1,
 /// @return The ordering relationship between the validator's value and the raw
 /// value
 template <class T, class V, class... Vs>
+  requires requires(const T& _a, const T& _b) { _a <=> _b; }
 inline auto operator<=>(const Validator<T, V, Vs...>& _v, const T& _t) {
   return _v.value() <=> _t;
 }
