@@ -43,6 +43,31 @@ class RFL_API Writer {
   struct BSONOutputArray {
     BSONOutputArray(bson_array_builder_t* _val, ParentType _parent)
         : parent_(_parent), val_(_val) {}
+    BSONOutputArray(const BSONOutputArray&) = delete;
+    BSONOutputArray& operator=(const BSONOutputArray&) = delete;
+    BSONOutputArray(BSONOutputArray&& _other) noexcept
+        : parent_(_other.parent_), val_(_other.val_) {
+      _other.val_ = nullptr;
+    }
+    BSONOutputArray& operator=(BSONOutputArray&& _other) noexcept {
+      if (this != &_other) {
+        if (val_ != nullptr) {
+          bson_array_builder_destroy(val_);
+        }
+        parent_ = _other.parent_;
+        val_ = _other.val_;
+        _other.val_ = nullptr;
+      }
+      return *this;
+    }
+    ~BSONOutputArray() {
+      // Child builders are allocated with BSON_FLAG_STATIC | BSON_FLAG_CHILD,
+      // so destroy frees only the builder without touching the parent buffer
+      // (whereas end() during unwind would abort on BSON_FLAG_IN_CHILD).
+      if (val_ != nullptr) {
+        bson_array_builder_destroy(val_);
+      }
+    }
     ParentType parent_;
     bson_array_builder_t* val_;
   };
@@ -118,15 +143,13 @@ class RFL_API Writer {
       }
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, float>()) {
-      const bool ok = bson_array_builder_append_double(
-          _parent->val_, _var);
+      const bool ok = bson_array_builder_append_double(_parent->val_, _var);
       if (!ok) {
         throw std::runtime_error("Could not append float to array.");
       }
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, double>()) {
-      const bool ok = bson_array_builder_append_double(
-          _parent->val_, _var);
+      const bool ok = bson_array_builder_append_double(_parent->val_, _var);
       if (!ok) {
         throw std::runtime_error("Could not append double to array.");
       }
@@ -184,8 +207,7 @@ class RFL_API Writer {
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, float>()) {
       const bool ok = bson_append_double(_parent->val_, _name.data(),
-                                          static_cast<int>(_name.size()),
-                                          _var);
+                                         static_cast<int>(_name.size()), _var);
       if (!ok) {
         throw std::runtime_error("Could not float field '" +
                                  std::string(_name) + "' to object.");
@@ -193,8 +215,7 @@ class RFL_API Writer {
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, double>()) {
       const bool ok = bson_append_double(_parent->val_, _name.data(),
-                                          static_cast<int>(_name.size()),
-                                          _var);
+                                         static_cast<int>(_name.size()), _var);
       if (!ok) {
         throw std::runtime_error("Could not double field '" +
                                  std::string(_name) + "' to object.");
@@ -211,7 +232,7 @@ class RFL_API Writer {
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>, bson_oid_t>()) {
       const bool ok = bson_append_oid(_parent->val_, _name.data(),
-                                       static_cast<int>(_name.size()), &_var);
+                                      static_cast<int>(_name.size()), &_var);
       if (!ok) {
         throw std::runtime_error("Could not oid field '" + std::string(_name) +
                                  "' to object.");
