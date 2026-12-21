@@ -3,6 +3,7 @@
 
 #include <array>
 #include <compare>
+#include <concepts>
 #include <cstddef>
 #include <new>
 #include <tuple>
@@ -14,6 +15,9 @@
 #include "internal/tuple/calculate_positions.hpp"
 
 namespace rfl {
+
+template <class... FieldTypes>
+class Tuple;
 
 namespace internal::tuple {
 
@@ -30,17 +34,80 @@ inline void destroy_element(unsigned char* _ptr) noexcept {
   internal::ptr_cast<T*>(_ptr)->~RawT();
 }
 
-}  // namespace internal::tuple
+template <class T>
+concept BooleanTestable =
+    std::convertible_to<T, bool> && requires(T&& _t) {
+      { !std::forward<T>(_t) } -> std::convertible_to<bool>;
+    };
 
-template <class... FieldTypes>
-class Tuple;
+template <class T, class U>
+concept TupleElementEqualityComparable =
+    requires(const T& _a, const U& _b) {
+      { _a == _b } -> BooleanTestable;
+    };
+
+template <class T, class U>
+concept TupleElementThreeWayComparable =
+    requires(const T& _a, const U& _b) {
+      _a <=> _b;
+      requires !std::is_void_v<
+          std::common_comparison_category_t<decltype(_a <=> _b)>>;
+    };
+
+template <class Lhs, class Rhs>
+inline constexpr bool tuple_equality_comparable_v = false;
+
+template <class... Ts, class... Us>
+  requires(sizeof...(Ts) == sizeof...(Us))
+inline constexpr bool
+    tuple_equality_comparable_v<rfl::Tuple<Ts...>, rfl::Tuple<Us...>> =
+        (TupleElementEqualityComparable<Ts, Us> && ...);
+
+template <class Lhs, class Rhs>
+inline constexpr bool tuple_three_way_comparable_v = false;
+
+template <class... Ts, class... Us>
+  requires(sizeof...(Ts) == sizeof...(Us))
+inline constexpr bool
+    tuple_three_way_comparable_v<rfl::Tuple<Ts...>, rfl::Tuple<Us...>> =
+        (TupleElementThreeWayComparable<Ts, Us> && ...);
+
+template <class Lhs, class Rhs>
+inline constexpr bool tuple_nothrow_equality_comparable_v = false;
+
+template <class... Ts, class... Us>
+  requires(sizeof...(Ts) == sizeof...(Us) &&
+           tuple_equality_comparable_v<rfl::Tuple<Ts...>, rfl::Tuple<Us...>>)
+inline constexpr bool
+    tuple_nothrow_equality_comparable_v<rfl::Tuple<Ts...>, rfl::Tuple<Us...>> =
+        (noexcept(static_cast<bool>(std::declval<const Ts&>() ==
+                                    std::declval<const Us&>())) &&
+         ...);
+
+template <class Lhs, class Rhs>
+inline constexpr bool tuple_nothrow_three_way_comparable_v = false;
+
+template <class... Ts, class... Us>
+  requires(sizeof...(Ts) == sizeof...(Us) &&
+           tuple_three_way_comparable_v<rfl::Tuple<Ts...>, rfl::Tuple<Us...>>)
+inline constexpr bool tuple_nothrow_three_way_comparable_v<rfl::Tuple<Ts...>,
+                                                           rfl::Tuple<Us...>> =
+    (noexcept(std::declval<const Ts&>() <=> std::declval<const Us&>()) && ...);
+
+}  // namespace internal::tuple
 
 /// Specialization for empty Tuple.
 template <>
 class Tuple<> {
  public:
   /// Default constructor for empty Tuple.
-  Tuple() {}
+  constexpr Tuple() noexcept = default;
+
+  constexpr bool operator==(const Tuple<>&) const noexcept { return true; }
+
+  constexpr auto operator<=>(const Tuple<>&) const noexcept {
+    return std::strong_ordering::equal;
+  }
 };
 
 /// Tuple class template for arbitrary types.
@@ -69,9 +136,13 @@ class Tuple {
   /// @param _t The values to move into the Tuple.
   Tuple(Types&&... _t) noexcept { move_from_types(std::move(_t)..., seq_); }
 
-  /// Default constructor. Initializes each element with its default
-  /// constructor.
-  Tuple() : Tuple(Types()...) {}
+  /// Default constructor. Value-initializes each element when all element types
+  /// are default-constructible.
+  Tuple() noexcept((std::is_nothrow_default_constructible_v<Types> && ...))
+    requires(std::is_default_constructible_v<Types> && ...)
+  {
+    default_construct(seq_);
+  }
 
   /// Copy constructor. Copies all elements from another Tuple.
   /// @param _other The Tuple to copy from.
@@ -147,14 +218,12 @@ class Tuple {
   /// @param _other The Tuple to compare with.
   /// @return True if all elements are equal, false otherwise.
   template <class... OtherTypes>
-  bool operator==(const Tuple<OtherTypes...>& _other) const noexcept {
-    static_assert(sizeof...(Types) == sizeof...(OtherTypes),
-                  "The size of the two tuples must be the same.");
-    if constexpr (sizeof...(Types) == sizeof...(OtherTypes)) {
-      return is_equal(_other, seq_);
-    } else {
-      return false;
-    }
+    requires internal::tuple::tuple_equality_comparable_v<
+        Tuple<Types...>, Tuple<OtherTypes...>>
+  bool operator==(const Tuple<OtherTypes...>& _other) const
+      noexcept(internal::tuple::tuple_nothrow_equality_comparable_v<
+               Tuple<Types...>, Tuple<OtherTypes...>>) {
+    return is_equal(_other, seq_);
   }
 
   /// Three-way comparison operator. Compares two Tuples lexicographically.
@@ -162,19 +231,21 @@ class Tuple {
   /// @param _other The Tuple to compare with.
   /// @return The comparison result according to the common comparison category.
   template <class... OtherTypes>
-  auto operator<=>(const Tuple<OtherTypes...>& _other) const noexcept {
-    static_assert(sizeof...(Types) == sizeof...(OtherTypes),
-                  "The size of the two tuples must be the same.");
-    if constexpr (sizeof...(Types) == sizeof...(OtherTypes)) {
-      return compare_three_way(_other, seq_);
-    }
+    requires internal::tuple::tuple_three_way_comparable_v<
+        Tuple<Types...>, Tuple<OtherTypes...>>
+  auto operator<=>(const Tuple<OtherTypes...>& _other) const
+      noexcept(internal::tuple::tuple_nothrow_three_way_comparable_v<
+               Tuple<Types...>, Tuple<OtherTypes...>>) {
+    return compare_three_way(_other, seq_);
   }
 
  private:
   /// Compares all elements for equality with another Tuple.
   template <class... OtherTypes, size_t... _is>
   bool is_equal(const Tuple<OtherTypes...>& _other,
-                std::index_sequence<_is...>) const noexcept {
+                std::index_sequence<_is...>) const
+      noexcept(internal::tuple::tuple_nothrow_equality_comparable_v<
+               Tuple<Types...>, Tuple<OtherTypes...>>) {
     return (static_cast<bool>(
                 *internal::ptr_cast<const Types*>(data_ + positions_[_is]) ==
                 *internal::ptr_cast<const OtherTypes*>(
@@ -185,7 +256,9 @@ class Tuple {
   /// Compares all elements three-way with another Tuple.
   template <class... OtherTypes, size_t... _is>
   auto compare_three_way(const Tuple<OtherTypes...>& _other,
-                         std::index_sequence<_is...>) const noexcept {
+                         std::index_sequence<_is...>) const
+      noexcept(internal::tuple::tuple_nothrow_three_way_comparable_v<
+               Tuple<Types...>, Tuple<OtherTypes...>>) {
     using OrderingType = std::common_comparison_category_t<
         decltype(std::declval<const Types&>() <=>
                  std::declval<const OtherTypes&>())...>;
@@ -199,6 +272,30 @@ class Tuple {
           0) ||
          ...));
     return ordering;
+  }
+
+  /// Value-initializes all elements in place with exception rollback.
+  template <size_t... _is>
+  void default_construct(std::index_sequence<_is...>) noexcept(
+      (std::is_nothrow_default_constructible_v<Types> && ...)) {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+    if constexpr (size_ > 1 &&
+                  !(std::is_nothrow_default_constructible_v<Types> && ...) &&
+                  !(std::is_trivially_destructible_v<Types> && ...)) {
+      size_t constructed = 0;
+      try {
+        ((::new (static_cast<void*>(data_ + positions_[_is])) Types(),
+          ++constructed),
+         ...);
+      } catch (...) {
+        destroy_prefix(constructed, seq_);
+        throw;
+      }
+    } else
+#endif
+    {
+      (::new (static_cast<void*>(data_ + positions_[_is])) Types(), ...);
+    }
   }
 
   /// Copies all elements from another Tuple.

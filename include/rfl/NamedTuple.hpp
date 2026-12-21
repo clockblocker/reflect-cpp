@@ -2,6 +2,7 @@
 #define RFL_NAMEDTUPLE_HPP_
 
 #include <algorithm>
+#include <compare>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -47,6 +48,14 @@ class NamedTuple {
   using Values = rfl::Tuple<typename std::remove_cvref_t<FieldTypes>::Type...>;
 
  public:
+  /// @brief Default constructor. Value-initializes every field when all field
+  /// value types are default-constructible.
+  NamedTuple() noexcept(std::is_nothrow_default_constructible_v<Values>)
+    requires(std::is_default_constructible_v<
+                 typename std::remove_cvref_t<FieldTypes>::Type> &&
+             ...)
+      : values_() {}
+
   /// @brief Construct NamedTuple from values of each field type.
   /// @param _values Rvalue references to the values for each field.
   NamedTuple(typename std::remove_cvref<FieldTypes>::type::Type&&... _values)
@@ -332,14 +341,22 @@ class NamedTuple {
   /// @brief Equality operator.
   /// @param _other NamedTuple to compare with.
   /// @return True if equal, false otherwise.
-  inline auto operator==(const rfl::NamedTuple<FieldTypes...>& _other) const {
+  inline bool operator==(const rfl::NamedTuple<FieldTypes...>& _other) const
+      noexcept(
+          internal::tuple::tuple_nothrow_equality_comparable_v<Values, Values>)
+    requires internal::tuple::tuple_equality_comparable_v<Values, Values>
+  {
     return values() == _other.values();
   }
 
   /// @brief Three-way comparison operator.
   /// @param _other NamedTuple to compare with.
   /// @return Comparison result.
-  inline auto operator<=>(const rfl::NamedTuple<FieldTypes...>& _other) const {
+  inline auto operator<=>(const rfl::NamedTuple<FieldTypes...>& _other) const
+      noexcept(
+          internal::tuple::tuple_nothrow_three_way_comparable_v<Values, Values>)
+    requires internal::tuple::tuple_three_way_comparable_v<Values, Values>
+  {
     return values() <=> _other.values();
   }
 
@@ -809,6 +826,14 @@ class NamedTuple<> {
   /// @brief Returns an empty tuple of values.
   /// @return Empty tuple.
   auto values() const { return rfl::Tuple(); }
+
+  constexpr bool operator==(const NamedTuple<>&) const noexcept {
+    return true;
+  }
+
+  constexpr auto operator<=>(const NamedTuple<>&) const noexcept {
+    return std::strong_ordering::equal;
+  }
 };
 
 // ----------------------------------------------------------------------------

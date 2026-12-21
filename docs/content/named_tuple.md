@@ -263,3 +263,9 @@ const auto bart_struct = rfl::from_named_tuple<Person>(bart_nt);
 const auto bart_struct = rfl::from_named_tuple<Person>(std::move(bart_nt));
 ```
 
+## Default construction and comparisons
+
+`rfl::Field`, `rfl::Tuple`, and `rfl::NamedTuple` provide constrained default constructors that value-initialize every element when all underlying field types are default-constructible (and remain non-default-constructible otherwise). This lets you default-construct a `rfl::NamedTuple` of optional fields and populate only the fields you need via `get<"field">() = ...`.
+
+`operator==` and `operator<=>` on `rfl::Tuple` and `rfl::NamedTuple` are constrained on element-wise comparability (`std::equality_comparable` / `std::three_way_comparable` evaluate cleanly to `false` when any field lacks a usable comparison operator, such as `rfl::Variant` or non-comparable user types, while remaining enabled for comparable element types and empty tuples).
+
