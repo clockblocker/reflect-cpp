@@ -2,6 +2,8 @@
 #define RFL_NAMEDTUPLE_HPP_
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -30,6 +32,71 @@ namespace rfl {
 /// specializations. One with fields, one without fields.
 template <class... FieldTypes>
 class NamedTuple;
+
+namespace internal::named_tuple {
+
+template <StringLiteral _name, class FType>
+inline auto to_fields_tuple(Field<_name, FType>&& _f) {
+  return rfl::Tuple<Field<_name, FType>>(std::move(_f));
+}
+
+template <StringLiteral _name, class FType>
+inline auto to_fields_tuple(const Field<_name, FType>& _f) {
+  return rfl::Tuple<Field<_name, FType>>(_f);
+}
+
+template <class... TupContent>
+inline auto to_fields_tuple(rfl::Tuple<TupContent...>&& _t) {
+  return std::move(_t);
+}
+
+template <class... TupContent>
+inline auto to_fields_tuple(const rfl::Tuple<TupContent...>& _t) {
+  return _t;
+}
+
+template <class... TupContent>
+inline auto to_fields_tuple(NamedTuple<TupContent...>&& _nt) {
+  return std::move(_nt).fields();
+}
+
+template <class... TupContent>
+inline auto to_fields_tuple(const NamedTuple<TupContent...>& _nt) {
+  return _nt.fields();
+}
+
+template <std::size_t _m>
+consteval int find_last_replacement_index(
+    const std::string_view _target_name,
+    const std::array<std::string_view, _m>& _rep_names) noexcept {
+  for (int i = static_cast<int>(_m) - 1; i >= 0; --i) {
+    if (_rep_names[static_cast<std::size_t>(i)] == _target_name) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+template <std::size_t _n, std::size_t _m>
+consteval bool all_replacements_match(
+    const std::array<std::string_view, _n>& _target_names,
+    const std::array<std::string_view, _m>& _rep_names) noexcept {
+  for (std::size_t j = 0; j < _m; ++j) {
+    bool found = false;
+    for (std::size_t i = 0; i < _n; ++i) {
+      if (_target_names[i] == _rep_names[j]) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace internal::named_tuple
 
 // ----------------------------------------------------------------------------
 
@@ -119,9 +186,10 @@ class NamedTuple {
   auto add(Field<_name, FType>&& _head, Tail&&... _tail) && {
     using Head = Field<_name, FType>;
     if constexpr (sizeof...(Tail) > 0) {
-      return NamedTuple<FieldTypes..., std::remove_cvref_t<Head>>(
-                 std::move(*this).make_fields(seq_, std::forward<Head>(_head)))
-          .add(std::forward<Tail>(_tail)...);
+      return std::move(*this).add_tuple(rfl::tuple_cat(
+          internal::named_tuple::to_fields_tuple(std::forward<Head>(_head)),
+          internal::named_tuple::to_fields_tuple(
+              std::forward<Tail>(_tail))...));
     } else {
       return NamedTuple<FieldTypes..., std::remove_cvref_t<Head>>(
           std::move(*this).make_fields(seq_, std::forward<Head>(_head)));
@@ -140,12 +208,12 @@ class NamedTuple {
   auto add(Field<_name, FType> _head, const Tail&... _tail) const& {
     using Head = Field<_name, FType>;
     if constexpr (sizeof...(Tail) > 0) {
-      return NamedTuple<FieldTypes..., std::remove_cvref_t<Head>>(
-                 make_fields(seq_, _head))
-          .add(_tail...);
+      return add_tuple(rfl::tuple_cat(
+          internal::named_tuple::to_fields_tuple(std::move(_head)),
+          internal::named_tuple::to_fields_tuple(_tail)...));
     } else {
       return NamedTuple<FieldTypes..., std::remove_cvref_t<Head>>(
-          make_fields(seq_, _head));
+          make_fields(seq_, std::move(_head)));
     }
   }
 
@@ -158,9 +226,10 @@ class NamedTuple {
   template <class... TupContent, class... Tail>
   auto add(rfl::Tuple<TupContent...>&& _tuple, Tail&&... _tail) && {
     if constexpr (sizeof...(Tail) > 0) {
-      return std::move(*this)
-          .add_tuple(std::forward<rfl::Tuple<TupContent...>>(_tuple))
-          .add(std::forward<Tail>(_tail)...);
+      return std::move(*this).add_tuple(rfl::tuple_cat(
+          std::forward<rfl::Tuple<TupContent...>>(_tuple),
+          internal::named_tuple::to_fields_tuple(
+              std::forward<Tail>(_tail))...));
     } else {
       return std::move(*this).add_tuple(
           std::forward<rfl::Tuple<TupContent...>>(_tuple));
@@ -176,7 +245,9 @@ class NamedTuple {
   template <class... TupContent, class... Tail>
   auto add(rfl::Tuple<TupContent...> _tuple, const Tail&... _tail) const& {
     if constexpr (sizeof...(Tail) > 0) {
-      return add_tuple(std::move(_tuple)).add(_tail...);
+      return add_tuple(rfl::tuple_cat(
+          std::move(_tuple),
+          internal::named_tuple::to_fields_tuple(_tail)...));
     } else {
       return add_tuple(std::move(_tuple));
     }
@@ -205,7 +276,7 @@ class NamedTuple {
   template <class... TupContent, class... Tail>
   auto add(NamedTuple<TupContent...> _named_tuple,
            const Tail&... _tail) const& {
-    return add(_named_tuple.fields(), _tail...);
+    return add(std::move(_named_tuple).fields(), _tail...);
   }
 
   /// @brief Applies a function to each field, returning a new NamedTuple with
@@ -219,7 +290,7 @@ class NamedTuple {
       return rfl::tuple_cat(_f(std::move(_fields)).fields()...);
     };
     const auto to_nt = []<class... NewFields>(rfl::Tuple<NewFields...>&& _tup) {
-      return NamedTuple<NewFields...>(_tup);
+      return NamedTuple<NewFields...>(std::move(_tup));
     };
     auto new_fields = rfl::apply(transform_field, std::move(*this).fields());
     return to_nt(std::move(new_fields));
@@ -236,9 +307,9 @@ class NamedTuple {
       return rfl::tuple_cat(_f(std::move(_fields)).fields()...);
     };
     const auto to_nt = []<class... NewFields>(rfl::Tuple<NewFields...>&& _tup) {
-      return NamedTuple<NewFields...>(_tup);
+      return NamedTuple<NewFields...>(std::move(_tup));
     };
-    auto new_fields = rfl::apply(transform_field, std::move(fields()));
+    auto new_fields = rfl::apply(transform_field, fields());
     return to_nt(std::move(new_fields));
   }
 
@@ -372,11 +443,13 @@ class NamedTuple {
     using RField = Field<_name, FType>;
     constexpr auto num_other_fields = sizeof...(OtherRFields);
     if constexpr (num_other_fields == 0) {
-      return std::move(*this).template replace_value<RField>(_field.value_);
+      return std::move(*this).template replace_value<RField>(
+          std::move(_field.value_));
     } else {
-      return std::move(*this)
-          .template replace_value<RField>(_field.value_)
-          .replace(std::forward<OtherRFields>(_other_fields)...);
+      return std::move(*this).replace_tuple(rfl::tuple_cat(
+          internal::named_tuple::to_fields_tuple(std::move(_field)),
+          internal::named_tuple::to_fields_tuple(
+              std::forward<OtherRFields>(_other_fields))...));
     }
   }
 
@@ -396,8 +469,9 @@ class NamedTuple {
     if constexpr (num_other_fields == 0) {
       return replace_value<RField>(std::move(_field.value_));
     } else {
-      return replace_value<RField>(std::move(_field.value_))
-          .replace(_other_fields...);
+      return replace_tuple(rfl::tuple_cat(
+          internal::named_tuple::to_fields_tuple(std::move(_field)),
+          internal::named_tuple::to_fields_tuple(_other_fields)...));
     }
   }
 
@@ -410,9 +484,10 @@ class NamedTuple {
   template <class... TupContent, class... Tail>
   auto replace(rfl::Tuple<TupContent...>&& _tuple, Tail&&... _tail) && {
     if constexpr (sizeof...(Tail) > 0) {
-      return std::move(*this)
-          .replace_tuple(std::forward<rfl::Tuple<TupContent...>>(_tuple))
-          .replace(std::forward<Tail>(_tail)...);
+      return std::move(*this).replace_tuple(rfl::tuple_cat(
+          std::forward<rfl::Tuple<TupContent...>>(_tuple),
+          internal::named_tuple::to_fields_tuple(
+              std::forward<Tail>(_tail))...));
     } else {
       return std::move(*this).replace_tuple(
           std::forward<rfl::Tuple<TupContent...>>(_tuple));
@@ -428,7 +503,9 @@ class NamedTuple {
   template <class... TupContent, class... Tail>
   auto replace(rfl::Tuple<TupContent...> _tuple, const Tail&... _tail) const& {
     if constexpr (sizeof...(Tail) > 0) {
-      return replace_tuple(std::move(_tuple)).replace(_tail...);
+      return replace_tuple(rfl::tuple_cat(
+          std::move(_tuple),
+          internal::named_tuple::to_fields_tuple(_tail)...));
     } else {
       return replace_tuple(std::move(_tuple));
     }
@@ -456,7 +533,7 @@ class NamedTuple {
   template <class... TupContent, class... Tail>
   auto replace(NamedTuple<TupContent...> _named_tuple,
                const Tail&... _tail) const& {
-    return replace(_named_tuple.fields(), _tail...);
+    return replace(std::move(_named_tuple).fields(), _tail...);
   }
 
   /// @brief Returns the size of the NamedTuple (number of fields, not counting
@@ -475,7 +552,7 @@ class NamedTuple {
       return rfl::make_tuple(_f(std::move(fields))...);
     };
     const auto to_nt = []<class... NewFields>(rfl::Tuple<NewFields...>&& _tup) {
-      return NamedTuple<NewFields...>(_tup);
+      return NamedTuple<NewFields...>(std::move(_tup));
     };
     auto new_fields = rfl::apply(transform_field, std::move(*this).fields());
     return to_nt(std::move(new_fields));
@@ -492,9 +569,9 @@ class NamedTuple {
       return rfl::make_tuple(_f(std::move(fields))...);
     };
     const auto to_nt = []<class... NewFields>(rfl::Tuple<NewFields...>&& _tup) {
-      return NamedTuple<NewFields...>(_tup);
+      return NamedTuple<NewFields...>(std::move(_tup));
     };
-    auto new_fields = rfl::apply(transform_field, std::move(fields()));
+    auto new_fields = rfl::apply(transform_field, fields());
     return to_nt(std::move(new_fields));
   }
 
@@ -514,10 +591,17 @@ class NamedTuple {
   /// @return New NamedTuple with added fields.
   template <class... TupContent>
   constexpr auto add_tuple(rfl::Tuple<TupContent...>&& _tuple) && {
-    const auto a = [this](auto&&... _fields) {
-      return std::move(*this).add(std::forward<TupContent>(_fields)...);
-    };
-    return rfl::apply(a, std::forward<rfl::Tuple<TupContent...>>(_tuple));
+    if constexpr (sizeof...(TupContent) == 0) {
+      return std::move(*this);
+    } else {
+      return [&]<int... _is, int... _js>(
+                 std::integer_sequence<int, _is...>,
+                 std::integer_sequence<int, _js...>) {
+        return NamedTuple<FieldTypes..., std::remove_cvref_t<TupContent>...>(
+            FieldTypes(std::move(rfl::get<_is>(values_)))...,
+            std::move(rfl::get<_js>(_tuple))...);
+      }(seq_, std::make_integer_sequence<int, sizeof...(TupContent)>());
+    }
   }
 
   /// @brief Adds the elements of a tuple to a newly created NamedTuple (const
@@ -527,10 +611,17 @@ class NamedTuple {
   /// @return New NamedTuple with added fields.
   template <class... TupContent>
   constexpr auto add_tuple(rfl::Tuple<TupContent...>&& _tuple) const& {
-    const auto a = [this](auto&&... _fields) {
-      return this->add(std::forward<TupContent>(_fields)...);
-    };
-    return rfl::apply(a, std::forward<rfl::Tuple<TupContent...>>(_tuple));
+    if constexpr (sizeof...(TupContent) == 0) {
+      return *this;
+    } else {
+      return [&]<int... _is, int... _js>(
+                 std::integer_sequence<int, _is...>,
+                 std::integer_sequence<int, _js...>) {
+        return NamedTuple<FieldTypes..., std::remove_cvref_t<TupContent>...>(
+            FieldTypes(rfl::get<_is>(values_))...,
+            std::move(rfl::get<_js>(_tuple))...);
+      }(seq_, std::make_integer_sequence<int, sizeof...(TupContent)>());
+    }
   }
 
   /// @brief Calculates the number of fields, counting ExtraFields individually.
@@ -593,12 +684,13 @@ class NamedTuple {
   /// @return Tuple of fields.
   template <int... _is, class... AdditionalArgs>
   auto make_fields(std::integer_sequence<int, _is...>,
-                   AdditionalArgs... _args) const& {
+                   AdditionalArgs&&... _args) const& {
     const auto wrap = [this]<int _i>(Index<_i>) {
       using FieldType = internal::nth_element_t<_i, FieldTypes...>;
       return FieldType(rfl::get<_i>(values_));
     };
-    return rfl::make_tuple(wrap(Index<_is>{})..., _args...);
+    return rfl::make_tuple(wrap(Index<_is>{})...,
+                           std::forward<AdditionalArgs>(_args)...);
   }
 
   /// @brief Generates a new NamedTuple with one value replaced with a new
@@ -652,16 +744,48 @@ class NamedTuple {
     return make_replaced<index>(std::move(values), std::forward<T>(_val), seq_);
   }
 
+  template <class FieldType, int _i, int _r_idx, class ValuesTuple,
+            class RepTuple>
+  static FieldType pick_replacement(ValuesTuple&& _values, RepTuple& _rep) {
+    if constexpr (_r_idx >= 0) {
+      return FieldType(std::move(rfl::get<_r_idx>(_rep).value_));
+    } else if constexpr (std::is_lvalue_reference_v<ValuesTuple>) {
+      return FieldType(rfl::get<_i>(_values));
+    } else {
+      return FieldType(std::move(rfl::get<_i>(_values)));
+    }
+  }
+
+  template <class ValuesTuple, class... TupContent, int... _is>
+  static NamedTuple<FieldTypes...> replace_tuple_impl(
+      ValuesTuple&& _values, rfl::Tuple<TupContent...>&& _tuple,
+      std::integer_sequence<int, _is...>) {
+    constexpr std::array<std::string_view, sizeof...(FieldTypes)> target_names{
+        std::remove_cvref_t<FieldTypes>::name_.string_view()...};
+    constexpr std::array<std::string_view, sizeof...(TupContent)> rep_names{
+        std::remove_cvref_t<TupContent>::name_.string_view()...};
+    static_assert(internal::named_tuple::all_replacements_match(target_names,
+                                                                rep_names),
+                  "Field name not found in NamedTuple::replace.");
+    return NamedTuple<FieldTypes...>(
+        pick_replacement<
+            FieldTypes, _is,
+            internal::named_tuple::find_last_replacement_index(
+                std::remove_cvref_t<FieldTypes>::name_.string_view(),
+                rep_names)>(std::forward<ValuesTuple>(_values), _tuple)...);
+  }
+
   /// @brief Replaces fields from a tuple (rvalue overload).
   /// @tparam TupContent Types of the tuple contents.
   /// @param _tuple Tuple of fields to replace.
   /// @return New NamedTuple with replaced fields.
   template <class... TupContent>
   auto replace_tuple(rfl::Tuple<TupContent...>&& _tuple) && {
-    const auto r = [this](auto&&... _fields) {
-      return std::move(*this).replace(std::forward<TupContent>(_fields)...);
-    };
-    return rfl::apply(r, std::forward<rfl::Tuple<TupContent...>>(_tuple));
+    if constexpr (sizeof...(TupContent) == 0) {
+      return std::move(*this);
+    } else {
+      return replace_tuple_impl(std::move(values_), std::move(_tuple), seq_);
+    }
   }
 
   /// @brief Replaces fields from a tuple (const lvalue overload).
@@ -670,10 +794,11 @@ class NamedTuple {
   /// @return New NamedTuple with replaced fields.
   template <class... TupContent>
   auto replace_tuple(rfl::Tuple<TupContent...>&& _tuple) const& {
-    const auto r = [this](auto&&... _fields) {
-      return this->replace(std::forward<TupContent>(_fields)...);
-    };
-    return rfl::apply(r, std::forward<rfl::Tuple<TupContent...>>(_tuple));
+    if constexpr (sizeof...(TupContent) == 0) {
+      return *this;
+    } else {
+      return replace_tuple_impl(values_, std::move(_tuple), seq_);
+    }
   }
 
   /// @brief Retrieves the fields from another tuple.
@@ -729,9 +854,12 @@ class NamedTuple<> {
   /// @param _tail Additional fields to add.
   /// @return New NamedTuple with added fields.
   template <internal::StringLiteral _name, class FType, class... Tail>
-  auto add(Field<_name, FType> _head, const Tail&... _tail) const {
+  auto add(Field<_name, FType> _head, Tail&&... _tail) const {
     if constexpr (sizeof...(Tail) > 0) {
-      return NamedTuple<Field<_name, FType>>(std::move(_head)).add(_tail...);
+      return make_from_fields(rfl::tuple_cat(
+          internal::named_tuple::to_fields_tuple(std::move(_head)),
+          internal::named_tuple::to_fields_tuple(
+              std::forward<Tail>(_tail))...));
     } else {
       return NamedTuple<Field<_name, FType>>(std::move(_head));
     }
@@ -744,11 +872,14 @@ class NamedTuple<> {
   /// @param _tail Additional fields to add.
   /// @return New NamedTuple with added fields.
   template <class... TupContent, class... Tail>
-  auto add(rfl::Tuple<TupContent...> _tuple, const Tail&... _tail) const {
+  auto add(rfl::Tuple<TupContent...> _tuple, Tail&&... _tail) const {
     if constexpr (sizeof...(Tail) > 0) {
-      return NamedTuple<TupContent...>(std::move(_tuple)).add(_tail...);
+      return make_from_fields(rfl::tuple_cat(
+          std::move(_tuple),
+          internal::named_tuple::to_fields_tuple(
+              std::forward<Tail>(_tail))...));
     } else {
-      return NamedTuple<TupContent...>(std::move(_tuple));
+      return make_from_fields(std::move(_tuple));
     }
   }
 
@@ -759,8 +890,8 @@ class NamedTuple<> {
   /// @param _tail Additional fields to add.
   /// @return New NamedTuple with added fields.
   template <class... TupContent, class... Tail>
-  auto add(NamedTuple<TupContent...> _named_tuple, const Tail&... _tail) const {
-    return add(_named_tuple.fields(), _tail...);
+  auto add(NamedTuple<TupContent...> _named_tuple, Tail&&... _tail) const {
+    return add(std::move(_named_tuple).fields(), std::forward<Tail>(_tail)...);
   }
 
   /// @brief Applies a function to each field, returning a new NamedTuple
@@ -807,6 +938,16 @@ class NamedTuple<> {
   /// @brief Returns an empty tuple of values.
   /// @return Empty tuple.
   auto values() const { return rfl::Tuple(); }
+
+ private:
+  template <class... TupContent>
+  static auto make_from_fields(rfl::Tuple<TupContent...>&& _t) {
+    if constexpr (sizeof...(TupContent) == 0) {
+      return NamedTuple<>();
+    } else {
+      return NamedTuple<std::remove_cvref_t<TupContent>...>(std::move(_t));
+    }
+  }
 };
 
 // ----------------------------------------------------------------------------
@@ -890,7 +1031,7 @@ inline auto operator*(rfl::Field<_name1, Type1>&& _f1,
 template <internal::StringLiteral _name, class Type, class... FieldTypes>
 inline auto operator*(NamedTuple<FieldTypes...>&& _tup,
                       rfl::Field<_name, Type>&& _f) {
-  return _tup.add(std::forward<Field<_name, Type>>(_f));
+  return std::move(_tup).add(std::forward<Field<_name, Type>>(_f));
 }
 
 /// @brief Operator* to add a NamedTuple to a field (rvalue overload).
@@ -916,7 +1057,7 @@ inline auto operator*(rfl::Field<_name, Type>&& _f,
 template <class... FieldTypes1, class... FieldTypes2>
 inline auto operator*(NamedTuple<FieldTypes1...>&& _tup1,
                       NamedTuple<FieldTypes2...>&& _tup2) {
-  return _tup1.add(std::forward<NamedTuple<FieldTypes2...>>(_tup2));
+  return std::move(_tup1).add(std::forward<NamedTuple<FieldTypes2...>>(_tup2));
 }
 
 }  // namespace rfl
