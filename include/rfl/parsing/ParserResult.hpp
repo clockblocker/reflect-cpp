@@ -9,7 +9,7 @@
 #include "../Result.hpp"
 #include "../internal/StringLiteral.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl::parsing {
 
@@ -83,8 +83,9 @@ struct ParserResult {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::to_schema(
         _definitions);
   }

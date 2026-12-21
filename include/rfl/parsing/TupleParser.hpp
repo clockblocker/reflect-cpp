@@ -15,7 +15,7 @@
 #include "Parent.hpp"
 #include "TupleReader.hpp"
 #include "call_destructors_on_tuple_where_necessary.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "schemaful/tuple_to_named_tuple.hpp"
@@ -125,13 +125,14 @@ struct TupleParser {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    std::vector<schema::Type> types;
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    std::vector<SchemaType> types;
     build_schema(
         _definitions, &types,
         std::make_integer_sequence<int, rfl::tuple_size_v<TupleType>>());
-    return schema::Type{schema::Type::Tuple{.types_ = std::move(types)}};
+    return SchemaType{typename SchemaType::Tuple{.types_ = std::move(types)}};
   }
 
  private:
@@ -142,9 +143,9 @@ struct TupleParser {
    * @param _definitions The map of definitions to add to.
    * @param _types The vector of types to add the generated schema to.
    */
-  template <size_t _i>
-  static void add_to_schema(std::map<std::string, schema::Type>* _definitions,
-                            std::vector<schema::Type>* _types) noexcept {
+  template <size_t _i, class SchemaType = schema::Type>
+  static void add_to_schema(std::map<std::string, std::type_identity_t<SchemaType>>* _definitions,
+                            std::vector<SchemaType>* _types) noexcept {
     using U = std::remove_cvref_t<rfl::tuple_element_t<_i, TupleType>>;
     _types->push_back(Parser<R, W, U, ProcessorsType>::to_schema(_definitions));
   }
@@ -157,9 +158,9 @@ struct TupleParser {
    * @param _types The vector of types to add the generated schemas to.
    * @param seq The integer sequence of indices.
    */
-  template <int... _is>
-  static void build_schema(std::map<std::string, schema::Type>* _definitions,
-                           std::vector<schema::Type>* _types,
+  template <int... _is, class SchemaType = schema::Type>
+  static void build_schema(std::map<std::string, std::type_identity_t<SchemaType>>* _definitions,
+                           std::vector<SchemaType>* _types,
                            std::integer_sequence<int, _is...>) noexcept {
     (add_to_schema<_is>(_definitions, _types), ...);
   }

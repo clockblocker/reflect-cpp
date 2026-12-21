@@ -2,12 +2,14 @@
 #define RFL_PARSING_PARSER_DEFAULTVAL_HPP_
 
 #include <map>
+#include <optional>
 #include <type_traits>
 
 #include "../DefaultVal.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "../Ref.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl::parsing {
 
@@ -61,11 +63,12 @@ struct ParserDefaultVal {
    * @param _definitions The map of definitions to add to.
    * @return The schema type for DefaultVal.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     using U = std::remove_cvref_t<T>;
-    return schema::Type{schema::Type::DefaultVal{
-        .type_ = Ref<schema::Type>::make(
+    return SchemaType{typename SchemaType::DefaultVal{
+        .type_ = Ref<SchemaType>::make(
             Parser<R, W, U, ProcessorsType>::to_schema(_definitions)),
         .default_value_ = std::nullopt}};
   }

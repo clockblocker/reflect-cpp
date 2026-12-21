@@ -19,6 +19,7 @@ set_source_files_properties(
     test_wire_metadata_order_tu.cpp
     test_wire_metadata_prose_tu.cpp
     test_wide_struct_write.cpp
+    test_schema_type_fwd_decoupling.cpp
     PROPERTIES SKIP_PRECOMPILE_HEADERS ON
 )
 

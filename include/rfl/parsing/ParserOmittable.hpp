@@ -11,7 +11,7 @@
 #include "../Result.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "schemaful/OptionalReader.hpp"
@@ -80,10 +80,11 @@ struct ParserOmittable {
     }
   }
 
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     using U = std::remove_cvref_t<T>;
-    return schema::Type{schema::Type::Omittable{Ref<schema::Type>::make(
+    return SchemaType{typename SchemaType::Omittable{Ref<SchemaType>::make(
         Parser<R, W, U, ProcessorsType>::to_schema(_definitions))}};
   }
 };

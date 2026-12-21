@@ -64,10 +64,10 @@ struct Parser<avro::Reader, avro::Writer, Generic, ProcessorsType> {
     static_assert(always_false_v<P>, "Generics are unsupported in Avro.");
   }
 
-  template <class T>
-  static schema::Type to_schema(T*) {
+  template <class T, class SchemaType = schema::Type>
+  static SchemaType to_schema(T*) {
     static_assert(always_false_v<T>, "Generics are unsupported in Avro.");
-    return schema::Type{};
+    return SchemaType{};
   }
 };
 
@@ -97,10 +97,10 @@ struct Parser<avro::Reader, avro::Writer,
     static_assert(always_false_v<P>, "rfl::Skip is unsupported in Avro.");
   }
 
-  template <class U>
-  static schema::Type to_schema(U* /*_definitions*/) {
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType to_schema(U* /*_definitions*/) {
     static_assert(always_false_v<U>, "rfl::Skip is unsupported in Avro.");
-    return schema::Type{};
+    return SchemaType{};
   }
 };
 
