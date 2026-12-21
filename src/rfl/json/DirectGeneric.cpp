@@ -8,6 +8,7 @@ MIT License
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -689,7 +690,49 @@ void write_generic_direct_into(const Generic& _val, std::string& _out) {
   const auto out_addr = reinterpret_cast<std::uintptr_t>(std::addressof(_out));
   const bool may_alias =
       out_addr >= val_addr && out_addr < val_addr + sizeof(Generic);
-  const bool direct = _out.size() >= sizeof(buf.stack_) && !may_alias;
+  const bool direct = _out.capacity() >= sizeof(buf.stack_) && !may_alias;
+#if defined(__cpp_lib_string_resize_and_overwrite) && \
+    __cpp_lib_string_resize_and_overwrite >= 202110L
+  if (direct && _out.size() < _out.capacity()) {
+    const std::size_t out_cap = _out.capacity();
+    _out.clear();
+    bool in_place = false;
+#if RFL_HAS_EXCEPTIONS
+    std::exception_ptr ex;
+#endif
+    _out.resize_and_overwrite(
+        out_cap,
+        [&](char* const _dst, const std::size_t _cap) noexcept -> std::size_t {
+#if RFL_HAS_EXCEPTIONS
+          try {
+#endif
+            buf.bind_raw_output(_dst, _cap);
+            write_generic_impl(buf, _val);
+            if (buf.raw_out_) [[likely]] {
+              buf.raw_out_ = false;
+              in_place = true;
+              return buf.size();
+            }
+            return 0U;
+#if RFL_HAS_EXCEPTIONS
+          } catch (...) {
+            buf.raw_out_ = false;
+            ex = std::current_exception();
+            return 0U;
+          }
+#endif
+        });
+#if RFL_HAS_EXCEPTIONS
+    if (ex) [[unlikely]] {
+      std::rethrow_exception(ex);
+    }
+#endif
+    if (!in_place) [[unlikely]] {
+      buf.to_string_into(_out);
+    }
+    return;
+  }
+#endif
   if (direct) {
     buf.bind_output(_out);
   }

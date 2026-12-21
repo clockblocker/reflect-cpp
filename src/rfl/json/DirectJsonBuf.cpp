@@ -136,10 +136,15 @@ RFL_COLD void DirectJsonBuf::grow(const std::size_t _need) {
     }
     const std::size_t out_cap = out_str_->capacity();
     // Unlock already-allocated slack in `*out_str_` with zero reallocation,
-    // capped per step so large slack (e.g. 1 MiB) never zero-fills far past
-    // what the current payload needs.
+    // growing geometrically up to 1 MiB per step so small payloads in large
+    // slack never zero-fill the entire reservation while multi-MiB payloads
+    // avoid hundreds of tiny resize calls.
     if (min_cap <= out_cap) {
-      const std::size_t step = cur_cap < 65536U ? cur_cap : 65536U;
+      constexpr std::size_t kMaxSlackStep = std::size_t{1U} << 20;
+      const std::size_t base_step =
+          cur_cap >= sizeof(stack_) ? cur_cap : sizeof(stack_);
+      const std::size_t step =
+          base_step < kMaxSlackStep ? base_step : kMaxSlackStep;
       const std::size_t step_target =
           (cur_cap <= kMax - step) ? (cur_cap + step) : kMax;
       const std::size_t min_target =
@@ -153,11 +158,16 @@ RFL_COLD void DirectJsonBuf::grow(const std::size_t _need) {
       return;
     }
     // Growth past caller capacity: spill to uninitialized raw TLS/malloc
-    // scratch (never calling illegal no-op resize_and_overwrite or triggering
-    // std::string's 2x geometric doubling on speculative tail headroom), and
-    // commit the exact final size once in `finish_into()`.
+    // scratch (never triggering std::string's 2x geometric doubling on
+    // speculative tail headroom), and commit the exact final size once in
+    // `finish_into()`.
     spill_target_ = out_str_;
     out_str_ = nullptr;
+  } else if (raw_out_) {
+    // Raw capacity-bounded output (`resize_and_overwrite`) overflowed caller
+    // capacity: spill to raw TLS/malloc scratch without touching the caller's
+    // `std::string`, and let the outer driver commit once after exit.
+    raw_out_ = false;
   }
 
   std::size_t new_cap;
@@ -244,7 +254,7 @@ RFL_COLD void DirectJsonBuf::grow(const std::size_t _need) {
 }
 
 RFL_COLD void DirectJsonBuf::write_u64_slow(const std::uint64_t _v) {
-  if (out_str_) {
+  if (has_direct_output()) {
     char tmp[24];
     append(tmp, static_cast<std::size_t>(write_u64_fast(tmp, _v) - tmp));
     return;
@@ -254,7 +264,7 @@ RFL_COLD void DirectJsonBuf::write_u64_slow(const std::uint64_t _v) {
 }
 
 RFL_COLD void DirectJsonBuf::write_i64_slow(const std::int64_t _v) {
-  if (out_str_) {
+  if (has_direct_output()) {
     char tmp[24];
     append(tmp, static_cast<std::size_t>(write_i64_fast(tmp, _v) - tmp));
     return;
@@ -264,7 +274,7 @@ RFL_COLD void DirectJsonBuf::write_i64_slow(const std::int64_t _v) {
 }
 
 RFL_COLD void DirectJsonBuf::write_double_slow(const double _v) {
-  if (out_str_) {
+  if (has_direct_output()) {
     char tmp[48];
     char* const next = write_f64_hot(tmp, _v);
     if (!next) [[unlikely]] {
@@ -326,14 +336,14 @@ void DirectJsonBuf::write_string_slow(const char* _s, const std::size_t _len,
   while (i < _len) {
     const std::size_t rem = _len - i;
     std::size_t chunk = rem < 4096U ? rem : 4096U;
-    if (!out_str_) {
+    if (!has_direct_output()) {
       ensure(chunk * 6U + 24U);
     } else {
       const std::size_t avail = static_cast<std::size_t>(end - ptr);
       const std::size_t fit = avail > 24U ? ((avail - 24U) / 6U) : 0U;
       if (fit < chunk) chunk = fit;
     }
-    if (chunk >= 16U || (!out_str_ && chunk > 0U)) [[likely]] {
+    if (chunk >= 16U || (!has_direct_output() && chunk > 0U)) [[likely]] {
       const std::size_t chunk_end = i + chunk;
       char* dst = ptr;
       while (i < chunk_end) {
@@ -401,7 +411,7 @@ void DirectJsonBuf::write_string_slow(const char* _s, const std::size_t _len,
       ptr += clean;
       i += clean;
       if (clean < step) {
-        if (out_str_ && static_cast<std::size_t>(end - ptr) < 8U) {
+        if (has_direct_output() && static_cast<std::size_t>(end - ptr) < 8U) {
           char tmp[8];
           char* dst = tmp;
           emit_one_special(dst, i);
@@ -471,13 +481,33 @@ void DirectJsonBuf::write_to_ostream(std::ostream& _stream) const {
 
 namespace {
 
+inline bool may_4k_alias(const char* const _dst,
+                         const char* const _src) noexcept {
+  const std::uintptr_t diff = (reinterpret_cast<std::uintptr_t>(_dst) -
+                               reinterpret_cast<std::uintptr_t>(_src)) &
+                              std::uintptr_t{4095U};
+  return diff > 0U && diff < 1024U;
+}
+
 inline void append_chunked_no_4k_alias(std::string& _out, const char* _src,
                                        const std::size_t _n) {
-  // Chunk >= 2 KiB copies in 1 KiB slices so standard C++20 `reserve + append`
-  // stays on vectorized memcpy instead of glibc's ERMS `rep movsb`, eliminating
-  // the ~10x-15x x86-64 4K-aliasing cliff whenever `(dst - src) & 4095` lands
-  // in `(0, 1024)` on brk-heap allocations.
   _out.reserve(_n);
+  if (!may_4k_alias(_out.data(), _src)) [[likely]] {
+#if defined(__cpp_lib_string_resize_and_overwrite) && \
+    __cpp_lib_string_resize_and_overwrite >= 202110L
+    _out.resize_and_overwrite(
+        _n, [_src](char* const _dst, const std::size_t _len) noexcept {
+          if (_len > 0U) std::memcpy(_dst, _src, _len);
+          return _len;
+        });
+#else
+    _out.assign(_src, _n);
+#endif
+    return;
+  }
+  // When `(dst - src) & 4095` lands in `(0, 1024)` on brk-heap allocations,
+  // chunk copies in 1 KiB slices so standard C++20 `append` stays on
+  // vectorized memcpy instead of glibc's ERMS `rep movsb` 4K-aliasing cliff.
   std::size_t off = 0U;
   while (off < _n) {
     const std::size_t chunk = (_n - off > 1024U) ? 1024U : (_n - off);
@@ -568,11 +598,14 @@ RFL_COLD char* write_flat_str_escape_slow_cold(
       (_dyn_rem > kMaxSz - _rem_fixed) ? kMaxSz : (_rem_fixed + _dyn_rem);
   const std::size_t avail = static_cast<std::size_t>(_buf.end - _buf.ptr);
   if (avail < rem_need) [[unlikely]] {
-    if (_buf.out_str_) {
-      _buf.ptr = _buf.data + _saved_off;
-      return nullptr;
+    if (_buf.has_direct_output()) {
+      if (!_buf.try_unlock_output_slack(rem_need)) {
+        _buf.ptr = _buf.data + _saved_off;
+        return nullptr;
+      }
+    } else {
+      _buf.grow(rem_need);
     }
-    _buf.grow(rem_need);
   }
   return _buf.ptr;
 }
@@ -799,28 +832,53 @@ void DirectJsonBuf::finish_flags_stream(std::ostream& _stream,
 
 void write_string_vector(DirectJsonBuf& _buf, const std::string* const _data,
                          const std::size_t _n) {
-  constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
-  if (_n > 16U) {
-    _buf.reserve_hint(_n < (kMaxReserve / 16U) ? _n * 16U : kMaxReserve);
-  }
-  _buf.put('[');
-  for (std::size_t i = 0; i < _n; ++i) {
-    const std::size_t slen = _data[i].size();
+  auto write_one = [&_buf](const std::string& _s, const bool _comma) {
+    const std::size_t slen = _s.size();
     if (slen > (std::numeric_limits<std::size_t>::max)() - 8U) [[unlikely]] {
       _buf.grow(slen);
     }
     _buf.ensure(slen + 3U);
     char* p = _buf.ptr;
-    if (i > 0U) *p++ = ',';
+    if (_comma) *p++ = ',';
     *p++ = '"';
-    const std::size_t clean = copy_clean_json_ascii(p, _data[i].data(), slen);
+    const std::size_t clean = copy_clean_json_ascii(p, _s.data(), slen);
     p += clean;
     if (clean == slen) [[likely]] {
       *p++ = '"';
       _buf.ptr = p;
     } else {
       _buf.ptr = p;
-      _buf.write_string_slow(_data[i].data(), slen, clean);
+      _buf.write_string_slow(_s.data(), slen, clean);
+    }
+  };
+
+  _buf.put('[');
+  if (_n > 16U && !_buf.has_direct_output()) {
+    const std::size_t max_sample = (_n >= 64U) ? 4U : 1U;
+    const std::size_t start = _buf.size();
+    std::size_t sampled = 0U;
+    while (sampled < max_sample) {
+      write_one(_data[sampled], sampled > 0U);
+      ++sampled;
+      if (_buf.on_heap || _buf.size() - start >= 1024U) break;
+    }
+    constexpr std::size_t kMaxReserve = std::size_t{32U} << 20;
+    const std::size_t rem = _n - sampled;
+    const std::size_t avg = (_buf.size() - start) / sampled;
+    const std::size_t headroom = (avg >> 3) + 16U;
+    const std::size_t per_elem =
+        (avg > kMaxReserve - headroom)
+            ? kMaxReserve
+            : ((avg + headroom) > 32U ? (avg + headroom) : 32U);
+    const std::size_t need =
+        (rem < (kMaxReserve / per_elem)) ? (rem * per_elem) : kMaxReserve;
+    _buf.reserve_hint(need);
+    for (std::size_t i = sampled; i < _n; ++i) {
+      write_one(_data[i], true);
+    }
+  } else {
+    for (std::size_t i = 0; i < _n; ++i) {
+      write_one(_data[i], i > 0U);
     }
   }
   _buf.put(']');

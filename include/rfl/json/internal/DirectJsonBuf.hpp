@@ -23,11 +23,11 @@ struct DirectJsonScratchSlot;
 /// serialization without building an intermediate mutable JSON DOM.
 ///
 /// Small payloads (<= 4 KiB) stay on the stack; larger payloads spill into a
-/// re-entrancy-safe thread-local raw scratch buffer. For reused caller strings
-/// (`_out.size() >= sizeof(stack_)`), `bind_output(_out)` writes directly into
-/// `_out.data()`, spilling out-of-capacity growth to raw TLS scratch and
-/// finalizing once in `finish_into()` (avoiding C++23 `resize_and_overwrite`
-/// UB and C++20 multi-grow zero-fill bloat).
+/// re-entrancy-safe thread-local raw scratch buffer. For pre-reserved or reused
+/// caller strings (`_out.capacity() >= sizeof(stack_)`), direct output writes
+/// straight into `_out.data()` (via C++23 `resize_and_overwrite` when slack
+/// exists, or `bind_output(_out)` with geometric slack unlock on C++20),
+/// spilling out-of-capacity growth to raw TLS scratch and finalizing once.
 struct DirectJsonBuf {
   char* ptr;
   char* end;
@@ -37,6 +37,7 @@ struct DirectJsonBuf {
   std::string* spill_target_ = nullptr;
   bool on_heap = false;
   bool allow_inf_and_nan = false;
+  bool raw_out_ = false;
   alignas(64) char stack_[4096];
 
   DirectJsonBuf() noexcept
@@ -53,11 +54,45 @@ struct DirectJsonBuf {
     }
   }
 
-  RFL_ALWAYS_INLINE void bind_output(std::string& _out) noexcept {
+  RFL_ALWAYS_INLINE bool has_direct_output() const noexcept {
+    return out_str_ != nullptr || raw_out_;
+  }
+
+  RFL_ALWAYS_INLINE void bind_output(std::string& _out) {
     out_str_ = &_out;
+    raw_out_ = false;
+    if (_out.size() < sizeof(stack_)) {
+      const std::size_t out_cap = _out.capacity();
+      const std::size_t init_sz =
+          out_cap < sizeof(stack_) ? out_cap : sizeof(stack_);
+      _out.resize(init_sz);
+    }
     data = _out.data();
     ptr = data;
     end = data + _out.size();
+  }
+
+  RFL_ALWAYS_INLINE void bind_raw_output(char* const _dst,
+                                         const std::size_t _cap) noexcept {
+    out_str_ = nullptr;
+    spill_target_ = nullptr;
+    raw_out_ = true;
+    data = _dst;
+    ptr = _dst;
+    end = _dst + _cap;
+  }
+
+  /// Unlocks already-allocated slack inside a bound `out_str_` if `_need`
+  /// additional bytes fit within `out_str_->capacity()`, without reallocating
+  /// or spilling. Returns false when spilling would be required or when bound
+  /// to raw full-capacity storage (`raw_out_`).
+  RFL_ALWAYS_INLINE bool try_unlock_output_slack(const std::size_t _need) {
+    if (!out_str_) return false;
+    const std::size_t cur_len = static_cast<std::size_t>(ptr - data);
+    const std::size_t out_cap = out_str_->capacity();
+    if (_need > out_cap || cur_len > out_cap - _need) return false;
+    grow(_need);
+    return true;
   }
 
   DirectJsonBuf(const DirectJsonBuf&) = delete;
@@ -86,7 +121,8 @@ struct DirectJsonBuf {
   /// but is a no-op while bound directly to a caller `std::string&` so
   /// conservative over-estimates never bloat caller capacity.
   RFL_ALWAYS_INLINE void reserve_hint(const std::size_t _n) {
-    if (!out_str_ && static_cast<std::size_t>(end - ptr) < _n) [[unlikely]] {
+    if (!has_direct_output() && static_cast<std::size_t>(end - ptr) < _n)
+        [[unlikely]] {
       grow(_n);
     }
   }

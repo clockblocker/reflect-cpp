@@ -380,7 +380,7 @@ consteval std::size_t direct_struct_flat_str_fixed_v() noexcept {
 
 template <class ProcessorsType>
 struct DirectJsonFastWriters {
-  static constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
+  static constexpr std::size_t kMaxReserve = std::size_t{32U} << 20;
   static constexpr std::size_t kMaxSz =
       (std::numeric_limits<std::size_t>::max)();
 
@@ -571,7 +571,7 @@ struct DirectJsonFastWriters {
       _buf.ptr = write_bounded_raw(_buf.ptr, _v, _buf.allow_inf_and_nan);
       return;
     }
-    if (_buf.out_str_) [[unlikely]] {
+    if (_buf.has_direct_output()) [[unlikely]] {
       write_bounded_val_tail(_buf, _v);
       return;
     }
@@ -782,11 +782,15 @@ struct DirectJsonFastWriters {
       const std::size_t saved_off =
           static_cast<std::size_t>(_buf.ptr - _buf.data);
       if (static_cast<std::size_t>(_buf.end - _buf.ptr) < need) [[unlikely]] {
-        if (_buf.out_str_) {
-          write_direct_via_tmp_cold(_buf, &write_struct_flat_str<CleanS>, _obj);
-          return;
+        if (_buf.has_direct_output()) {
+          if (!_buf.try_unlock_output_slack(need)) {
+            write_direct_via_tmp_cold(_buf, &write_struct_flat_str<CleanS>,
+                                      _obj);
+            return;
+          }
+        } else {
+          _buf.grow(need);
         }
-        _buf.grow(need);
       }
 
       char* p = _buf.ptr;
@@ -848,7 +852,7 @@ struct DirectJsonFastWriters {
       const std::size_t need = cnt * (kElemMax + 1U) + 1U;
       const std::size_t avail = static_cast<std::size_t>(_buf.end - _buf.ptr);
       if (avail < need) [[unlikely]] {
-        if (_buf.out_str_) {
+        if (_buf.has_direct_output()) {
           const std::size_t fit =
               avail > 1U ? ((avail - 1U) / (kElemMax + 1U)) : 0U;
           if (fit == 0U) {
@@ -879,17 +883,43 @@ struct DirectJsonFastWriters {
   static void write_flat_str_vector(DirectJsonBuf& _buf, const E* _data,
                                     const std::size_t _n) {
     using CleanE = std::remove_cvref_t<E>;
-    constexpr std::size_t kFlatFixed =
-        direct_struct_flat_str_fixed_v<CleanE, ProcessorsType>();
-    constexpr std::size_t kEstPerElem = kFlatFixed + 32U;
-    constexpr std::size_t kMaxN = kMaxReserve / kEstPerElem;
-    if (_n > 8) {
-      _buf.reserve_hint(_n < kMaxN ? _n * kEstPerElem : kMaxReserve);
-    }
     _buf.put('[');
-    for (std::size_t i = 0; i < _n; ++i) {
-      if (i > 0) _buf.put(',');
-      write_struct_flat_str<CleanE>(_buf, &_data[i]);
+    if (_n > 16U && !_buf.has_direct_output()) {
+      const std::size_t max_sample = (_n >= 64U) ? 4U : 1U;
+      const std::size_t start = _buf.size();
+      std::size_t sampled = 0U;
+      while (sampled < max_sample) {
+        if (sampled > 0U) _buf.put(',');
+        write_struct_flat_str<CleanE>(_buf, &_data[sampled]);
+        ++sampled;
+        if (_buf.on_heap || _buf.size() - start >= 1024U) break;
+      }
+      const std::size_t rem = _n - sampled;
+      const std::size_t avg = (_buf.size() - start) / sampled;
+      const std::size_t headroom = (avg >> 3) + 16U;
+      const std::size_t per_elem =
+          (avg > kMaxReserve - headroom)
+              ? kMaxReserve
+              : ((avg + headroom) > 32U ? (avg + headroom) : 32U);
+      const std::size_t need =
+          (rem < (kMaxReserve / per_elem)) ? (rem * per_elem) : kMaxReserve;
+      _buf.reserve_hint(need);
+      for (std::size_t i = sampled; i < _n; ++i) {
+        _buf.put(',');
+        write_struct_flat_str<CleanE>(_buf, &_data[i]);
+      }
+    } else {
+      constexpr std::size_t kFlatFixed =
+          direct_struct_flat_str_fixed_v<CleanE, ProcessorsType>();
+      constexpr std::size_t kEstPerElem = kFlatFixed + 32U;
+      constexpr std::size_t kMaxN = kMaxReserve / kEstPerElem;
+      if (_n > 8U) {
+        _buf.reserve_hint(_n < kMaxN ? _n * kEstPerElem : kMaxReserve);
+      }
+      for (std::size_t i = 0; i < _n; ++i) {
+        if (i > 0) _buf.put(',');
+        write_struct_flat_str<CleanE>(_buf, &_data[i]);
+      }
     }
     _buf.put(']');
   }

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <iosfwd>
 #include <limits>
 #include <string>
@@ -25,6 +26,7 @@
 #include "../../internal/enum_name_transform_v.hpp"
 #include "../../internal/enums/is_flag_enum.hpp"
 #include "../../internal/enums/is_scoped_enum.hpp"
+#include "../../internal/exceptions.hpp"
 #include "../../internal/has_reflection_method_v.hpp"
 #include "../../internal/has_reflection_type_v.hpp"
 #include "../../internal/has_reflector.hpp"
@@ -155,6 +157,18 @@ struct DirectJsonWriter {
     using M = FastLayoutMeta<CleanS, ProcessorsType>;
     using Names = typename M::Names;
     constexpr std::size_t kN = M::kN;
+    constexpr std::size_t kMinStructBytes = []() consteval {
+      std::size_t total = 2U;
+      for (std::size_t i = 0; i < kN; ++i) {
+        if (M::kAlwaysEmitArr[i]) {
+          total += Names::names_[i].size() + 5U;
+        }
+      }
+      return total;
+    }();
+    if constexpr (kMinStructBytes > sizeof(DirectJsonBuf::stack_)) {
+      _buf.reserve_hint(kMinStructBytes + (kMinStructBytes >> 1));
+    }
     decltype(auto) refs = fast_tie_fields(_s);
     constexpr bool kFirstBakedOpen = !_has_prefix && M::kAlwaysEmitArr[0] &&
                                      is_simple_json_key(Names::names_[0]);
@@ -254,6 +268,23 @@ struct DirectJsonWriter {
           w.doc(), _buf.allow_inf_and_nan ? allow_inf_and_nan : 0U);
       _buf.append(s.data(), s.size());
     }
+  }
+
+  RFL_ALWAYS_INLINE static void reserve_remaining_adaptive(
+      DirectJsonBuf& _buf, const std::size_t _sample_bytes,
+      const std::size_t _sampled, const std::size_t _remaining) {
+    if (_remaining == 0U || _buf.has_direct_output()) return;
+    constexpr std::size_t kMaxReserve = std::size_t{32U} << 20;
+    const std::size_t avg = _sample_bytes / _sampled;
+    const std::size_t headroom = (avg >> 3) + 16U;
+    const std::size_t per_elem =
+        (avg > kMaxReserve - headroom)
+            ? kMaxReserve
+            : ((avg + headroom) > 32U ? (avg + headroom) : 32U);
+    const std::size_t need =
+        (_remaining < (kMaxReserve / per_elem)) ? (_remaining * per_elem)
+                                                : kMaxReserve;
+    _buf.reserve_hint(need);
   }
 
   template <class T>
@@ -392,7 +423,7 @@ struct DirectJsonWriter {
         while (i < n) {
           std::size_t cnt = (n - i < kChunk) ? (n - i) : kChunk;
           const std::size_t need = cnt * 6U + 1U;
-          if (_buf.out_str_) [[unlikely]] {
+          if (_buf.has_direct_output()) [[unlikely]] {
             const std::size_t avail =
                 static_cast<std::size_t>(_buf.end - _buf.ptr);
             if (avail < need) {
@@ -425,10 +456,28 @@ struct DirectJsonWriter {
       } else {
         _buf.put('[');
         const E* const data = _v.data();
-        write_val(_buf, data[0]);
-        for (std::size_t i = 1; i < n; ++i) {
-          _buf.put(',');
-          write_val(_buf, data[i]);
+        if (n > 16U && !_buf.has_direct_output()) {
+          const std::size_t max_sample = (n >= 64U) ? 4U : 1U;
+          const std::size_t start = _buf.size();
+          std::size_t sampled = 0U;
+          while (sampled < max_sample) {
+            if (sampled > 0U) _buf.put(',');
+            write_val(_buf, data[sampled]);
+            ++sampled;
+            if (_buf.on_heap || _buf.size() - start >= 1024U) break;
+          }
+          reserve_remaining_adaptive(_buf, _buf.size() - start, sampled,
+                                     n - sampled);
+          for (std::size_t i = sampled; i < n; ++i) {
+            _buf.put(',');
+            write_val(_buf, data[i]);
+          }
+        } else {
+          write_val(_buf, data[0]);
+          for (std::size_t i = 1; i < n; ++i) {
+            _buf.put(',');
+            write_val(_buf, data[i]);
+          }
         }
         _buf.put(']');
       }
@@ -462,17 +511,33 @@ struct DirectJsonWriter {
       }(std::make_index_sequence<kSz>{});
       _buf.put(']');
     } else if constexpr (direct::is_direct_str_map_v<U>) {
-      const std::size_t sz = _v.size();
-      if (sz > 16) {
-        constexpr std::size_t kMaxReserve = std::size_t{4U} << 20;
-        _buf.reserve_hint(sz < (kMaxReserve / 32U) ? sz * 32U : kMaxReserve);
-      }
       _buf.put('{');
-      bool comma = false;
-      for (const auto& [k, elem] : _v) {
-        _buf.write_key(k, comma);
-        comma = true;
-        write_val(_buf, elem);
+      const std::size_t sz = _v.size();
+      if (sz > 16U && !_buf.has_direct_output()) {
+        const std::size_t max_sample = (sz >= 64U) ? 4U : 1U;
+        const std::size_t start = _buf.size();
+        auto it = _v.begin();
+        std::size_t sampled = 0U;
+        while (sampled < max_sample) {
+          _buf.write_key(it->first, sampled > 0U);
+          write_val(_buf, it->second);
+          ++it;
+          ++sampled;
+          if (_buf.on_heap || _buf.size() - start >= 1024U) break;
+        }
+        reserve_remaining_adaptive(_buf, _buf.size() - start, sampled,
+                                   sz - sampled);
+        for (auto end_it = _v.end(); it != end_it; ++it) {
+          _buf.write_key(it->first, true);
+          write_val(_buf, it->second);
+        }
+      } else {
+        bool comma = false;
+        for (const auto& [k, elem] : _v) {
+          _buf.write_key(k, comma);
+          comma = true;
+          write_val(_buf, elem);
+        }
       }
       _buf.put('}');
     } else if constexpr (direct::is_tagged_union_v<U>) {
@@ -578,8 +643,50 @@ struct DirectJsonWriter {
   template <class T>
   static void write_into(const T& _obj, std::string& _out) {
     DirectJsonBuf buf;
-    const bool direct = _out.size() >= sizeof(buf.stack_) &&
+    const bool direct = _out.capacity() >= sizeof(buf.stack_) &&
                         !direct::direct_output_may_alias(_obj, _out);
+#if defined(__cpp_lib_string_resize_and_overwrite) && \
+    __cpp_lib_string_resize_and_overwrite >= 202110L
+    if (direct && _out.size() < _out.capacity()) {
+      const std::size_t out_cap = _out.capacity();
+      _out.clear();
+      bool in_place = false;
+#if RFL_HAS_EXCEPTIONS
+      std::exception_ptr ex;
+#endif
+      _out.resize_and_overwrite(
+          out_cap,
+          [&](char* const _dst, const std::size_t _cap) noexcept -> std::size_t {
+#if RFL_HAS_EXCEPTIONS
+            try {
+#endif
+              buf.bind_raw_output(_dst, _cap);
+              write_val(buf, _obj);
+              if (buf.raw_out_) [[likely]] {
+                buf.raw_out_ = false;
+                in_place = true;
+                return buf.size();
+              }
+              return 0U;
+#if RFL_HAS_EXCEPTIONS
+            } catch (...) {
+              buf.raw_out_ = false;
+              ex = std::current_exception();
+              return 0U;
+            }
+#endif
+          });
+#if RFL_HAS_EXCEPTIONS
+      if (ex) [[unlikely]] {
+        std::rethrow_exception(ex);
+      }
+#endif
+      if (!in_place) [[unlikely]] {
+        buf.to_string_into(_out);
+      }
+      return;
+    }
+#endif
     if (direct) {
       buf.bind_output(_out);
     }
