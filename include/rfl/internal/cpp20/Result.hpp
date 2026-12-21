@@ -2,6 +2,7 @@
 #define RFL_INTERNAL_CPP20_RESULT_HPP_
 
 #include <array>
+#include <cstdint>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -9,15 +10,32 @@
 
 #include "../Error.hpp"
 #include "../always_inline.hpp"
+#include "../cold.hpp"
 #include "../exceptions.hpp"
+#include "../noinline.hpp"
 
 namespace rfl::internal::cpp20 {
+
+[[noreturn]] RFL_COLD RFL_NOINLINE inline void throw_result_value_access_cold(
+    [[maybe_unused]] const Error& _err) {
+  RFL_THROW_OR_ABORT(std::runtime_error(_err.what()));
+}
+
+[[noreturn]] RFL_COLD RFL_NOINLINE inline void
+throw_result_error_access_cold() {
+  RFL_THROW_OR_ABORT(std::runtime_error("Expected does not contain value"));
+}
+
+struct UninitResultTag {};
+
+struct ResultBuilderAccess;
 
 template <class E>
 struct Unexpected {
   /// Constructs an Unexpected object with the given error (perfect forwarding).
   /// @param _err The error to store in this Unexpected object.
-  Unexpected(E&& _err) : err_{std::forward<E>(_err)} {}
+  Unexpected(E&& _err) noexcept(std::is_nothrow_move_constructible_v<E>)
+      : err_{std::forward<E>(_err)} {}
 
   /// Constructs an Unexpected object with the given error (copy).
   /// @param _err The error to store in this Unexpected object (copy)
@@ -64,29 +82,48 @@ class Result {
       std::array<unsigned char,
                  (sizeof(T) > sizeof(Error) ? sizeof(T) : sizeof(Error))>;
 
+  static constexpr std::uint8_t kStateError = 0U;
+  static constexpr std::uint8_t kStateValue = 1U;
+  static constexpr std::uint8_t kStateUninit = 2U;
+
+  friend struct ResultBuilderAccess;
+
+  RFL_ALWAYS_INLINE explicit Result(UninitResultTag) noexcept
+      : state_(kStateUninit) {}
+
  public:
   using value_type = T;
   using error_type = Error;
+
+  /// @brief Constructs a successful Result in-place (mirrors C++23
+  /// `std::expected(std::in_place, ...)`).
+  template <class... Args>
+    requires std::is_constructible_v<T, Args...>
+  RFL_ALWAYS_INLINE explicit Result(std::in_place_t, Args&&... _args)
+      : state_(kStateValue) {
+    new (&get_t()) T(std::forward<Args>(_args)...);
+  }
+
   /// @brief Constructs a successful Result holding a copy of the given value.
   /// @param _val The value to copy into the Result.
-  Result(const T& _val) : success_(true) { new (&get_t()) T(_val); }
+  Result(const T& _val) : state_(kStateValue) { new (&get_t()) T(_val); }
 
   /// @brief Constructs a successful Result by moving the given value.
   /// @param _val The value to move into the Result.
-  Result(T&& _val) noexcept : success_(true) {
+  Result(T&& _val) noexcept : state_(kStateValue) {
     new (&get_t()) T(std::move(_val));
   }
 
   /// @brief Constructs an unsuccessful Result holding a copy of the given
   /// error.
   /// @param _err The Unexpected error to copy into the Result.
-  Result(const Unexpected<Error>& _err) : success_(false) {
+  Result(const Unexpected<Error>& _err) : state_(kStateError) {
     new (&get_err()) Error(_err.error());
   }
 
   /// @brief Constructs an unsuccessful Result by moving the given error.
   /// @param _err The Unexpected error to move into the Result.
-  Result(Unexpected<Error>&& _err) : success_(false) {
+  Result(Unexpected<Error>&& _err) noexcept : state_(kStateError) {
     new (&get_err()) Error(std::move(_err.error()));
   }
 
@@ -94,7 +131,7 @@ class Result {
   /// another Result.
   /// @param _other The Result to move from. After the move, _other is in a
   /// valid but unspecified state.
-  Result(Result<T>&& _other) noexcept : success_(_other.success_) {
+  Result(Result<T>&& _other) noexcept : state_(_other.state_) {
     move_from_other(_other);
   }
 
@@ -102,7 +139,7 @@ class Result {
   /// @param _other The other Result object to copy from.
   /// @details Copies the success state and the contained value (if any) from
   /// another Result of the same type.
-  Result(const Result<T>& _other) : success_(_other.success_) {
+  Result(const Result<T>& _other) : state_(_other.state_) {
     copy_from_other(_other);
   }
 
@@ -115,7 +152,7 @@ class Result {
   /// the error is propagated to this Result.
   template <class U>
     requires std::is_convertible_v<U, T>
-  Result(Result<U>&& _other) : success_(_other && true) {
+  Result(Result<U>&& _other) : state_(_other ? kStateValue : kStateError) {
     auto temp = std::forward<Result<U> >(_other).transform(
         [](U&& _u) { return T(std::forward<U>(_u)); });
     move_from_other(temp);
@@ -130,7 +167,8 @@ class Result {
   /// to this Result.
   template <class U>
     requires std::is_convertible_v<U, T>
-  Result(const Result<U>& _other) : success_(_other && true) {
+  Result(const Result<U>& _other)
+      : state_(_other ? kStateValue : kStateError) {
     auto temp = _other.transform([](const U& _u) { return T(_u); });
     move_from_other(temp);
   }
@@ -157,7 +195,7 @@ class Result {
   auto and_then(const F& _f) && {
     /// Result_U is expected to be of type Result<U>.
     using Result_U = decltype(_f(std::move(*this).get_t()));
-    if (success_) {
+    if (state_ == kStateValue) {
       return Result_U(_f(std::move(*this).get_t()));
     } else {
       return Result_U(std::move(*this).get_err());
@@ -181,7 +219,7 @@ class Result {
   auto and_then(const F& _f) const& {
     /// Result_U is expected to be of type Result<U>.
     using Result_U = decltype(_f(get_t()));
-    if (success_) {
+    if (state_ == kStateValue) {
       return Result_U(_f(get_t()));
     } else {
       return Result_U(get_err());
@@ -189,7 +227,7 @@ class Result {
   }
 
   /// Returns true if the result contains a value, false otherwise.
-  operator bool() const noexcept { return success_; }
+  operator bool() const noexcept { return state_ == kStateValue; }
 
   /// Allows access to the underlying value. Careful: Will result in undefined
   /// behavior, if the result contains an error.
@@ -216,9 +254,9 @@ class Result {
     if (this == &_other) {
       return *this;
     }
-    if (_other.success_) {
+    if (_other.state_ == kStateValue) {
       if constexpr (std::is_copy_assignable_v<T>) {
-        if (success_) {
+        if (state_ == kStateValue) {
           get_t() = _other.get_t();
           return *this;
         }
@@ -227,45 +265,44 @@ class Result {
         T tmp(_other.get_t());
         destroy();
         new (&get_t()) T(std::move(tmp));
-        success_ = true;
-      } else if (!success_) {
-#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+        state_ = kStateValue;
+      } else if (state_ == kStateError) {
+#if RFL_HAS_EXCEPTIONS
         Error saved(std::move(get_err()));
         destroy();
         try {
           new (&get_t()) T(_other.get_t());
-          success_ = true;
+          state_ = kStateValue;
         } catch (...) {
           new (&get_err()) Error(std::move(saved));
-          success_ = false;
+          state_ = kStateError;
           throw;
         }
 #else
         destroy();
         new (&get_t()) T(_other.get_t());
-        success_ = true;
+        state_ = kStateValue;
 #endif
       } else {
         destroy();
-#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#if RFL_HAS_EXCEPTIONS
         try {
+#endif
           new (&get_t()) T(_other.get_t());
-          success_ = true;
+          state_ = kStateValue;
+#if RFL_HAS_EXCEPTIONS
         } catch (...) {
           new (&get_err()) Error();
-          success_ = false;
+          state_ = kStateError;
           throw;
         }
-#else
-        new (&get_t()) T(_other.get_t());
-        success_ = true;
 #endif
       }
-    } else {
+    } else if (_other.state_ == kStateError) {
       Error tmp(_other.get_err());
       destroy();
       new (&get_err()) Error(std::move(tmp));
-      success_ = false;
+      state_ = kStateError;
     }
     return *this;
   }
@@ -284,7 +321,7 @@ class Result {
       return *this;
     }
     destroy();
-    success_ = _other.success_;
+    state_ = _other.state_;
     move_from_other(_other);
     return *this;
   }
@@ -299,7 +336,7 @@ class Result {
   /// @return Reference to this Result<T>.
   Result<T>& operator=(Unexpected<Error>&& _err) noexcept {
     destroy();
-    success_ = false;
+    state_ = kStateError;
     new (&get_err()) Error(std::move(_err.error()));
     return *this;
   }
@@ -316,7 +353,7 @@ class Result {
     Error tmp(_err.error());
     destroy();
     new (&get_err()) Error(std::move(tmp));
-    success_ = false;
+    state_ = kStateError;
     return *this;
   }
 
@@ -333,7 +370,7 @@ class Result {
     const auto to_t = [](const U& _u) -> T { return _u; };
     auto temp = _other.transform(to_t);
     destroy();
-    success_ = temp.success_;
+    state_ = temp.state_;
     move_from_other(temp);
     return *this;
   }
@@ -349,7 +386,7 @@ class Result {
   /// calls the provided function with the error and returns its result.
   template <class F>
   Result<T> or_else(const F& _f) && {
-    if (success_) {
+    if (state_ == kStateValue) {
       return std::move(*this).get_t();
     } else {
       return _f(std::move(*this).get_err());
@@ -367,7 +404,7 @@ class Result {
   /// calls the provided function with the error and returns its result.
   template <class F>
   Result<T> or_else(const F& _f) const& {
-    if (success_) {
+    if (state_ == kStateValue) {
       return get_t();
     } else {
       return _f(get_err());
@@ -387,7 +424,7 @@ class Result {
   RFL_ALWAYS_INLINE auto transform(const F& _f) && {
     /// Result_U is expected to be of type Result<U>.
     using U = decltype(_f(std::move(*this).get_t()));
-    if (success_) {
+    if (state_ == kStateValue) {
       return Result<U>(_f(std::move(*this).get_t()));
     } else {
       return Result<U>(Unexpected(std::move(*this).get_err()));
@@ -407,7 +444,7 @@ class Result {
   auto transform(const F& _f) const& {
     /// Result_U is expected to be of type Result<U>.
     using U = decltype(_f(get_t()));
-    if (success_) {
+    if (state_ == kStateValue) {
       return Result<U>(_f(get_t()));
     } else {
       return Result<U>(get_err());
@@ -427,10 +464,10 @@ class Result {
   /// @return T&& The contained value, moved from the result object.
   /// @throws std::runtime_error if the result contains an error.
   T&& value() && {
-    if (success_) {
+    if (state_ == kStateValue) [[likely]] {
       return std::move(*this).get_t();
     } else {
-      RFL_THROW_OR_ABORT(std::runtime_error(get_err().what()));
+      throw_result_value_access_cold(get_err());
     }
   }
 
@@ -446,10 +483,10 @@ class Result {
   /// @return T& Reference to the contained value.
   /// @throws std::runtime_error if the result contains an error.
   T& value() & {
-    if (success_) {
+    if (state_ == kStateValue) [[likely]] {
       return get_t();
     } else {
-      RFL_THROW_OR_ABORT(std::runtime_error(get_err().what()));
+      throw_result_value_access_cold(get_err());
     }
   }
 
@@ -465,10 +502,10 @@ class Result {
   /// @return const T& Const reference to the contained value.
   /// @throws std::runtime_error if the result contains an error.
   const T& value() const& {
-    if (success_) {
+    if (state_ == kStateValue) [[likely]] {
       return get_t();
     } else {
-      RFL_THROW_OR_ABORT(std::runtime_error(get_err().what()));
+      throw_result_value_access_cold(get_err());
     }
   }
 
@@ -481,7 +518,7 @@ class Result {
   /// @note This overload is for rvalue-qualified objects and moves the
   /// contained value.
   T value_or(T&& _default) && noexcept {
-    if (success_) {
+    if (state_ == kStateValue) {
       return std::move(*this).get_t();
     } else {
       return std::forward<T>(_default);
@@ -497,7 +534,7 @@ class Result {
   /// @note This overload is for const lvalue-qualified objects and copies the
   /// contained value.
   T value_or(const T& _default) const& noexcept {
-    if (success_) {
+    if (state_ == kStateValue) {
       return get_t();
     } else {
       return _default;
@@ -514,7 +551,7 @@ class Result {
   /// contained error.
   template <class G = Error>
   Error error_or(G&& _default) && {
-    if (success_) {
+    if (state_ == kStateValue) {
       return std::forward<G>(_default);
     } else {
       return std::move(*this).get_err();
@@ -535,7 +572,7 @@ class Result {
   /// contained error.
   template <class G = Error>
   Error error_or(G&& _default) const& {
-    if (success_) {
+    if (state_ == kStateValue) {
       return std::forward<G>(_default);
     } else {
       return get_err();
@@ -545,15 +582,15 @@ class Result {
   /// @brief Checks whether the Expected contains a value.
   /// @return true if the Expected contains a value, false if it contains an
   /// error.
-  bool has_value() const noexcept { return success_; }
+  bool has_value() const noexcept { return state_ == kStateValue; }
 
   /// @brief Returns the contained error, moving it if present.
   /// @return The contained error, moved from the Expected.
   /// @throws std::runtime_error if the Expected contains a value instead of an
   /// error.
-  Error&& error() && {
-    if (success_)
-      RFL_THROW_OR_ABORT(std::runtime_error("Expected does not contain value"));
+  RFL_ALWAYS_INLINE Error&& error() && {
+    if (state_ == kStateValue) [[unlikely]]
+      throw_result_error_access_cold();
     return std::move(*this).get_err();
   }
 
@@ -561,9 +598,9 @@ class Result {
   /// @return Reference to the contained error.
   /// @throws std::runtime_error if the Expected contains a value instead of an
   /// error.
-  Error& error() & {
-    if (success_)
-      RFL_THROW_OR_ABORT(std::runtime_error("Expected does not contain value"));
+  RFL_ALWAYS_INLINE Error& error() & {
+    if (state_ == kStateValue) [[unlikely]]
+      throw_result_error_access_cold();
     return get_err();
   }
 
@@ -571,9 +608,9 @@ class Result {
   /// @return Const reference to the contained error.
   /// @throws std::runtime_error if the Expected contains a value instead of an
   /// error.
-  const Error& error() const& {
-    if (success_)
-      RFL_THROW_OR_ABORT(std::runtime_error("Expected does not contain value"));
+  RFL_ALWAYS_INLINE const Error& error() const& {
+    if (state_ == kStateValue) [[unlikely]]
+      throw_result_error_access_cold();
     return get_err();
   }
 
@@ -650,9 +687,9 @@ class Result {
   /// @details If this Result holds a value, constructs a new T from the other's
   /// value. Otherwise, constructs a new Error from the other's error.
   void copy_from_other(const Result<T>& _other) {
-    if (success_) {
+    if (state_ == kStateValue) {
       new (&get_t()) T(_other.get_t());
-    } else {
+    } else if (state_ == kStateError) {
       new (&get_err()) Error(_other.get_err());
     }
   }
@@ -660,12 +697,12 @@ class Result {
   /// @brief Destroys the contained value or error.
   /// @details If this Result holds a value and T is destructible, calls the
   /// destructor for T. Otherwise, calls the destructor for Error.
-  void destroy() {
-    if (success_) {
+  void destroy() noexcept {
+    if (state_ == kStateValue) {
       if constexpr (std::is_destructible_v<std::remove_cv_t<T> >) {
         get_t().~T();
       }
-    } else {
+    } else if (state_ == kStateError) {
       get_err().~Error();
     }
   }
@@ -724,19 +761,56 @@ class Result {
   /// @note After this operation, the state of _other is valid but unspecified.
   /// @note This function is noexcept and should not throw exceptions.
   void move_from_other(Result<T>& _other) noexcept {
-    if (success_) {
+    if (state_ == kStateValue) {
       new (&get_t()) T(std::move(_other.get_t()));
-    } else {
+    } else if (state_ == kStateError) {
       new (&get_err()) Error(std::move(_other.get_err()));
     }
   }
 
-  /// Signifies whether this was a success.
-  bool success_;
+  /// Signifies whether this holds an error (0), value (1), or internal
+  /// uninitialized builder state (2).
+  std::uint8_t state_;
 
   /// The underlying data, can either be T or Error.
   alignas((alignof(T) > alignof(Error) ? alignof(T)
                                        : alignof(Error))) TOrErr t_or_err_;
+};
+
+/// Internal zero-move builder for constructing `Result<T>` values and errors
+/// directly inside `Result<T>` storage to enable NRVO.
+struct ResultBuilderAccess {
+  template <class T>
+  RFL_ALWAYS_INLINE static Result<T> make_uninit() noexcept {
+    return Result<T>(UninitResultTag{});
+  }
+
+  template <class T>
+  RFL_ALWAYS_INLINE static void* raw_storage(Result<T>& _r) noexcept {
+    return _r.t_or_err_.data();
+  }
+
+  template <class T>
+  RFL_ALWAYS_INLINE static void mark_value(Result<T>& _r) noexcept {
+    _r.state_ = Result<T>::kStateValue;
+  }
+
+  template <class T>
+  RFL_ALWAYS_INLINE static void mark_error(Result<T>& _r) noexcept {
+    _r.state_ = Result<T>::kStateError;
+  }
+
+  template <class T>
+  RFL_ALWAYS_INLINE static void destroy_value_to_uninit(
+      Result<T>& _r) noexcept {
+    if (_r.state_ == Result<T>::kStateValue) {
+      if constexpr (std::is_destructible_v<std::remove_cv_t<T> > &&
+                    !std::is_trivially_destructible_v<std::remove_cv_t<T> >) {
+        _r.destroy();
+      }
+      _r.state_ = Result<T>::kStateUninit;
+    }
+  }
 };
 
 }  // namespace rfl::internal::cpp20

@@ -823,6 +823,14 @@ char* write_f64_schubfach_slow(char* _buf, const std::uint64_t _raw) noexcept {
   return write_f64_exp_inline(exp_dec, end);
 }
 
+char* write_u64_fast(char* _p, const std::uint64_t _v) noexcept {
+  return write_u64_inline(_p, _v);
+}
+
+char* write_i64_fast(char* _p, const std::int64_t _v) noexcept {
+  return write_i64_inline(_p, _v);
+}
+
 char* write_f64_hot(char* _buf, const double _v) noexcept {
   return write_f64_raw(_buf, _v);
 }
