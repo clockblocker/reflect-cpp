@@ -101,13 +101,22 @@ template <class T, class... Ts>
 inline constexpr bool is_one_of_v = (std::is_same_v<T, Ts> || ...);
 
 template <class T>
+concept IsDirectDocPolicyMarker = requires {
+  requires T::is_marker_processor;
+  requires T::is_doc_policy;
+};
+
+template <class T>
 struct is_known_direct_processor
     : std::bool_constant<is_one_of_v<
-          T, DefaultIfMissing, NoExtraFields, NoOptionals, FailFast,
-          UnderlyingEnums, EnumNamesOnly, DurationsAsCount, AllowRawPtrs,
-          SnakeCaseToCamelCase, SnakeCaseToPascalCase, CamelCaseToSnakeCase,
-          CamelCaseToKebabCase, SnakeCaseToKebabCase, ToAllCaps,
-          VariantsAsOneOf, IntegerBounds>> {};
+                             T, DefaultIfMissing, NoExtraFields, NoOptionals,
+                             FailFast, UnderlyingEnums, EnumNamesOnly,
+                             DurationsAsCount, AllowRawPtrs,
+                             SnakeCaseToCamelCase, SnakeCaseToPascalCase,
+                             CamelCaseToSnakeCase, CamelCaseToKebabCase,
+                             SnakeCaseToKebabCase, ToAllCaps, VariantsAsOneOf,
+                             IntegerBounds> ||
+                         IsDirectDocPolicyMarker<T>> {};
 
 template <EnumNameTransform _transform>
 struct is_known_direct_processor<TransformEnumNames<_transform>>
@@ -137,7 +146,8 @@ template <class P>
 struct is_direct_writer_relevant_processor
     : std::bool_constant<
           !is_one_of_v<P, DefaultIfMissing, NoExtraFields, FailFast,
-                       EnumNamesOnly, VariantsAsOneOf, IntegerBounds>> {};
+                       EnumNamesOnly, VariantsAsOneOf, IntegerBounds> &&
+          !IsDirectDocPolicyMarker<P>> {};
 
 template <rfl::internal::StringLiteral _discriminator,
           rfl::internal::StringLiteral _default_tag>
@@ -146,7 +156,8 @@ struct is_direct_writer_relevant_processor<
 
 template <class P>
 struct is_direct_reader_relevant_processor
-    : std::bool_constant<!is_one_of_v<P, VariantsAsOneOf, IntegerBounds>> {};
+    : std::bool_constant<!is_one_of_v<P, VariantsAsOneOf, IntegerBounds> &&
+                         !IsDirectDocPolicyMarker<P>> {};
 
 template <template <class> class Pred, class Acc, class... Rest>
 struct filter_direct_processors;

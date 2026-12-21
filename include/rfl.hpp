@@ -78,6 +78,7 @@
 #include "rfl/Variant.hpp"
 #include "rfl/VariantsAsOneOf.hpp"
 #include "rfl/Vectorstring.hpp"
+#include "rfl/WireMetadata.hpp"
 #include "rfl/always_false.hpp"
 #include "rfl/apply.hpp"
 #include "rfl/as.hpp"

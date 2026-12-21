@@ -616,7 +616,8 @@ struct StructLayoutMeta {
       rfl::internal::metadata_has_field_skip_write_v<CleanS>;
   static_assert(
       !kStructMetaDefaultIfMissing || std::is_default_constructible_v<CleanS>,
-      "A struct with rfl::Metadata<T>::default_if_missing = true must be "
+      "A struct with rfl::WireMetadata<T>::default_if_missing = true or "
+      "rfl::Metadata<T>::default_if_missing = true must be "
       "default-constructible.");
   static constexpr bool kHasDefaultVal =
       rfl::internal::has_default_val_v<CleanS> ||
@@ -656,8 +657,9 @@ struct StructLayoutMeta {
              ...);
             return ok;
           }(FlatList{}),
-      "rfl::Metadata<T> marks a field as default_if_missing or skip_read, so "
-      "either T or that field must be default-constructible.");
+      "rfl::WireMetadata<T> / rfl::Metadata<T> marks a field as "
+      "default_if_missing or skip_read, so either T or that field must be "
+      "default-constructible.");
 
   static constexpr MaskT kRequiredMask =
       []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) constexpr {

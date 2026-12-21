@@ -9,6 +9,7 @@
 #include "../Metadata.hpp"
 #include "../NamedTuple.hpp"
 #include "../SchemaName.hpp"
+#include "../internal/doc_hooks_fwd.hpp"
 #include "../internal/no_field_names_v.hpp"
 #include "../internal/no_optionals_v.hpp"
 #include "NamedTupleParser.hpp"
@@ -36,21 +37,22 @@ struct Parser<R, W, NamedTuple<FieldTypes...>, ProcessorsType>
       ProcessorsType, FieldTypes...>;
 
   using Base::to_schema;
+  using Base::to_schema_with_docs;
 
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions) noexcept {
     using NT = NamedTuple<FieldTypes...>;
+    using DocHooks = internal::DocSchemaHooks<
+        internal::explicit_doc_policy_t<ProcessorsType>>;
     const auto build_inline = [&]() {
-      std::span<const FieldMeta> field_meta;
-      if constexpr (internal::has_field_metadata_v<NT>) {
-        field_meta = internal::get_field_metadata<NT>();
-      }
-      auto s = Base::template to_schema<void, void>(_definitions, nullptr,
-                                                    field_meta);
-      if constexpr (internal::has_struct_description_v<NT>) {
-        const auto desc = internal::get_struct_description<NT>();
+      DocHooks::template assert_valid_docs<NT>();
+      const auto doc_lookup = DocHooks::template make_lookup<NT>();
+      auto s = Base::template to_schema_with_docs<void, void>(
+          _definitions, nullptr, doc_lookup);
+      if constexpr (DocHooks::template kHasStructDoc<NT>) {
+        auto desc = DocHooks::template struct_doc<NT>();
         if (!desc.empty()) {
-          s = schema::wrap_description(std::move(s), std::string(desc));
+          s = schema::wrap_description(std::move(s), std::move(desc));
         }
       }
       return s;

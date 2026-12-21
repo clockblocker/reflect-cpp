@@ -10,6 +10,7 @@
 #include "../Readonly.hpp"
 #include "../Result.hpp"
 #include "../SchemaName.hpp"
+#include "../internal/doc_hooks_fwd.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "Parser_base.hpp"
 #include "Parser_named_tuple.hpp"
@@ -39,19 +40,20 @@ struct Parser<R, W, internal::ReadonlyNamedTuple<FieldTypes...>,
 
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions) noexcept {
+    using DocHooks = internal::DocSchemaHooks<
+        internal::explicit_doc_policy_t<ProcessorsType>>;
+    constexpr bool kRoHasDirectDocs =
+        DocHooks::template kHasReadonlyDirectDocs<RoType>;
     const auto build_inline = [&]() {
-      if constexpr (internal::has_field_metadata_v<RoType> ||
-                    internal::has_struct_description_v<RoType>) {
-        std::span<const FieldMeta> field_meta;
-        if constexpr (internal::has_field_metadata_v<RoType>) {
-          field_meta = internal::get_field_metadata<RoType>();
-        }
-        auto s = InnerParser::Base::template to_schema<void, void>(
-            _definitions, nullptr, field_meta);
-        if constexpr (internal::has_struct_description_v<RoType>) {
-          const auto desc = internal::get_struct_description<RoType>();
+      if constexpr (kRoHasDirectDocs) {
+        DocHooks::template assert_valid_docs<RoType>();
+        const auto doc_lookup = DocHooks::template make_lookup<RoType>();
+        auto s = InnerParser::Base::template to_schema_with_docs<void, void>(
+            _definitions, nullptr, doc_lookup);
+        if constexpr (DocHooks::template kHasStructDoc<RoType>) {
+          auto desc = DocHooks::template struct_doc<RoType>();
           if (!desc.empty()) {
-            s = schema::wrap_description(std::move(s), std::string(desc));
+            s = schema::wrap_description(std::move(s), std::move(desc));
           }
         }
         return s;
