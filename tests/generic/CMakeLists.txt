@@ -8,6 +8,13 @@ add_executable(
     ${SOURCES}
 )
 
+if (NOT MSVC)
+  set_source_files_properties(
+    test_empty_named_tuple.cpp
+    PROPERTIES COMPILE_OPTIONS "-Wextra"
+  )
+endif ()
+
 target_include_directories(reflect-cpp-generic-tests SYSTEM PRIVATE "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include")
 
 target_link_libraries(reflect-cpp-generic-tests PRIVATE reflectcpp_tests_crt)
