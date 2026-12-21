@@ -15,6 +15,7 @@
 #include "../always_false.hpp"
 #include "../common.hpp"
 #include "../internal/is_literal.hpp"
+#include "../internal/ptr_cast.hpp"
 
 namespace rfl::capnproto {
 
@@ -213,7 +214,9 @@ class RFL_API Writer {
       _parent->val_.set(to_kj_string_ptr(_name), _var.c_str());
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>,
-                                      rfl::Bytestring>()) {
+                                      rfl::Bytestring>() ||
+                         std::is_same<std::remove_cvref_t<T>,
+                                      rfl::Vectorstring>()) {
       const auto array_ptr = kj::ArrayPtr<const kj::byte>(
           internal::ptr_cast<const unsigned char*>(_var.data()), _var.size());
       _parent->val_.set(to_kj_string_ptr(_name),
@@ -257,7 +260,9 @@ class RFL_API Writer {
       _parent->val_.set(field, _var.c_str());
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>,
-                                      rfl::Bytestring>()) {
+                                      rfl::Bytestring>() ||
+                         std::is_same<std::remove_cvref_t<T>,
+                                      rfl::Vectorstring>()) {
       const auto array_ptr = kj::ArrayPtr<const kj::byte>(
           internal::ptr_cast<const unsigned char*>(_var.data()), _var.size());
       _parent->val_.set(field, capnp::Data::Reader(array_ptr));
