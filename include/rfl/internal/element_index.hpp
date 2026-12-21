@@ -1,23 +1,11 @@
 #ifndef RFL_INTERNAL_ELEMENT_INDEX_HPP_
 #define RFL_INTERNAL_ELEMENT_INDEX_HPP_
 
+#include <array>
+#include <cstddef>
 #include <type_traits>
-#include <utility>
 
 namespace rfl::internal {
-
-template <class T1, class T2, int _i>
-struct ElementIndexWrapper {
-  static constexpr int index = _i;
-
-  consteval auto operator||(auto other) const {
-    if constexpr (std::is_same_v<T1, T2>) {
-      return *this;
-    } else {
-      return other;
-    }
-  }
-};
 
 /**
  * Finds the index of the first type T in the list of AlternativeTypes.
@@ -25,14 +13,19 @@ struct ElementIndexWrapper {
  */
 template <class T, class... AlternativeTypes>
 consteval int element_index() {
-  return []<auto... _is>(std::integer_sequence<int, _is...>) {
-    return ((ElementIndexWrapper<std::remove_cvref_t<T>,
-                                 std::remove_cvref_t<AlternativeTypes>,
-                                 _is>{} ||
-             ...) ||
-            ElementIndexWrapper<T, T, -1>{})
-        .index;
-  }(std::make_integer_sequence<int, sizeof...(AlternativeTypes)>());
+  if constexpr (sizeof...(AlternativeTypes) == 0) {
+    return -1;
+  } else {
+    using Target = std::remove_cvref_t<T>;
+    constexpr std::array<bool, sizeof...(AlternativeTypes)> matches{
+        std::is_same_v<Target, std::remove_cvref_t<AlternativeTypes>>...};
+    for (std::size_t i = 0; i < matches.size(); ++i) {
+      if (matches[i]) {
+        return static_cast<int>(i);
+      }
+    }
+    return -1;
+  }
 }
 
 }  // namespace rfl::internal
