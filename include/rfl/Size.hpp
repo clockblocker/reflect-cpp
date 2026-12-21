@@ -14,6 +14,7 @@ namespace rfl {
 /// The validator V is applied to the size() method of the container.
 template <class V>
 struct Size {
+  using Validator = V;
   /// Validates that the size of the container satisfies the validator V.
   /// @tparam T The type of the container to validate
   /// @param _t The container whose size will be validated

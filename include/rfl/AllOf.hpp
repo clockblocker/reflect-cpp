@@ -2,6 +2,7 @@
 #define RFL_ALLOF_HPP_
 
 #include <exception>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -13,6 +14,7 @@ namespace rfl {
 /// Requires that all of the constraints C and Cs be true.
 template <class C, class... Cs>
 struct AllOf {
+  using Constraints = std::tuple<C, Cs...>;
   /// Validates that all constraints are satisfied.
   /// @param _value The value to validate
   /// @return The value if all constraints pass, otherwise an error
