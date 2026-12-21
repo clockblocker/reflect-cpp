@@ -1,6 +1,8 @@
 #ifndef RFL_PARSING_PARSER_BASIC_TYPE_HPP_
 #define RFL_PARSING_PARSER_BASIC_TYPE_HPP_
 
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <type_traits>
 
@@ -13,6 +15,7 @@
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/has_reflector.hpp"
+#include "../internal/integer_bounds_v.hpp"
 #include "../internal/is_basic_type.hpp"
 #include "../internal/is_description.hpp"
 #include "../internal/is_literal.hpp"
@@ -32,6 +35,19 @@
 #include "schemaful/IsSchemafulWriter.hpp"
 
 namespace rfl::parsing {
+
+template <class T>
+inline constexpr bool is_bounded_integer_v =
+    std::is_integral_v<std::remove_cvref_t<T>> &&
+    sizeof(std::remove_cvref_t<T>) <= sizeof(std::int64_t) &&
+    !std::is_same_v<std::remove_cvref_t<T>, bool> &&
+    !std::is_same_v<std::remove_cvref_t<T>, char> &&
+    !std::is_same_v<std::remove_cvref_t<T>, wchar_t> &&
+#if defined(__cpp_char8_t)
+    !std::is_same_v<std::remove_cvref_t<T>, char8_t> &&
+#endif
+    !std::is_same_v<std::remove_cvref_t<T>, char16_t> &&
+    !std::is_same_v<std::remove_cvref_t<T>, char32_t>;
 
 /// Default case - anything that cannot be explicitly matched.
 template <class R, class W, class T, class ProcessorsType>
@@ -77,6 +93,18 @@ struct ParserBasicType {
     using Type = schema::Type;
     if constexpr (std::is_same<U, bool>()) {
       return Type{Type::Boolean{}};
+
+    } else if constexpr (is_bounded_integer_v<U> &&
+                         internal::integer_bounds_v<ProcessorsType> &&
+                         !schemaful::IsSchemafulReader<R> &&
+                         !schemaful::IsSchemafulWriter<W>) {
+      return Type{Type::BoundedInteger{
+          .minimum_ = std::is_unsigned_v<U>
+                          ? std::int64_t{0}
+                          : static_cast<std::int64_t>(
+                                (std::numeric_limits<U>::min)()),
+          .maximum_ = static_cast<std::uint64_t>(
+              (std::numeric_limits<U>::max)())}};
 
     } else if constexpr (std::is_same<U, std::int32_t>()) {
       return Type{Type::Int32{}};

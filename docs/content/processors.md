@@ -41,6 +41,7 @@ reflect-cpp currently supports the following processors:
 - `rfl::DurationsAsCount`
 - `rfl::EnumNamesOnly`
 - `rfl::FailFast`
+- `rfl::IntegerBounds`
 - `rfl::NoExtraFields`
 - `rfl::NoFieldNames`
 - `rfl::NoOptionals`
@@ -366,6 +367,19 @@ Failed to parse field 'color': Invalid enum value: '2'. Must be one of [red, gre
 
 This processor only affects reading. Enum values that cannot be matched to
 a declared name are still written as their integer representation.
+
+### `rfl::IntegerBounds`
+
+Opt-in schema processor that emits C++ integer width `minimum` and `maximum`
+keywords in JSON Schema for signed and unsigned integer types (`int8_t`–`int64_t`,
+`uint8_t`–`uint64_t`, etc.), excluding `bool`, character types (`char`, `wchar_t`,
+`char8_t`, `char16_t`, `char32_t`), and `rfl::UnderlyingEnums`.
+
+```cpp
+struct NetConfig { uint16_t port; };
+const auto schema = rfl::json::to_schema<NetConfig, rfl::IntegerBounds>();
+// "port": {"type":"integer","minimum":0,"maximum":65535}
+```
 
 ### `rfl::NoExtraFields`
 
