@@ -27,7 +27,8 @@ namespace details {
     if constexpr (ScopedEnum<decltype(Enum)>) {
       if (s.front() == '(') {
         s.remove_prefix(sizeof("(enum ") - 1);
-        s.remove_suffix(sizeof(")0x0") - 1);
+        // MSVC appends an extra 0 (")0x00") for 8-byte enum casts (ZXShady/enchantum@66acc35f).
+        s.remove_suffix(sizeof(")0x0") - 1 + (sizeof(Enum) == 8));
         return s;
       }
       return s.substr(0, s.rfind("::"));
@@ -35,7 +36,7 @@ namespace details {
     else {
       if (s.front() == '(') {
         s.remove_prefix(sizeof("(enum ") - 1);
-        s.remove_suffix(sizeof(")0x0") - 1);
+        s.remove_suffix(sizeof(")0x0") - 1 + (sizeof(Enum) == 8));
       }
       if (const auto pos = s.rfind("::"); pos != s.npos)
         return s.substr(0, pos);
