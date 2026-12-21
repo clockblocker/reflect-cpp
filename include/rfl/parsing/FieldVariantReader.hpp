@@ -2,7 +2,6 @@
 #define RFL_PARSING_FIELDVARIANTREADER_HPP_
 
 #include <optional>
-#include <sstream>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -12,6 +11,7 @@
 #include "../internal/is_array.hpp"
 #include "../internal/nth_element_t.hpp"
 #include "Parser_base.hpp"
+#include "cold_errors.hpp"
 
 namespace rfl::parsing {
 
@@ -53,11 +53,7 @@ class FieldVariantReader {
         _disc_value, _var,
         std::make_integer_sequence<int, sizeof...(FieldTypes)>());
     if (!*field_variant_) {
-      std::stringstream stream;
-      stream << "Could not parse rfl::Variant, could not match field named "
-                "'"
-             << _disc_value << "'.";
-      *field_variant_ = error(stream.str());
+      *field_variant_ = error(detail::make_field_variant_unknown_field_error(_disc_value));
     }
   }
 
@@ -81,10 +77,7 @@ class FieldVariantReader {
         return rfl::Variant<FieldTypes...>(FieldType(std::move(_val)));
       };
       const auto embellish_error = [&](const Error& _e) {
-        std::stringstream stream;
-        stream << "Could not parse rfl::Variant with field '"
-               << std::string(_disc_value) << "': " << _e.what();
-        return Error(stream.str());
+        return detail::make_field_variant_field_error(_disc_value, _e);
       };
       *field_variant_ = Parser<R, W, ValueType, ProcessorsType>::read(*r_, _var)
                             .transform(to_variant)
