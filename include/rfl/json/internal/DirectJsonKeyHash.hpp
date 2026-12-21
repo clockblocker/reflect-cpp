@@ -138,6 +138,77 @@ struct DirectStructKeyLookup : direct::StructKeyTable<CleanS, CasePipeline> {
   }();
 };
 
+/// Single packed `.rodata` blob of prefixed JSON write keys (`{"k0":,"k1":...`)
+/// keyed by `(FastLayoutMeta, _has_prefix)`. Replaces per-field
+/// `make_prefixed_key_colon` instantiations while enabling type-keyed field
+/// emitters to fold constant offsets/lengths into inline copies.
+template <class M, bool _has_prefix>
+struct DirectStructWriteKeys {
+  using Names = typename M::Names;
+  static constexpr std::size_t kN = M::kN;
+
+  static constexpr bool kFirstBakedOpen =
+      kN > 0U && !_has_prefix && M::kAlwaysEmitArr[0] &&
+      is_simple_json_key(Names::names_[0]) &&
+      Names::names_[0].size() <= 65531U;
+
+  struct Meta {
+    std::array<std::uint32_t, kN> off{};
+    std::array<std::uint16_t, kN> len{};
+    std::size_t total_bytes = 0U;
+    std::size_t min_struct_bytes = 2U;
+    bool all_simple = true;
+    bool has_skip_write = false;
+  };
+
+  static constexpr Meta kMeta = []() consteval {
+    Meta m{};
+    for (std::size_t i = 0; i < kN; ++i) {
+      if (M::kAlwaysEmitArr[i]) {
+        m.min_struct_bytes += Names::names_[i].size() + 5U;
+      }
+      if (Names::meta_skip_write_[i]) {
+        m.has_skip_write = true;
+        continue;
+      }
+      const std::string_view name = Names::names_[i];
+      if (!is_simple_json_key(name)) {
+        m.all_simple = false;
+        continue;
+      }
+      const std::size_t l = name.size() + 4U;
+      if (l > 65535U) {
+        m.all_simple = false;
+        continue;
+      }
+      m.off[i] = static_cast<std::uint32_t>(m.total_bytes);
+      m.len[i] = static_cast<std::uint16_t>(l);
+      m.total_bytes += l;
+    }
+    return m;
+  }();
+
+  static constexpr bool kAllSimple = kMeta.all_simple;
+  static constexpr bool kHasSkipWrite = kMeta.has_skip_write;
+
+  static constexpr std::size_t kBlobSize =
+      kMeta.total_bytes > 0U ? kMeta.total_bytes : 1U;
+
+  static constexpr std::array<char, kBlobSize> kBlob = []() consteval {
+    std::array<char, kBlobSize> buf{};
+    std::size_t pos = 0U;
+    for (std::size_t i = 0; i < kN; ++i) {
+      if (kMeta.len[i] == 0U) continue;
+      buf[pos++] = (i == 0U && kFirstBakedOpen) ? '{' : ',';
+      buf[pos++] = '"';
+      for (const char c : Names::names_[i]) buf[pos++] = c;
+      buf[pos++] = '"';
+      buf[pos++] = ':';
+    }
+    return buf;
+  }();
+};
+
 }  // namespace rfl::json::internal
 
 #endif

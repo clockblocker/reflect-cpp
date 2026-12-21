@@ -7,8 +7,11 @@
 #include <sstream>
 #include <string>
 
+#include <rfl/ExtraFields.hpp>
 #include <rfl/Flatten.hpp>
+#include <rfl/NamedTuple.hpp>
 #include <rfl/NoOptionals.hpp>
+#include <rfl/Omittable.hpp>
 #include <rfl/Rename.hpp>
 #include <rfl/Skip.hpp>
 #include <rfl/SnakeCaseToCamelCase.hpp>
@@ -412,6 +415,77 @@ TEST(wide_struct_write, flatten_tagged_union_and_const_nonmovable) {
           cnd, 0)));
   EXPECT_EQ(rfl::json::write(cnd),
             "{\"id\":7,\"label\":\"const_label\",\"leaf\":{\"val\":99}}");
+}
+
+struct EscapedKeyAndExtraStruct {
+  rfl::Rename<"key\"slash\\nl\n", int> first = 11;
+  rfl::Omittable<int> maybe_empty;
+  rfl::Rename<"caf\xC3\xA9", std::string> utf8_key = "latte";
+  std::string plain = "ok";
+  rfl::ExtraFields<std::string> extra;
+};
+
+struct LeadingExtraAndOptionalStruct {
+  rfl::ExtraFields<int> extra;
+  rfl::Omittable<int> a;
+  rfl::Omittable<std::string> b;
+  rfl::Skip<int> skipped = 77;
+};
+
+struct FlattenedWithExtra {
+  rfl::Flatten<EscapedKeyAndExtraStruct> inner;
+  int tail = 99;
+};
+
+struct SparseTaggedAlt {
+  rfl::Omittable<int> x;
+  rfl::Omittable<std::string> y;
+  std::map<std::string, int> m;
+};
+
+TEST(wide_struct_write, escaped_keys_extra_fields_and_named_tuple_parity) {
+  EscapedKeyAndExtraStruct esc{};
+  esc.extra["dyn\"k"] = "v\\1";
+  esc.extra["z"] = "2";
+  EXPECT_EQ(
+      rfl::json::write(esc),
+      (rfl::json::internal::write_dom_str_fallback<EscapedKeyAndExtraStruct>(
+          esc, 0)));
+
+  LeadingExtraAndOptionalStruct lead{};
+  EXPECT_EQ(rfl::json::write(lead),
+            (rfl::json::internal::write_dom_str_fallback<
+                LeadingExtraAndOptionalStruct>(lead, 0)));
+  lead.b = "second";
+  EXPECT_EQ(rfl::json::write(lead),
+            (rfl::json::internal::write_dom_str_fallback<
+                LeadingExtraAndOptionalStruct>(lead, 0)));
+  lead.extra["e0"] = 5;
+  EXPECT_EQ(rfl::json::write(lead),
+            (rfl::json::internal::write_dom_str_fallback<
+                LeadingExtraAndOptionalStruct>(lead, 0)));
+  EXPECT_EQ(rfl::json::write<rfl::NoOptionals>(lead),
+            (rfl::json::internal::write_dom_str_fallback<
+                LeadingExtraAndOptionalStruct, rfl::NoOptionals>(lead, 0)));
+
+  FlattenedWithExtra flat{.inner = esc, .tail = 99};
+  EXPECT_EQ(rfl::json::write(flat),
+            (rfl::json::internal::write_dom_str_fallback<FlattenedWithExtra>(
+                flat, 0)));
+
+  // NamedTuple with simple + escaped keys + optional fields (non-flat-str map).
+  using NT = rfl::NamedTuple<
+      rfl::Field<"k\"0", int>, rfl::Field<"opt1", std::optional<int>>,
+      rfl::Field<"map2", std::map<std::string, int>>>;
+  const NT nt{1, std::nullopt, std::map<std::string, int>{{"a", 2}}};
+  EXPECT_EQ(rfl::json::write(nt),
+            (rfl::json::internal::write_dom_str_fallback<NT>(nt, 0)));
+
+  // TaggedUnion (_has_prefix=true) with all-Omittable leading fields.
+  using SparseTU = rfl::TaggedUnion<"type", SparseTaggedAlt, SmallAlt>;
+  SparseTU stu = SparseTaggedAlt{.x = rfl::omitted, .y = "hi", .m = {{"k", 3}}};
+  EXPECT_EQ(rfl::json::write(stu),
+            (rfl::json::internal::write_dom_str_fallback<SparseTU>(stu, 0)));
 }
 
 }  // namespace test_wide_struct_write

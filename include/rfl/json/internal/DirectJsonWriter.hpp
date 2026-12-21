@@ -75,75 +75,147 @@ struct DirectJsonWriter {
     _buf.append(s.data(), s.size());
   }
 
-  template <bool _has_prefix, class M, std::size_t _i, class RefsT>
-  RFL_ALWAYS_INLINE static void emit_one_struct_field(DirectJsonBuf& _buf,
-                                                      const RefsT& _refs,
-                                                      bool& _comma) {
-    using Names = typename M::Names;
-    constexpr bool kFirstBakedOpen = !_has_prefix && M::kAlwaysEmitArr[0] &&
-                                     is_simple_json_key(Names::names_[0]);
-    if constexpr (M::kMetaSkipWriteMask.template test_c<_i>()) {
+  /// Zero-branch simple-key emitter for the common case (ASCII keys, no
+  /// `meta_skip_write`, no `ExtraFields`). Avoids per-field ternary branches
+  /// in the pack fold so Sema AST CFG stays flat (`O(1)` blocks) and LLVM
+  /// constant-folds `_key_ptr`/`_key_len` into inline copies.
+  template <bool _kAlways, bool _kPrior, class F>
+  RFL_ALWAYS_INLINE static void emit_simple_field(DirectJsonBuf& _buf,
+                                                  const F& _f,
+                                                  const char* const _key_ptr,
+                                                  const std::size_t _key_len,
+                                                  bool& _comma) {
+    using CleanF = std::remove_cvref_t<F>;
+    constexpr bool kIsSkipSer = direct::is_skip_serialization_v<CleanF>;
+    if constexpr (!_kAlways) {
+      if constexpr (kIsSkipSer) {
+        return;
+      } else if (parsing::is_empty(_f)) {
+        return;
+      }
+    }
+    _buf.ensure(_key_len);
+    if constexpr (_kPrior) {
+      std::memcpy(_buf.ptr, _key_ptr, _key_len);
+      _buf.ptr += _key_len;
+    } else {
+      const std::size_t off = _comma ? 0U : 1U;
+      std::memcpy(_buf.ptr, _key_ptr + off, _key_len - off);
+      _buf.ptr += _key_len - off;
+      _comma = true;
+    }
+    if constexpr (kIsSkipSer) {
+      _buf.write_null();
+    } else {
+      write_val(_buf, _f);
+    }
+  }
+
+  /// General type-keyed field emitter handling `meta_skip_write`,
+  /// `rfl::ExtraFields`, and non-ASCII/escaped JSON keys.
+  template <bool _kSkip, bool _kAlways, bool _kPrior, bool _kSimple, class F>
+  RFL_ALWAYS_INLINE static void emit_typed_field(
+      DirectJsonBuf& _buf, const F& _f, const char* const _key_ptr,
+      const std::size_t _key_len, const std::string_view _raw_name,
+      bool& _comma) {
+    if constexpr (_kSkip) {
       return;
     } else {
-      const auto& f = fast_get_field<_i>(_refs);
-      using CleanF = std::remove_cvref_t<decltype(f)>;
-      [[maybe_unused]] constexpr bool kPrior =
-          M::template kHasPriorEmitted<_has_prefix>[_i];
+      using CleanF = std::remove_cvref_t<F>;
       if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
-        for (const auto& [ek, ev] : f) {
-          _buf.write_key(ek, kPrior ? true : _comma);
-          if constexpr (!kPrior) _comma = true;
+        for (const auto& [ek, ev] : _f) {
+          _buf.write_key(ek, _kPrior ? true : _comma);
+          if constexpr (!_kPrior) _comma = true;
           write_val(_buf, ev);
         }
+      } else if constexpr (_kSimple) {
+        emit_simple_field<_kAlways, _kPrior>(_buf, _f, _key_ptr, _key_len,
+                                             _comma);
       } else {
         constexpr bool kIsSkipSer = direct::is_skip_serialization_v<CleanF>;
-        [[maybe_unused]] constexpr bool kAlways = M::kAlwaysEmitArr[_i];
-        if constexpr (!kAlways) {
+        if constexpr (!_kAlways) {
           if constexpr (kIsSkipSer) {
             return;
-          } else if (parsing::is_empty(f)) {
+          } else if (parsing::is_empty(_f)) {
             return;
           }
         }
-        constexpr std::string_view kName = Names::names_[_i];
-        constexpr bool kSimple = is_simple_json_key(kName);
-        if constexpr (_i == 0 && kFirstBakedOpen) {
-          constexpr auto kOpen =
-              make_prefixed_key_colon<'{', kName.size()>(kName);
-          _buf.ensure(kOpen.size);
-          std::memcpy(_buf.ptr, kOpen.data, kOpen.size);
-          _buf.ptr += kOpen.size;
-        } else if constexpr (kPrior && kSimple) {
-          constexpr auto kCk =
-              make_prefixed_key_colon<',', kName.size()>(kName);
-          _buf.ensure(kCk.size);
-          std::memcpy(_buf.ptr, kCk.data, kCk.size);
-          _buf.ptr += kCk.size;
-        } else if constexpr (kSimple) {
-          constexpr auto kCk =
-              make_prefixed_key_colon<',', kName.size()>(kName);
-          _buf.ensure(kCk.size);
-          const std::size_t off = _comma ? 0U : 1U;
-          std::memcpy(_buf.ptr, kCk.data + off, kCk.size - off);
-          _buf.ptr += kCk.size - off;
-        } else {
-          _buf.write_key(kName, kPrior ? true : _comma);
-        }
-        if constexpr (!kPrior) _comma = true;
+        _buf.write_key(_raw_name, _kPrior ? true : _comma);
+        if constexpr (!_kPrior) _comma = true;
         if constexpr (kIsSkipSer) {
           _buf.write_null();
         } else {
-          write_val(_buf, f);
+          write_val(_buf, _f);
         }
       }
     }
   }
 
-  template <bool _has_prefix, class M, class RefsT, std::size_t... _is>
-  RFL_ALWAYS_INLINE static void emit_struct_fields_seq(
+  template <bool _has_prefix, class M, class Keys, std::size_t... _is,
+            class... Fs>
+  RFL_ALWAYS_INLINE static void emit_bound_fields_pack(
+      DirectJsonBuf& _buf, bool& _comma, std::index_sequence<_is...>,
+      const Fs&... _fs) {
+    constexpr bool kHasExtra =
+        (false || ... || rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fs>>);
+    if constexpr (Keys::kAllSimple && !Keys::kHasSkipWrite && !kHasExtra) {
+      (emit_simple_field<
+           M::kAlwaysEmitArr[_is],
+           (_is == 0U && Keys::kFirstBakedOpen)
+               ? true
+               : M::template kHasPriorEmitted<_has_prefix>[_is]>(
+           _buf, _fs, Keys::kBlob.data() + Keys::kMeta.off[_is],
+           Keys::kMeta.len[_is], _comma),
+       ...);
+    } else {
+      using Names = typename M::Names;
+      (emit_typed_field<
+           M::kMetaSkipWriteMask.template test_c<_is>(),
+           M::kAlwaysEmitArr[_is],
+           (_is == 0U && Keys::kFirstBakedOpen)
+               ? true
+               : M::template kHasPriorEmitted<_has_prefix>[_is],
+           (Keys::kMeta.len[_is] > 0U)>(
+           _buf, _fs, Keys::kBlob.data() + Keys::kMeta.off[_is],
+           Keys::kMeta.len[_is],
+           Keys::kMeta.len[_is] > 0U ? std::string_view{} : Names::names_[_is],
+           _comma),
+       ...);
+    }
+  }
+
+  template <bool _has_prefix, class M, class Keys, class RefsT,
+            std::size_t... _is>
+  RFL_ALWAYS_INLINE static void emit_refs_fields_seq(
       DirectJsonBuf& _buf, const RefsT& _refs, bool& _comma,
       std::index_sequence<_is...>) {
-    (emit_one_struct_field<_has_prefix, M, _is>(_buf, _refs, _comma), ...);
+    constexpr bool kHasExtra =
+        direct::extra_fields_info<typename M::FlatList>::count_ > 0;
+    if constexpr (Keys::kAllSimple && !Keys::kHasSkipWrite && !kHasExtra) {
+      (emit_simple_field<
+           M::kAlwaysEmitArr[_is],
+           (_is == 0U && Keys::kFirstBakedOpen)
+               ? true
+               : M::template kHasPriorEmitted<_has_prefix>[_is]>(
+           _buf, fast_get_field<_is>(_refs),
+           Keys::kBlob.data() + Keys::kMeta.off[_is], Keys::kMeta.len[_is],
+           _comma),
+       ...);
+    } else {
+      using Names = typename M::Names;
+      (emit_typed_field<
+           M::kMetaSkipWriteMask.template test_c<_is>(),
+           M::kAlwaysEmitArr[_is],
+           (_is == 0U && Keys::kFirstBakedOpen)
+               ? true
+               : M::template kHasPriorEmitted<_has_prefix>[_is],
+           (Keys::kMeta.len[_is] > 0U)>(
+           _buf, fast_get_field<_is>(_refs),
+           Keys::kBlob.data() + Keys::kMeta.off[_is], Keys::kMeta.len[_is],
+           Keys::kMeta.len[_is] > 0U ? std::string_view{} : Names::names_[_is],
+           _comma),
+       ...);
+    }
   }
 
   /// Unified struct field serializer. When `_has_prefix == false`, emits
@@ -155,29 +227,31 @@ struct DirectJsonWriter {
                                                          const S& _s) {
     using CleanS = std::remove_cvref_t<S>;
     using M = FastLayoutMeta<CleanS, ProcessorsType>;
-    using Names = typename M::Names;
+    using Keys = DirectStructWriteKeys<M, _has_prefix>;
     constexpr std::size_t kN = M::kN;
-    constexpr std::size_t kMinStructBytes = []() consteval {
-      std::size_t total = 2U;
-      for (std::size_t i = 0; i < kN; ++i) {
-        if (M::kAlwaysEmitArr[i]) {
-          total += Names::names_[i].size() + 5U;
-        }
-      }
-      return total;
-    }();
-    if constexpr (kMinStructBytes > sizeof(DirectJsonBuf::stack_)) {
-      _buf.reserve_hint(kMinStructBytes + (kMinStructBytes >> 1));
+    if constexpr (Keys::kMeta.min_struct_bytes >
+                  sizeof(DirectJsonBuf::stack_)) {
+      _buf.reserve_hint(Keys::kMeta.min_struct_bytes +
+                        (Keys::kMeta.min_struct_bytes >> 1));
     }
-    decltype(auto) refs = fast_tie_fields(_s);
-    constexpr bool kFirstBakedOpen = !_has_prefix && M::kAlwaysEmitArr[0] &&
-                                     is_simple_json_key(Names::names_[0]);
     bool comma = _has_prefix;
-    if constexpr (!_has_prefix && !kFirstBakedOpen) {
+    if constexpr (!_has_prefix && !Keys::kFirstBakedOpen) {
       _buf.put('{');
     }
-    emit_struct_fields_seq<_has_prefix, M>(_buf, refs, comma,
-                                           std::make_index_sequence<kN>{});
+    if constexpr (rfl::internal::is_named_tuple_spec<CleanS>::value) {
+      decltype(auto) refs = fast_tie_fields(_s);
+      emit_refs_fields_seq<_has_prefix, M, Keys>(_buf, refs, comma,
+                                                 std::make_index_sequence<kN>{});
+    } else if constexpr (rfl::internal::has_direct_flatten_fields_v<CleanS>) {
+      decltype(auto) refs = fast_tie_fields(_s);
+      emit_refs_fields_seq<_has_prefix, M, Keys>(_buf, refs, comma,
+                                                 std::make_index_sequence<kN>{});
+    } else {
+      rfl::internal::apply_to_fields(_s, [&](const auto&... _fs) {
+        emit_bound_fields_pack<_has_prefix, M, Keys>(
+            _buf, comma, std::make_index_sequence<kN>{}, _fs...);
+      });
+    }
     if constexpr (!_has_prefix) {
       _buf.put('}');
     }

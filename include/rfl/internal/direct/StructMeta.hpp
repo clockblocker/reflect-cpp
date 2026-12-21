@@ -828,19 +828,17 @@ struct StructWriteLayoutMeta {
 
   static constexpr auto kAlwaysEmitArr =
       []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
-        std::array<bool, sizeof...(Fs)> arr{};
-        std::size_t idx = 0;
-        (([&]() {
-           const std::size_t cur = idx++;
-           arr[cur] =
-               !rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fs>> &&
-               !Names::meta_skip_write_[cur] &&
-               (kAllRequired ||
-                (!is_skip_serialization_v<std::remove_cvref_t<Fs>> &&
-                 parsing::is_required<const std::remove_cvref_t<Fs>*,
-                                      false>()));
-         }()),
-         ...);
+        std::array<bool, sizeof...(Fs)> arr = {
+            (!rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fs>> &&
+             (kAllRequired ||
+              (!is_skip_serialization_v<std::remove_cvref_t<Fs>> &&
+               parsing::is_required<const std::remove_cvref_t<Fs>*,
+                                    false>())))...};
+        if constexpr (kHasMetaSkipWrite) {
+          for (std::size_t i = 0; i < sizeof...(Fs); ++i) {
+            if (Names::meta_skip_write_[i]) arr[i] = false;
+          }
+        }
         return arr;
       }(FlatList{});
 
