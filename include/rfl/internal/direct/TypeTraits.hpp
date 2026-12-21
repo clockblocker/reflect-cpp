@@ -90,7 +90,13 @@ struct IntegerBounds;
 
 namespace rfl::internal::direct {
 
+/// Maximum flattened field count supported by direct streaming readers and
+/// diagnostics (bounded by 128-bit `seen` masks and compact key-hash tables).
 inline constexpr std::size_t kMaxStructFields = 128;
+/// Maximum flattened field count supported by direct streaming writers
+/// (decoupled from reader `seen` masks and matching C++20 `bind_to_tuple`'s
+/// 256-member limit).
+inline constexpr std::size_t kMaxWriteStructFields = 256;
 inline constexpr int kMaxDepth = 128;
 
 // ---------------------------------------------------------------------------
@@ -255,7 +261,8 @@ struct single_literal_info<rfl::Literal<_name>> {
 
 template <std::size_t _kN>
 struct FieldMask {
-  static constexpr std::size_t kWords = (_kN <= 64U) ? 1U : 2U;
+  static constexpr std::size_t kWords =
+      (_kN == 0U) ? 1U : ((_kN + 63U) / 64U);
   std::uint64_t w[kWords]{};
 
   constexpr void set(const std::size_t _i) noexcept {
@@ -274,7 +281,12 @@ struct FieldMask {
   }
   template <std::size_t _i>
   constexpr bool test_c() const noexcept {
-    return (w[_i >> 6] & (std::uint64_t{1} << (_i & 63U))) != 0ULL;
+    static_assert(_i < _kN, "FieldMask::test_c index out of bounds.");
+    if constexpr (kWords == 1U) {
+      return (w[0] & (std::uint64_t{1} << _i)) != 0ULL;
+    } else {
+      return (w[_i >> 6] & (std::uint64_t{1} << (_i & 63U))) != 0ULL;
+    }
   }
   constexpr bool test(const std::size_t _i) const noexcept {
     if constexpr (kWords == 1U) {
@@ -286,8 +298,14 @@ struct FieldMask {
   constexpr bool any() const noexcept {
     if constexpr (kWords == 1U) {
       return w[0] != 0ULL;
-    } else {
+    } else if constexpr (kWords == 2U) {
       return (w[0] | w[1]) != 0ULL;
+    } else {
+      std::uint64_t acc = 0ULL;
+      for (std::size_t i = 0; i < kWords; ++i) {
+        acc |= w[i];
+      }
+      return acc != 0ULL;
     }
   }
   constexpr std::uint64_t lo_word() const noexcept { return w[0]; }
@@ -301,16 +319,22 @@ struct FieldMask {
   static constexpr FieldMask all_low() noexcept {
     FieldMask out{};
     if constexpr (_kN == 0U) {
-    } else if constexpr (_kN == 64U) {
-      out.w[0] = ~std::uint64_t{0};
     } else if constexpr (kWords == 1U) {
-      out.w[0] = (std::uint64_t{1} << _kN) - 1ULL;
-    } else if constexpr (_kN == 128U) {
-      out.w[0] = ~std::uint64_t{0};
-      out.w[1] = ~std::uint64_t{0};
+      if constexpr (_kN == 64U) {
+        out.w[0] = ~std::uint64_t{0};
+      } else {
+        out.w[0] = (std::uint64_t{1} << _kN) - 1ULL;
+      }
     } else {
-      out.w[0] = ~std::uint64_t{0};
-      out.w[1] = (std::uint64_t{1} << (_kN - 64U)) - 1ULL;
+      for (std::size_t i = 0; i + 1U < kWords; ++i) {
+        out.w[i] = ~std::uint64_t{0};
+      }
+      constexpr std::size_t kRem = _kN - (kWords - 1U) * 64U;
+      if constexpr (kRem == 64U) {
+        out.w[kWords - 1U] = ~std::uint64_t{0};
+      } else {
+        out.w[kWords - 1U] = (std::uint64_t{1} << kRem) - 1ULL;
+      }
     }
     return out;
   }

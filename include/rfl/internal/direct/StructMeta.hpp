@@ -487,6 +487,10 @@ consteval bool is_recursively_brace_reconstructible() noexcept {
          }(Members{});
 }
 
+/// Format-agnostic eligibility check for direct streaming struct *readers* and
+/// diagnostics. Capped at `kMaxStructFields` (128) flattened fields because
+/// readers maintain 128-bit `seen` masks and compact key-hash tables, and
+/// requires default-init safety or aggregate brace-reconstruction.
 template <class T, class ProcessorsType>
 inline constexpr bool is_direct_struct_base_v = []() consteval {
   using U = std::remove_cvref_t<T>;
@@ -517,6 +521,30 @@ inline constexpr bool is_direct_struct_base_v = []() consteval {
         return is_default_init_safe<U>() ||
                is_recursively_brace_reconstructible<U>();
       }
+    }
+  }
+}();
+
+/// Format-agnostic eligibility check for direct streaming struct *writers*.
+/// Decoupled from `is_direct_struct_base_v`: writers do not maintain 128-bit
+/// `seen` masks or reconstruct structs, so they support
+/// `1..kMaxWriteStructFields` (256) flattened fields and do not require
+/// default-constructibility, move-constructibility, or non-const members.
+template <class T, class ProcessorsType>
+inline constexpr bool is_direct_write_struct_base_v = []() consteval {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (!is_direct_processor_pack_v<ProcessorsType> ||
+                !is_direct_plain_struct_base_v<U, ProcessorsType>) {
+    return false;
+  } else {
+    constexpr std::size_t kN = rfl::internal::direct_flattened_field_count_v<U>;
+    if constexpr (kN == 0 || kN > kMaxWriteStructFields) {
+      return false;
+    } else {
+      using FlatList = flattened_field_type_list_t<U>;
+      using Checks = flat_list_member_checks<FlatList>;
+      return !Checks::has_c_array_or_ref && !Checks::has_volatile_field &&
+             extra_fields_info<FlatList>::count_ <= 1;
     }
   }
 }();
@@ -778,14 +806,74 @@ consteval bool fail_fast_has_user_reflection() noexcept {
 // Canonical unified struct layout metadata, binary dispatch & finalizers
 // ---------------------------------------------------------------------------
 
+/// Lightweight writer-only struct layout metadata supporting
+/// `1..kMaxWriteStructFields` (256) flattened fields without instantiating
+/// reader-only masks (`kRequiredMask`, `kResettableMask`, `kSkipDeserMask`) or
+/// read-side default-constructibility checks.
 template <class CleanS, class ProcessorsType>
-struct StructLayoutMeta {
+struct StructWriteLayoutMeta {
   using CasePipeline = rfl::internal::direct_case_pipeline_t<ProcessorsType>;
   using FlatList = flattened_field_type_list_t<CleanS>;
-  using ExtraInfo = extra_fields_info<FlatList>;
   using Names = rfl::internal::DirectFieldNames<CleanS, CasePipeline>;
   static constexpr std::size_t kN =
       rfl::internal::direct_flattened_field_count_v<CleanS>;
+  static constexpr bool kHasMetaSkipWrite =
+      rfl::internal::metadata_has_field_skip_write_v<CleanS>;
+  static constexpr bool kAllRequired =
+      rfl::internal::no_optionals_v<ProcessorsType>;
+  using MaskT = FieldMask<kN>;
+
+  static constexpr MaskT kMetaSkipWriteMask =
+      mask_from_flags(Names::meta_skip_write_);
+
+  static constexpr auto kAlwaysEmitArr =
+      []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
+        std::array<bool, sizeof...(Fs)> arr{};
+        std::size_t idx = 0;
+        (([&]() {
+           const std::size_t cur = idx++;
+           arr[cur] =
+               !rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fs>> &&
+               !Names::meta_skip_write_[cur] &&
+               (kAllRequired ||
+                (!is_skip_serialization_v<std::remove_cvref_t<Fs>> &&
+                 parsing::is_required<const std::remove_cvref_t<Fs>*,
+                                      false>()));
+         }()),
+         ...);
+        return arr;
+      }(FlatList{});
+
+  template <bool _has_prefix>
+  static consteval std::array<bool, kN> has_prior_emitted() noexcept {
+    std::array<bool, kN> arr{};
+    bool seen = _has_prefix;
+    for (std::size_t i = 0; i < kN; ++i) {
+      arr[i] = seen;
+      seen = seen || kAlwaysEmitArr[i];
+    }
+    return arr;
+  }
+
+  template <bool _has_prefix>
+  static constexpr std::array<bool, kN> kHasPriorEmitted =
+      has_prior_emitted<_has_prefix>();
+};
+
+template <class CleanS, class ProcessorsType>
+struct StructLayoutMeta : StructWriteLayoutMeta<CleanS, ProcessorsType> {
+  using WriteBase = StructWriteLayoutMeta<CleanS, ProcessorsType>;
+  using typename WriteBase::CasePipeline;
+  using typename WriteBase::FlatList;
+  using typename WriteBase::MaskT;
+  using typename WriteBase::Names;
+  using WriteBase::kAllRequired;
+  using WriteBase::kAlwaysEmitArr;
+  using WriteBase::kHasMetaSkipWrite;
+  using WriteBase::kMetaSkipWriteMask;
+  using WriteBase::kN;
+
+  using ExtraInfo = extra_fields_info<FlatList>;
   static constexpr int kPosExtra = ExtraInfo::pos_;
   static constexpr bool kStructMetaDefaultIfMissing =
       rfl::internal::metadata_struct_default_if_missing_v<CleanS>;
@@ -793,8 +881,6 @@ struct StructLayoutMeta {
       rfl::internal::metadata_has_field_defaults_v<CleanS>;
   static constexpr bool kHasMetaSkipRead =
       rfl::internal::metadata_has_field_skip_read_v<CleanS>;
-  static constexpr bool kHasMetaSkipWrite =
-      rfl::internal::metadata_has_field_skip_write_v<CleanS>;
   static_assert(
       !kStructMetaDefaultIfMissing || std::is_default_constructible_v<CleanS>,
       "A struct with rfl::WireMetadata<T>::default_if_missing = true or "
@@ -807,14 +893,9 @@ struct StructLayoutMeta {
   static constexpr bool kDefaultIfMissing =
       rfl::internal::default_if_missing_v<ProcessorsType> ||
       kStructMetaDefaultIfMissing;
-  static constexpr bool kAllRequired =
-      rfl::internal::no_optionals_v<ProcessorsType>;
-  using MaskT = FieldMask<kN>;
 
   static constexpr MaskT kMetaSkipReadMask =
       mask_from_flags(Names::meta_skip_read_);
-  static constexpr MaskT kMetaSkipWriteMask =
-      mask_from_flags(Names::meta_skip_write_);
 
   static constexpr MaskT kSkipDeserMask = []() consteval {
     MaskT m = skip_deser_mask_v<FlatList>;
@@ -877,35 +958,6 @@ struct StructLayoutMeta {
 
   static constexpr bool kHasOptionalFields =
       kNonExtraMask.and_not(kRequiredMask).any();
-
-  static constexpr auto kAlwaysEmitArr =
-      []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) consteval {
-        std::array<bool, sizeof...(Fs)> arr{};
-        std::size_t idx = 0;
-        (([&]() {
-           const std::size_t cur = idx++;
-           arr[cur] =
-               !rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fs>> &&
-               !Names::meta_skip_write_[cur] &&
-               (kAllRequired ||
-                (!is_skip_serialization_v<std::remove_cvref_t<Fs>> &&
-                 parsing::is_required<const std::remove_cvref_t<Fs>*,
-                                      false>()));
-         }()),
-         ...);
-        return arr;
-      }(FlatList{});
-
-  template <bool _has_prefix>
-  static consteval std::array<bool, kN> has_prior_emitted() noexcept {
-    std::array<bool, kN> arr{};
-    bool seen = _has_prefix;
-    for (std::size_t i = 0; i < kN; ++i) {
-      arr[i] = seen;
-      seen = seen || kAlwaysEmitArr[i];
-    }
-    return arr;
-  }
 };
 
 template <class FieldT>

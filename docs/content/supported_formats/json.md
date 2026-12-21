@@ -198,4 +198,21 @@ values such as `NaN` or `Infinity` even when `rfl::json::allow_inf_and_nan` is
 enabled. `rfl::json::Raw` is supported with `rfl::json` (and `rfl::Generic`
 conversions / JSON Schema) only.
 
+## Direct codec field limits
+
+For plain aggregate structs, the zero-DOM JSON serializer (`rfl::json::write`)
+and deserializer (`rfl::json::read`) have separate flattened field-count
+thresholds, with transparent fallback to the generic DOM `NamedTuple` codec
+beyond each threshold:
+
+- **Direct JSON writer (`rfl::json::write`):** supports up to **256** flattened
+  fields (matching C++20 structured-binding arity, without requiring
+  default-constructibility, move-constructibility, or non-const members),
+  preserving full `rfl::Rename`, `rfl::WireMetadata`, `rfl::Flatten`, processor,
+  and RFC 8259 escaping semantics. Structs with more than 256 flattened fields
+  fall back cleanly to the DOM serializer.
+- **Direct JSON reader (`rfl::json::read`):** remains capped at **128**
+  flattened fields (bounded by 128-bit seen-field masks and compact key-hash
+  tables); structs with more than 128 flattened fields fall back cleanly to the
+  DOM parser.
 

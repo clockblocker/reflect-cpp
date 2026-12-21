@@ -96,7 +96,11 @@ inline constexpr bool is_direct_json_root_base_v = []() consteval {
   } else if constexpr (!direct::is_direct_processor_pack_v<ProcessorsType> ||
                        std::is_same_v<U, Generic> || direct::is_c_array_v<U>) {
     return false;
-  } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> ||
+  } else if constexpr ((_is_write
+                            ? direct::is_direct_write_struct_base_v<
+                                  U, ProcessorsType>
+                            : direct::is_direct_struct_base_v<
+                                  U, ProcessorsType>) ||
                        direct::is_direct_empty_struct_v<U> ||
                        direct::is_direct_any_container_v<U> ||
                        direct::is_tagged_union_v<U> ||

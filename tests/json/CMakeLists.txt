@@ -18,6 +18,7 @@ set_source_files_properties(
     test_wire_metadata_docs_tu.cpp
     test_wire_metadata_order_tu.cpp
     test_wire_metadata_prose_tu.cpp
+    test_wide_struct_write.cpp
     PROPERTIES SKIP_PRECOMPILE_HEADERS ON
 )
 

@@ -81,12 +81,16 @@ struct NamedTupleLayoutMeta<NamedTuple<FieldTypes...>, ProcessorsType> {
     }
     return arr;
   }
+
+  template <bool _has_prefix>
+  static constexpr std::array<bool, kN> kHasPriorEmitted =
+      has_prior_emitted<_has_prefix>();
 };
 
 template <class S, class ProcessorsType,
           bool _is_nt = is_direct_nonempty_named_tuple_v<S, ProcessorsType>>
 struct FastLayoutMetaSelector {
-  using type = direct::StructLayoutMeta<S, ProcessorsType>;
+  using type = direct::StructWriteLayoutMeta<S, ProcessorsType>;
 };
 
 template <class S, class ProcessorsType>
@@ -239,7 +243,8 @@ consteval std::size_t direct_max_serialized_bytes() noexcept {
     constexpr std::size_t total =
         elem > 0 ? (2U + std::tuple_size_v<U> * (elem + 1U)) : 0U;
     return total <= 1024U ? total : 0U;
-  } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType>) {
+  } else if constexpr (direct::is_direct_write_struct_base_v<U,
+                                                             ProcessorsType>) {
     using CasePipeline = rfl::internal::direct_case_pipeline_t<ProcessorsType>;
     using Names = rfl::internal::DirectFieldNames<U, CasePipeline>;
     return struct_serialized_budget<direct::flattened_field_type_list_t<U>,
@@ -355,7 +360,7 @@ consteval std::size_t direct_flat_str_field_fixed_bytes() noexcept {
 template <class S, class ProcessorsType>
 consteval std::size_t direct_struct_flat_str_fixed_v() noexcept {
   using U = std::remove_cvref_t<S>;
-  if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType>) {
+  if constexpr (direct::is_direct_write_struct_base_v<U, ProcessorsType>) {
     using CasePipeline = rfl::internal::direct_case_pipeline_t<ProcessorsType>;
     using Names = rfl::internal::DirectFieldNames<U, CasePipeline>;
     return struct_serialized_budget<direct::flattened_field_type_list_t<U>,
@@ -527,7 +532,8 @@ struct DirectJsonFastWriters {
       }
       *p++ = ']';
       return p;
-    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> ||
+    } else if constexpr (direct::is_direct_write_struct_base_v<
+                             U, ProcessorsType> ||
                          is_direct_nonempty_named_tuple_v<U, ProcessorsType>) {
       using M = FastLayoutMeta<U, ProcessorsType>;
       constexpr std::size_t kN = M::kN;
@@ -704,7 +710,7 @@ struct DirectJsonFastWriters {
     using Names = typename M::Names;
     constexpr bool kFirstBakedOpen = M::kAlwaysEmitArr[0];
     constexpr bool kAlways = M::kAlwaysEmitArr[_i];
-    constexpr bool kPrior = M::template has_prior_emitted<false>()[_i];
+    constexpr bool kPrior = M::template kHasPriorEmitted<false>[_i];
     const auto& core = flat_str_peel_ref(fast_get_field<_i>(_refs));
     using CoreU = std::remove_cvref_t<decltype(core)>;
 
