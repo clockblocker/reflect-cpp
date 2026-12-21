@@ -2,6 +2,7 @@
 #define RFL_PATTERNVALIDATOR_HPP_
 
 #include <string>
+#include <string_view>
 #include <utility>
 
 #if __has_include(<ctre.hpp>)
@@ -25,6 +26,8 @@ template <internal::StringLiteral _regex, internal::StringLiteral _name>
 struct PatternValidator {
   using Name = Literal<_name>;
   using Regex = Literal<_regex>;
+  static constexpr std::string_view pattern = _regex.string_view();
+  static constexpr std::string_view name = _name.string_view();
 
   /// Validates that a string matches the regex pattern.
   /// @param _str The string to validate

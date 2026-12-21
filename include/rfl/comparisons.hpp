@@ -2,6 +2,7 @@
 #define RFL_COMPARISONS_HPP_
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <type_traits>
@@ -49,10 +50,26 @@ std::string comparison_error_message(const char* _prefix, const T& _threshold,
          ", but got " + format_comparison_value(_value) + ".";
 }
 
+template <class T, auto _threshold>
+parsing::schema::ValidationType::BoundValue to_schema_bound_value() noexcept {
+  using BoundValue = parsing::schema::ValidationType::BoundValue;
+  using ThresholdT = std::remove_cvref_t<decltype(_threshold)>;
+  if constexpr (std::is_floating_point_v<T> ||
+                std::is_floating_point_v<ThresholdT>) {
+    return BoundValue(static_cast<double>(_threshold));
+  } else if constexpr (std::is_unsigned_v<ThresholdT>) {
+    return BoundValue(static_cast<std::uint64_t>(_threshold));
+  } else {
+    return BoundValue(static_cast<std::int64_t>(_threshold));
+  }
+}
+
 }  // namespace internal
 
 template <auto _threshold>
 struct EqualTo {
+  using ValueType = std::remove_cvref_t<decltype(_threshold)>;
+  static constexpr ValueType value = _threshold;
   /// @brief Validates that the given value is equal to the threshold.
   /// @tparam T The type of the value to validate.
   /// @param _value The value to validate.
@@ -79,16 +96,15 @@ struct EqualTo {
   template <class T>
   static parsing::schema::ValidationType to_schema() {
     using ValidationType = parsing::schema::ValidationType;
-    const auto value =
-        std::is_floating_point_v<T>
-            ? rfl::Variant<double, int>(static_cast<double>(_threshold))
-            : rfl::Variant<double, int>(static_cast<int>(_threshold));
-    return ValidationType{ValidationType::EqualTo{.value_ = value}};
+    return ValidationType{ValidationType::EqualTo{
+        .value_ = internal::to_schema_bound_value<T, _threshold>()}};
   }
 };
 
 template <auto _threshold>
 struct Minimum {
+  using ValueType = std::remove_cvref_t<decltype(_threshold)>;
+  static constexpr ValueType value = _threshold;
   /// @brief Validates that the given value is greater than or equal to the
   /// threshold.
   /// @tparam T The type of the value to validate.
@@ -116,16 +132,15 @@ struct Minimum {
   template <class T>
   static parsing::schema::ValidationType to_schema() {
     using ValidationType = parsing::schema::ValidationType;
-    const auto value =
-        std::is_floating_point_v<T>
-            ? rfl::Variant<double, int>(static_cast<double>(_threshold))
-            : rfl::Variant<double, int>(static_cast<int>(_threshold));
-    return ValidationType{ValidationType::Minimum{.value_ = value}};
+    return ValidationType{ValidationType::Minimum{
+        .value_ = internal::to_schema_bound_value<T, _threshold>()}};
   }
 };
 
 template <auto _threshold>
 struct ExclusiveMinimum {
+  using ValueType = std::remove_cvref_t<decltype(_threshold)>;
+  static constexpr ValueType value = _threshold;
   /// @brief Validates that the given value is strictly greater than the
   /// threshold.
   /// @tparam T The type of the value to validate.
@@ -153,16 +168,15 @@ struct ExclusiveMinimum {
   template <class T>
   static parsing::schema::ValidationType to_schema() {
     using ValidationType = parsing::schema::ValidationType;
-    const auto value =
-        std::is_floating_point_v<T>
-            ? rfl::Variant<double, int>(static_cast<double>(_threshold))
-            : rfl::Variant<double, int>(static_cast<int>(_threshold));
-    return ValidationType{ValidationType::ExclusiveMinimum{.value_ = value}};
+    return ValidationType{ValidationType::ExclusiveMinimum{
+        .value_ = internal::to_schema_bound_value<T, _threshold>()}};
   }
 };
 
 template <auto _threshold>
 struct Maximum {
+  using ValueType = std::remove_cvref_t<decltype(_threshold)>;
+  static constexpr ValueType value = _threshold;
   /// @brief Validates that the given value is less than or equal to the
   /// threshold.
   /// @tparam T The type of the value to validate.
@@ -190,16 +204,15 @@ struct Maximum {
   template <class T>
   static parsing::schema::ValidationType to_schema() {
     using ValidationType = parsing::schema::ValidationType;
-    const auto value =
-        std::is_floating_point_v<T>
-            ? rfl::Variant<double, int>(static_cast<double>(_threshold))
-            : rfl::Variant<double, int>(static_cast<int>(_threshold));
-    return ValidationType{ValidationType::Maximum{.value_ = value}};
+    return ValidationType{ValidationType::Maximum{
+        .value_ = internal::to_schema_bound_value<T, _threshold>()}};
   }
 };
 
 template <auto _threshold>
 struct ExclusiveMaximum {
+  using ValueType = std::remove_cvref_t<decltype(_threshold)>;
+  static constexpr ValueType value = _threshold;
   /// @brief Validates that the given value is strictly less than the threshold.
   /// @tparam T The type of the value to validate.
   /// @param _value The value to validate.
@@ -226,16 +239,15 @@ struct ExclusiveMaximum {
   template <class T>
   static parsing::schema::ValidationType to_schema() {
     using ValidationType = parsing::schema::ValidationType;
-    const auto value =
-        std::is_floating_point_v<T>
-            ? rfl::Variant<double, int>(static_cast<double>(_threshold))
-            : rfl::Variant<double, int>(static_cast<int>(_threshold));
-    return ValidationType{ValidationType::ExclusiveMaximum{.value_ = value}};
+    return ValidationType{ValidationType::ExclusiveMaximum{
+        .value_ = internal::to_schema_bound_value<T, _threshold>()}};
   }
 };
 
 template <auto _threshold>
 struct NotEqualTo {
+  using ValueType = std::remove_cvref_t<decltype(_threshold)>;
+  static constexpr ValueType value = _threshold;
   /// @brief Validates that the given value is not equal to the threshold.
   /// @tparam T The type of the value to validate.
   /// @param _value The value to validate.
@@ -262,11 +274,8 @@ struct NotEqualTo {
   template <class T>
   static parsing::schema::ValidationType to_schema() {
     using ValidationType = parsing::schema::ValidationType;
-    const auto value =
-        std::is_floating_point_v<T>
-            ? rfl::Variant<double, int>(static_cast<double>(_threshold))
-            : rfl::Variant<double, int>(static_cast<int>(_threshold));
-    return ValidationType{ValidationType::NotEqualTo{.value_ = value}};
+    return ValidationType{ValidationType::NotEqualTo{
+        .value_ = internal::to_schema_bound_value<T, _threshold>()}};
   }
 };
 

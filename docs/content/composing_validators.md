@@ -45,3 +45,15 @@ using TableOrColumnName = rfl::Validator<
     rfl::AnyOf<rfl::PatternValidator<R"(^[A-Z]+(?:_[A-Z]+)*$)", "TableName">,
                rfl::PatternValidator<R"(^[a-z]+(?:_[a-z]+)*$)", "ColumnName">>>;
 ```
+
+## Introspecting validator constraints
+
+Every built-in validator exposes its compile-time threshold or nested constraint types without narrowing integer bounds to `int`:
+
+- Comparison validators (`rfl::Minimum<V>`, `rfl::Maximum<V>`, `rfl::ExclusiveMinimum<V>`, `rfl::ExclusiveMaximum<V>`, `rfl::EqualTo<V>`, `rfl::NotEqualTo<V>`): `ValueType` and `static constexpr ValueType value`.
+- Size/length validators (`rfl::Size<V>`, `rfl::CodePoints<V>`): `using Validator = V`.
+- Composite validators (`rfl::AllOf<Cs...>`, `rfl::AnyOf<Cs...>`, `rfl::OneOf<Cs...>`): `using Constraints = std::tuple<Cs...>`.
+- Pattern validators (`rfl::PatternValidator<Regex, Name>`): `static constexpr std::string_view pattern` and `name`.
+- `rfl::Validator<T, V, Vs...>`: `ValueType`, `ValidationType`, and `Constraints`.
+
+JSON Schema emission represents numeric bounds via `rfl::parsing::schema::ValidationType::BoundValue` (`double`, `std::int64_t`, `std::uint64_t`), preserving full 64-bit signed and unsigned thresholds while remaining constructible from legacy `rfl::Variant<double, int>` values.
