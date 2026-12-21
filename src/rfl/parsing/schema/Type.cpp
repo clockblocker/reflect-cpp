@@ -26,6 +26,8 @@ SOFTWARE.
 
 #include "rfl/parsing/schema/Type.hpp"
 
+#include <utility>
+
 namespace rfl::parsing::schema {
 
 /// Requires a lot of template instantiation, so we do not want this to be
@@ -36,5 +38,24 @@ Type::Type() : variant_() {}
 Type::Type(const VariantType& _variant) : variant_(_variant) {}
 
 Type::~Type() = default;
+
+void set_default_value(Generic _default, Type* _schema) {
+  if (auto* def = rfl::get_if<Type::DefaultVal>(&_schema->variant_)) {
+    def->default_value_ = std::move(_default);
+  }
+}
+
+Type wrap_description(Type _inner, std::string _description) {
+  return Type{Type::Description{.description_ = std::move(_description),
+                                .type_ = Ref<Type>::make(std::move(_inner))}};
+}
+
+Type wrap_deprecated(Type _inner, std::string _deprecation_message,
+                     std::string _description) {
+  return Type{Type::Deprecated{
+      .deprecation_message_ = std::move(_deprecation_message),
+      .description_ = std::move(_description),
+      .type_ = Ref<Type>::make(std::move(_inner))}};
+}
 
 }  // namespace rfl::parsing::schema
