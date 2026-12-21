@@ -16,6 +16,7 @@
 
 #if defined(__APPLE__)
 #include <crt_externs.h>
+#include <xlocale.h>
 inline char** get_environ() noexcept { return *_NSGetEnviron(); }
 #elif defined(_WIN32)
 #include <stdlib.h>
