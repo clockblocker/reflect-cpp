@@ -159,8 +159,24 @@ class Omittable {
 
   void reset() noexcept { value_.reset(); }
 
-  constexpr bool operator==(const Omittable& _other) const = default;
-  constexpr auto operator<=>(const Omittable& _other) const = default;
+  constexpr bool operator==(const Omittable& _other) const
+    requires requires(const Type& _a, const Type& _b) {
+      { _a == _b } -> std::convertible_to<bool>;
+      { !(_a == _b) } -> std::convertible_to<bool>;
+    }
+  {
+    return value_ == _other.value_;
+  }
+
+  constexpr auto operator<=>(const Omittable& _other) const
+    requires requires(const Type& _a, const Type& _b) {
+      _a <=> _b;
+      requires !std::is_void_v<
+          std::common_comparison_category_t<decltype(_a <=> _b)>>;
+    }
+  {
+    return value_ <=> _other.value_;
+  }
 
   constexpr bool operator==(omitted_t) const noexcept {
     return !value_.has_value();
