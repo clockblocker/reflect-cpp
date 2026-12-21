@@ -78,26 +78,24 @@ struct DirectJsonWriter {
                                                       const RefsT& _refs,
                                                       bool& _comma) {
     using Names = typename M::Names;
-    constexpr auto kAlwaysEmitArr = M::kAlwaysEmitArr;
-    constexpr auto kHasPriorEmitted =
-        M::template has_prior_emitted<_has_prefix>();
-    constexpr bool kFirstBakedOpen = !_has_prefix && kAlwaysEmitArr[0] &&
+    constexpr bool kFirstBakedOpen = !_has_prefix && M::kAlwaysEmitArr[0] &&
                                      is_simple_json_key(Names::names_[0]);
     if constexpr (M::kMetaSkipWriteMask.template test_c<_i>()) {
       return;
     } else {
       const auto& f = fast_get_field<_i>(_refs);
       using CleanF = std::remove_cvref_t<decltype(f)>;
+      [[maybe_unused]] constexpr bool kPrior =
+          M::template kHasPriorEmitted<_has_prefix>[_i];
       if constexpr (rfl::internal::is_extra_fields_v<CleanF>) {
         for (const auto& [ek, ev] : f) {
-          _buf.write_key(ek, kHasPriorEmitted[_i] ? true : _comma);
-          if constexpr (!kHasPriorEmitted[_i]) _comma = true;
+          _buf.write_key(ek, kPrior ? true : _comma);
+          if constexpr (!kPrior) _comma = true;
           write_val(_buf, ev);
         }
       } else {
         constexpr bool kIsSkipSer = direct::is_skip_serialization_v<CleanF>;
-        [[maybe_unused]] constexpr bool kAlways = kAlwaysEmitArr[_i];
-        [[maybe_unused]] constexpr bool kPrior = kHasPriorEmitted[_i];
+        [[maybe_unused]] constexpr bool kAlways = M::kAlwaysEmitArr[_i];
         if constexpr (!kAlways) {
           if constexpr (kIsSkipSer) {
             return;
@@ -181,7 +179,7 @@ struct DirectJsonWriter {
   static void write_tagged_union_alt(DirectJsonBuf& _buf, const Alt& _v) {
     using CleanAlt = std::remove_cvref_t<Alt>;
     constexpr bool kIsDirect =
-        direct::is_direct_struct_base_v<CleanAlt, ProcessorsType>;
+        direct::is_direct_write_struct_base_v<CleanAlt, ProcessorsType>;
     constexpr bool kOwnsDisc =
         direct::tagged_union_owns_disc_v<CleanAlt, _disc, kIsDirect>;
     if constexpr (kOwnsDisc) {
@@ -492,7 +490,8 @@ struct DirectJsonWriter {
         const ReflT& reflected = r;
         write_val(_buf, reflected);
       }
-    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> ||
+    } else if constexpr (direct::is_direct_write_struct_base_v<
+                             U, ProcessorsType> ||
                          is_direct_nonempty_named_tuple_v<U, ProcessorsType>) {
       if constexpr (direct_struct_flat_str_fixed_v<U, ProcessorsType>() > 0) {
         DirectJsonFastWriters<ProcessorsType>::template write_struct_flat_str<
@@ -547,7 +546,8 @@ struct DirectJsonWriter {
           DirectJsonFastWriters<ProcessorsType>::write_bounded_raw(tmp, _obj,
                                                                    false);
       return std::string(tmp, static_cast<std::size_t>(end - tmp));
-    } else if constexpr ((direct::is_direct_struct_base_v<U, ProcessorsType> ||
+    } else if constexpr ((direct::is_direct_write_struct_base_v<
+                              U, ProcessorsType> ||
                           is_direct_nonempty_named_tuple_v<U,
                                                            ProcessorsType>) &&
                          !rfl::internal::has_reflection_type_v<U> &&
