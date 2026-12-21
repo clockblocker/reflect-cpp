@@ -16,6 +16,7 @@
 #include "../always_inline.hpp"
 #include "../bind_to_tuple.hpp"
 #include "../tag_t.hpp"
+#include "KeyMatch.hpp"
 #include "StructMeta.hpp"
 #include "TypeTraits.hpp"
 
@@ -34,57 +35,6 @@ constexpr bool direct_names_contain(
 // ---------------------------------------------------------------------------
 // Compile-time & runtime key hashing, fast key equality & tag lookup
 // ---------------------------------------------------------------------------
-
-RFL_ALWAYS_INLINE constexpr std::uint32_t fnv1a_32(
-    const std::string_view _s) noexcept {
-  std::uint32_t h = 2166136261U;
-  for (const char c : _s) {
-    h ^= static_cast<std::uint8_t>(c);
-    h *= 16777619U;
-  }
-  return h;
-}
-
-/// O(1) 4-instruction word key hash (first 4B + last 4B + mid byte + length).
-/// Verified collision-free per struct at consteval time; falls back to
-/// `fnv1a_32` if any two keys in the same struct collide.
-RFL_ALWAYS_INLINE constexpr std::uint32_t word_key_hash(
-    const std::string_view _s) noexcept {
-  const std::size_t n = _s.size();
-  std::uint32_t h = static_cast<std::uint32_t>(n) * 0x9E3779B1U;
-  if (n >= 4) {
-    std::uint32_t w0 = 0;
-    std::uint32_t w1 = 0;
-    if (std::is_constant_evaluated() ||
-        std::endian::native != std::endian::little) {
-      w0 =
-          static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[0])) |
-          (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[1])) << 8) |
-          (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[2])) << 16) |
-          (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[3])) << 24);
-      w1 = static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n - 4])) |
-           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n - 3]))
-            << 8) |
-           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n - 2]))
-            << 16) |
-           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n - 1]))
-            << 24);
-    } else {
-      std::memcpy(&w0, _s.data(), 4);
-      std::memcpy(&w1, _s.data() + n - 4, 4);
-    }
-    h ^= w0 * 0x85EBCA77U;
-    h ^= w1 * 0xC2B2AE3DU;
-    h ^= static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n >> 1])) *
-         0x27D4EB2FU;
-  } else if (n > 0) {
-    h ^= static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[0])) *
-         0x85EBCA77U;
-    h ^= static_cast<std::uint32_t>(static_cast<std::uint8_t>(_s[n - 1])) *
-         0xC2B2AE3DU;
-  }
-  return h ^ (h >> 16);
-}
 
 template <std::size_t _n>
 constexpr std::array<std::uint32_t, _n> compute_field_hashes(
@@ -144,6 +94,84 @@ RFL_ALWAYS_INLINE bool fast_key_eq(const char* const _a, const char* const _b,
   return std::memcmp(_a, _b, _len) == 0;
 }
 
+/// Tightened key-colon comparator specialized on compile-time `[kMinLen,
+/// kMaxLen]` bounds so structs whose `"key":` entries all fall within `8..16`
+/// or `4..8` bytes emit a single branch-free overlapping word compare with zero
+/// `memcmp` fallback or dead size branches.
+template <std::size_t _kMinLen, std::size_t _kMaxLen>
+RFL_ALWAYS_INLINE bool fast_key_colon_eq(const char* const _a,
+                                         const char* const _b,
+                                         const std::size_t _len) noexcept {
+  if constexpr (_kMinLen >= 8U && _kMaxLen <= 16U) {
+    std::uint64_t a0, b0, a1, b1;
+    std::memcpy(&a0, _a, 8);
+    std::memcpy(&b0, _b, 8);
+    std::memcpy(&a1, _a + _len - 8U, 8);
+    std::memcpy(&b1, _b + _len - 8U, 8);
+    return ((a0 ^ b0) | (a1 ^ b1)) == 0ULL;
+  } else if constexpr (_kMinLen >= 4U && _kMaxLen <= 8U) {
+    std::uint32_t a0, b0, a1, b1;
+    std::memcpy(&a0, _a, 4);
+    std::memcpy(&b0, _b, 4);
+    std::memcpy(&a1, _a + _len - 4U, 4);
+    std::memcpy(&b1, _b + _len - 4U, 4);
+    return ((a0 ^ b0) | (a1 ^ b1)) == 0U;
+  } else if constexpr (_kMinLen >= 4U && _kMaxLen <= 16U) {
+    if (_len >= 8U) {
+      std::uint64_t a0, b0, a1, b1;
+      std::memcpy(&a0, _a, 8);
+      std::memcpy(&b0, _b, 8);
+      std::memcpy(&a1, _a + _len - 8U, 8);
+      std::memcpy(&b1, _b + _len - 8U, 8);
+      return ((a0 ^ b0) | (a1 ^ b1)) == 0ULL;
+    }
+    std::uint32_t a0, b0, a1, b1;
+    std::memcpy(&a0, _a, 4);
+    std::memcpy(&b0, _b, 4);
+    std::memcpy(&a1, _a + _len - 4U, 4);
+    std::memcpy(&b1, _b + _len - 4U, 4);
+    return ((a0 ^ b0) | (a1 ^ b1)) == 0U;
+  } else if constexpr (_kMinLen > 16U) {
+    if constexpr (_kMaxLen <= 32U) {
+      std::uint64_t a0, b0, a1, b1, a2, b2, a3, b3;
+      std::memcpy(&a0, _a, 8);
+      std::memcpy(&b0, _b, 8);
+      std::memcpy(&a1, _a + 8, 8);
+      std::memcpy(&b1, _b + 8, 8);
+      std::memcpy(&a2, _a + _len - 16U, 8);
+      std::memcpy(&b2, _b + _len - 16U, 8);
+      std::memcpy(&a3, _a + _len - 8U, 8);
+      std::memcpy(&b3, _b + _len - 8U, 8);
+      return (((a0 ^ b0) | (a1 ^ b1)) | ((a2 ^ b2) | (a3 ^ b3))) == 0ULL;
+    }
+    return std::memcmp(_a, _b, _len) == 0;
+  } else if constexpr (_kMinLen >= 8U) {
+    if (_len <= 16U) [[likely]] {
+      std::uint64_t a0, b0, a1, b1;
+      std::memcpy(&a0, _a, 8);
+      std::memcpy(&b0, _b, 8);
+      std::memcpy(&a1, _a + _len - 8U, 8);
+      std::memcpy(&b1, _b + _len - 8U, 8);
+      return ((a0 ^ b0) | (a1 ^ b1)) == 0ULL;
+    }
+    if constexpr (_kMaxLen <= 32U) {
+      std::uint64_t a0, b0, a1, b1, a2, b2, a3, b3;
+      std::memcpy(&a0, _a, 8);
+      std::memcpy(&b0, _b, 8);
+      std::memcpy(&a1, _a + 8, 8);
+      std::memcpy(&b1, _b + 8, 8);
+      std::memcpy(&a2, _a + _len - 16U, 8);
+      std::memcpy(&b2, _b + _len - 16U, 8);
+      std::memcpy(&a3, _a + _len - 8U, 8);
+      std::memcpy(&b3, _b + _len - 8U, 8);
+      return (((a0 ^ b0) | (a1 ^ b1)) | ((a2 ^ b2) | (a3 ^ b3))) == 0ULL;
+    }
+    return std::memcmp(_a, _b, _len) == 0;
+  } else {
+    return fast_key_eq<_kMaxLen>(_a, _b, _len);
+  }
+}
+
 template <class CleanAlt, rfl::internal::StringLiteral _disc,
           bool _kUseDirectNames>
 inline constexpr bool tagged_union_owns_disc_v = []() consteval {
@@ -190,10 +218,7 @@ struct StructKeyTable {
   // Power-of-2 open-addressed `.rodata` hash table (<= 25% load for <=64
   // fields, <= 50% for 65..128 fields; <= 512 B total per struct). Storing a
   // 1-byte high-hash tag skips the Names::names_[] load + memcmp on collisions.
-  struct HashSlot {
-    std::uint8_t idx = 0xFFU;
-    std::uint8_t tag = 0U;
-  };
+  using HashSlot = StructKeyHashSlot;
   static constexpr std::uint8_t kEmptySlot = 0xFFU;
   static constexpr bool kUseHashTable = (kN >= 5U);
   static constexpr auto kWordHashes = compute_word_field_hashes(Names::names_);
@@ -225,6 +250,15 @@ struct StructKeyTable {
     return tbl;
   }();
 
+  static constexpr StructKeyMatchDesc kMatchDesc{
+      rfl::internal::DirectPackedFieldNames<Names>::kData.raw(),
+      kUseHashTable ? kHashTable.data() : nullptr,
+      static_cast<std::uint16_t>(kN),
+      static_cast<std::uint16_t>(kUseHashTable ? kTableMask : 0U),
+      static_cast<std::int16_t>(kPosExtra),
+      kUseWordHash,
+  };
+
   RFL_ALWAYS_INLINE static int match_key(const std::string_view _ksv) noexcept {
     if constexpr (kUseHashTable) {
       const std::uint32_t h =
@@ -235,7 +269,8 @@ struct StructKeyTable {
         const HashSlot entry = kHashTable[slot];
         if (entry.idx == kEmptySlot) return -1;
         if (entry.tag == tag) [[likely]] {
-          const std::string_view kn = Names::names_[entry.idx];
+          const std::string_view kn =
+              rfl::internal::DirectPackedFieldNames<Names>::kData.at(entry.idx);
           if (_ksv.size() == kn.size() &&
               fast_key_eq<kMaxKeyLen>(_ksv.data(), kn.data(), kn.size())) {
             return static_cast<int>(entry.idx);
@@ -244,15 +279,22 @@ struct StructKeyTable {
         slot = (slot + 1U) & kTableMask;
       }
     } else {
-      for (std::size_t i = 0; i < kN; ++i) {
-        if (static_cast<int>(i) == kPosExtra) continue;
-        const std::string_view kn = Names::names_[i];
-        if (_ksv.size() == kn.size() &&
-            fast_key_eq<kMaxKeyLen>(_ksv.data(), kn.data(), kn.size())) {
-          return static_cast<int>(i);
-        }
-      }
-      return -1;
+      return [&]<std::size_t... Is>(std::index_sequence<Is...>) noexcept -> int {
+        int found = -1;
+        auto check = [&]<std::size_t I>() noexcept -> bool {
+          if constexpr (static_cast<int>(I) != kPosExtra) {
+            constexpr std::string_view kn = Names::names_[I];
+            if (_ksv.size() == kn.size() &&
+                fast_key_eq<kMaxKeyLen>(_ksv.data(), kn.data(), kn.size())) {
+              found = static_cast<int>(I);
+              return true;
+            }
+          }
+          return false;
+        };
+        (void)(check.template operator()<Is>() || ...);
+        return found;
+      }(std::make_index_sequence<kN>{});
     }
   }
 
