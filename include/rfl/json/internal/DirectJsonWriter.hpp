@@ -425,6 +425,31 @@ struct DirectJsonWriter {
         }
         _buf.put(']');
       } else {
+        if constexpr (direct::direct_std_vector_any<E>::value) {
+          using Inner = typename direct::direct_std_vector_any<E>::elem_type;
+          constexpr std::size_t kInnerMax =
+              direct_max_serialized_bytes<Inner, ProcessorsType>();
+          if constexpr (kInnerMax > 0 && !std::is_same_v<Inner, bool>) {
+            if (!_buf.out_str_ && n > 1U) {
+              std::size_t total = 0U;
+              constexpr std::size_t kEstPerInner = (kInnerMax >> 1) + 2U;
+              constexpr std::size_t kCapElems = kMaxReserve / kEstPerInner;
+              const std::size_t scan_n = n < 4096U ? n : 4096U;
+              for (std::size_t k = 0; k < scan_n; ++k) {
+                const std::size_t sz = _v[k].size();
+                if (sz >= kCapElems - total) {
+                  total = kCapElems;
+                  break;
+                }
+                total += sz;
+              }
+              if (total > 32U) {
+                const std::size_t est = total * kEstPerInner + scan_n * 3U;
+                _buf.reserve_hint(est < kMaxReserve ? est : kMaxReserve);
+              }
+            }
+          }
+        }
         _buf.put('[');
         const E* const data = _v.data();
         write_val(_buf, data[0]);
