@@ -1,13 +1,11 @@
 #ifndef RFL_OCT_HPP_
 #define RFL_OCT_HPP_
 
-#include <algorithm>
-#include <ios>
-#include <sstream>
 #include <string>
-#include <string_view>
-#include <tuple>
 #include <type_traits>
+#include <utility>
+
+#include "internal/radix.hpp"
 
 namespace rfl {
 
@@ -46,9 +44,7 @@ struct Oct {
     requires std::is_convertible_v<U, Type>
   Oct(const Oct<U>& _other) : value_(_other.value()) {}
 
-  Oct(const std::string& _str) {
-    std::istringstream(_str) >> std::oct >> value_;
-  }
+  Oct(const std::string& _str) : value_(internal::parse_radix<8, Type>(_str)) {}
 
   ~Oct() = default;
 
@@ -108,7 +104,7 @@ struct Oct {
   /// Assigns the underlying object.
   template <class U>
   auto& operator=(const std::string& _str) {
-    std::istringstream(_str) >> std::oct >> value_;
+    value_ = internal::parse_radix<8, Type>(_str);
     return *this;
   }
 
@@ -120,11 +116,7 @@ struct Oct {
   }
 
   /// Necessary for the automated parsing to work.
-  std::string reflection() const {
-    std::stringstream stream;
-    stream << std::oct << value_;
-    return stream.str();
-  }
+  std::string reflection() const { return internal::format_radix<8>(value_); }
 
   /// Assigns the underlying object.
   void set(const Type& _value) { value_ = _value; }
