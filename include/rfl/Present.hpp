@@ -72,8 +72,24 @@ struct Present {
   constexpr Type* operator->() noexcept { return &value_; }
   constexpr const Type* operator->() const noexcept { return &value_; }
 
-  constexpr bool operator==(const Present& _other) const = default;
-  constexpr auto operator<=>(const Present& _other) const = default;
+  constexpr bool operator==(const Present& _other) const
+    requires requires(const Type& _a, const Type& _b) {
+      { _a == _b } -> std::convertible_to<bool>;
+      { !(_a == _b) } -> std::convertible_to<bool>;
+    }
+  {
+    return value_ == _other.value_;
+  }
+
+  constexpr auto operator<=>(const Present& _other) const
+    requires requires(const Type& _a, const Type& _b) {
+      _a <=> _b;
+      requires !std::is_void_v<
+          std::common_comparison_category_t<decltype(_a <=> _b)>>;
+    }
+  {
+    return value_ <=> _other.value_;
+  }
 
   template <class U>
     requires(!std::same_as<std::remove_cvref_t<U>, Present> &&

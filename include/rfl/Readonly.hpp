@@ -34,6 +34,19 @@ template <class T>
 inline constexpr bool is_readonly_named_tuple_v =
     is_readonly_named_tuple<std::remove_cvref_t<T>>::value;
 
+template <class T>
+concept ReadonlyFieldEqualityComparable = requires(const T& _a, const T& _b) {
+  { _a == _b } -> std::convertible_to<bool>;
+  { !(_a == _b) } -> std::convertible_to<bool>;
+};
+
+template <class T>
+concept ReadonlyFieldThreeWayComparable = requires(const T& _a, const T& _b) {
+  _a <=> _b;
+  requires !std::is_void_v<
+      std::common_comparison_category_t<decltype(_a <=> _b)>>;
+};
+
 /// Immutable named-tuple DTO exposing strictly `const` field access and
 /// `const`-pointer views (`to_view`).
 ///
@@ -196,7 +209,11 @@ class ReadonlyNamedTuple {
     return NamedTupleType::pos_extra_fields();
   }
 
-  bool operator==(const ReadonlyNamedTuple& _other) const {
+  bool operator==(const ReadonlyNamedTuple& _other) const
+    requires(ReadonlyFieldEqualityComparable<
+                 typename std::remove_cvref_t<FieldTypes>::Type> &&
+             ...)
+  {
     if constexpr (sizeof...(FieldTypes) == 0) {
       return true;
     } else {
@@ -204,7 +221,11 @@ class ReadonlyNamedTuple {
     }
   }
 
-  auto operator<=>(const ReadonlyNamedTuple& _other) const {
+  auto operator<=>(const ReadonlyNamedTuple& _other) const
+    requires(ReadonlyFieldThreeWayComparable<
+                 typename std::remove_cvref_t<FieldTypes>::Type> &&
+             ...)
+  {
     if constexpr (sizeof...(FieldTypes) == 0) {
       return std::strong_ordering::equal;
     } else {
