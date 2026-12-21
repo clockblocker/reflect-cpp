@@ -49,6 +49,9 @@ struct NamedTupleLayoutMeta<NamedTuple<FieldTypes...>, ProcessorsType> {
     static constexpr std::array<std::string_view, kN> names_ = {
         std::remove_cvref_t<FieldTypes>::name_.string_view()...};
     static constexpr std::array<bool, kN> meta_skip_write_{};
+    static constexpr std::size_t packed_blob_bytes_ =
+        (std::size_t{0} + ... +
+         std::remove_cvref_t<FieldTypes>::name_.string_view().size());
   };
 
   struct AlwaysFalseMask {
@@ -56,6 +59,7 @@ struct NamedTupleLayoutMeta<NamedTuple<FieldTypes...>, ProcessorsType> {
     static consteval bool test_c() noexcept {
       return false;
     }
+    static constexpr bool test(std::size_t) noexcept { return false; }
   };
   static constexpr AlwaysFalseMask kMetaSkipWriteMask{};
 
@@ -146,6 +150,89 @@ consteval std::size_t pack_max_serialized_bytes() noexcept {
   }(direct::type_pack_t<Pack>{});
 }
 
+template <class T, bool _kFlatStr>
+struct BudgetFieldQuick {
+  static constexpr bool compute() noexcept {
+    using U = std::remove_cvref_t<T>;
+    if constexpr (direct::has_effective_write_reflector_v<U>) {
+      return false;
+    } else if constexpr (std::is_arithmetic_v<U>) {
+      return true;
+    } else if constexpr (direct::is_wrapper_v<U>) {
+      return BudgetFieldQuick<typename direct::is_wrapper<U>::inner_type,
+                              _kFlatStr>::value;
+    } else if constexpr (direct::is_present_v<U>) {
+      return BudgetFieldQuick<typename U::Type, _kFlatStr>::value;
+    } else if constexpr (rfl::internal::is_validator_v<U>) {
+      return BudgetFieldQuick<typename U::ReflectionType, _kFlatStr>::value;
+    } else if constexpr (rfl::internal::enums::is_non_byte_enum<U> &&
+                         !rfl::internal::has_write_reflector<U>) {
+      return true;
+    } else if constexpr (direct::is_tuple_v<U> || direct::is_rfl_tuple_v<U> ||
+                         direct::is_pair_v<U> || direct::is_array_v<U>) {
+      return true;
+    } else if constexpr (_kFlatStr &&
+                         direct::single_literal_info<U>::is_single_literal) {
+      return !rfl::internal::has_write_reflector<U>;
+    } else if constexpr (is_json_raw_v<U>) {
+      return _kFlatStr;
+    } else if constexpr (direct::is_optional_v<U> ||
+                         direct::is_omittable_v<U> ||
+                         direct::is_unique_ptr_v<U> ||
+                         direct::is_shared_ptr_v<U> || direct::is_box_v<U> ||
+                         direct::is_ref_v<U> || direct::is_filepath_v<U> ||
+                         direct::is_direct_any_container_v<U> ||
+                         direct::is_variant_v<U> ||
+                         direct::is_rfl_variant_v<U> ||
+                         direct::is_tagged_union_v<U> ||
+                         std::is_same_v<U, Generic> ||
+                         std::is_same_v<U, Bytestring> ||
+                         rfl::internal::is_literal_v<U> ||
+                         rfl::internal::has_reflection_type_v<U>) {
+      return false;
+    } else {
+      return std::is_class_v<U> && !std::is_union_v<U>;
+    }
+  }
+  static constexpr bool value = compute();
+};
+
+// Fast partial specializations avoiding function instantiation for common field
+// types (scalars, strings, optional/Omittable, containers).
+template <class T, bool _kFlatStr>
+  requires std::is_arithmetic_v<T>
+struct BudgetFieldQuick<T, _kFlatStr> : std::true_type {};
+
+template <bool _kFlatStr>
+struct BudgetFieldQuick<std::string, _kFlatStr>
+    : std::bool_constant<_kFlatStr> {};
+
+template <class V>
+struct BudgetFieldQuick<std::optional<V>, false> : std::false_type {};
+
+template <class V>
+struct BudgetFieldQuick<rfl::Omittable<V>, false> : std::false_type {};
+
+template <class V>
+struct BudgetFieldQuick<std::optional<V>, true> {
+  static constexpr bool value =
+      !direct::is_optional_v<std::remove_cvref_t<V>> &&
+      !direct::is_omittable_v<std::remove_cvref_t<V>> &&
+      BudgetFieldQuick<std::remove_cvref_t<V>, true>::value;
+};
+
+template <class V>
+struct BudgetFieldQuick<rfl::Omittable<V>, true> {
+  static constexpr bool value =
+      !direct::is_optional_v<std::remove_cvref_t<V>> &&
+      !direct::is_omittable_v<std::remove_cvref_t<V>> &&
+      BudgetFieldQuick<std::remove_cvref_t<V>, true>::value;
+};
+
+template <class T, bool _kFlatStr>
+inline constexpr bool budget_field_quick_v =
+    BudgetFieldQuick<std::remove_cvref_t<T>, _kFlatStr>::value;
+
 template <class FlatList, class ProcessorsType, class Names, bool _kFlatStr>
 struct struct_serialized_budget;
 
@@ -153,28 +240,51 @@ template <class ProcessorsType, class Names, bool _kFlatStr, class... Fields>
 struct struct_serialized_budget<rfl::internal::MemberTypeList<Fields...>,
                                 ProcessorsType, Names, _kFlatStr> {
   static constexpr std::size_t compute() noexcept {
-    constexpr bool kAllReq = rfl::internal::no_optionals_v<ProcessorsType>;
-    constexpr std::array<std::size_t, sizeof...(Fields)> field_bytes = {
-        (_kFlatStr ? direct_flat_str_field_fixed_bytes<Fields, ProcessorsType>()
-                   : direct_max_serialized_bytes<Fields, ProcessorsType>())...};
-    constexpr std::array<bool, sizeof...(Fields)> is_req = {
-        (_kFlatStr || kAllReq ||
-         parsing::is_required<const std::remove_cvref_t<Fields>*, false>())...};
-    constexpr std::array<bool, sizeof...(Fields)> is_extra = {
-        rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fields>>...};
-    constexpr std::array<bool, sizeof...(Fields)> is_skip = {
-        direct::is_skip_v<std::remove_cvref_t<Fields>>...};
+    constexpr std::size_t kN = sizeof...(Fields);
     constexpr std::size_t kBudgetCap = _kFlatStr ? 2048U : 1024U;
-    std::size_t total = 2;
-    for (std::size_t i = 0; i < sizeof...(Fields); ++i) {
-      if (is_extra[i] || is_skip[i] || Names::meta_skip_write_[i] ||
-          !is_req[i] || field_bytes[i] == 0) {
-        return 0;
+    constexpr std::size_t kMinPerField = 6U;
+    // O(1) mathematical lower-bound short-circuit before touching any field
+    // budget or enum reflection: every field needs at least `,"":` (4 B) plus
+    // key bytes plus >= 2 B (e.g. `""` / `[]` / `{}`).
+    if constexpr (kN == 0U ||
+                  kN > (kBudgetCap - 2U) / kMinPerField ||
+                  2U + Names::packed_blob_bytes_ + kN * kMinPerField >
+                      kBudgetCap) {
+      return 0U;
+    } else {
+      constexpr bool kAllReq = rfl::internal::no_optionals_v<ProcessorsType>;
+      // Short-circuiting fold over cheap partial-specialized traits before
+      // expanding any per-field budget array or enum reflection.
+      constexpr bool kPreEligible =
+          ((!rfl::internal::is_extra_fields_v<std::remove_cvref_t<Fields>> &&
+            !direct::is_skip_v<std::remove_cvref_t<Fields>> &&
+            (_kFlatStr || kAllReq ||
+             parsing::is_required<const std::remove_cvref_t<Fields>*,
+                                  false>()) &&
+            budget_field_quick_v<Fields, _kFlatStr>) &&
+           ...);
+      if constexpr (!kPreEligible) {
+        return 0U;
+      } else {
+        for (std::size_t i = 0; i < kN; ++i) {
+          if (Names::meta_skip_write_[i] ||
+              !is_simple_json_key(Names::names_[i])) {
+            return 0U;
+          }
+        }
+        constexpr std::array<std::size_t, kN> field_bytes = {
+            (_kFlatStr
+                 ? direct_flat_str_field_fixed_bytes<Fields, ProcessorsType>()
+                 : direct_max_serialized_bytes<Fields, ProcessorsType>())...};
+        std::size_t total = 2U;
+        for (std::size_t i = 0; i < kN; ++i) {
+          if (field_bytes[i] == 0U) return 0U;
+          total += Names::names_[i].size() + 4U + field_bytes[i];
+          if (total > kBudgetCap) return 0U;
+        }
+        return total;
       }
-      if (!is_simple_json_key(Names::names_[i])) return 0;
-      total += Names::names_[i].size() + 4U + field_bytes[i];
     }
-    return total <= kBudgetCap ? total : 0U;
   }
   static constexpr std::size_t value = compute();
 };
@@ -245,10 +355,15 @@ consteval std::size_t direct_max_serialized_bytes() noexcept {
     return total <= 1024U ? total : 0U;
   } else if constexpr (direct::is_direct_write_struct_base_v<U,
                                                              ProcessorsType>) {
-    using CasePipeline = rfl::internal::direct_case_pipeline_t<ProcessorsType>;
-    using Names = rfl::internal::DirectFieldNames<U, CasePipeline>;
-    return struct_serialized_budget<direct::flattened_field_type_list_t<U>,
-                                    ProcessorsType, Names, false>::value;
+    // 1024 B budget cannot hold > 170 fields (even with 0-byte keys, 4+2 B/f).
+    if constexpr (rfl::internal::direct_flattened_field_count_v<U> > 170U) {
+      return 0U;
+    } else {
+      using CasePipeline = rfl::internal::direct_case_pipeline_t<ProcessorsType>;
+      using Names = rfl::internal::DirectFieldNames<U, CasePipeline>;
+      return struct_serialized_budget<direct::flattened_field_type_list_t<U>,
+                                      ProcessorsType, Names, false>::value;
+    }
   } else if constexpr (is_direct_nonempty_named_tuple_v<U, ProcessorsType>) {
     using M = NamedTupleLayoutMeta<U, ProcessorsType>;
     return struct_serialized_budget<typename M::FlatList, ProcessorsType,
@@ -406,6 +521,8 @@ struct DirectJsonFastWriters {
   RFL_ALWAYS_INLINE static char* write_bounded_tuple_elems(
       char* p, const U& _v, const bool _allow_inf_nan,
       std::index_sequence<_is...>) {
+    (void)_v;
+    (void)_allow_inf_nan;
     ((p = write_bounded_tuple_elem<_inline_f64, _inline_int, _is>(
           p, _v, _allow_inf_nan)),
      ...);
