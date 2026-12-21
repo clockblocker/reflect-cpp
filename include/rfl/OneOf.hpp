@@ -1,7 +1,7 @@
 #ifndef RFL_ONEOF_HPP_
 #define RFL_ONEOF_HPP_
 
-#include <sstream>
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,7 +20,21 @@ struct OneOf {
   /// @return The value if exactly one constraint passes, otherwise an error
   template <class T>
   static rfl::Result<T> validate(const T& _value) noexcept {
-    return validate_impl<T, C, Cs...>(_value, {});
+    std::vector<Error> errors;
+    if constexpr (sizeof...(Cs) > 0) {
+      errors.reserve(sizeof...(Cs));
+    }
+    const auto check = [&](rfl::Result<T> _res) {
+      if (!_res) {
+        errors.emplace_back(std::move(_res).error());
+      }
+    };
+    check(C::validate(_value));
+    (check(Cs::validate(_value)), ...);
+    if (errors.size() == sizeof...(Cs)) {
+      return _value;
+    }
+    return error(make_error_message(errors));
   }
 
   /// Converts the validator to a JSON schema type.
@@ -39,31 +53,15 @@ struct OneOf {
   /// @param _errors The list of errors from failed validations
   /// @return A formatted error message indicating the validation failure
   static std::string make_error_message(const std::vector<Error>& _errors) {
-    std::stringstream stream;
-    stream << "Expected exactly 1 out of " << sizeof...(Cs) + 1
-           << " validations to pass, but " << sizeof...(Cs) + 1 - _errors.size()
-           << " of them did. The following errors were generated: ";
+    std::string msg = "Expected exactly 1 out of " +
+                      std::to_string(sizeof...(Cs) + 1) +
+                      " validations to pass, but " +
+                      std::to_string(sizeof...(Cs) + 1 - _errors.size()) +
+                      " of them did. The following errors were generated: ";
     for (size_t i = 0; i < _errors.size(); ++i) {
-      stream << "\n" << i + 1 << ") " << _errors.at(i).what();
+      msg += "\n" + std::to_string(i + 1) + ") " + _errors.at(i).what();
     }
-    return stream.str();
-  }
-
-  template <class T, class Head, class... Tail>
-  static rfl::Result<T> validate_impl(const T& _value,
-                                      std::vector<Error> _errors) {
-    auto res = Head::validate(_value);
-    if (!res) {
-      _errors.emplace_back(std::move(res).error());
-    }
-    if constexpr (sizeof...(Tail) == 0) {
-      if (_errors.size() == sizeof...(Cs)) {
-        return _value;
-      }
-      return error(make_error_message(_errors));
-    } else {
-      return validate_impl<T, Tail...>(_value, std::move(_errors));
-    }
+    return msg;
   }
 };
 

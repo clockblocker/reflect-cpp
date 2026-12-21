@@ -1,7 +1,8 @@
 #ifndef RFL_ANYOF_HPP_
 #define RFL_ANYOF_HPP_
 
-#include <sstream>
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,10 +17,34 @@ template <class C, class... Cs>
 struct AnyOf {
   /// Validates that at least one constraint is satisfied.
   /// @param _value The value to validate
-  /// @return The value if at least one constraint passes, otherwise an error
+  /// @return The value if any constraint passes, otherwise an error
   template <class T>
   static rfl::Result<T> validate(const T& _value) noexcept {
-    return validate_impl<T, C, Cs...>(_value, {});
+    auto res = C::validate(_value);
+    if (res) {
+      return res;
+    }
+    std::vector<Error> errors;
+    if constexpr (sizeof...(Cs) == 0) {
+      errors.emplace_back(std::move(res).error());
+      return error(make_error_message(errors));
+    } else {
+      errors.reserve(sizeof...(Cs) + 1);
+      errors.emplace_back(std::move(res).error());
+      std::optional<rfl::Result<T>> matched;
+      const auto try_branch = [&](rfl::Result<T> _next) -> bool {
+        if (_next) {
+          matched.emplace(std::move(_next));
+          return true;
+        }
+        errors.emplace_back(std::move(_next).error());
+        return false;
+      };
+      if ((try_branch(Cs::validate(_value)) || ...)) {
+        return std::move(*matched);
+      }
+      return error(make_error_message(errors));
+    }
   }
 
   /// Converts the validator to a JSON schema type.
@@ -33,32 +58,17 @@ struct AnyOf {
   }
 
  private:
-  /// Creates an error message from a list of errors.
+  /// Creates a formatted error message from a list of validation errors.
   /// @param _errors The list of errors from failed validations
   /// @return A formatted error message
   static std::string make_error_message(const std::vector<Error>& _errors) {
-    std::stringstream stream;
-    stream << "Expected at least one of the following validations to pass, but "
-              "none of them did:";
+    std::string msg =
+        "Expected at least one of the following validations to pass, but "
+        "none of them did:";
     for (size_t i = 0; i < _errors.size(); ++i) {
-      stream << "\n" << i + 1 << ") " << _errors.at(i).what();
+      msg += "\n" + std::to_string(i + 1) + ") " + _errors.at(i).what();
     }
-    return stream.str();
-  }
-
-  template <class T, class Head, class... Tail>
-  static rfl::Result<T> validate_impl(const T& _value,
-                                      std::vector<Error> _errors) {
-    const auto handle_err = [&](Error&& _err) -> rfl::Result<T> {
-      _errors.push_back(std::forward<Error>(_err));
-      if constexpr (sizeof...(Tail) == 0) {
-        return error(make_error_message(_errors));
-      } else {
-        return validate_impl<T, Tail...>(
-            _value, std::forward<std::vector<Error>>(_errors));
-      }
-    };
-    return Head::validate(_value).or_else(handle_err);
+    return msg;
   }
 };
 
