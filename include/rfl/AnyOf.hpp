@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -14,6 +15,7 @@ namespace rfl {
 /// Requires that at least one of the constraints C and Cs be true.
 template <class C, class... Cs>
 struct AnyOf {
+  using Constraints = std::tuple<C, Cs...>;
   /// Validates that at least one constraint is satisfied.
   /// @param _value The value to validate
   /// @return The value if at least one constraint passes, otherwise an error

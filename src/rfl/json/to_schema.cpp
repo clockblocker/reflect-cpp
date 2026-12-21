@@ -150,18 +150,22 @@ std::string_view numeric_type_to_string(const parsing::schema::Type& _type) {
   });
 }
 
-std::size_t variant_num_to_size(const rfl::Variant<double, int>& _val) {
+std::size_t variant_num_to_size(
+    const parsing::schema::ValidationType::BoundValue& _val) {
   return _val.visit([](const auto _v) { return static_cast<std::size_t>(_v); });
 }
 
-JsonDomNode* make_num_limit(JsonDomDoc& _doc,
-                            const rfl::Variant<double, int>& _limit) {
+JsonDomNode* make_num_limit(
+    JsonDomDoc& _doc,
+    const parsing::schema::ValidationType::BoundValue& _limit) {
   return _limit.visit([&](const auto _v) -> JsonDomNode* {
     using T = std::remove_cvref_t<decltype(_v)>;
     if constexpr (std::is_same_v<T, double>) {
       return _doc.alloc_double(_v);
+    } else if constexpr (std::is_same_v<T, std::uint64_t>) {
+      return _doc.alloc_uint(_v);
     } else {
-      return _doc.alloc_int(static_cast<std::int64_t>(_v));
+      return _doc.alloc_int(_v);
     }
   });
 }
