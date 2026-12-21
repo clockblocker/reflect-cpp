@@ -19,6 +19,7 @@
 #include "../internal/always_inline.hpp"
 #include "../internal/cold.hpp"
 #include "../internal/default_if_missing_v.hpp"
+#include "../internal/doc_hooks_fwd.hpp"
 #include "../internal/exceptions.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_method_v.hpp"
@@ -88,20 +89,29 @@ concept CanEmitDefault =
 
 namespace rfl::parsing {
 
+/// Applies out-of-band `rfl::FieldDoc` (description / deprecation) to a field
+/// schema node without embedding long StringLiteral NTTPs in field types.
+inline void apply_field_doc(schema::Type* _schema, const FieldDoc& _doc) {
+  if (!_doc.deprecation_message.empty()) {
+    *_schema = schema::wrap_deprecated(
+        std::move(*_schema), std::string(_doc.deprecation_message),
+        _doc.description.empty()
+            ? std::nullopt
+            : std::optional<std::string>(_doc.description));
+  } else if (!_doc.description.empty()) {
+    *_schema = schema::wrap_description(std::move(*_schema),
+                                        std::string(_doc.description));
+  }
+}
+
 /// Applies out-of-band `rfl::FieldMeta` (description / deprecation) to a field
 /// schema node without embedding long StringLiteral NTTPs in field types.
 inline void apply_field_metadata(schema::Type* _schema,
                                  const FieldMeta& _meta) {
-  if (!_meta.deprecation_message.empty()) {
-    *_schema = schema::wrap_deprecated(
-        std::move(*_schema), std::string(_meta.deprecation_message),
-        _meta.description.empty()
-            ? std::nullopt
-            : std::optional<std::string>(_meta.description));
-  } else if (!_meta.description.empty()) {
-    *_schema = schema::wrap_description(std::move(*_schema),
-                                        std::string(_meta.description));
-  }
+  apply_field_doc(_schema,
+                  FieldDoc{.name = _meta.name,
+                           .description = _meta.description,
+                           .deprecation_message = _meta.deprecation_message});
 }
 
 template <class FieldErrorsType>
@@ -346,10 +356,11 @@ struct NamedTupleParser {
    * @param _raw_names Optional pre-processor field names for metadata lookup.
    * @return The schema type.
    */
-  template <typename View = void, class MetaTraits = void>
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions, View* _view = nullptr,
-      const std::span<const FieldMeta> _field_meta = {},
+  template <typename View = void, class MetaTraits = void,
+            class FlattenOwner = void, std::size_t _flatten_offset = 0>
+  static schema::Type to_schema_with_docs(
+      std::map<std::string, schema::Type>* _definitions, View* _view,
+      const internal::FieldDocLookup& _doc_lookup,
       const std::span<const std::string_view> _raw_names = {}) noexcept {
     SchemaType schema;
     if constexpr (!_no_field_names) {
@@ -372,10 +383,22 @@ struct NamedTupleParser {
     if constexpr (num_schema_fields > 0) {
       schema.types_.reserve(num_schema_fields);
     }
-    build_schema<View, MetaTraits>(_definitions, &schema, _view, _field_meta,
-                                   _raw_names,
-                                   std::make_integer_sequence<int, size_>());
+    build_schema<View, MetaTraits, FlattenOwner, _flatten_offset>(
+        _definitions, &schema, _view, _doc_lookup, _raw_names,
+        std::make_integer_sequence<int, size_>());
     return schema::Type{std::move(schema)};
+  }
+
+  template <typename View = void, class MetaTraits = void>
+  static schema::Type to_schema(
+      std::map<std::string, schema::Type>* _definitions, View* _view = nullptr,
+      const std::span<const FieldMeta> _field_meta = {},
+      const std::span<const std::string_view> _raw_names = {}) noexcept {
+    return to_schema_with_docs<View, MetaTraits, void, 0>(
+        _definitions, _view,
+        internal::FieldDocLookup{.legacy_meta = _field_meta,
+                                 .use_legacy_prose = true},
+        _raw_names);
   }
 
  private:
@@ -422,10 +445,11 @@ struct NamedTupleParser {
     }
   }
 
-  template <typename View, size_t _i, class MetaTraits = void>
+  template <typename View, size_t _i, class MetaTraits = void,
+            class FlattenOwner = void, std::size_t _flatten_offset = 0>
   static void add_field_to_schema(
       std::map<std::string, schema::Type>* _definitions, SchemaType* _schema,
-      View* _view, const std::span<const FieldMeta> _field_meta,
+      View* _view, const internal::FieldDocLookup& _doc_lookup,
       const std::span<const std::string_view> _raw_names) noexcept {
     using F = internal::nth_element_t<_i, FieldTypes...>;
     using U = std::remove_cvref_t<typename F::Type>;
@@ -470,13 +494,26 @@ struct NamedTupleParser {
           s = schema::wrap_default_val(std::move(s), std::move(def_val));
         }
       }
-      if (!_field_meta.empty()) {
+      constexpr bool kHasFlattenFallback =
+          !std::is_void_v<FlattenOwner> && _i >= _flatten_offset;
+      if (_doc_lookup.has_any_docs() || kHasFlattenFallback) {
+        using DocHooks = internal::DocSchemaHooks<
+            internal::explicit_doc_policy_t<ProcessorsType>>;
         const auto raw_name =
             _i < _raw_names.size() ? _raw_names[_i] : std::string_view{};
-        if (const auto meta =
-                internal::find_field_metadata(_field_meta, F::name(), raw_name);
-            meta.has_value()) {
-          apply_field_metadata(&s, *meta);
+        auto doc =
+            DocHooks::resolve_from_lookup(_doc_lookup, F::name(), raw_name);
+        if constexpr (kHasFlattenFallback) {
+          if (!doc.has_value() || doc->description.empty() ||
+              doc->deprecation_message.empty()) {
+            const auto sub_doc = DocHooks::template resolve_flattened_doc<
+                FlattenOwner, _i - _flatten_offset>(F::name(), raw_name);
+            doc = DocHooks::merge_fallback(doc, sub_doc);
+          }
+        }
+        if (doc.has_value() &&
+            (!doc->description.empty() || !doc->deprecation_message.empty())) {
+          apply_field_doc(&s, *doc);
         }
       }
       if constexpr (_no_field_names) {
@@ -494,19 +531,20 @@ struct NamedTupleParser {
     (add_field_to_object<_is, MetaTraits>(_w, _tup, _ptr), ...);
   }
 
-  template <typename View, class MetaTraits, int... _is>
+  template <typename View, class MetaTraits, class FlattenOwner,
+            std::size_t _flatten_offset, int... _is>
   static void build_schema(std::map<std::string, schema::Type>* _definitions,
                            SchemaType* _schema, View* _view,
-                           const std::span<const FieldMeta> _field_meta,
+                           const internal::FieldDocLookup& _doc_lookup,
                            const std::span<const std::string_view> _raw_names,
                            std::integer_sequence<int, _is...>) noexcept {
     static_cast<void>(_definitions);
     static_cast<void>(_schema);
     static_cast<void>(_view);
-    static_cast<void>(_field_meta);
+    static_cast<void>(_doc_lookup);
     static_cast<void>(_raw_names);
-    (add_field_to_schema<View, _is, MetaTraits>(_definitions, _schema, _view,
-                                                _field_meta, _raw_names),
+    (add_field_to_schema<View, _is, MetaTraits, FlattenOwner, _flatten_offset>(
+         _definitions, _schema, _view, _doc_lookup, _raw_names),
      ...);
 
     if constexpr (NamedTupleType::pos_extra_fields() != -1) {

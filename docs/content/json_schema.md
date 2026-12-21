@@ -437,6 +437,51 @@ struct rfl::Metadata<BackendEntry> {
 
 - **Name matching:** Each `rfl::FieldMeta::name` is matched against the processed wire field name first (for example, `firstName` under `rfl::SnakeCaseToCamelCase`), falling back to the pre-processor field name (the C++ member name or explicit `rfl::Rename` name). Entries that set wire traits (`rename`, `default_if_missing`, `skip_read`, `skip_write`) must match the pre-processor field name.
 - **Documentation-only entries vs wire traits:** Documentation-only entries (including out-of-line runtime `fields()`) keep field names out of C++ template signatures and silently ignore unmatched names; `constexpr` entries with wire traits are checked at compile time.
-- **`rfl::Flatten`:** `rfl::Metadata<Inner>` attaches to `Inner`'s own schema definition (`$defs/Inner`) and serialization. When `Inner` is flattened into `Outer` via `rfl::Flatten<Inner>`, flattened fields are looked up on `rfl::Metadata<Outer>`, not on `rfl::Metadata<Inner>`.
+- **`rfl::Flatten`:** `rfl::Metadata<Inner>` attaches to `Inner`'s own schema definition (`$defs/Inner`) and serialization. When `Inner` is flattened into `Outer` via `rfl::Flatten<Inner>`, documentation on `Outer` takes precedence and falls back to `Inner`'s documentation under explicit documentation policies (`rfl::CatalogDocs<Catalog>`, `rfl::CatalogDocsOnly<Catalog>`, `rfl::MetadataDocs`) when `Outer` does not document a flattened field.
 - **Enums:** `rfl::Metadata<MyEnum>` is ignored for enums. Use [`rfl::EnumNames`](../enums/) for wire names and [`rfl::config::enum_descriptions`](../enum_descriptions/) for enum descriptions.
 - **`rfl::TaggedUnion`:** Specializing `rfl::Metadata<Alternative>` on a tagged-union alternative struct is picked up automatically (while keeping the tagged-union discriminator field required).
+
+## Separating wire traits and documentation (`rfl::WireMetadata` and `rfl::Documentation`)
+
+When a project wants prose edits to regenerate schemas or catalogs **without recompiling runtime codec translation units**, split wire-affecting traits from exporter-only descriptions using two independently includable headers (keeping `<rfl/SchemaName.hpp>` optional):
+
+1. **DTO header (`<rfl/WireMetadata.hpp>`):** minimal header (`<cstddef>`, `<span>`, `<string_view>`, `<type_traits>` only). Specialize `rfl::WireMetadata<T>` alongside `T` for compile-time `rename`, `default_if_missing`, `skip_read`, and `skip_write`. Wire traits apply consistently across JSON (direct and DOM), `rfl::Generic`, projections (`Partial`, `Required`, `Readonly`, `Pick`, `Omit`, `Extend`), and schemas.
+2. **Exporter-only header/TU (`<rfl/Documentation.hpp>`):** opt-in header (never transitively pulled by `<rfl.hpp>` or runtime JSON parsers). Specialize `rfl::Documentation<T, MyCatalog>` or define concise `MyCatalog::doc<T>` entries using `rfl::doc(...)`, `rfl::checked_doc<T>(...)`, or out-of-line `rfl::doc_provider(&fn)` returning `rfl::DocView`. Opt in explicitly at schema call sites with `rfl::CatalogDocs<MyCatalog>`, `rfl::CatalogDocsOnly<MyCatalog>`, `rfl::MetadataDocs`, or `rfl::NoDocs`.
+
+```cpp
+// my_dto.hpp — included by runtime codecs and exporters alike
+#include <rfl/WireMetadata.hpp>
+
+struct AudioTracks {
+  bool track1 = true;
+  bool track2 = false;
+};
+
+template <>
+struct rfl::WireMetadata<AudioTracks> {
+  static constexpr rfl::FieldWireMeta fields[] = {
+      {.name = "track1", .rename = "1"},
+      {.name = "track2", .rename = "2"},
+  };
+};
+```
+
+```cpp
+// my_docs.hpp — included ONLY by exporter / documentation TUs
+#include <rfl/Documentation.hpp>
+#include "my_dto.hpp"
+
+struct MyCatalog {};
+
+template <>
+struct rfl::Documentation<AudioTracks, MyCatalog> {
+  static constexpr std::string_view description = "Per-track routing flags.";
+  static constexpr rfl::FieldDoc fields[] = {
+      {.name = "track1", .description = "Audio track 1 enabled."},
+      {.name = "track2", .description = "Audio track 2 enabled."},
+  };
+};
+```
+
+- **ODR safety & zero runtime leakage:** Runtime TUs never include `<rfl/Documentation.hpp>` or `my_docs.hpp`, and runtime parser headers bridge to `<rfl/Documentation.hpp>` through a forward-only hook without including it. Exporter TUs pass `rfl::CatalogDocs<MyCatalog>` (or `rfl::CatalogDocsOnly<MyCatalog>`), instantiating distinct template specializations and requiring `MyCatalog` to be complete at the point of use.
+- **Public documentation & wire-metadata queries:** `rfl::wire_metadata<T>()`, `rfl::wire_struct_default_if_missing_v<T>`, `rfl::field_docs<T, Policy>()`, `rfl::constexpr_field_docs<T, Policy>()`, `rfl::constexpr_field_doc<T, Policy>(index, wire_name, raw_name)`, `rfl::struct_doc<T, Policy>()`, `rfl::constexpr_struct_description<T, Policy>()`, `rfl::find_field_doc(...)`, `rfl::validate_field_docs<T, Policy>()`, `rfl::field_docs_are_valid_v<T, Policy>`, and `rfl::find_invalid_field_doc<T, Policy>()`.
