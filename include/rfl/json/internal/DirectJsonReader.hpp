@@ -879,10 +879,15 @@ struct DirectJsonReader {
           slots{};
       for (std::size_t i = 0U; i < kN; ++i) {
         if (i > 0U) {
-          p = skip_ws_fast(p, _end);
-          if (p >= _end || *p != ',') [[unlikely]]
-            return nullptr;
-          p = skip_ws_fast(p + 1, _end);
+          if (static_cast<std::size_t>(_end - p) >= 2U && p[0] == ',' &&
+              static_cast<unsigned char>(p[1]) > 0x20U) [[likely]] {
+            ++p;
+          } else {
+            p = skip_ws_fast(p, _end);
+            if (p >= _end || *p != ',') [[unlikely]]
+              return nullptr;
+            p = skip_ws_fast(p + 1, _end);
+          }
         }
         if constexpr (_inplace) {
           if constexpr (direct::is_rfl_array_v<ArrT>) {
@@ -896,9 +901,12 @@ struct DirectJsonReader {
         if (!p) [[unlikely]]
           return nullptr;
       }
-      p = skip_ws_fast(p, _end);
-      if (p >= _end || *p != ']') [[unlikely]]
-        return nullptr;
+      if (p < _end && *p == ']') [[likely]] {
+      } else {
+        p = skip_ws_fast(p, _end);
+        if (p >= _end || *p != ']') [[unlikely]]
+          return nullptr;
+      }
       if constexpr (!_inplace) {
         [&]<std::size_t... _is>(std::index_sequence<_is...>) {
           if constexpr (direct::is_rfl_array_v<ArrT>) {
@@ -1614,9 +1622,15 @@ struct DirectJsonReader {
     }();
     auto next = [&]<std::size_t I>() {
       if constexpr (I != 0) {
-        if (p >= _end || *p != ',') [[unlikely]]
-          return false;
-        p = skip_ws_fast(p + 1, _end);
+        if (static_cast<std::size_t>(_end - p) >= 2U && p[0] == ',' &&
+            static_cast<unsigned char>(p[1]) > 0x20U) [[likely]] {
+          ++p;
+        } else {
+          p = skip_ws_fast(p, _end);
+          if (p >= _end || *p != ',') [[unlikely]]
+            return false;
+          p = skip_ws_fast(p + 1, _end);
+        }
       }
       if (p >= _end || *p == ']') [[unlikely]]
         return false;
@@ -1627,15 +1641,19 @@ struct DirectJsonReader {
         p = read_val_opt(p, _end, field, _depth);
       if (!p) [[unlikely]]
         return false;
-      p = skip_ws_fast(p, _end);
       return true;
     };
     constexpr auto size = rfl::internal::direct_flattened_field_count_v<S>;
     const bool ok = [&]<std::size_t... Is>(std::index_sequence<Is...>) {
       return (next.template operator()<Is>() && ...);
     }(std::make_index_sequence<size>{});
-    if (!ok || p >= _end || *p != ']') [[unlikely]]
+    if (!ok) [[unlikely]]
       return nullptr;
+    if (p >= _end || *p != ']') {
+      p = skip_ws_fast(p, _end);
+      if (p >= _end || *p != ']') [[unlikely]]
+        return nullptr;
+    }
     if constexpr (!_inplace) {
       _target.emplace(direct::reconstruct_from_slots<S, 0>(fields));
     }
