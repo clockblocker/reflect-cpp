@@ -455,29 +455,36 @@ RFL_ALWAYS_INLINE char* write_f64_raw(char* _buf, const double _v) noexcept {
 // SWAR 8-Digit / 4-Digit Integer & Full-Range Eisel-Lemire Double Scanners
 // ============================================================================
 
-RFL_ALWAYS_INLINE bool is_8_digits_swar(const std::uint64_t _w) noexcept {
-  return (((_w & 0xF0F0F0F0F0F0F0F0ULL) |
-           (((_w + 0x0606060606060606ULL) & 0xF0F0F0F0F0F0F0F0ULL) >> 4)) ==
-          0x3333333333333333ULL);
-}
-
-RFL_ALWAYS_INLINE std::uint32_t parse_8_digits_swar(std::uint64_t _w) noexcept {
-  _w -= 0x3030303030303030ULL;
-  _w = (_w * 10ULL + (_w >> 8)) & 0x00FF00FF00FF00FFULL;
-  _w = (_w * 100ULL + (_w >> 16)) & 0x0000FFFF0000FFFFULL;
-  return static_cast<std::uint32_t>((_w * 10000ULL + (_w >> 32)) &
+RFL_ALWAYS_INLINE std::uint32_t parse_8_digits_swar_vals(
+    std::uint64_t _a) noexcept {
+  _a = (_a * 10ULL + (_a >> 8)) & 0x00FF00FF00FF00FFULL;
+  _a = (_a * 100ULL + (_a >> 16)) & 0x0000FFFF0000FFFFULL;
+  return static_cast<std::uint32_t>((_a * 10000ULL + (_a >> 32)) &
                                     0xFFFFFFFFULL);
 }
 
+RFL_ALWAYS_INLINE bool is_8_digits_swar(const std::uint64_t _w) noexcept {
+  const std::uint64_t a = _w ^ 0x3030303030303030ULL;
+  return ((a | (a + 0x0606060606060606ULL)) & 0xF0F0F0F0F0F0F0F0ULL) == 0ULL;
+}
+
+RFL_ALWAYS_INLINE std::uint32_t parse_8_digits_swar(std::uint64_t _w) noexcept {
+  return parse_8_digits_swar_vals(_w ^ 0x3030303030303030ULL);
+}
+
+RFL_ALWAYS_INLINE std::uint32_t parse_4_digits_swar_vals(
+    std::uint32_t _a) noexcept {
+  _a = (_a * 10U + (_a >> 8)) & 0x00FF00FFU;
+  return (_a * 100U + (_a >> 16)) & 0xFFFFU;
+}
+
 RFL_ALWAYS_INLINE bool is_4_digits_swar(const std::uint32_t _w) noexcept {
-  return (((_w & 0xF0F0F0F0U) | (((_w + 0x06060606U) & 0xF0F0F0F0U) >> 4)) ==
-          0x33333333U);
+  const std::uint32_t a = _w ^ 0x30303030U;
+  return ((a | (a + 0x06060606U)) & 0xF0F0F0F0U) == 0U;
 }
 
 RFL_ALWAYS_INLINE std::uint32_t parse_4_digits_swar(std::uint32_t _w) noexcept {
-  _w -= 0x30303030U;
-  _w = (_w * 10U + (_w >> 8)) & 0x00FF00FFU;
-  return (_w * 100U + (_w >> 16)) & 0xFFFFU;
+  return parse_4_digits_swar_vals(_w ^ 0x30303030U);
 }
 
 /// Unified SWAR signed/unsigned decimal integer scanner (strict RFC 8259
@@ -739,19 +746,96 @@ RFL_ALWAYS_INLINE const char* scan_f64_fast(
         ++p;
       }
     }
+    bool frac_done = false;
     if constexpr (std::endian::native == std::endian::little) {
-      if (sig_digits <= 11 && static_cast<std::size_t>(_end - p) >= 8) {
+      if (sig_digits <= 11 && static_cast<std::size_t>(_end - p) >= 8U) {
         std::uint64_t w;
         std::memcpy(&w, p, 8);
-        if (is_8_digits_swar(w)) {
-          const std::uint32_t v8 = parse_8_digits_swar(w);
-          mant = mant * 100000000ULL + v8;
+        const std::uint64_t a = w ^ 0x3030303030303030ULL;
+        const std::uint64_t nd =
+            (a | (a + 0x0606060606060606ULL)) & 0xF0F0F0F0F0F0F0F0ULL;
+        if (nd == 0ULL) {
+          mant = mant * 100000000ULL + parse_8_digits_swar_vals(a);
           sig_digits += 8;
           exp10 -= 8;
           p += 8;
+          if (static_cast<std::size_t>(_end - p) >= 8U) [[likely]] {
+            std::memcpy(&w, p, 8);
+            const std::uint64_t a2 = w ^ 0x3030303030303030ULL;
+            const std::uint64_t nd2 =
+                (a2 | (a2 + 0x0606060606060606ULL)) & 0xF0F0F0F0F0F0F0F0ULL;
+            if (nd2 == 0ULL) [[unlikely]] {
+              if (sig_digits <= 11) {
+                mant = mant * 100000000ULL + parse_8_digits_swar_vals(a2);
+                sig_digits += 8;
+                exp10 -= 8;
+                p += 8;
+              }
+            } else {
+              if ((nd2 & 0xFFFFFFFFULL) == 0ULL && sig_digits <= 15) [[likely]] {
+                mant = mant * 10000ULL +
+                       parse_4_digits_swar_vals(static_cast<std::uint32_t>(a2));
+                sig_digits += 4;
+                exp10 -= 4;
+                p += 4;
+                std::uint32_t rem4 = static_cast<std::uint32_t>(a2 >> 32);
+                std::uint32_t nd_hi = static_cast<std::uint32_t>(nd2 >> 32);
+                if (sig_digits <= 16) [[likely]] {
+                  if ((nd_hi & 0xFFU) == 0U) {
+                    mant = mant * 10ULL + (rem4 & 0xFFU);
+                    ++sig_digits;
+                    --exp10;
+                    ++p;
+                    if ((nd_hi & 0xFF00U) == 0U) {
+                      mant = mant * 10ULL + ((rem4 >> 8) & 0xFFU);
+                      ++sig_digits;
+                      --exp10;
+                      ++p;
+                      if ((nd_hi & 0xFF0000U) == 0U) {
+                        mant = mant * 10ULL + ((rem4 >> 16) & 0xFFU);
+                        ++sig_digits;
+                        --exp10;
+                        ++p;
+                      }
+                    }
+                  }
+                  frac_done = true;
+                }
+              }
+            }
+          }
+        } else {
+          std::uint32_t rem4 = static_cast<std::uint32_t>(a);
+          std::uint32_t nd4 = static_cast<std::uint32_t>(nd);
+          if (nd4 == 0U) {
+            mant = mant * 10000ULL + parse_4_digits_swar_vals(rem4);
+            sig_digits += 4;
+            exp10 -= 4;
+            p += 4;
+            rem4 = static_cast<std::uint32_t>(a >> 32);
+            nd4 = static_cast<std::uint32_t>(nd >> 32);
+          }
+          if ((nd4 & 0xFFU) == 0U) {
+            mant = mant * 10ULL + (rem4 & 0xFFU);
+            ++sig_digits;
+            --exp10;
+            ++p;
+            if ((nd4 & 0xFF00U) == 0U) {
+              mant = mant * 10ULL + ((rem4 >> 8) & 0xFFU);
+              ++sig_digits;
+              --exp10;
+              ++p;
+              if ((nd4 & 0xFF0000U) == 0U) {
+                mant = mant * 10ULL + ((rem4 >> 16) & 0xFFU);
+                ++sig_digits;
+                --exp10;
+                ++p;
+              }
+            }
+          }
+          frac_done = true;
         }
-      }
-      if (sig_digits <= 15 && static_cast<std::size_t>(_end - p) >= 4) {
+      } else if (sig_digits <= 15 && static_cast<std::size_t>(_end - p) >= 4U) {
         std::uint32_t w4;
         std::memcpy(&w4, p, 4);
         if (is_4_digits_swar(w4)) {
@@ -762,18 +846,20 @@ RFL_ALWAYS_INLINE const char* scan_f64_fast(
         }
       }
     }
-    while (p < _end) {
-      const unsigned d =
-          static_cast<unsigned>(static_cast<unsigned char>(*p) - '0');
-      if (d > 9U) break;
-      if (sig_digits < 19) [[likely]] {
-        mant = mant * 10ULL + d;
-        if (mant != 0ULL) ++sig_digits;
-        --exp10;
-      } else {
-        if (d != 0U) truncated = true;
+    if (!frac_done) {
+      while (p < _end) {
+        const unsigned d =
+            static_cast<unsigned>(static_cast<unsigned char>(*p) - '0');
+        if (d > 9U) break;
+        if (sig_digits < 19) [[likely]] {
+          mant = mant * 10ULL + d;
+          if (mant != 0ULL) ++sig_digits;
+          --exp10;
+        } else {
+          if (d != 0U) truncated = true;
+        }
+        ++p;
       }
-      ++p;
     }
   }
 

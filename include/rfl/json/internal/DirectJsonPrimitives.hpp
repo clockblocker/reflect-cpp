@@ -256,7 +256,7 @@ RFL_ALWAYS_INLINE const char* finish_scan_f64(const char* const _p,
   if (!_res) [[unlikely]] {
     return finish_scan_f64_fail_cold(_p, _end, _oor, _out);
   }
-  if (_out == 0.0 && (_res - _p) == 2) [[unlikely]]
+  if ((_res - _p) == 2 && _out == 0.0) [[unlikely]]
     _out = 0.0;
   return _res;
 }

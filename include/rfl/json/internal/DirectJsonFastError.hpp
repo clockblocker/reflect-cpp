@@ -254,25 +254,43 @@ RFL_ALWAYS_INLINE const char* read_geojson_pair_vector(
   if (_vec.capacity() == 0) {
     _vec.reserve(estimate_small_vec_init_cap(p, _end, '[', ']', 6U, 128U));
   }
+  if (p >= _end || *p != '[') [[unlikely]] {
+    return nullptr;
+  }
+  ++p;
   for (;;) {
-    if (p >= _end || *p != '[') [[unlikely]] {
-      return nullptr;
+    if (p < _end && static_cast<unsigned char>(*p) <= 0x20U) [[unlikely]] {
+      p = skip_ws_slow(p, _end);
     }
-    p = skip_ws_fast(p + 1, _end);
     double d0 = 0.0;
     p = scan_f64_fast(p, _end, d0);
     if (!p) [[unlikely]] {
       return nullptr;
     }
-    p = skip_ws_fast(p, _end);
-    if (p >= _end || *p != ',') [[unlikely]] {
-      return nullptr;
+    if (static_cast<std::size_t>(_end - p) >= 2U && p[0] == ',' &&
+        static_cast<unsigned char>(p[1]) > 0x20U) [[likely]] {
+      ++p;
+    } else {
+      p = skip_ws_fast(p, _end);
+      if (p >= _end || *p != ',') [[unlikely]] {
+        return nullptr;
+      }
+      p = skip_ws_fast(p + 1, _end);
     }
-    p = skip_ws_fast(p + 1, _end);
     double d1 = 0.0;
     p = scan_f64_fast(p, _end, d1);
     if (!p) [[unlikely]] {
       return nullptr;
+    }
+    if (static_cast<std::size_t>(_end - p) >= 3U && p[0] == ']' &&
+        p[1] == ',' && p[2] == '[') [[likely]] {
+      p += 3;
+      if constexpr (std::is_same_v<E, std::array<double, 2>>) {
+        _vec.push_back(std::array<double, 2>{d0, d1});
+      } else {
+        _vec.emplace_back(d0, d1);
+      }
+      continue;
     }
     p = skip_ws_fast(p, _end);
     if (p >= _end || *p != ']') [[unlikely]] {
@@ -287,6 +305,10 @@ RFL_ALWAYS_INLINE const char* read_geojson_pair_vector(
     p = skip_ws_fast(p, _end);
     if (p < _end && *p == ',') [[likely]] {
       p = skip_ws_fast(p + 1, _end);
+      if (p >= _end || *p != '[') [[unlikely]] {
+        return nullptr;
+      }
+      ++p;
       continue;
     }
     if (p < _end && *p == ']') return p + 1;
