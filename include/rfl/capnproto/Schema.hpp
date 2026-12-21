@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "../Ref.hpp"
+#include "Reader.hpp"
 #include "SchemaImpl.hpp"
 
 namespace rfl::capnproto {
@@ -20,8 +21,8 @@ class Schema {
   static Result<Schema<T>> from_string(const std::string& _str) noexcept {
     try {
       return Schema<T>(_str);
-    } catch (std::exception& e) {
-      return error(e.what());
+    } catch (...) {
+      return error(Reader::current_exception_to_error());
     }
   }
 
