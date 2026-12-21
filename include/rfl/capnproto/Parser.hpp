@@ -71,11 +71,11 @@ struct Parser<capnproto::Reader, capnproto::Writer, Generic, ProcessorsType> {
                   "Generics are unsupported in Cap'n Proto.");
   }
 
-  template <class T>
-  static schema::Type to_schema(T*) {
+  template <class T, class SchemaType = schema::Type>
+  static SchemaType to_schema(T*) {
     static_assert(always_false_v<T>,
                   "Generics are unsupported in Cap'n Proto.");
-    return schema::Type{};
+    return SchemaType{};
   }
 };
 
@@ -107,11 +107,11 @@ struct Parser<capnproto::Reader, capnproto::Writer,
                   "rfl::Skip is unsupported in Cap'n Proto.");
   }
 
-  template <class U>
-  static schema::Type to_schema(U* /*_definitions*/) {
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType to_schema(U* /*_definitions*/) {
     static_assert(always_false_v<U>,
                   "rfl::Skip is unsupported in Cap'n Proto.");
-    return schema::Type{};
+    return SchemaType{};
   }
 };
 

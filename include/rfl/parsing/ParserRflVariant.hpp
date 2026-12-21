@@ -15,7 +15,7 @@
 #include "Parent.hpp"
 #include "Parser_base.hpp"
 #include "VariantAlternativeWrapper.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "schemaful/VariantReader.hpp"
@@ -184,8 +184,9 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     if constexpr (internal::all_fields_v<AlternativeTypes...>) {
       return FieldVariantParser<R, W, ProcessorsType,
                                 AlternativeTypes...>::to_schema(_definitions);
@@ -201,8 +202,8 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
           _definitions);
 
     } else {
-      return schema::Type{schema::Type::AnyOf{
-          .types_ = std::vector<schema::Type>(
+      return SchemaType{typename SchemaType::AnyOf{
+          .types_ = std::vector<SchemaType>(
               {one_field_to_type<AlternativeTypes>(_definitions)...}),
           .mutually_exclusive_ =
               internal::variants_as_one_of_v<ProcessorsType>}};
@@ -210,9 +211,9 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
   }
 
  private:
-  template <class AltType>
-  static schema::Type one_field_to_type(
-      std::map<std::string, schema::Type>* _definitions) noexcept {
+  template <class AltType, class SchemaType = schema::Type>
+  static SchemaType one_field_to_type(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) noexcept {
     return Parser<R, W, std::remove_cvref_t<AltType>,
                   ProcessorsType>::to_schema(_definitions);
   }
