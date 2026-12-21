@@ -104,3 +104,27 @@ rfl::Result<Person> Person::from_msgpack(const InputVarType& _obj) {
 ```
 
 This will force the compiler to only compile the msgpack parsing when the source file is compiled.
+
+## Zero-DOM JSON ↔ MessagePack transcode bridge
+
+If you only need to bridge MessagePack payloads with reflect-cpp's JSON codec (for example, a server that speaks both JSON and MessagePack over WebSockets without linking `msgpack-c` or instantiating a second typed reflection codec), include the standalone header `<rfl/msgpack/transcode.hpp>`:
+
+```cpp
+#include <rfl/msgpack/transcode.hpp>
+
+// Works with REFLECTCPP_MSGPACK=OFF (no msgpack-c dependency).
+const rfl::Result<std::string> mp =
+    rfl::msgpack::native::from_json_to_string(R"({"id":18446744073709551615,"ratio":1.0})");
+
+const rfl::Result<std::string> json =
+    rfl::msgpack::native::to_json_string(*mp);
+```
+
+`from_json_to_bytes(...)` and `to_json_string(std::span<const std::byte>, ...)` are also provided for byte-oriented buffers.
+
+Key properties:
+
+- **Zero `msgpack-c` dependency:** Builds with `REFLECTCPP_MSGPACK=OFF` using only reflect-cpp's built-in JSON support (`REFLECTCPP_JSON=ON`).
+- **Lossless numeric fidelity:** Preserves full `int64_t` (`INT64_MIN`) and `uint64_t` (`UINT64_MAX`) ranges and retains `.0` on integral IEEE-754 floating-point values.
+- **Strict RFC 8259 & RFC 3629 validation:** Enforces valid UTF-8, bounded container depth (default `128`, clamped to `[1, 1024]`), string-only map keys, finite floats, and rejects `bin`, `ext`, reserved `0xc1`, and trailing bytes by default.
+- **Optional `msgpackr` compatibility:** Pass `TranscodeWriteOptions{.msgpackr_records = true}` or `TranscodeReadOptions{.allow_msgpackr_records = true, .allow_msgpackr_undefined = true}` to opt in to `msgpackr` record extensions and JavaScript `undefined` semantics (omitted in objects, `null` at root or in arrays).
