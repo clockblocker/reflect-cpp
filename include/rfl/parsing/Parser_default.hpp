@@ -868,8 +868,8 @@ struct Parser {
   static schema::Type make_reference(
       std::map<std::string, schema::Type>* _definitions) {
     using Type = schema::Type;
-    const auto name = make_type_name<U>();
-    const auto& key = definition_key<U>(name);
+    const auto name = make_type_name<U, ProcessorsType>();
+    const auto& key = definition_key<U, ProcessorsType>(name);
 
     if (_definitions->find(key) == _definitions->end()) {
       (*_definitions)[key] =
