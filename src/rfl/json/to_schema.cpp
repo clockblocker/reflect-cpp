@@ -289,9 +289,13 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
 
     } else if constexpr (std::is_same<T, Type::Object>()) {
       auto properties = rfl::Object<schema::Type>();
+      properties.reserve(_t.types_.size());
       auto required = std::vector<std::string>();
+      if (!_no_required) {
+        required.reserve(_t.types_.size());
+      }
       for (const auto& [k, v] : _t.types_) {
-        properties[k] = type_to_json_schema_type(v, _no_required);
+        properties.insert(k, type_to_json_schema_type(v, _no_required));
         if (!is_optional(v) && !_no_required) {
           required.push_back(k);
         }
@@ -312,10 +316,11 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
             }
           },
           _t.additional_properties_);
-      return schema::Type{.value = schema::Type::Object{
-                              .properties = properties,
-                              .required = required,
-                              .additionalProperties = additional_properties}};
+      return schema::Type{
+          .value = schema::Type::Object{
+              .properties = std::move(properties),
+              .required = std::move(required),
+              .additionalProperties = std::move(additional_properties)}};
 
     } else if constexpr (std::is_same<T, Type::Optional>()) {
       return schema::Type{
