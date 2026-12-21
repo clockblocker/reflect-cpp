@@ -60,6 +60,7 @@
   {{< card link="named_tuple" title="rfl::NamedTuple" icon="book-open" subtitle="For structural typing.">}}
   {{< card link="rfl_tuple" title="rfl::Tuple" icon="book-open" subtitle="An alternative to std::tuple that compiles more quickly.">}}
   {{< card link="to_view" title="rfl::to_view" icon="book-open" subtitle="For accessing fields of a struct by index or name.">}}
+  {{< card link="members" title="rfl::members" icon="book-open" subtitle="Lightweight direct C++ aggregate member count, names, and reference traversal without NamedTuple.">}}
 {{< /cards >}}
 
 ## Advanced topics
