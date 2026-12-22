@@ -63,6 +63,27 @@ Note that `std::cout` is also an ostream, so this works as well:
 rfl::toml::write(person, std::cout) << std::endl;
 ```
 
+## Native date and time values
+
+C++20 `<chrono>` calendar types map directly to native TOML date and time nodes while remaining portable to JSON, YAML, and `rfl::Generic`:
+
+- `std::chrono::year_month_day` → native TOML Local Date (`1987-04-19`)
+- `std::chrono::hh_mm_ss<Duration>` → native TOML Local Time (`08:30:00`)
+- `std::chrono::local_time<Duration>` → native TOML Local Date-Time (`1987-04-19T08:30:15`)
+- `std::chrono::system_clock::time_point` (`std::chrono::sys_time<Duration>`) → ISO 8601 string by default, or native TOML Offset Date-Time (`1987-04-19T08:30:15Z`) when passing `rfl::NativeTimePoints`
+
+```cpp
+struct Event {
+    std::chrono::year_month_day day;
+    std::chrono::hh_mm_ss<std::chrono::seconds> start;
+    std::chrono::local_time<std::chrono::seconds> local_at;
+    std::chrono::system_clock::time_point utc_at;
+};
+
+const auto toml_str = rfl::toml::write<rfl::NativeTimePoints>(event);
+const auto parsed = rfl::toml::read<Event, rfl::NativeTimePoints>(toml_str);
+```
+
 ## Custom constructors
 
 One of the great things about C++ is that it gives you control over

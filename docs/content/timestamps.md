@@ -1,4 +1,4 @@
-# `rfl::Timestamp`, `std::chrono::system_clock::time_point`, and `std::chrono::duration`
+# `rfl::Timestamp`, C++20 `<chrono>` date/time types, and `std::chrono::duration`
 
 ## `rfl::Timestamp`
 
@@ -78,7 +78,25 @@ On read, the following formats are accepted:
 
 Timezone offsets are converted to UTC on read. The write path always outputs UTC with the `Z` suffix.
 
-Only `std::chrono::system_clock::time_point` is supported — other clocks like `steady_clock` do not represent calendar time and cannot be serialized as ISO 8601.
+Only `std::chrono::system_clock::time_point` is supported for UTC instants — other clocks like `steady_clock` do not represent calendar time and cannot be serialized as ISO 8601.
+
+In TOML, `std::chrono::system_clock::time_point` serializes as a string by default for backwards compatibility. Pass the `rfl::NativeTimePoints` processor to read and write native TOML offset date-time values instead.
+
+## `std::chrono::year_month_day`, `std::chrono::hh_mm_ss`, and `std::chrono::local_time`
+
+C++20 calendar and local time types are supported across formats without tying structs to a format-specific library:
+
+- `std::chrono::year_month_day` — serializes as an RFC 3339 date string (`"1987-04-19"`) in JSON/YAML/Generic/etc., and as a native TOML Local Date (`1987-04-19`) in TOML.
+- `std::chrono::hh_mm_ss<Duration>` — serializes as an RFC 3339 time string (`"08:30:15.5"`) in JSON/YAML/Generic/etc., and as a native TOML Local Time (`08:30:15.5`) in TOML.
+- `std::chrono::local_time<Duration>` — serializes as an RFC 3339 local date-time string (`"1987-04-19T08:30:15.5"`, without timezone offset) in JSON/YAML/Generic/etc., and as a native TOML Local Date-Time (`1987-04-19T08:30:15.5`) in TOML.
+
+```cpp
+struct Event {
+  std::chrono::year_month_day day;
+  std::chrono::hh_mm_ss<std::chrono::seconds> start;
+  std::chrono::local_time<std::chrono::seconds> local_at;
+};
+```
 
 ## `std::chrono::duration`
 

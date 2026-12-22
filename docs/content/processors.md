@@ -41,6 +41,7 @@ reflect-cpp currently supports the following processors:
 - `rfl::DurationsAsCount`
 - `rfl::EnumNamesOnly`
 - `rfl::FailFast`
+- `rfl::NativeTimePoints`
 - `rfl::NoExtraFields`
 - `rfl::NoFieldNames`
 - `rfl::NoOptionals`
@@ -334,6 +335,19 @@ The resulting JSON string looks like this:
 
 ```json
 {"timeout":1500}
+```
+
+### `rfl::NativeTimePoints`
+
+By default, `std::chrono::system_clock::time_point` (and `std::chrono::sys_time<Duration>`) is serialized as an ISO 8601 string in all formats, including TOML. Passing `rfl::NativeTimePoints` instructs TOML to write and read native TOML Offset Date-Time values instead (other formats ignore this processor):
+
+```cpp
+struct Event {
+  std::chrono::system_clock::time_point created_at;
+};
+
+const auto toml_str = rfl::toml::write<rfl::NativeTimePoints>(event);
+const auto res = rfl::toml::read<Event, rfl::NativeTimePoints>(toml_str);
 ```
 
 ### `rfl::EnumNamesOnly`
