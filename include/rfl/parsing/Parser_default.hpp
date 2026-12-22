@@ -34,6 +34,7 @@
 #include "ParserBox.hpp"
 #include "ParserBytestring.hpp"
 #include "ParserCArray.hpp"
+#include "ParserChrono.hpp"
 #include "ParserCommented.hpp"
 #include "ParserDefaultVal.hpp"
 #include "ParserDuration.hpp"
@@ -168,6 +169,19 @@ struct Parser {
     } else if constexpr (is_time_point_v<T>) {
       return ParserTimePoint<R, W, typename std::remove_cvref_t<T>::duration,
                              ProcessorsType>::read(_r, _var);
+
+    } else if constexpr (is_year_month_day_v<T>) {
+      return ParserYearMonthDay<R, W, ProcessorsType>::read(_r, _var);
+
+    } else if constexpr (is_hh_mm_ss_v<T>) {
+      return ParserHhMmSs<
+          R, W, typename is_hh_mm_ss<std::remove_cvref_t<T>>::duration,
+          ProcessorsType>::read(_r, _var);
+
+    } else if constexpr (is_local_time_v<T>) {
+      return ParserLocalTime<
+          R, W, typename is_local_time<std::remove_cvref_t<T>>::duration,
+          ProcessorsType>::read(_r, _var);
 
     } else if constexpr (is_default_val_v<T>) {
       return ParserDefaultVal<R, W, T, ProcessorsType>::read(_r, _var);
@@ -364,6 +378,19 @@ struct Parser {
       ParserTimePoint<R, W, typename std::remove_cvref_t<T>::duration,
                       ProcessorsType>::write(_w, _var, _parent);
 
+    } else if constexpr (is_year_month_day_v<T>) {
+      ParserYearMonthDay<R, W, ProcessorsType>::write(_w, _var, _parent);
+
+    } else if constexpr (is_hh_mm_ss_v<T>) {
+      ParserHhMmSs<R, W,
+                   typename is_hh_mm_ss<std::remove_cvref_t<T>>::duration,
+                   ProcessorsType>::write(_w, _var, _parent);
+
+    } else if constexpr (is_local_time_v<T>) {
+      ParserLocalTime<R, W,
+                      typename is_local_time<std::remove_cvref_t<T>>::duration,
+                      ProcessorsType>::write(_w, _var, _parent);
+
     } else if constexpr (is_default_val_v<T>) {
       ParserDefaultVal<R, W, T, ProcessorsType>::write(_w, _var, _parent);
 
@@ -534,6 +561,17 @@ struct Parser {
 
     } else if constexpr (is_time_point_v<U>) {
       return ParserTimePoint<R, W, typename U::duration,
+                             ProcessorsType>::to_schema(_definitions);
+
+    } else if constexpr (is_year_month_day_v<U>) {
+      return ParserYearMonthDay<R, W, ProcessorsType>::to_schema(_definitions);
+
+    } else if constexpr (is_hh_mm_ss_v<U>) {
+      return ParserHhMmSs<R, W, typename is_hh_mm_ss<U>::duration,
+                          ProcessorsType>::to_schema(_definitions);
+
+    } else if constexpr (is_local_time_v<U>) {
+      return ParserLocalTime<R, W, typename is_local_time<U>::duration,
                              ProcessorsType>::to_schema(_definitions);
 
     } else if constexpr (is_default_val_v<U>) {
