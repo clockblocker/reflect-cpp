@@ -110,10 +110,13 @@ class ViewReader {
     using OriginalType = typename FieldType::Type;
     using T =
         std::remove_cvref_t<std::remove_pointer_t<typename FieldType::Type>>;
-    if (!(*_already_assigned) && !std::get<i>(*_found) &&
+    if (!(*_already_assigned) &&
         is_matching<i, FieldType>(_current_name_or_index)) {
-      std::get<i>(*_found) = true;
       *_already_assigned = true;
+      if (std::get<i>(*_found)) {
+        return;
+      }
+      std::get<i>(*_found) = true;
       auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
       if (!res) [[unlikely]] {
         constexpr auto name = FieldType::name();
