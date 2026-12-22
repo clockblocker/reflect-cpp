@@ -35,6 +35,9 @@ struct Reader {
   /// @return The node at the given index or an error if out of bounds.
   rfl::Result<InputVarType> get_field_from_array(
       const size_t _idx, const InputArrayType _arr) const noexcept {
+    if (!_arr) {
+      return error("Could not read from a null TOML array.");
+    }
     if (_idx >= _arr->size()) {
       return error("Index " + std::to_string(_idx) + " of of bounds.");
     }
@@ -47,6 +50,10 @@ struct Reader {
   /// @return The node corresponding to the field name or an error if not found.
   rfl::Result<InputVarType> get_field_from_object(
       const std::string& _name, const InputObjectType& _obj) const noexcept {
+    if (!_obj) {
+      return error("Could not read field '" + _name +
+                   "' from a null TOML table.");
+    }
     auto var = (*_obj)[_name];
     if (!var) {
       return error("Object contains no field named '" + _name + "'.");
@@ -67,6 +74,9 @@ struct Reader {
   /// @return The converted value or an error if conversion fails.
   template <class T>
   rfl::Result<T> to_basic_type(const InputVarType& _var) const noexcept {
+    if (!_var) {
+      return error("Could not read from a null TOML node.");
+    }
     if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>()) {
       const auto ptr = _var->as<std::string>();
       if (!ptr) {
@@ -105,6 +115,9 @@ struct Reader {
   /// @return The array pointer or an error if conversion fails.
   rfl::Result<InputArrayType> to_array(
       const InputVarType& _var) const noexcept {
+    if (!_var) {
+      return error("Could not read an array from a null TOML node.");
+    }
     const auto ptr = _var->as_array();
     if (!ptr) {
       return error("Could not cast to an array!");
@@ -120,6 +133,9 @@ struct Reader {
   template <class ArrayReader>
   std::optional<Error> read_array(const ArrayReader& _array_reader,
                                   const InputArrayType& _arr) const noexcept {
+    if (!_arr) {
+      return Error("Could not read from a null TOML array.");
+    }
     if constexpr (requires { _array_reader.reserve(_arr->size()); }) {
       if (auto err = _array_reader.reserve(_arr->size())) {
         return err;
@@ -142,6 +158,9 @@ struct Reader {
   template <class ObjectReader>
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    InputObjectType _obj) const noexcept {
+    if (!_obj) {
+      return Error("Could not read from a null TOML table.");
+    }
     for (auto& [k, v] : *_obj) {
       _object_reader.read(std::string_view(k), &v);
     }
@@ -153,6 +172,9 @@ struct Reader {
   /// @return The object pointer or an error if conversion fails.
   rfl::Result<InputObjectType> to_object(
       const InputVarType& _var) const noexcept {
+    if (!_var) {
+      return error("Could not read a table from a null TOML node.");
+    }
     const auto ptr = _var->as_table();
     if (!ptr) {
       return error("Could not cast to a table!");
