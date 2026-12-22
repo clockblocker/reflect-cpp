@@ -51,8 +51,9 @@ struct Parser<xml::Reader, xml::Writer, Generic, ProcessorsType> {
         _w, _generic, _parent);
   }
 
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     return Parser<xml::Reader, xml::Writer, Generic::ReflectionType,
                   ProcessorsType>::to_schema(_definitions);
   }

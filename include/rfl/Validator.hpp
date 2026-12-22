@@ -10,6 +10,7 @@
 #include "AllOf.hpp"
 #include "Result.hpp"
 #include "internal/HasValidation.hpp"
+#include "internal/is_validator.hpp"
 
 namespace rfl {
 
@@ -237,6 +238,14 @@ template <class T, class V, class... Vs>
 inline auto operator<=>(const Validator<T, V, Vs...>& _v, const T& _t) {
   return _v.value() <=> _t;
 }
+
+namespace internal {
+
+template <class T, class V, class... Vs>
+  requires HasValidation<AllOf<V, Vs...>, T>
+class is_validator<Validator<T, V, Vs...>> : public std::true_type {};
+
+}  // namespace internal
 
 }  // namespace rfl
 

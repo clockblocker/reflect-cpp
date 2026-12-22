@@ -9,7 +9,7 @@
 #include "AreReaderAndWriter.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl::parsing {
 
@@ -58,8 +58,9 @@ struct ParserBytestring {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(std::map<std::string, schema::Type>*) {
-    return schema::Type{schema::Type::Bytestring{}};
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(std::map<std::string, std::type_identity_t<SchemaType>>*) {
+    return SchemaType{typename SchemaType::Bytestring{}};
   }
 };
 

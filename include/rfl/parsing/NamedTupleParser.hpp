@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <exception>
 #include <map>
+#include <memory>
 #include <new>
 #include <optional>
 #include <string>
@@ -41,11 +42,13 @@
 #include "cold_errors.hpp"
 #include "is_empty.hpp"
 #include "is_required.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 #include "to_single_error_message.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl {
+
+class Generic;
 
 /// forward declaration
 template <class... Ps>
@@ -131,8 +134,10 @@ struct NamedTupleParser {
       std::conditional_t<_no_field_names, typename W::OutputArrayType,
                          typename W::OutputObjectType>;
 
-  using SchemaType = std::conditional_t<_no_field_names, schema::Type::Tuple,
-                                        schema::Type::Object>;
+  template <class TSchema = schema::Type>
+  using SchemaContainerType =
+      std::conditional_t<_no_field_names, typename TSchema::Tuple,
+                         typename TSchema::Object>;
 
   static constexpr size_t size_ = NamedTupleType::size();
 
@@ -270,11 +275,11 @@ struct NamedTupleParser {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  template <typename View = void>
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions,
+  template <typename View = void, class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions,
       View* _view = nullptr) noexcept {
-    SchemaType schema;
+    SchemaContainerType<SchemaType> schema;
     constexpr size_t num_schema_fields =
         (static_cast<size_t>(
              !internal::is_skip_v<
@@ -285,9 +290,9 @@ struct NamedTupleParser {
     if constexpr (num_schema_fields > 0) {
       schema.types_.reserve(num_schema_fields);
     }
-    build_schema(_definitions, &schema, _view,
-                 std::make_integer_sequence<int, size_>());
-    return schema::Type{std::move(schema)};
+    build_schema<View, SchemaType>(_definitions, &schema, _view,
+                                   std::make_integer_sequence<int, size_>());
+    return SchemaType{std::move(schema)};
   }
 
  private:
@@ -328,10 +333,10 @@ struct NamedTupleParser {
     }
   }
 
-  template <typename View, size_t _i>
+  template <typename View, size_t _i, class SchemaType = schema::Type>
   static void add_field_to_schema(
-      std::map<std::string, schema::Type>* _definitions,
-      SchemaType* _schema,
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions,
+      SchemaContainerType<SchemaType>* _schema,
       View* _view) noexcept {
     using F = internal::nth_element_t<_i, FieldTypes...>;
     using U = std::remove_cvref_t<typename F::Type>;
@@ -339,7 +344,7 @@ struct NamedTupleParser {
       // Add default value here
       auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
       if constexpr (!std::is_same_v<View, void> && internal::CanEmitDefault<U>) {
-        schema::set_default_value(
+        set_default_value(
             rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get()), &s);
       }
       if constexpr (_no_field_names) {
@@ -357,19 +362,21 @@ struct NamedTupleParser {
     (add_field_to_object<_is>(_w, _tup, _ptr), ...);
   }
 
-  template <typename View,  int... _is>
-  static void build_schema(std::map<std::string, schema::Type>* _definitions,
-                           SchemaType* _schema,
-                           View* _view,
-                           std::integer_sequence<int, _is...>) noexcept {
-    (add_field_to_schema<View, _is>(_definitions, _schema, _view), ...);
+  template <typename View, class SchemaType = schema::Type, int... _is>
+  static void build_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions,
+      SchemaContainerType<SchemaType>* _schema,
+      View* _view,
+      std::integer_sequence<int, _is...>) noexcept {
+    (add_field_to_schema<View, _is, SchemaType>(_definitions, _schema, _view),
+     ...);
 
     if constexpr (NamedTupleType::pos_extra_fields() != -1) {
       using F = internal::nth_element_t<NamedTupleType::pos_extra_fields(),
                                         FieldTypes...>;
       using ExtraFieldsType = std::remove_cvref_t<typename F::Type>;
       using U = std::remove_cvref_t<typename ExtraFieldsType::Type>;
-      _schema->additional_properties_ = std::make_shared<schema::Type>(
+      _schema->additional_properties_ = std::make_shared<SchemaType>(
           Parser<R, W, U, ProcessorsType>::to_schema(_definitions));
     } else if constexpr (internal::no_extra_fields_v<ProcessorsType> &&
                          !_no_field_names) {

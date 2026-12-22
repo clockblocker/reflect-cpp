@@ -15,7 +15,7 @@
 #include "../make_named_tuple.hpp"
 #include "FieldVariantReader.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl::parsing {
 
@@ -94,18 +94,19 @@ struct FieldVariantParser {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return schema::Type{schema::Type::AnyOf{
-        .types_ = std::vector<schema::Type>(
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    return SchemaType{typename SchemaType::AnyOf{
+        .types_ = std::vector<SchemaType>(
             {one_field_to_type<FieldTypes>(_definitions)...}),
         .mutually_exclusive_ = internal::variants_as_one_of_v<ProcessorsType>}};
   }
 
  private:
-  template <class FieldType>
-  static schema::Type one_field_to_type(
-      std::map<std::string, schema::Type>* _definitions) noexcept {
+  template <class FieldType, class SchemaType = schema::Type>
+  static SchemaType one_field_to_type(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) noexcept {
     using NamedTupleType = NamedTuple<std::remove_cvref_t<FieldType>>;
     return Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
         _definitions);

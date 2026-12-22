@@ -12,7 +12,7 @@
 #include "../internal/always_inline.hpp"
 #include "../internal/integer_bounds_v.hpp"
 #include "Parent.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 
@@ -66,17 +66,18 @@ struct ParserBasicType {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(std::map<std::string, schema::Type>*) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(std::map<std::string, std::type_identity_t<SchemaType>>*) {
     using U = std::remove_cvref_t<T>;
-    using Type = schema::Type;
+    using Type = SchemaType;
     if constexpr (std::is_same<U, bool>()) {
-      return Type{Type::Boolean{}};
+      return Type{typename Type::Boolean{}};
 
     } else if constexpr (is_bounded_integer_v<U> &&
                          internal::integer_bounds_v<ProcessorsType> &&
                          !schemaful::IsSchemafulReader<R> &&
                          !schemaful::IsSchemafulWriter<W>) {
-      return Type{Type::BoundedInteger{
+      return Type{typename Type::BoundedInteger{
           .minimum_ = std::is_unsigned_v<U>
                           ? std::int64_t{0}
                           : static_cast<std::int64_t>(
@@ -85,28 +86,28 @@ struct ParserBasicType {
               std::numeric_limits<U>::max())}};
 
     } else if constexpr (std::is_same<U, std::int32_t>()) {
-      return Type{Type::Int32{}};
+      return Type{typename Type::Int32{}};
 
     } else if constexpr (std::is_same<U, std::int64_t>()) {
-      return Type{Type::Int64{}};
+      return Type{typename Type::Int64{}};
 
     } else if constexpr (std::is_same<U, std::uint32_t>()) {
-      return Type{Type::UInt32{}};
+      return Type{typename Type::UInt32{}};
 
     } else if constexpr (std::is_same<U, std::uint64_t>()) {
-      return Type{Type::UInt64{}};
+      return Type{typename Type::UInt64{}};
 
     } else if constexpr (std::is_integral<U>()) {
-      return Type{Type::Integer{}};
+      return Type{typename Type::Integer{}};
 
     } else if constexpr (std::is_same<U, float>()) {
-      return Type{Type::Float{}};
+      return Type{typename Type::Float{}};
 
     } else if constexpr (std::is_floating_point_v<U>) {
-      return Type{Type::Double{}};
+      return Type{typename Type::Double{}};
 
     } else if constexpr (std::is_same<U, std::string>()) {
-      return Type{Type::String{}};
+      return Type{typename Type::String{}};
 
     } else {
       static_assert(rfl::always_false_v<U>, "Unsupported type.");
