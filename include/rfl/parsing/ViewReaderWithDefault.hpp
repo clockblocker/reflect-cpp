@@ -89,10 +89,12 @@ class ViewReaderWithDefault {
     using T =
         std::remove_cvref_t<std::remove_pointer_t<typename FieldType::Type>>;
     constexpr auto name = FieldType::name();
-    if (!(*_already_assigned) && !std::get<i>(*_found) &&
-        _current_name == name) {
-      std::get<i>(*_found) = true;
+    if (!(*_already_assigned) && _current_name == name) {
       *_already_assigned = true;
+      if (std::get<i>(*_found)) {
+        return;
+      }
+      std::get<i>(*_found) = true;
       auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
       if (!res) {
         _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
