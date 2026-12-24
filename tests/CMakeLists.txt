@@ -82,3 +82,8 @@ endif()
 if (REFLECTCPP_BOOST_SERIALIZATION)
     add_subdirectory(boost_serialization)
 endif()
+
+# No format library or user converter definitions are required for discovery.
+add_executable(reflectcpp-wire-discovery wire/discovery.cpp)
+target_link_libraries(reflectcpp-wire-discovery PRIVATE reflectcpp::headers)
+add_test(NAME wire.discovery COMMAND reflectcpp-wire-discovery)
