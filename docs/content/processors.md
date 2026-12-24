@@ -660,6 +660,41 @@ The resulting JSON string looks like this:
 {"type":"Person","firstName":"Homer","lastName":"Simpson","age":45}
 ```
 
+## `rfl::Int64AsString`
+
+Use this processor when a JSON peer may round integers above
+`9007199254740991`. The C++ fields keep their native types.
+
+```cpp
+struct Counters {
+  std::int64_t delta;
+  std::uint64_t total;
+  std::uint32_t page;
+};
+using Wire = rfl::Int64AsString;
+const auto text = rfl::json::write<Wire>(Counters{-1, UINT64_MAX, 7});
+// {"delta":"-1","total":"18446744073709551615","page":7}
+const auto counters = rfl::json::read<Counters, Wire>(text);
+const auto schema = rfl::json::to_schema<Counters, Wire>();
+```
+
+All magnitudes use canonical base-10 strings, including `"0"`. The reader
+rejects bare numbers, padding, a leading plus, negative zero, fractions,
+exponents and overflow. Ordinary strings and smaller integers keep their
+representation. The policy follows the integer width on the build target,
+so a 64-bit `size_t` also qualifies. Prefer fixed-width fields for portable
+contracts. Native MessagePack continues to use integer tags.
+
+JSON Schema and RPC manifests publish `type: "string"`, `format: "int64"`
+or `"uint64"` and a pattern that enforces the range, including declared
+comparison validators. The format is a hint. Register these names as
+annotations if your schema validator rejects unknown formats. With
+`rfl::IntegerBounds`, narrower integers still have numeric bounds.
+
+Opt in on both ends when introducing a new wire version. Existing readers
+may require numeric tokens. A generated client cannot restore digits lost
+to a JSON number parser.
+
 ## `rfl::IntegerBounds`
 
 Opt-in schema processor that emits C++ integer width `minimum` and `maximum`

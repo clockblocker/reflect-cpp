@@ -49,6 +49,8 @@ struct Type {
     rfl::Rename<"minLength", std::optional<size_t>> minSize{};
     rfl::Rename<"maxLength", std::optional<size_t>> maxSize{};
     std::optional<std::string> contentEncoding{};
+    std::optional<std::string> format{};
+    std::optional<std::string> pattern{};
   };
 
   using NumericType = rfl::Variant<Integer, Number>;

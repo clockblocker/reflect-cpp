@@ -277,7 +277,12 @@ struct Parser {
                                                                    *_var);
 
     } else if constexpr (internal::is_basic_type_v<T>) {
-      return ParserBasicType<R, W, T, Processors<>>::read(_r, _var);
+      using Wire = internal::basic_wire_processors_t<R, T, ProcessorsType>;
+      return ParserBasicType<R, W, T, Wire>::read(_r, _var);
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, Generic> &&
+                         internal::int64_as_string_v<ProcessorsType>) {
+      using Wire = typename internal::without_decimal<ProcessorsType>::type;
+      return Parser<R, W, T, Wire>::read(_r, _var);
 
     } else if constexpr (is_bytestring_v<T>) {
       return ParserBytestring<R, W, Processors<>>::read(_r, _var);
@@ -529,7 +534,12 @@ struct Parser {
       }
 
     } else if constexpr (internal::is_basic_type_v<T>) {
-      ParserBasicType<R, W, T, Processors<>>::write(_w, _var, _parent);
+      using Wire = internal::basic_wire_processors_t<R, T, ProcessorsType>;
+      ParserBasicType<R, W, T, Wire>::write(_w, _var, _parent);
+    } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, Generic> &&
+                         internal::int64_as_string_v<ProcessorsType>) {
+      using Wire = typename internal::without_decimal<ProcessorsType>::type;
+      return Parser<R, W, T, Wire>::write(_w, _var, _parent);
 
     } else if constexpr (is_bytestring_v<T>) {
       ParserBytestring<R, W, Processors<>>::write(_w, _var, _parent);
@@ -722,9 +732,11 @@ struct Parser {
     using Type = schema::Type;
 
     if constexpr (internal::is_basic_type_v<U>) {
+      using Wire = internal::basic_wire_processors_t<R, U, ProcessorsType>;
       using BasicProcessors =
-          std::conditional_t<internal::integer_bounds_v<ProcessorsType>,
-                             Processors<IntegerBounds>, Processors<>>;
+          std::conditional_t<internal::integer_bounds_v<ProcessorsType> &&
+                                 !internal::int64_as_string_v<Wire>,
+                             Processors<IntegerBounds>, Wire>;
       return ParserBasicType<R, W, U, BasicProcessors>::to_schema(_definitions);
 
     } else if constexpr (is_bytestring_v<U>) {
@@ -878,6 +890,11 @@ struct Parser {
 
     } else if constexpr (internal::is_validator_v<U>) {
       return make_validated<U>(_definitions);
+
+    } else if constexpr (std::is_same_v<U, Generic> &&
+                         internal::int64_as_string_v<ProcessorsType>) {
+      using Wire = typename internal::without_decimal<ProcessorsType>::type;
+      return Parser<R, W, Generic, Wire>::to_schema(_definitions);
 
     } else if constexpr (std::is_same_v<U, Generic> &&
                          internal::variants_as_one_of_v<ProcessorsType>) {

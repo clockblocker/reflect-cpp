@@ -36,6 +36,7 @@ SOFTWARE.
 #include <variant>
 #include <vector>
 
+#include "decimal_pattern.hpp"
 #include "rfl/Generic.hpp"
 #include "rfl/Variant.hpp"
 #include "rfl/always_false.hpp"
@@ -435,6 +436,23 @@ void emit_size_fields(EmitContext& _ctx, JsonDomNode* _obj,
   });
 }
 
+template <class Rule = std::nullptr_t>
+bool emit_decimal(EmitContext& ctx, JsonDomNode* obj,
+                  const parsing::schema::Type& type, const Annotations& ann,
+                  const Rule& rule = nullptr) {
+  using Type = parsing::schema::Type;
+  const auto* i = rfl::get_if<Type::Int64>(&type.variant_);
+  const auto* u = rfl::get_if<Type::UInt64>(&type.variant_);
+  if (!(i && i->as_string_) && !(u && u->as_string_)) return false;
+  add_str_field(ctx.doc, obj, "type", "string");
+  emit_annotations(ctx.doc, obj, ann);
+  add_str_field(ctx.doc, obj, "format", i ? "int64" : "uint64");
+  add_str_field(ctx.doc, obj, "pattern",
+                i ? decimal_pattern<std::int64_t>(rule)
+                  : decimal_pattern<std::uint64_t>(rule));
+  return true;
+}
+
 void emit_validation_fields(
     EmitContext& _ctx, JsonDomNode* _obj, const parsing::schema::Type& _type,
     const parsing::schema::ValidationType& _validation_type,
@@ -460,6 +478,9 @@ void emit_validation_fields(
   using ValidationType = parsing::schema::ValidationType;
   _validation_type.variant_.visit([&](const auto& _v) {
     using T = std::remove_cvref_t<decltype(_v)>;
+    if constexpr (requires { _v.value_; }) {
+      if (emit_decimal(_ctx, _obj, _type, _ann, _v)) return;
+    }
     if constexpr (std::is_same_v<T, ValidationType::AllOf>) {
       std::vector<const ValidationType*> active;
       active.reserve(_v.types_.size());
@@ -601,6 +622,10 @@ void emit_type_fields(EmitContext& _ctx, JsonDomNode* _obj,
                          std::is_same_v<T, Type::UInt32> ||
                          std::is_same_v<T, Type::UInt64> ||
                          std::is_same_v<T, Type::Integer>) {
+      if constexpr (std::is_same_v<T, Type::Int64> ||
+                    std::is_same_v<T, Type::UInt64>) {
+        if (emit_decimal(_ctx, _obj, _type, _ann)) return;
+      }
       add_str_field(_ctx.doc, _obj, "type", "integer");
       emit_annotations(_ctx.doc, _obj, _ann);
 

@@ -28,11 +28,15 @@ struct RFL_API Type {
 
   struct Int32 {};
 
-  struct Int64 {};
+  struct Int64 {
+    bool as_string_ = false;
+  };
 
   struct UInt32 {};
 
-  struct UInt64 {};
+  struct UInt64 {
+    bool as_string_ = false;
+  };
 
   struct Integer {};
 
