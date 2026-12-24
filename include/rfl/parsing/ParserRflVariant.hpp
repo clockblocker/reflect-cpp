@@ -5,6 +5,7 @@
 #include <type_traits>
 
 #include "../Result.hpp"
+#include "ReadOwnership.hpp"
 #include "../Variant.hpp"
 #include "../internal/add_tags_to_variants_v.hpp"
 #include "../internal/all_fields.hpp"
@@ -225,7 +226,7 @@ class ParserRflVariant<R, W, rfl::Variant<AlternativeTypes...>,
     if (!*_result) {
       using AltType =
           std::remove_cvref_t<internal::nth_element_t<_i, AlternativeTypes...>>;
-      auto res = Parser<R, W, AltType, ProcessorsType>::read(_r, _var);
+      auto res = read_alternative<Parser<R,W,AltType,ProcessorsType>,ProcessorsType>(_r,_var);
       if (res) {
         *_result = std::move(*res);
       } else {

@@ -26,7 +26,8 @@ Result<rfl::internal::wrap_in_rfl_array_t<T>> read(std::string_view bytes,
   std::vector<detail::Boundary> bounds;
   auto root = detail::scan(bytes, bounds);
   if (!root) return error(std::move(root).error());
-  return Parser<T, Processors<Ps...>>::read(Reader{}, *root);
+  using P = Processors<Ps...>;
+  return parsing::read_root<Parser<T, P>, P>(Reader{}, *root);
 }
 
 template <class T, class... Ps>

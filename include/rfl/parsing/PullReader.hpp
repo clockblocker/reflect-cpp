@@ -11,6 +11,7 @@
 
 #include "../Result.hpp"
 #include "../internal/base64.hpp"
+#include "ReadOwnership.hpp"
 
 namespace rfl::parsing {
 
@@ -28,6 +29,7 @@ struct Integer {
 template <class Source>
 struct PullReader {
   using PullSource = Source;
+  ReadOwnership* ownership = nullptr;
   using InputVarType = typename Source::Value;
   using InputArrayType = typename Source::Array;
   using InputObjectType = typename Source::Object;

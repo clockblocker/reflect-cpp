@@ -9,6 +9,7 @@
 #include "../internal/allow_raw_ptrs_v.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
+#include "ReadOwnership.hpp"
 #include "schema/Type.hpp"
 
 namespace rfl::parsing {
@@ -46,7 +47,9 @@ struct ParserPtr {
         return nullptr;
       }
       return Parser<R, W, T, ProcessorsType>::read(_r, _var).transform(
-          [](T&& _t) { return new T(std::move(_t)); });
+          [&_r](T&& _t) {
+            return provisional(_r, std::make_unique<T>(std::move(_t)));
+          });
     }
   }
 

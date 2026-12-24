@@ -1,7 +1,6 @@
 #ifndef GENERIC_READ_HPP_
 #define GENERIC_READ_HPP_
 
-
 #include "../Generic.hpp"
 #include "../Processors.hpp"
 #include "Parser.hpp"
@@ -18,8 +17,8 @@ namespace generic {
 /// @return A Result containing the deserialized object or an error
 template <class T, class... Ps>
 auto read(const Generic& _g) {
-  const auto r = Reader();
-  return Parser<T, Processors<Ps...>>::read(r, {&_g});
+  using P = Processors<Ps...>;
+  return parsing::read_root<Parser<T, P>, P>(Reader{}, {&_g});
 }
 
 }  // namespace generic

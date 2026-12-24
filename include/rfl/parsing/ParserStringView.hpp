@@ -10,6 +10,7 @@
 #include "../always_false.hpp"
 #include "../internal/allow_raw_ptrs_v.hpp"
 #include "Parser_base.hpp"
+#include "ReadOwnership.hpp"
 #include "schema/Type.hpp"
 
 namespace rfl::parsing {
@@ -51,11 +52,11 @@ struct ParserStringView {
       return error("Unsupported.");
     } else {
       return Parser<R, W, std::string, ProcessorsType>::read(_r, _var)
-          .transform([](std::string&& str) {
-            char* data =
-                new char[str.size() + 1];  // +1 for the null terminator
-            std::memcpy(data, str.data(), str.size() + 1);
-            return std::string_view(data, str.size());
+          .transform([&_r](std::string&& str) {
+            auto data = std::make_unique<char[]>(str.size() + 1);
+            std::memcpy(data.get(), str.data(), str.size() + 1);
+            return std::string_view(provisional(_r, std::move(data)),
+                                    str.size());
           });
     }
   }

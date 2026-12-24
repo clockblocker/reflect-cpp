@@ -67,8 +67,9 @@ template <class T, class... Ps>
 Result<rfl::internal::wrap_in_rfl_array_t<T>> read_document(yyjson_val* node) {
   if (!node) return error("Null JSON document node.");
   using Nodes = parsing::PullReader<detail::Nodes>;
-  return parsing::Parser<Nodes, Writer, T, Processors<Ps...>>::read(Nodes{},
-                                                                    {node});
+  using P = Processors<Ps...>;
+  return parsing::read_root<parsing::Parser<Nodes, Writer, T, P>, P>(Nodes{},
+                                                                     {node});
 }
 
 using Document = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;

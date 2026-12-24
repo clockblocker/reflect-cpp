@@ -1,0 +1,74 @@
+#ifndef RFL_PARSING_READOWNERSHIP_HPP_
+#define RFL_PARSING_READOWNERSHIP_HPP_
+
+#include <memory>
+#include <vector>
+
+#include "../internal/allow_raw_ptrs_v.hpp"
+
+namespace rfl::parsing {
+
+// AllowRawPtrs transfers ownership only when the root succeeds. On failure
+// the caller receives no DTO through which to release these allocations.
+class ReadOwnership {
+  struct Entry {
+    void* ptr;
+    void (*release)(void*);
+  };
+  std::vector<Entry> pending_;
+
+ public:
+  ~ReadOwnership() { rollback(0); }
+  size_t mark() const { return pending_.size(); }
+  void commit() { pending_.clear(); }
+  void rollback(size_t mark) {
+    while (pending_.size() > mark) {
+      auto entry = pending_.back();
+      pending_.pop_back();
+      entry.release(entry.ptr);
+    }
+  }
+  template <class T>
+  void remember(T* ptr, void (*release)(void*)) {
+    pending_.push_back({ptr, release});
+  }
+};
+
+template <class T, class R>
+auto provisional(const R& reader, std::unique_ptr<T> value) {
+  if constexpr (requires { reader.ownership; }) {
+    if (reader.ownership) {
+      reader.ownership->remember(value.get(), [](void* p) {
+        std::default_delete<T>{}(static_cast<std::remove_extent_t<T>*>(p));
+      });
+    }
+  }
+  return value.release();
+}
+
+template <class Parser, class P, class R>
+auto read_root(R reader, const typename R::InputVarType& input) {
+  if constexpr (internal::allow_raw_ptrs_v<P>) {
+    ReadOwnership owner;
+    reader.ownership = &owner;
+    auto result = Parser::read(reader, input);
+    if (result) owner.commit();
+    return result;
+  } else
+    return Parser::read(reader, input);
+}
+
+template <class Parser, class P, class R>
+auto read_alternative(const R& reader, const typename R::InputVarType& input) {
+  if constexpr (internal::allow_raw_ptrs_v<P> &&
+                requires { reader.ownership; }) {
+    auto* owner = reader.ownership;
+    const auto mark = owner ? owner->mark() : 0;
+    auto result = Parser::read(reader, input);
+    if (!result && owner) owner->rollback(mark);
+    return result;
+  } else
+    return Parser::read(reader, input);
+}
+}  // namespace rfl::parsing
+#endif

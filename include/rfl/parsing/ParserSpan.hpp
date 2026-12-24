@@ -13,6 +13,7 @@
 #include "../internal/allow_raw_ptrs_v.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
+#include "ReadOwnership.hpp"
 #include "schema/Type.hpp"
 
 namespace rfl::parsing {
@@ -56,16 +57,16 @@ struct ParserSpan {
     } else {
       return Parser<R, W, std::vector<std::remove_cvref_t<T>>,
                     ProcessorsType>::read(_r, _var)
-          .and_then([](std::vector<T>&& _vec) -> Result<std::span<T>> {
+          .and_then([&_r](std::vector<T>&& _vec) -> Result<std::span<T>> {
             using Type = std::remove_cvref_t<T>;
-            Type* data = new (std::nothrow) Type[_vec.size()];
+            std::unique_ptr<Type[]> data(new (std::nothrow) Type[_vec.size()]);
             if (!data) {
               return error("Failed to allocate memory for std::span.");
             }
             for (size_t i = 0; i < _vec.size(); ++i) {
               data[i] = std::move(_vec[i]);
             }
-            return std::span<T>(data, data + _vec.size());
+            return std::span<T>(provisional(_r, std::move(data)), _vec.size());
           });
     }
   }
