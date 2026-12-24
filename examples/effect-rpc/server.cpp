@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
   if (argc == 2) {
     auto result =
         rfl::rpc::effect::generate_typescript<API, rfl::SnakeCaseToCamelCase>(
-            argv[1]);
+            argv[1], {.msgpack = true});
     if (!result) std::cerr << result.error().what() << '\n';
     return result ? 0 : 1;
   }

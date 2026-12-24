@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { Effect, Stream } from "effect";
 import { RpcClient, RpcSerialization } from "effect/rpc";
-import { Api } from "./api.ts";
+import { Api, makeMsgPackSerialization } from "./api.ts";
 import { pipeProtocol } from "./pipes.ts";
 
 const binary = process.argv[3] === "--msgpack";
-const serialization = binary ? (await import("./msgpack.ts")).msgpack : RpcSerialization.ndjson;
+const serialization = binary
+  ? makeMsgPackSerialization({ maxBufferSize: 72 * 1024 * 1024 })
+  : RpcSerialization.ndjson;
 const program = Effect.scoped(Effect.gen(function* () {
   const client = yield* RpcClient.make(Api);
   assert.equal(yield* client.GetStatus(), true);

@@ -76,6 +76,21 @@ TEST(rpc, effect_typescript_contract) {
   EXPECT_NE(strict->find(R"(["quality"]: Schema.NullOr()"), std::string::npos);
 }
 
+TEST(rpc, effect_typescript_msgpack_opt_in) {
+  const auto plain = effect::to_typescript<API>();
+  ASSERT_TRUE(plain);
+  EXPECT_EQ(plain->find("msgpackr"), std::string::npos);
+  EXPECT_EQ(plain->find("makeMsgPackSerialization"), std::string::npos);
+  EXPECT_NE(plain->find("export const msgPackSerialization"),
+            std::string::npos);
+  const auto binary = effect::to_typescript<API>({.msgpack = true});
+  ASSERT_TRUE(binary);
+  EXPECT_NE(binary->find(R"(from "msgpackr")"), std::string::npos);
+  EXPECT_NE(binary->find("export function makeMsgPackSerialization("),
+            std::string::npos);
+  EXPECT_NE(binary->find("codecFor: Schema.toCodecIso"), std::string::npos);
+}
+
 struct Patch {
   rfl::Omittable<rfl::Bytestring> mask;
   rfl::Present<std::optional<std::string>> label;

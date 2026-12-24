@@ -350,7 +350,8 @@ router.add<Copy>([](const CopyRequest& req) -> Copy::OutcomeType {
 
 Include `<rfl/rpc/effect_typescript.hpp>` in a code generation tool or a
 server's export command. Give the generator the same wire processors as
-the router. The generated module imports only `effect` and `effect/rpc`.
+the router. By default the generated module imports only `effect` and
+`effect/rpc`.
 
 ```cpp
 #include <rfl/Bytestring.hpp>
@@ -393,10 +394,43 @@ export const read = Effect.scoped(Effect.gen(function* () {
 
 Provide a protocol layer when running the effect. The runnable
 `examples/effect-rpc` client connects directly to a subprocess. For NDJSON,
-use Effect's usual JSON codec. For native MessagePack, pass a parser factory
-to the generated `msgPackSerialization` helper. It selects `Schema.toCodecIso`
+use Effect's usual JSON codec.
+
+### Native MessagePack
+
+Install `msgpackr` in the TypeScript application and enable the serializer
+when exporting the contract. The same option works with `to_typescript`.
+The generator itself requires no JavaScript runtime.
+
+```cpp
+const auto result = rfl::rpc::effect::generate_typescript<API>(
+    "api.ts", {.msgpack = true});
+```
+
+```ts
+import { Api, makeMsgPackSerialization } from "./api.ts";
+
+const serialization = makeMsgPackSerialization({
+  maxBufferSize: 72 * 1024 * 1024,
+});
+```
+
+Pass `serialization` to the protocol layer (see `pipeProtocol` in the
+example). The factory uses standard MessagePack maps and `Schema.toCodecIso`
 so bytes stay binary inside requests, chunks and exits. A JSON codec expects
 Base64 strings and can report `Expected Exit` when it sees binary data.
+
+Each connection has its own decoder. It accepts fragmented frames and
+multiple frames per read. `maxBufferSize` is a positive safe integer in bytes
+and defaults to 16 MiB per incoming frame, including the RPC envelope.
+Oversized frames raise `RpcSerialization.MaxBufferSizeExceeded`. This setting
+does not change the C++ receiver's `StreamOptions::max_buffer_size`.
+
+If you already have a parser, `msgPackSerialization(makeUnsafe)` remains
+available with either generation setting. It supplies the same binary codec
+and calls your parser factory for each connection.
+
+### Contract mapping
 
 - `to_typescript<API, WirePs...>()` returns the source as an
   `rfl::Result<std::string>` for builds that manage their own files.
