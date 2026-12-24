@@ -86,6 +86,7 @@ template <class R, class W, class T, class ProcessorsType>
   requires AreReaderAndWriter<R, W, T>
 struct Parser {
  public:
+  using DefaultDispatch = void;
   using InputVarType = typename R::InputVarType;
 
   using ParentType = Parent<W>;

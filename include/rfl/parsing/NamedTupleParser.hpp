@@ -241,8 +241,12 @@ struct NamedTupleParser {
     } else if constexpr (internal::is_rename_v<U> || internal::is_short_v<U> ||
                          internal::is_positional_v<U>) {
       write_member(writer, value.value(), parent);
-    } else if constexpr (internal::has_write_reflector<U>) {
-      write_member(writer, Reflector<U>::from(value), parent);
+    } else if constexpr (internal::has_write_reflector<U> ||
+                         !requires { typename Parser<R, W, U, ProcessorsType>::DefaultDispatch; }) {
+      // An explicit parser owns the value. An external representation can
+      // be null even when its enclosing member requires presence. Dispatch
+      // exactly once and keep that null at the field's location.
+      Parser<R, W, U, ProcessorsType>::write(writer, value, parent);
     } else if constexpr (Rules::omit_empty &&
                          internal::has_reflection_type_v<U> &&
                          !std::is_same_v<U, Generic> &&
