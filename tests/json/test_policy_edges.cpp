@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <map>
 #include <rfl/from_generic.hpp>
 #include <rfl/generic/Writer.hpp>
@@ -42,6 +43,39 @@ TEST(edges, exact_integer_to_double) {
             9007199254740994.);
   EXPECT_EQ(rfl::json::read<double>("9007199254740993.0").value(),
             9007199254740992.);
+}
+TEST(edges, preserve_numeric_tokens_until_conversion) {
+  for (auto bytes : {"18446744073709551617", "-9223372036854775809", "-1e-500"}) {
+    SCOPED_TRACE(bytes);
+    EXPECT_FALSE(rfl::json::read<double>(bytes));
+    auto doc = rfl::json::parse_document(bytes);
+    ASSERT_TRUE(doc);
+    EXPECT_FALSE(rfl::json::read_document<double>(*doc));
+    EXPECT_FALSE(rfl::json::read<rfl::Generic>(bytes));
+  }
+  auto doc = rfl::json::parse_document("18446744073709551615");
+  ASSERT_TRUE(doc);
+  EXPECT_EQ(rfl::json::read_document<std::uint64_t>(*doc).value(), UINT64_MAX);
+  EXPECT_FALSE(rfl::json::read_document<double>(*doc));
+  EXPECT_FALSE(rfl::json::read<float>("16777217"));
+  EXPECT_EQ(rfl::json::read<float>("16777218").value(), 16777218.f);
+}
+TEST(edges, signed_zero) {
+  EXPECT_EQ(rfl::json::write(-0.0), "-0.0");
+  for (auto bytes : {"-0.0", "-0e0", "-0", "0.0"}) {
+    SCOPED_TRACE(bytes);
+    const bool negative = bytes == std::string_view("-0.0") ||
+                          bytes == std::string_view("-0e0");
+    auto doc = rfl::json::parse_document(bytes);
+    auto g = rfl::json::read<rfl::Generic>(bytes);
+    ASSERT_TRUE(doc);
+    ASSERT_TRUE(g);
+    EXPECT_EQ(std::signbit(rfl::json::read<double>(bytes).value()), negative);
+    EXPECT_EQ(std::signbit(rfl::json::read_document<double>(*doc).value()),
+              negative);
+    EXPECT_EQ(std::signbit(rfl::from_generic<double>(*g).value()), negative);
+  }
+  EXPECT_EQ(rfl::json::read<unsigned>("-0").value(), 0u);
 }
 TEST(edges, excess_positional_value_preserves_previous_errors) {
   struct Pair {

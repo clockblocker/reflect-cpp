@@ -30,12 +30,20 @@ struct Nodes {
       if (!yyjson_is_bool(node)) return error("Could not cast to boolean.");
       return yyjson_get_bool(node);
     }
-    bool is_integer() const { return yyjson_is_int(node); }
+    Token number_token() const {
+      return Token{{yyjson_get_raw(node), yyjson_get_len(node)}};
+    }
+    bool is_integer() const {
+      return yyjson_is_raw(node) ? number_token().is_integer()
+                                 : yyjson_is_int(node);
+    }
     Result<double> real() const {
+      if (yyjson_is_raw(node)) return number_token().real();
       if (!yyjson_is_num(node)) return error("Could not cast to double.");
       return yyjson_get_num(node);
     }
     Result<parsing::Integer> integer() const {
+      if (yyjson_is_raw(node)) return number_token().integer();
       if (yyjson_is_uint(node))
         return parsing::Integer{yyjson_get_uint(node), false};
       if (!yyjson_is_sint(node)) return error("Could not cast to int.");
@@ -80,6 +88,9 @@ inline Result<Document> parse_document(std::string_view bytes,
                                        yyjson_read_flag flags = 0) {
   if (flags & YYJSON_READ_INSITU)
     return error("In-situ parsing requires mutable storage.");
+  // Keep the spelling until the target is known. Otherwise yyjson may
+  // silently turn an out-of-range integer into a rounded binary64 node.
+  flags |= YYJSON_READ_NUMBER_AS_RAW;
   yyjson_read_err err{};
   Document doc(yyjson_read_opts(const_cast<char*>(bytes.data()), bytes.size(),
                                 flags, nullptr, &err),
