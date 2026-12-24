@@ -83,9 +83,9 @@ schema::Type type_to_avro_schema_type(
 
     } else if constexpr (std::is_same<T, Type::BoundedInteger>()) {
       const bool fits_i32 =
-          _t.minimum_ >= std::numeric_limits<std::int32_t>::min() &&
+          _t.minimum_ >= (std::numeric_limits<std::int32_t>::min)() &&
           _t.maximum_ <= static_cast<std::uint64_t>(
-                             std::numeric_limits<std::int32_t>::max());
+                             (std::numeric_limits<std::int32_t>::max)());
       return fits_i32 ? schema::Type{.value = schema::Type::Int{}}
                       : schema::Type{.value = schema::Type::Long{}};
 

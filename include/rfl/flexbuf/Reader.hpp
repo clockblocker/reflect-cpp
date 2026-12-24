@@ -43,7 +43,7 @@ struct Reader {
     const auto keys = _obj.Keys();
     const auto values = _obj.Values();
     size_t lo = 0;
-    size_t hi = std::min(keys.size(), values.size());
+    size_t hi = (std::min)(keys.size(), values.size());
     while (lo < hi) {
       const size_t mid = lo + (hi - lo) / 2;
       const char* const key = keys[mid].AsKey();
@@ -137,7 +137,7 @@ struct Reader {
                                    const InputObjectType& _obj) const noexcept {
     const auto keys = _obj.Keys();
     const auto values = _obj.Values();
-    const auto num_values = std::min(keys.size(), values.size());
+    const auto num_values = (std::min)(keys.size(), values.size());
 
     for (size_t i = 0; i < num_values; ++i) {
       _object_reader.read(std::string_view(keys[i].AsString().c_str()),

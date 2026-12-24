@@ -179,7 +179,7 @@ struct Reader {
         return error("Could not cast to uint.");
       }
       const auto value = yyjson_get_uint(_var.val_);
-      if (value > static_cast<uint64_t>(std::numeric_limits<std::remove_cvref_t<T>>::max())) {
+      if (value > static_cast<uint64_t>((std::numeric_limits<std::remove_cvref_t<T>>::max)())) {
         return error("Integer is out of range for the target type.");
       }
       return static_cast<T>(value);
@@ -188,7 +188,7 @@ struct Reader {
       using Target = std::remove_cvref_t<T>;
       if (yyjson_is_uint(_var.val_)) {
         const auto value = yyjson_get_uint(_var.val_);
-        if (value > static_cast<uint64_t>(std::numeric_limits<Target>::max())) {
+        if (value > static_cast<uint64_t>((std::numeric_limits<Target>::max)())) {
           return error("Integer is out of range for the target type.");
         }
         return static_cast<Target>(value);
@@ -197,8 +197,8 @@ struct Reader {
         return error("Could not cast to int.");
       }
       const auto value = yyjson_get_sint(_var.val_);
-      if (value < std::numeric_limits<Target>::min() ||
-          value > std::numeric_limits<Target>::max()) {
+      if (value < (std::numeric_limits<Target>::min)() ||
+          value > (std::numeric_limits<Target>::max)()) {
         return error("Integer is out of range for the target type.");
       }
       return static_cast<Target>(value);
