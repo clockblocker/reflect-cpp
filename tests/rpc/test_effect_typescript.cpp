@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <rfl/Bytestring.hpp>
+#include <rfl/Description.hpp>
 #include <rfl/Literal.hpp>
 #include <rfl/NoOptionals.hpp>
 #include <rfl/Omittable.hpp>
@@ -105,6 +106,20 @@ TEST(rpc, effect_typescript_integrated_schema) {
   EXPECT_NE(ts->find(R"(["label"]: Schema.NullOr(Schema.String))"),
             std::string::npos);
   EXPECT_NE(ts->find(R"(_tag: Schema.Literal("Missing"))"), std::string::npos);
+}
+
+struct Documented {
+  rfl::Description<"Display label.", std::optional<std::string>> label;
+};
+
+TEST(rpc, effect_typescript_described_optional) {
+  using Update = Procedure<"Update", Documented, bool>;
+  const auto source = effect::to_typescript<Update>();
+  ASSERT_TRUE(source) << source.error().what();
+  EXPECT_NE(source->find("/** Display label. */"), std::string::npos);
+  EXPECT_NE(source->find("Schema.optionalKey(Schema.NullOr(Schema.String))"
+                         ".annotate({ description: \"Display label.\" })"),
+            std::string::npos);
 }
 
 struct Tile {

@@ -23,6 +23,7 @@
 #include "../../json/write.hpp"
 #include "../../parsing/schema/Definition.hpp"
 #include "../../parsing/schema/Type.hpp"
+#include "../StringEnums.hpp"
 
 namespace rfl::effect::internal {
 
@@ -47,7 +48,27 @@ class TypeScript {
     return Nothing{};
   }
 
-  Result<std::string> render_schemas() {
+  Result<std::string> render_schemas(const StringEnums& enums) {
+    for (const auto& [key, entries] : enums) {
+      const auto def = definitions.find(key);
+      if (def == definitions.end())
+        return error("Unknown string schema: " + key);
+      const auto* type = &def->second;
+      const auto* doc = rfl::get_if<Type::Description>(&type->variant_);
+      if (doc) type = &*doc->type_;
+      if (!rfl::get_if<Type::String>(&type->variant_))
+        return error("Expected a named string schema: " + key);
+      if (entries.empty()) return error("Empty string enum: " + key);
+      std::set<std::string> keys, values;
+      for (const auto& entry : entries) {
+        if (entry.key.empty() || !keys.insert(entry.key).second ||
+            !values.insert(entry.value).second)
+          return error("Empty key or duplicate member in " + key + ": " +
+                       entry.key);
+      }
+      declare_schema(key, string_enum(entries), doc);
+      refs_.emplace(key, binding(key));
+    }
     named_ = true;
     for (const auto& entry : definitions) {
       reference(entry.first);
@@ -125,15 +146,47 @@ class TypeScript {
     if (def == definitions.end()) return fail("Unknown schema: " + key);
     const auto name =
         named_ ? binding(key) : "S" + std::to_string(refs_.size());
-    const auto expr = schema(def->second);
     if (named_) {
-      schemas_ += "export const " + name + " = " + expr +
-                  ".annotate({ identifier: " + json::write(key) + " });\n\n";
+      const auto* doc = rfl::get_if<Type::Description>(&def->second.variant_);
+      const auto expr = schema(doc ? *doc->type_ : def->second);
+      declare_schema(key, expr, doc);
     } else {
+      const auto expr = schema(def->second);
       schemas_ += "const " + name + " = " + expr + ";\n";
     }
     it->second = name;
     return name;
+  }
+
+  void declare_schema(const std::string& key, const std::string& expr,
+                      const Type::Description* doc) {
+    if (doc) schemas_ += jsdoc(doc->description_, "");
+    schemas_ += "export const " + binding(key) + " = " + expr +
+                ".annotate({ identifier: " + json::write(key);
+    if (doc) schemas_ += ", description: " + json::write(doc->description_);
+    schemas_ += " });\n\n";
+  }
+
+  // Comments are a different output context from JS string literals.
+  static std::string jsdoc(const std::string& text,
+                           const std::string& indent = "  ") {
+    if (text.empty()) return {};
+    std::string out = indent + "/** ";
+    for (const auto c : text) {
+      if (c == '/' && out.back() == '*') out += ' ';
+      out += (c == '\n' || c == '\r') ? ' ' : c;
+    }
+    return out + " */\n";
+  }
+
+  static std::string string_enum(const std::vector<StringEnumMember>& entries) {
+    if (entries.empty()) return "Schema.Never";
+    std::string out = "Schema.Enum({\n";
+    for (const auto& entry : entries) {
+      out += jsdoc(entry.description) + "  [" + json::write(entry.key) +
+             "]: " + json::write(entry.value) + ",\n";
+    }
+    return out + "})";
   }
 
   std::string object(const Type::Object& obj,
@@ -142,6 +195,9 @@ class TypeScript {
     if (tag) out += "  _tag: Schema.Literal(" + rfl::json::write(*tag) + "),\n";
     for (const auto& [key, field] : obj.types_) {
       if (tag && key == "_tag") continue;
+      if (const auto* doc = rfl::get_if<Type::Description>(&field.variant_)) {
+        out += jsdoc(doc->description_);
+      }
       // Computed keys also preserve a literal "__proto__" property.
       out +=
           "  [" + rfl::json::write(key) + "]: " + schema(field, &obj) + ",\n";
@@ -190,15 +246,16 @@ class TypeScript {
         for (const auto& item : value.types_) items.push_back(schema(item));
         if constexpr (std::is_same_v<T, Type::AnyOf>) return union_of(items);
         return "Schema.Tuple(" + list(items) + ")";
-      } else if constexpr (std::is_same_v<T, Type::Literal> ||
-                           std::is_same_v<T, Type::DescribedLiteral>) {
+      } else if constexpr (std::is_same_v<T, Type::DescribedLiteral>) {
+        std::vector<StringEnumMember> entries;
+        for (const auto& item : value.values_) {
+          entries.push_back({item.value_, item.value_, item.description_});
+        }
+        return string_enum(entries);
+      } else if constexpr (std::is_same_v<T, Type::Literal>) {
         std::vector<std::string> items;
         for (const auto& item : value.values_) {
-          if constexpr (std::is_same_v<T, Type::Literal>) {
-            items.push_back(rfl::json::write(item));
-          } else {
-            items.push_back(rfl::json::write(item.value_));
-          }
+          items.push_back(rfl::json::write(item));
         }
         return items.empty() ? "Schema.Never"
                              : "Schema.Literals(" + list(items) + ")";
@@ -227,8 +284,12 @@ class TypeScript {
       } else if constexpr (std::is_same_v<T, Type::Int64> ||
                            std::is_same_v<T, Type::Integer>) {
         return "Schema.Int";
-      } else if constexpr (std::is_same_v<T, Type::Description> ||
-                           std::is_same_v<T, Type::Deprecated> ||
+      } else if constexpr (std::is_same_v<T, Type::Description>) {
+        optional = false;
+        return schema(*value.type_, parent) +
+               ".annotate({ description: " + json::write(value.description_) +
+               " })";
+      } else if constexpr (std::is_same_v<T, Type::Deprecated> ||
                            std::is_same_v<T, Type::Validated>) {
         // Keep domain validation in the router so it can return InvalidParams.
         optional = false;
