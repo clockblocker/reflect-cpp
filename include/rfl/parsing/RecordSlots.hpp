@@ -31,8 +31,9 @@ struct RecordSlots<T, P, NamedTuple<F...>> {
   static consteval auto describe() {
     using Slot = FieldStorage<R, W, P, typename Field::Type, Storage::slot>;
     constexpr bool skip = wire::skip_input<T, Field::name_>;
-    return Slot::template describe < internal::no_optionals_v<P>, false,
-           defaults || global || skip, skip > (Field::name());
+    constexpr bool all = internal::no_optionals_v<P>;
+    constexpr bool seed = defaults || global || skip;
+    return Slot::template describe<all, false, seed, skip>(Field::name());
   }
 
   template <class R, class W, size_t... I>
@@ -45,9 +46,11 @@ struct RecordSlots<T, P, NamedTuple<F...>> {
     std::array<typename Executor::State, n> state{
         typename Executor::State{&rfl::get<I>(slots)}...};
     // DefaultVal promises a valid initial record even on complete input.
-    // DefaultIfMissing alone constructs one lazily, after conversions.
+    // Retain eager validation for assignable DefaultIfMissing models.
+    // A nonassignable aggregate only needs a seed if a slot is missing.
     std::optional<T> initial;
-    if constexpr (defaults) initial.emplace();
+    if constexpr (defaults || (global && std::is_move_assignable_v<T>))
+      initial.emplace();
     if (auto err = read_record<positional, R, P>(reader, input, fields, state))
       return error(std::move(*err));
     if constexpr (defaults || global || external) {

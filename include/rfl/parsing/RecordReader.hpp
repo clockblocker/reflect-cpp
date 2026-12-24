@@ -117,7 +117,8 @@ struct RecordReader {
   void report(size_t i, std::string_view name, Error failure) const {
     if constexpr (internal::no_field_names_v<P>)
       errors.emplace_back(
-          make_tuple_element_parse_error(i, std::move(failure)));
+          wrap_error("Failed to parse field '" + std::string(name) + "': ", i,
+                     std::move(failure)));
     else
       errors.emplace_back(wrap_field_error(name, std::move(failure)));
   }
@@ -129,7 +130,8 @@ struct RecordReader {
       if (s.seen && f.convert) continue;
       if (f.required) {
         if constexpr (internal::no_field_names_v<P>)
-          errors.emplace_back(make_tuple_missing_required_error(i));
+          errors.emplace_back(make_nested_error(
+              i, "Field named '" + std::string(f.name) + "' not found."));
         else
           errors.emplace_back(make_field_not_found_error(f.name));
       } else if (f.initialize) {

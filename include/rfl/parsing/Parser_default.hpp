@@ -704,8 +704,7 @@ struct Parser {
         using Input = wire::representation_t<U, wire::Direction::input>;
         (*_definitions)[name] =
             Parser<R, W, Input, ProcessorsType>::to_schema(_definitions);
-      } else if constexpr (internal::has_write_reflector<U> &&
-                           !std::is_aggregate_v<U>) {
+      } else if constexpr (internal::has_write_reflector<U>) {
         using Output = wire::representation_t<U, wire::Direction::output>;
         (*_definitions)[name] =
             Parser<R, W, Output, ProcessorsType>::to_schema(_definitions);

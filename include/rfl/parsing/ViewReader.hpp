@@ -13,15 +13,25 @@ auto read_view_fields(const R& reader, const typename R::InputVarType& input,
                       View& view, std::index_sequence<I...>) {
   using Executor = RecordReader<R, P>;
   static constexpr size_t n = sizeof...(I);
+  // Processors can insert a live value (e.g. AddStructName) among
+  // pointers to destination members. Never placement-construct over it.
+  constexpr auto describe = []<class F>() {
+    using M = typename F::Type;
+    using Binding = FieldStorage<R, W, P, std::remove_pointer_t<M>,
+                                 std::is_pointer_v<M> ? Mode : Storage::live>;
+    return Binding::template describe<All, IgnoreEmpty>(F::name());
+  };
   static constexpr std::array<typename Executor::Field, n> fields{
-      FieldStorage<R, W, P,
-                   std::remove_pointer_t<typename tuple_element_t<
-                       I, typename View::Fields>::Type>,
-                   Mode>::template describe<All,
-                                            IgnoreEmpty>(
-          tuple_element_t<I, typename View::Fields>::name())...};
-  std::array<typename Executor::State, n> state{typename Executor::State{
-      const_cast<void*>(static_cast<const void*>(rfl::get<I>(view)))}...};
+      describe
+          .template operator()<tuple_element_t<I, typename View::Fields>>()...};
+  const auto bind = []<class M>(M& member) -> void* {
+    if constexpr (std::is_pointer_v<M>)
+      return const_cast<void*>(static_cast<const void*>(member));
+    else
+      return std::addressof(member);
+  };
+  std::array<typename Executor::State, n> state{
+      typename Executor::State{bind(rfl::get<I>(view))}...};
   auto err = read_record<Positional, R, P>(reader, input, fields, state);
   if constexpr (Mode == Storage::live)
     return err;

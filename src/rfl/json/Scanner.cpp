@@ -66,6 +66,7 @@ void append_scalar(std::string& out, std::uint32_t cp) {
 struct Scanner {
   const char* p;
   const char* end;
+  char expected_close = 0;
 
   void ws() {
     while (p != end && (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r'))
@@ -168,7 +169,10 @@ struct Scanner {
         ++count;
         ws();
       } while (take(','));
-      if (!take(close)) return false;
+      if (!take(close)) {
+        expected_close = close;
+        return false;
+      }
     }
     if (depth) bounds[at] = {p, count, bounds.size() - at};
     return true;
@@ -207,6 +211,10 @@ Result<Token> scan(std::string_view bytes, std::vector<Boundary>& bounds) {
     s.ws();
     if (s.p == s.end) return Token{{start, stop}, bounds.data(), count};
   }
+  if (s.expected_close)
+    return error(std::string("Could not parse document: unexpected character, "
+                             "expected ',' or '") +
+                 s.expected_close + "'");
   return error("Could not parse document: invalid JSON at byte " +
                std::to_string(s.p - bytes.data()) + ".");
 }
