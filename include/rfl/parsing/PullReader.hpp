@@ -23,6 +23,7 @@ struct Integer {
 // only expose one item. A key need only survive until the next cursor step.
 template <class Source>
 struct PullReader {
+  using PullSource = Source;
   using InputVarType = typename Source::Value;
   using InputArrayType = typename Source::Array;
   using InputObjectType = typename Source::Object;

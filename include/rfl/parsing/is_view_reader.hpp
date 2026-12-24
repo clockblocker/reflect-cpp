@@ -16,8 +16,8 @@ class is_view_reader;
 template <class T>
 class is_view_reader : public std::false_type {};
 
-template <class R, class W, class NamedTupleType, class ProcessorsType>
-class is_view_reader<ViewReader<R, W, NamedTupleType, ProcessorsType>>
+template <class R, class P, size_t N>
+class is_view_reader<SizedRecord<R, P, N>>
     : public std::true_type {};
 
 template <class T>

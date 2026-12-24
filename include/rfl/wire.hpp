@@ -17,6 +17,11 @@
 
 namespace rfl::wire {
 
+/// Specialize for a processed name when an aggregate member must always
+/// retain its initializer, even if a key is supplied.
+template <class T, internal::StringLiteral Name>
+inline constexpr bool skip_input = false;
+
 enum class Direction { input, output };
 
 /// One edge, deliberately lazy so recursive declarations terminate. A converter
@@ -81,6 +86,10 @@ struct Record {
     using Type = typename tuple_element_t<I, Fields>::Type;
     static constexpr std::string_view name = tuple_element_t<I, Fields>::name();
     static constexpr size_t index = I;
+    using Base = Rules<Type, Pack>;
+    static constexpr bool skip_read =
+        Base::skip_read || skip_input<T, tuple_element_t<I, Fields>::name_>;
+    static constexpr bool required = Base::required && !skip_read;
     template <Direction D>
     using Representation = representation_t<Type, D>;
   };

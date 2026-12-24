@@ -30,6 +30,7 @@
 #include "AreReaderAndWriter.hpp"
 #include "MapParser.hpp"
 #include "Parent.hpp"
+#include "RecordSlots.hpp"
 #include "ParserArray.hpp"
 #include "ParserAtomic.hpp"
 #include "ParserAtomicFlag.hpp"
@@ -283,6 +284,12 @@ struct Parser {
                       "rfl::Reflector<std::byte>.");
         return Result<T>(error("Unsupported type."));
 
+      } else if constexpr (requires { typename R::PullSource; } &&
+                           std::is_aggregate_v<T> &&
+                           RecordSlots<T, ProcessorsType>::supported &&
+                           !internal::has_flatten_fields<
+                               internal::ptr_tuple_t<T>>()) {
+        return read_slots(_r, _var);
       } else if constexpr (internal::default_if_missing_v<ProcessorsType> ||
                            internal::has_default_val_v<T>) {
         return read_struct_with_default(_r, _var);
@@ -741,6 +748,18 @@ struct Parser {
             Parser<R, W, ReflectionType, ProcessorsType>::to_schema(
                 _definitions)),
         .validation_ = ValidationType::template to_schema<ReflectionType>()}};
+  }
+
+  static Result<T> read_slots(const R& reader, const InputVarType& value) {
+    using Slots = RecordSlots<T, ProcessorsType>;
+    try {
+      return Slots::template read<R, W>(reader, value,
+                                        std::make_index_sequence<Slots::n>{});
+    } catch (const std::exception& e) {
+      return error(default_construction_error(e.what()));
+    } catch (...) {
+      return error(default_construction_error("unknown exception"));
+    }
   }
 
   /// The way this works is that we allocate space on the stack in this size
