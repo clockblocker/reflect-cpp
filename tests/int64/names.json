@@ -1,0 +1,15 @@
+{
+  "$ref": "#/$defs/Object",
+  "$defs": {
+    "Object": {
+      "type": "object",
+      "required": ["total", "amount"],
+      "properties": {
+        "total": { "$ref": "#/$defs/BigInt" },
+        "amount": { "$ref": "#/$defs/RegExp" }
+      }
+    },
+    "BigInt": { "type": "string", "format": "uint64" },
+    "RegExp": { "type": "string", "format": "int64", "pattern": "^-?[0-9]+$" }
+  }
+}

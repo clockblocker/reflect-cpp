@@ -1,0 +1,15 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --strict --skipLibCheck --noUncheckedIndexedAccess --noEmit --target es2023 --lib es2023 --types node --module nodenext --allowImportingTsExtensions client.ts msgpack.test.ts && node --test msgpack.test.ts"
+  },
+  "dependencies": {
+    "effect": "4.0.7",
+    "msgpackr": "1.11.9"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.0.2"
+  }
+}

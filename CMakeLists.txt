@@ -12,6 +12,7 @@ endif ()
 
 option(REFLECTCPP_BUILD_SHARED "Build shared library" ${BUILD_SHARED_LIBS})
 option(REFLECTCPP_HIDDEN_VISIBILITY "Compile static reflectcpp with hidden symbol visibility" OFF)
+option(REFLECTCPP_GC_SECTIONS "Compile static reflectcpp with function/data sections for linker dead-code stripping" OFF)
 option(REFLECTCPP_STRICT_WARNINGS "Enable strict compiler warnings" OFF)
 option(REFLECTCPP_INSTALL "Install reflect cpp" ${_REFLECTCPP_IS_TOP_LEVEL})
 
@@ -25,6 +26,7 @@ option(REFLECTCPP_CEREAL "Enable Cereal support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_CSV "Enable CSV support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_FLEXBUFFERS "Enable flexbuffers support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_MSGPACK "Enable msgpack support" ${REFLECTCPP_ALL_FORMATS})
+option(REFLECTCPP_NATIVE_MSGPACK "Enable zero-dependency native MessagePack support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_PARQUET "Enable parquet support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_XML "Enable XML support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_TOML "Enable TOML support" ${REFLECTCPP_ALL_FORMATS})
@@ -34,6 +36,7 @@ option(REFLECTCPP_YAS "Enable yas support" ${REFLECTCPP_ALL_FORMATS})
 option(REFLECTCPP_BOOST_SERIALIZATION "Enable Boost.Serialization support" ${REFLECTCPP_ALL_FORMATS})
 
 option(REFLECTCPP_BUILD_BENCHMARKS "Build benchmarks" OFF)
+option(REFLECTCPP_BUILD_EXAMPLES "Build examples" OFF)
 option(REFLECTCPP_BUILD_TESTS "Build tests" OFF)
 option(REFLECTCPP_CHECK_HEADERS "Make sure that all headers are self-contained" OFF)
 
@@ -351,6 +354,11 @@ if (REFLECTCPP_BUILD_SHARED)
             "REFLECTCPP_HIDDEN_VISIBILITY=ON is ignored when REFLECTCPP_BUILD_SHARED=ON; "
             "shared builds require default symbol visibility for exported APIs.")
     endif ()
+    if (REFLECTCPP_GC_SECTIONS)
+        message(WARNING
+            "REFLECTCPP_GC_SECTIONS=ON is ignored when REFLECTCPP_BUILD_SHARED=ON; "
+            "per-function/data sections are only applied to static archive builds.")
+    endif ()
 else ()
     if (NOT _REFLECTCPP_IS_TOP_LEVEL AND NOT DEFINED CMAKE_POSITION_INDEPENDENT_CODE)
         set_target_properties(reflectcpp PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -361,6 +369,13 @@ else ()
             C_VISIBILITY_PRESET hidden
             VISIBILITY_INLINES_HIDDEN ON
         )
+    endif ()
+    if (REFLECTCPP_GC_SECTIONS)
+        if (MSVC)
+            target_compile_options(reflectcpp PRIVATE /Gy)
+        elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(reflectcpp PRIVATE -ffunction-sections -fdata-sections)
+        endif ()
     endif ()
 endif ()
 
@@ -598,6 +613,18 @@ if (REFLECTCPP_MSGPACK OR REFLECTCPP_CHECK_HEADERS)
     target_link_libraries(reflectcpp PUBLIC $<IF:$<TARGET_EXISTS:msgpack-c>,msgpack-c,$<IF:$<TARGET_EXISTS:msgpackc>,msgpackc,msgpack-c>>)
 endif ()
 
+if (REFLECTCPP_NATIVE_MSGPACK OR REFLECTCPP_CHECK_HEADERS)
+    list(APPEND REFLECT_CPP_SOURCES
+        src/reflectcpp_native_msgpack_write.cpp
+        src/reflectcpp_native_msgpack_read.cpp
+        src/reflectcpp_native_msgpack_dom.cpp
+        src/reflectcpp_native_msgpack_legacy.cpp
+        src/reflectcpp_native_msgpack_frame.cpp
+    )
+    target_compile_definitions(reflectcpp PUBLIC REFLECTCPP_NATIVE_MSGPACK)
+    target_compile_definitions(reflectcpp_headers INTERFACE REFLECTCPP_NATIVE_MSGPACK)
+endif ()
+
 if (REFLECTCPP_PARQUET OR REFLECTCPP_CHECK_HEADERS)
     if (NOT TARGET Arrow)
         find_package(Arrow CONFIG REQUIRED)
@@ -738,6 +765,11 @@ if (REFLECTCPP_BUILD_TESTS)
     enable_testing()
     find_package(GTest CONFIG REQUIRED)
     add_subdirectory(tests)
+endif ()
+
+if (REFLECTCPP_BUILD_EXAMPLES)
+    enable_testing()
+    add_subdirectory(examples)
 endif ()
 
 if (REFLECTCPP_BUILD_BENCHMARKS)

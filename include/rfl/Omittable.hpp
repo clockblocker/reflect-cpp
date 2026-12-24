@@ -3,7 +3,6 @@
 
 #include <compare>
 #include <concepts>
-#include <memory>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -102,9 +101,9 @@ class Omittable {
     return std::move(*value_);
   }
 
-  constexpr Type* operator->() noexcept { return std::addressof(*value_); }
+  constexpr Type* operator->() noexcept { return value_.operator->(); }
   constexpr const Type* operator->() const noexcept {
-    return std::addressof(*value_);
+    return value_.operator->();
   }
 
   constexpr Type& value() & {

@@ -12,12 +12,15 @@
 #include <type_traits>
 #include <utility>
 
+#include "../../EnumNames.hpp"
 #include "../../Tuple.hpp"
+#include "../../enums.hpp"
 #include "../../internal/DirectFieldNames.hpp"
 #include "../../internal/always_inline.hpp"
 #include "../../internal/cold.hpp"
 #include "../../internal/direct/StructMeta.hpp"
 #include "../../internal/direct/TypeTraits.hpp"
+#include "../../internal/enums/is_flag_enum.hpp"
 #include "../../internal/enums/is_scoped_enum.hpp"
 #include "../../internal/has_reflector.hpp"
 #include "../../internal/is_extra_fields.hpp"
@@ -29,8 +32,91 @@
 #include "DirectJsonBuf.hpp"
 #include "DirectJsonKeyHash.hpp"
 #include "DirectJsonPrimitives.hpp"
+#include "DirectJsonTraits.hpp"
 
 namespace rfl::json::internal {
+
+template <class NT, class ProcessorsType>
+struct NamedTupleLayoutMeta;
+
+template <class... FieldTypes, class ProcessorsType>
+struct NamedTupleLayoutMeta<NamedTuple<FieldTypes...>, ProcessorsType> {
+  static constexpr std::size_t kN = sizeof...(FieldTypes);
+  using FlatList = rfl::internal::MemberTypeList<
+      typename std::remove_cvref_t<FieldTypes>::Type...>;
+
+  struct Names {
+    static constexpr std::array<std::string_view, kN> names_ = {
+        std::remove_cvref_t<FieldTypes>::name_.string_view()...};
+    static constexpr std::array<bool, kN> meta_skip_write_{};
+  };
+
+  struct AlwaysFalseMask {
+    template <std::size_t>
+    static consteval bool test_c() noexcept {
+      return false;
+    }
+  };
+  static constexpr AlwaysFalseMask kMetaSkipWriteMask{};
+
+  static constexpr bool kAllRequired =
+      rfl::internal::no_optionals_v<ProcessorsType>;
+
+  static constexpr std::array<bool, kN> kAlwaysEmitArr = {
+      (kAllRequired ||
+       (!direct::is_skip_serialization_v<std::remove_cvref_t<
+            typename std::remove_cvref_t<FieldTypes>::Type>> &&
+        parsing::is_required<
+            const std::remove_cvref_t<
+                typename std::remove_cvref_t<FieldTypes>::Type>*,
+            false>()))...};
+
+  template <bool _has_prefix>
+  static consteval std::array<bool, kN> has_prior_emitted() noexcept {
+    std::array<bool, kN> arr{};
+    bool seen = _has_prefix;
+    for (std::size_t i = 0; i < kN; ++i) {
+      arr[i] = seen;
+      seen = seen || kAlwaysEmitArr[i];
+    }
+    return arr;
+  }
+};
+
+template <class S, class ProcessorsType,
+          bool _is_nt = is_direct_nonempty_named_tuple_v<S, ProcessorsType>>
+struct FastLayoutMetaSelector {
+  using type = direct::StructLayoutMeta<S, ProcessorsType>;
+};
+
+template <class S, class ProcessorsType>
+struct FastLayoutMetaSelector<S, ProcessorsType, true> {
+  using type = NamedTupleLayoutMeta<S, ProcessorsType>;
+};
+
+template <class S, class ProcessorsType>
+using FastLayoutMeta =
+    typename FastLayoutMetaSelector<std::remove_cvref_t<S>,
+                                    ProcessorsType>::type;
+
+template <class S>
+RFL_ALWAYS_INLINE decltype(auto) fast_tie_fields(const S& _s) noexcept {
+  using U = std::remove_cvref_t<S>;
+  if constexpr (rfl::internal::is_named_tuple_spec<U>::value) {
+    return _s.values();
+  } else {
+    return direct::tie_flattened_fields(_s);
+  }
+}
+
+template <std::size_t _i, class RefsT>
+RFL_ALWAYS_INLINE const auto& fast_get_field(const RefsT& _refs) noexcept {
+  if constexpr (direct::is_rfl_tuple_v<RefsT>) {
+    return rfl::get<_i>(_refs);
+  } else {
+    return direct::get_slot<_i>(_refs);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Fixed-max-bytes analysis for single-ensure register-pointer writes
@@ -89,6 +175,22 @@ struct struct_serialized_budget<rfl::internal::MemberTypeList<Fields...>,
   static constexpr std::size_t value = compute();
 };
 
+template <class EnumType>
+consteval std::size_t enum_single_wire_name_max_json_bytes() noexcept {
+  using E = std::remove_cvref_t<EnumType>;
+  constexpr auto kArr = rfl::get_enumerator_array<E>();
+  std::size_t max_len = 21U;  // fallback quoted int64/uint64
+  for (const auto& kv : kArr) {
+    if (!is_simple_json_key(kv.first)) {
+      return 0U;
+    }
+    if (kv.first.size() > max_len) {
+      max_len = kv.first.size();
+    }
+  }
+  return max_len + 2U;
+}
+
 template <class T, class ProcessorsType>
 consteval std::size_t direct_max_serialized_bytes() noexcept {
   using U = std::remove_cvref_t<T>;
@@ -99,7 +201,9 @@ consteval std::size_t direct_max_serialized_bytes() noexcept {
   } else if constexpr (std::is_floating_point_v<U>) {
     return 40;
   } else if constexpr (std::is_integral_v<U>) {
-    if constexpr (sizeof(U) == 1)
+    if constexpr (rfl::internal::decimal_int64_v<U, ProcessorsType>)
+      return 22;  // 20 decimal characters and two quotes.
+    else if constexpr (sizeof(U) == 1)
       return 4;
     else if constexpr (sizeof(U) == 2)
       return 6;
@@ -110,13 +214,23 @@ consteval std::size_t direct_max_serialized_bytes() noexcept {
   } else if constexpr (direct::is_wrapper_v<U>) {
     return direct_max_serialized_bytes<
         typename direct::is_wrapper<U>::inner_type, ProcessorsType>();
+  } else if constexpr (direct::is_present_v<U>) {
+    return direct_max_serialized_bytes<typename U::Type, ProcessorsType>();
   } else if constexpr (rfl::internal::is_validator_v<U>) {
     return direct_max_serialized_bytes<typename U::ReflectionType,
                                        ProcessorsType>();
   } else if constexpr (rfl::internal::enums::is_non_byte_enum<U> &&
-                       !rfl::internal::has_write_reflector<U> &&
-                       rfl::internal::underlying_enums_v<ProcessorsType>) {
-    return 21;
+                       !rfl::internal::has_write_reflector<U>) {
+    if constexpr (rfl::internal::underlying_enums_v<ProcessorsType>) {
+      return 21;
+    } else if constexpr (!rfl::internal::enums::is_flag_enum<U> &&
+                         !rfl::internal::has_custom_enum_names_v<
+                             U, ProcessorsType>) {
+      constexpr std::size_t kEnumMax = enum_single_wire_name_max_json_bytes<U>();
+      return kEnumMax <= 256U ? kEnumMax : 0U;
+    } else {
+      return 0;
+    }
   } else if constexpr (direct::is_tuple_v<U> || direct::is_rfl_tuple_v<U> ||
                        direct::is_pair_v<U>) {
     constexpr std::size_t sz = pack_max_serialized_bytes<U, ProcessorsType>();
@@ -132,6 +246,10 @@ consteval std::size_t direct_max_serialized_bytes() noexcept {
     using Names = rfl::internal::DirectFieldNames<U, CasePipeline>;
     return struct_serialized_budget<direct::flattened_field_type_list_t<U>,
                                     ProcessorsType, Names, false>::value;
+  } else if constexpr (is_direct_nonempty_named_tuple_v<U, ProcessorsType>) {
+    using M = NamedTupleLayoutMeta<U, ProcessorsType>;
+    return struct_serialized_budget<typename M::FlatList, ProcessorsType,
+                                    typename M::Names, false>::value;
   } else {
     return 0;
   }
@@ -146,6 +264,8 @@ consteval auto flat_str_core_helper() {
   using U = std::remove_cvref_t<T>;
   if constexpr (direct::is_wrapper_v<U>) {
     return flat_str_core_helper<typename direct::is_wrapper<U>::inner_type>();
+  } else if constexpr (direct::is_present_v<U>) {
+    return flat_str_core_helper<typename U::Type>();
   } else if constexpr (rfl::internal::is_validator_v<U>) {
     return flat_str_core_helper<typename U::ReflectionType>();
   } else {
@@ -159,7 +279,8 @@ using flat_str_core_t = typename decltype(flat_str_core_helper<T>())::type;
 template <class T>
 RFL_ALWAYS_INLINE const auto& flat_str_peel_ref(const T& _v) noexcept {
   using U = std::remove_cvref_t<T>;
-  if constexpr (direct::is_wrapper_v<U> || rfl::internal::is_validator_v<U>) {
+  if constexpr (direct::is_wrapper_v<U> || direct::is_present_v<U> ||
+                rfl::internal::is_validator_v<U>) {
     return flat_str_peel_ref(_v.value());
   } else {
     return _v;
@@ -174,6 +295,8 @@ consteval bool flat_str_wrappers_no_reflector() noexcept {
   } else if constexpr (direct::is_wrapper_v<U>) {
     return flat_str_wrappers_no_reflector<
         typename direct::is_wrapper<U>::inner_type>();
+  } else if constexpr (direct::is_present_v<U>) {
+    return flat_str_wrappers_no_reflector<typename U::Type>();
   } else if constexpr (rfl::internal::is_validator_v<U>) {
     return flat_str_wrappers_no_reflector<typename U::ReflectionType>();
   } else {
@@ -193,7 +316,10 @@ consteval std::size_t direct_flat_str_field_fixed_bytes() noexcept {
       return kMax;
     } else if constexpr (std::is_same_v<U, std::string>) {
       return 2;  // opening & closing quotes; dynamic part is s.size()
-    } else if constexpr (direct::is_optional_v<U>) {
+    } else if constexpr (is_json_raw_v<U>) {
+      return 4;  // "null" when empty; dynamic part is raw.str().size()
+    } else if constexpr (direct::is_optional_v<U> ||
+                         direct::is_omittable_v<U>) {
       if constexpr (!flat_str_wrappers_no_reflector<typename U::value_type>()) {
         return 0;
       } else {
@@ -201,6 +327,9 @@ consteval std::size_t direct_flat_str_field_fixed_bytes() noexcept {
         if constexpr (std::is_same_v<Inner, std::string>) {
           return 4;  // "null" or 2 quotes; dynamic part is opt ? opt->size() :
                      // 0
+        } else if constexpr (is_json_raw_v<Inner>) {
+          return 4;  // "null" or raw text; dynamic part is opt ? opt->str().size()
+                     // : 0
         } else if constexpr (constexpr std::size_t kIM =
                                  direct_max_serialized_bytes<Inner,
                                                              ProcessorsType>();
@@ -228,13 +357,17 @@ consteval std::size_t direct_flat_str_field_fixed_bytes() noexcept {
 template <class S, class ProcessorsType>
 consteval std::size_t direct_struct_flat_str_fixed_v() noexcept {
   using U = std::remove_cvref_t<S>;
-  if constexpr (!direct::is_direct_struct_base_v<U, ProcessorsType>) {
-    return 0;
-  } else {
+  if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType>) {
     using CasePipeline = rfl::internal::direct_case_pipeline_t<ProcessorsType>;
     using Names = rfl::internal::DirectFieldNames<U, CasePipeline>;
     return struct_serialized_budget<direct::flattened_field_type_list_t<U>,
                                     ProcessorsType, Names, true>::value;
+  } else if constexpr (is_direct_nonempty_named_tuple_v<U, ProcessorsType>) {
+    using M = NamedTupleLayoutMeta<U, ProcessorsType>;
+    return struct_serialized_budget<typename M::FlatList, ProcessorsType,
+                                    typename M::Names, true>::value;
+  } else {
+    return 0;
   }
 }
 
@@ -286,7 +419,7 @@ struct DirectJsonFastWriters {
     std::memcpy(p, kKey.data, kKey.size);
     p += kKey.size;
     return write_bounded_raw<_inline_f64, _inline_int>(
-        p, direct::get_slot<_i>(_refs), _allow_inf_nan);
+        p, fast_get_field<_i>(_refs), _allow_inf_nan);
   }
 
   template <bool _inline_f64, bool _inline_int, class Names, class RefsT,
@@ -297,6 +430,19 @@ struct DirectJsonFastWriters {
     ((p = write_bounded_struct_field<_inline_f64, _inline_int, Names, _is>(
           p, _refs, _allow_inf_nan)),
      ...);
+    return p;
+  }
+
+  template <class U>
+  RFL_NOINLINE static char* write_bounded_struct_outlined(
+      char* p, const U& _v, const bool _allow_inf_nan) {
+    using M = FastLayoutMeta<U, ProcessorsType>;
+    using Names = typename M::Names;
+    constexpr std::size_t kN = M::kN;
+    decltype(auto) refs = fast_tie_fields(_v);
+    p = write_bounded_struct_fields<false, false, Names>(
+        p, refs, _allow_inf_nan, std::make_index_sequence<kN>{});
+    *p++ = '}';
     return p;
   }
 
@@ -323,27 +469,56 @@ struct DirectJsonFastWriters {
             p, static_cast<double>(_v), _allow_inf_nan);
       }
       return next;
+    } else if constexpr (rfl::internal::decimal_int64_v<U, ProcessorsType>) {
+      *p++ = '"';
+      if constexpr (std::is_unsigned_v<U>)
+        p = write_u64_fast(p, _v);
+      else
+        p = write_i64_fast(p, _v);
+      *p++ = '"';
+      return p;
     } else if constexpr (std::is_unsigned_v<U>) {
       return _inline_int ? write_u64_inline(p, static_cast<std::uint64_t>(_v))
                          : write_u64_fast(p, static_cast<std::uint64_t>(_v));
     } else if constexpr (std::is_integral_v<U>) {
       return _inline_int ? write_i64_inline(p, static_cast<std::int64_t>(_v))
                          : write_i64_fast(p, static_cast<std::int64_t>(_v));
-    } else if constexpr (direct::is_wrapper_v<U> ||
+    } else if constexpr (direct::is_wrapper_v<U> || direct::is_present_v<U> ||
                          rfl::internal::is_validator_v<U>) {
       return write_bounded_raw<_inline_f64, _inline_int>(p, _v.value(),
                                                          _allow_inf_nan);
     } else if constexpr (rfl::internal::enums::is_non_byte_enum<U>) {
       using Raw = std::underlying_type_t<U>;
-      if constexpr (std::is_same_v<Raw, bool>) {
-        return write_bounded_raw<_inline_f64, _inline_int>(
-            p, static_cast<bool>(_v), _allow_inf_nan);
-      } else if constexpr (std::is_unsigned_v<Raw>) {
-        return _inline_int ? write_u64_inline(p, static_cast<std::uint64_t>(_v))
-                           : write_u64_fast(p, static_cast<std::uint64_t>(_v));
+      if constexpr (rfl::internal::underlying_enums_v<ProcessorsType>) {
+        if constexpr (std::is_same_v<Raw, bool>) {
+          return write_bounded_raw<_inline_f64, _inline_int>(
+              p, static_cast<bool>(_v), _allow_inf_nan);
+        } else if constexpr (std::is_unsigned_v<Raw>) {
+          return _inline_int
+                     ? write_u64_inline(p, static_cast<std::uint64_t>(_v))
+                     : write_u64_fast(p, static_cast<std::uint64_t>(_v));
+        } else {
+          return _inline_int
+                     ? write_i64_inline(p, static_cast<std::int64_t>(_v))
+                     : write_i64_fast(p, static_cast<std::int64_t>(_v));
+        }
       } else {
-        return _inline_int ? write_i64_inline(p, static_cast<std::int64_t>(_v))
-                           : write_i64_fast(p, static_cast<std::int64_t>(_v));
+        *p++ = '"';
+        if (const auto sv = direct::lookup_enum_single_wire_name<U>(_v);
+            sv.has_value()) [[likely]] {
+          if (!sv->empty()) {
+            std::memcpy(p, sv->data(), sv->size());
+            p += sv->size();
+          }
+        } else {
+          if constexpr (std::is_unsigned_v<Raw>) {
+            p = write_u64_fast(p, static_cast<std::uint64_t>(_v));
+          } else {
+            p = write_i64_fast(p, static_cast<std::int64_t>(_v));
+          }
+        }
+        *p++ = '"';
+        return p;
       }
     } else if constexpr (direct::is_pair_v<U> || direct::is_tuple_v<U> ||
                          direct::is_rfl_tuple_v<U>) {
@@ -362,19 +537,22 @@ struct DirectJsonFastWriters {
       }
       *p++ = ']';
       return p;
-    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType>) {
-      using CasePipeline =
-          rfl::internal::direct_case_pipeline_t<ProcessorsType>;
-      using Names = rfl::internal::DirectFieldNames<U, CasePipeline>;
-      constexpr std::size_t kN =
-          rfl::internal::direct_flattened_field_count_v<U>;
-      constexpr bool kSubF64 = _inline_f64 && (kN <= 2);
-      constexpr bool kSubInt = _inline_int && (kN <= 2);
-      const auto refs = direct::tie_flattened_fields(_v);
-      p = write_bounded_struct_fields<kSubF64, kSubInt, Names>(
-          p, refs, _allow_inf_nan, std::make_index_sequence<kN>{});
-      *p++ = '}';
-      return p;
+    } else if constexpr (direct::is_direct_struct_base_v<U, ProcessorsType> ||
+                         is_direct_nonempty_named_tuple_v<U, ProcessorsType>) {
+      using M = FastLayoutMeta<U, ProcessorsType>;
+      constexpr std::size_t kN = M::kN;
+      if constexpr (kN >= 6U) {
+        return write_bounded_struct_outlined<U>(p, _v, _allow_inf_nan);
+      } else {
+        using Names = typename M::Names;
+        constexpr bool kSubF64 = _inline_f64 && (kN <= 2);
+        constexpr bool kSubInt = _inline_int && (kN <= 2);
+        decltype(auto) refs = fast_tie_fields(_v);
+        p = write_bounded_struct_fields<kSubF64, kSubInt, Names>(
+            p, refs, _allow_inf_nan, std::make_index_sequence<kN>{});
+        *p++ = '}';
+        return p;
+      }
     }
   }
 
@@ -405,23 +583,9 @@ struct DirectJsonFastWriters {
     _buf.ptr = write_bounded_raw(_buf.ptr, _v, _buf.allow_inf_and_nan);
   }
 
-  /// Cold fallback for direct-bound `out_str_` reuse when remaining capacity is
-  /// tighter than worst-case scalar headroom: serializes into an unbound stack
-  /// `DirectJsonBuf` (`out_str_ == nullptr`) and appends exact final bytes so
-  /// exact-fit caller buffers never spill and no duplicate per-field serializer
-  /// template is instantiated.
-  template <class S>
-  RFL_COLD static void write_struct_flat_str_via_tmp(DirectJsonBuf& _buf,
-                                                     const S& _s) {
-    DirectJsonBuf tmp;
-    tmp.allow_inf_and_nan = _buf.allow_inf_and_nan;
-    write_struct_flat_str(tmp, _s);
-    _buf.append(tmp.data, static_cast<std::size_t>(tmp.ptr - tmp.data));
-  }
-
   template <class CleanS>
   struct FlatStrRemFixed {
-    using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
+    using M = FastLayoutMeta<CleanS, ProcessorsType>;
     using Names = typename M::Names;
     using FlatList = typename M::FlatList;
     static constexpr std::size_t kN = M::kN;
@@ -444,14 +608,19 @@ struct DirectJsonFastWriters {
   template <std::size_t _i, class RefsT>
   RFL_ALWAYS_INLINE static std::size_t flat_str_dyn_len_of(
       const RefsT& _refs) noexcept {
-    const auto& core = flat_str_peel_ref(direct::get_slot<_i>(_refs));
+    const auto& core = flat_str_peel_ref(fast_get_field<_i>(_refs));
     using CoreU = std::remove_cvref_t<decltype(core)>;
     if constexpr (std::is_same_v<CoreU, std::string>) {
       return core.size();
-    } else if constexpr (direct::is_optional_v<CoreU>) {
-      if constexpr (std::is_same_v<flat_str_core_t<typename CoreU::value_type>,
-                                   std::string>) {
+    } else if constexpr (is_json_raw_v<CoreU>) {
+      return core.str().size();
+    } else if constexpr (direct::is_optional_v<CoreU> ||
+                         direct::is_omittable_v<CoreU>) {
+      using Inner = flat_str_core_t<typename CoreU::value_type>;
+      if constexpr (std::is_same_v<Inner, std::string>) {
         return core.has_value() ? flat_str_peel_ref(*core).size() : 0U;
+      } else if constexpr (is_json_raw_v<Inner>) {
+        return core.has_value() ? flat_str_peel_ref(*core).str().size() : 0U;
       } else {
         return 0U;
       }
@@ -468,58 +637,41 @@ struct DirectJsonFastWriters {
     return acc;
   }
 
-  /// Single cold escape slow path per struct `S` (not indexed by field `_i`),
-  /// eliminating per-field weak-symbol duplication on wide structs.
-  template <class S>
-  RFL_COLD static char* write_flat_str_escape_slow(
-      DirectJsonBuf& _buf, const S& _s, char* p, const std::string& _str,
-      const std::size_t _clean, const std::size_t _rem_fixed,
-      const std::size_t _dyn_rem, const std::size_t _saved_off) {
-    _buf.ptr = p;
-    _buf.write_string_slow(_str.data(), _str.size(), _clean);
-    const std::size_t rem_need = add_sat_sz(_rem_fixed, _dyn_rem);
-    const std::size_t avail = static_cast<std::size_t>(_buf.end - _buf.ptr);
-    if (avail < rem_need) [[unlikely]] {
-      if (_buf.out_str_) {
-        _buf.ptr = _buf.data + _saved_off;
-        write_struct_flat_str_via_tmp(_buf, _s);
-        return nullptr;
-      }
-      _buf.grow(rem_need);
-    }
-    return _buf.ptr;
-  }
-
-  template <class S>
   RFL_ALWAYS_INLINE static char* write_flat_str_field_val(
-      DirectJsonBuf& _buf, const S& _s, char* p, const std::string& _str,
+      DirectJsonBuf& _buf, char* p, const std::string& _str,
       const std::size_t _rem_fixed, std::size_t& _dyn_rem,
       const std::size_t _saved_off) {
-    *p++ = '"';
     const std::size_t slen = _str.size();
     _dyn_rem = (slen <= _dyn_rem) ? (_dyn_rem - slen) : 0U;
-    const std::size_t clean = copy_clean_json_ascii(p, _str.data(), slen);
-    p += clean;
-    if (clean == slen) [[likely]] {
-      *p++ = '"';
-      return p;
+    if (char* const next = copy_quoted_clean_json_ascii(p, _str.data(), slen))
+        [[likely]] {
+      return next;
     }
-    return write_flat_str_escape_slow(_buf, _s, p, _str, clean, _rem_fixed,
-                                      _dyn_rem, _saved_off);
+    return write_flat_str_escape_slow_cold(_buf, p, _str, _rem_fixed, _dyn_rem,
+                                           _saved_off);
   }
 
-  template <class S, class V>
+  template <class V>
   RFL_ALWAYS_INLINE static char* emit_flat_str_leaf(
-      DirectJsonBuf& _buf, const S& _s, char* p, const V& _val,
-      const std::size_t _rem_fixed, std::size_t& _dyn_rem,
-      const std::size_t _saved_off) {
+      DirectJsonBuf& _buf, char* p, const V& _val, const std::size_t _rem_fixed,
+      std::size_t& _dyn_rem, const std::size_t _saved_off) {
     if constexpr (constexpr std::size_t kM =
                       direct_max_serialized_bytes<V, ProcessorsType>();
                   kM > 0) {
       return write_bounded_raw(p, _val, _buf.allow_inf_and_nan);
     } else if constexpr (std::is_same_v<V, std::string>) {
-      return write_flat_str_field_val(_buf, _s, p, _val, _rem_fixed, _dyn_rem,
+      return write_flat_str_field_val(_buf, p, _val, _rem_fixed, _dyn_rem,
                                       _saved_off);
+    } else if constexpr (is_json_raw_v<V>) {
+      const auto& s = _val.str();
+      const std::size_t n = s.size();
+      _dyn_rem = (n <= _dyn_rem) ? (_dyn_rem - n) : 0U;
+      if (n == 0U) [[unlikely]] {
+        std::memcpy(p, "null", 4);
+        return p + 4;
+      }
+      std::memcpy(p, s.data(), n);
+      return p + n;
     } else {
       constexpr std::string_view kSv =
           direct::single_literal_info<V>::kName.string_view();
@@ -554,31 +706,32 @@ struct DirectJsonFastWriters {
     }
   }
 
-  template <class S, class M, std::size_t _i, class RefsT>
+  template <class M, std::size_t _i, class RefsT>
   RFL_ALWAYS_INLINE static bool emit_flat_str_field(
-      DirectJsonBuf& _buf, const S& _s, const RefsT& _refs, char*& _p,
-      bool& _comma, const std::size_t _rem_fixed, std::size_t& _dyn_rem,
+      DirectJsonBuf& _buf, const RefsT& _refs, char*& _p, bool& _comma,
+      const std::size_t _rem_fixed, std::size_t& _dyn_rem,
       const std::size_t _saved_off) {
     using Names = typename M::Names;
     constexpr bool kFirstBakedOpen = M::kAlwaysEmitArr[0];
     constexpr bool kAlways = M::kAlwaysEmitArr[_i];
     constexpr bool kPrior = M::template has_prior_emitted<false>()[_i];
-    const auto& core = flat_str_peel_ref(direct::get_slot<_i>(_refs));
+    const auto& core = flat_str_peel_ref(fast_get_field<_i>(_refs));
     using CoreU = std::remove_cvref_t<decltype(core)>;
 
     if constexpr (kAlways) {
       _p = emit_flat_str_key<Names, _i, kFirstBakedOpen, kPrior>(_p, _comma);
-      if constexpr (direct::is_optional_v<CoreU>) {
+      if constexpr (direct::is_optional_v<CoreU> ||
+                    direct::is_omittable_v<CoreU>) {
         if (!core.has_value()) {
           std::memcpy(_p, "null", 4);
           _p += 4;
           return true;
         }
         const auto& inner = flat_str_peel_ref(*core);
-        _p = emit_flat_str_leaf(_buf, _s, _p, inner, _rem_fixed, _dyn_rem,
+        _p = emit_flat_str_leaf(_buf, _p, inner, _rem_fixed, _dyn_rem,
                                 _saved_off);
       } else {
-        _p = emit_flat_str_leaf(_buf, _s, _p, core, _rem_fixed, _dyn_rem,
+        _p = emit_flat_str_leaf(_buf, _p, core, _rem_fixed, _dyn_rem,
                                 _saved_off);
       }
       return _p != nullptr;
@@ -586,7 +739,7 @@ struct DirectJsonFastWriters {
       if (core.has_value()) {
         _p = emit_flat_str_key<Names, _i, kFirstBakedOpen, kPrior>(_p, _comma);
         const auto& inner = flat_str_peel_ref(*core);
-        _p = emit_flat_str_leaf(_buf, _s, _p, inner, _rem_fixed, _dyn_rem,
+        _p = emit_flat_str_leaf(_buf, _p, inner, _rem_fixed, _dyn_rem,
                                 _saved_off);
         return _p != nullptr;
       }
@@ -596,63 +749,65 @@ struct DirectJsonFastWriters {
 
   template <class S, class M, class RefsT, std::size_t... _is>
   RFL_ALWAYS_INLINE static bool write_struct_flat_str_seq(
-      DirectJsonBuf& _buf, const S& _s, const RefsT& _refs, char*& _p,
-      bool& _comma, std::size_t& _dyn_rem, const std::size_t _saved_off,
+      DirectJsonBuf& _buf, const RefsT& _refs, char*& _p, bool& _comma,
+      std::size_t& _dyn_rem, const std::size_t _saved_off,
       std::index_sequence<_is...>) {
     using CleanS = std::remove_cvref_t<S>;
     constexpr auto kRemAfter = FlatStrRemFixed<CleanS>::kAfter;
-    return (emit_flat_str_field<S, M, _is>(_buf, _s, _refs, _p, _comma,
-                                           kRemAfter[_is], _dyn_rem,
-                                           _saved_off) &&
+    return (emit_flat_str_field<M, _is>(_buf, _refs, _p, _comma, kRemAfter[_is],
+                                        _dyn_rem, _saved_off) &&
             ...);
   }
 
   /// Single-ensure register-pointer writer for flat structs whose fields are
   /// bounded scalars, std::string, optional<scalar/string>, or single literals
   /// (e.g. Record2, Record16, License sub-structs, Telemetry, Fanuc, Wolf).
+  /// Takes `const void*` directly so `write_direct_to_string_driver` and
+  /// `write_direct_via_tmp_cold` share this single function with zero thunks.
   template <class S>
-  static void write_struct_flat_str(DirectJsonBuf& _buf, const S& _s) {
+  static void write_struct_flat_str(DirectJsonBuf& _buf,
+                                    const void* const _obj) {
     using CleanS = std::remove_cvref_t<S>;
-    using M = direct::StructLayoutMeta<CleanS, ProcessorsType>;
-    using FlatList = typename M::FlatList;
+    const CleanS& _s = *static_cast<const CleanS*>(_obj);
+    using M = FastLayoutMeta<CleanS, ProcessorsType>;
     constexpr std::size_t kN = M::kN;
-    constexpr std::size_t kFixed =
-        direct_struct_flat_str_fixed_v<CleanS, ProcessorsType>();
-    const direct::DirectFieldPtrs<FlatList, true> refs =
-        direct::tie_flattened_fields(_s);
+    if constexpr (direct_max_serialized_bytes<CleanS, ProcessorsType>() > 0U &&
+                  kN >= 6U) {
+      write_bounded_val(_buf, _s);
+    } else {
+      constexpr std::size_t kFixed =
+          direct_struct_flat_str_fixed_v<CleanS, ProcessorsType>();
+      decltype(auto) refs = fast_tie_fields(_s);
 
-    std::size_t dyn_rem =
-        flat_str_total_dyn_len(refs, std::make_index_sequence<kN>{});
-    const std::size_t need = add_sat_sz(kFixed, dyn_rem);
+      std::size_t dyn_rem =
+          flat_str_total_dyn_len(refs, std::make_index_sequence<kN>{});
+      const std::size_t need = add_sat_sz(kFixed, dyn_rem);
 
-    const std::size_t saved_off =
-        static_cast<std::size_t>(_buf.ptr - _buf.data);
-    if (static_cast<std::size_t>(_buf.end - _buf.ptr) < need) [[unlikely]] {
-      if (_buf.out_str_) {
-        write_struct_flat_str_via_tmp(_buf, _s);
-        return;
+      const std::size_t saved_off =
+          static_cast<std::size_t>(_buf.ptr - _buf.data);
+      if (static_cast<std::size_t>(_buf.end - _buf.ptr) < need) [[unlikely]] {
+        if (_buf.out_str_) {
+          write_direct_via_tmp_cold(_buf, &write_struct_flat_str<CleanS>, _obj);
+          return;
+        }
+        _buf.grow(need);
       }
-      _buf.grow(need);
-    }
 
-    char* p = _buf.ptr;
-    bool comma = false;
-    if constexpr (!M::kAlwaysEmitArr[0]) {
-      *p++ = '{';
-    }
+      char* p = _buf.ptr;
+      bool comma = false;
+      if constexpr (!M::kAlwaysEmitArr[0]) {
+        *p++ = '{';
+      }
 
-    if (write_struct_flat_str_seq<S, M>(
-            _buf, _s, refs, p, comma, dyn_rem, saved_off,
-            std::make_index_sequence<kN>{})) [[likely]] {
-      *p++ = '}';
-      _buf.ptr = p;
+      if (write_struct_flat_str_seq<CleanS, M>(
+              _buf, refs, p, comma, dyn_rem, saved_off,
+              std::make_index_sequence<kN>{})) [[likely]] {
+        *p++ = '}';
+        _buf.ptr = p;
+      } else {
+        write_direct_via_tmp_cold(_buf, &write_struct_flat_str<CleanS>, _obj);
+      }
     }
-  }
-
-  template <class S>
-  RFL_NOINLINE static void write_struct_flat_str_outlined(DirectJsonBuf& _buf,
-                                                          const S& _s) {
-    write_struct_flat_str(_buf, _s);
   }
 
   template <class E>
@@ -727,10 +882,9 @@ struct DirectJsonFastWriters {
   template <class E>
   static void write_flat_str_vector(DirectJsonBuf& _buf, const E* _data,
                                     const std::size_t _n) {
-    constexpr std::size_t kN =
-        rfl::internal::direct_flattened_field_count_v<std::remove_cvref_t<E>>;
+    using CleanE = std::remove_cvref_t<E>;
     constexpr std::size_t kFlatFixed =
-        direct_struct_flat_str_fixed_v<E, ProcessorsType>();
+        direct_struct_flat_str_fixed_v<CleanE, ProcessorsType>();
     constexpr std::size_t kEstPerElem = kFlatFixed + 32U;
     constexpr std::size_t kMaxN = kMaxReserve / kEstPerElem;
     if (_n > 8) {
@@ -739,11 +893,7 @@ struct DirectJsonFastWriters {
     _buf.put('[');
     for (std::size_t i = 0; i < _n; ++i) {
       if (i > 0) _buf.put(',');
-      if constexpr (kN > 4) {
-        write_struct_flat_str_outlined(_buf, _data[i]);
-      } else {
-        write_struct_flat_str(_buf, _data[i]);
-      }
+      write_struct_flat_str<CleanE>(_buf, &_data[i]);
     }
     _buf.put(']');
   }

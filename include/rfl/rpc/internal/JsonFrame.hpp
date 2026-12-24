@@ -1067,12 +1067,12 @@ void dispatch_parsed_async(const ParsedMessage& _msg,
       struct SingleAsyncState {
         SingleAsyncState(std::decay_t<EmitFn> _e, std::function<void()> _done,
                          RequestId _id, const bool _notif)
-            : emit(std::move(_e)),
+            : emit_fn(std::move(_e)),
               on_done(std::move(_done)),
               effective_id(std::move(_id)),
               is_notification(_notif) {}
 
-        std::decay_t<EmitFn> emit;
+        std::decay_t<EmitFn> emit_fn;
         std::function<void()> on_done;
         RequestId effective_id;
         bool is_notification;
@@ -1090,7 +1090,7 @@ void dispatch_parsed_async(const ParsedMessage& _msg,
           if (auto encoded = Codec::encode_chunk(state->effective_id,
                                                  std::move(_values))) {
             std::lock_guard<std::mutex> lock(state->emit_mtx);
-            state->emit(std::move(*encoded));
+            state->emit_fn(std::move(*encoded));
           }
         };
       }
@@ -1102,7 +1102,7 @@ void dispatch_parsed_async(const ParsedMessage& _msg,
               std::string encoded =
                   Codec::encode_response(state->effective_id, _resp);
               std::lock_guard<std::mutex> lock(state->emit_mtx);
-              state->emit(std::move(encoded));
+              state->emit_fn(std::move(encoded));
             }
             if (state->on_done) {
               state->on_done();
@@ -1121,23 +1121,23 @@ void dispatch_batch_async(const std::vector<ParsedMessage>& _msgs,
   struct BatchAsyncState {
     BatchAsyncState(std::decay_t<EmitFn> _e, std::function<void()> _done,
                     const std::size_t _count)
-        : emit(std::move(_e)),
+        : emit_fn(std::move(_e)),
           on_done(std::move(_done)),
-          slots(_count),
+          reply_slots(_count),
           remaining(_count + 1) {}
 
-    std::decay_t<EmitFn> emit;
+    std::decay_t<EmitFn> emit_fn;
     std::function<void()> on_done;
     std::mutex mtx{};
     std::mutex emit_mtx{};
-    std::vector<std::optional<std::string>> slots;
+    std::vector<std::optional<std::string>> reply_slots;
     std::atomic<std::size_t> remaining;
 
     void finish_slot(const std::size_t _idx,
                      std::optional<std::string> _encoded) {
       if (_encoded.has_value()) {
         std::lock_guard<std::mutex> lock(mtx);
-        slots[_idx] = std::move(_encoded);
+        reply_slots[_idx] = std::move(_encoded);
       }
       decrement_and_maybe_finalize();
     }
@@ -1149,7 +1149,7 @@ void dispatch_batch_async(const std::vector<ParsedMessage>& _msgs,
         std::string batch;
         {
           std::lock_guard<std::mutex> lock(mtx);
-          for (auto& slot : slots) {
+          for (auto& slot : reply_slots) {
             if (slot.has_value()) {
               batch += batch.empty() ? "[" : ",";
               batch += *slot;
@@ -1160,7 +1160,7 @@ void dispatch_batch_async(const std::vector<ParsedMessage>& _msgs,
           batch.push_back(']');
           {
             std::lock_guard<std::mutex> lock(emit_mtx);
-            emit(std::move(batch));
+            emit_fn(std::move(batch));
           }
         }
         if (on_done) {
@@ -1211,7 +1211,7 @@ void dispatch_batch_async(const std::vector<ParsedMessage>& _msgs,
             if (auto encoded =
                     Codec::encode_chunk(effective_id, std::move(_values))) {
               std::lock_guard<std::mutex> lock(state->emit_mtx);
-              state->emit(std::move(*encoded));
+              state->emit_fn(std::move(*encoded));
             }
           };
         }

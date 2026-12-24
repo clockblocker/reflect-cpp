@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string_view>
 #include <type_traits>
@@ -36,7 +37,9 @@
 #include "../is_literal.hpp"
 #include "../is_validator.hpp"
 #include "../no_optionals_v.hpp"
+#include "../noinline.hpp"
 #include "../nth_element_t.hpp"
+#include "KeyMatch.hpp"
 #include "TypeTraits.hpp"
 
 namespace rfl::internal::direct {
@@ -272,6 +275,19 @@ template <class... Fields, std::size_t... _is>
 struct DirectFlatSlotsImpl<rfl::internal::MemberTypeList<Fields...>,
                            std::index_sequence<_is...>>
     : DirectSlotLeaf<_is, std::remove_cvref_t<Fields>>... {
+  static constexpr bool kTrivialDtor =
+      (std::is_trivially_destructible_v<
+           std::optional<std::remove_cvref_t<Fields>>> &&
+       ...);
+
+  DirectFlatSlotsImpl() = default;
+  DirectFlatSlotsImpl(const DirectFlatSlotsImpl&) = delete;
+  DirectFlatSlotsImpl& operator=(const DirectFlatSlotsImpl&) = delete;
+  ~DirectFlatSlotsImpl()
+    requires(kTrivialDtor || sizeof...(Fields) <= 1U)
+  = default;
+  RFL_NOINLINE ~DirectFlatSlotsImpl() noexcept {}
+
   template <std::size_t _i>
   using value_t =
       std::remove_cvref_t<rfl::internal::nth_element_t<_i, Fields...>>;
@@ -295,6 +311,13 @@ struct DirectFlatSlots<rfl::internal::MemberTypeList<Fields...>>
     : DirectFlatSlotsImpl<rfl::internal::MemberTypeList<Fields...>,
                           std::index_sequence_for<Fields...>> {};
 
+/// Compact-mangled named wrapper around `DirectFlatSlots` keyed only by
+/// `CleanS` so unseen-slot cold helpers do not embed expanded
+/// `MemberTypeList<...>` types in `.strtab` / `.shstrtab`.
+template <class CleanS>
+struct DirectStructSlots
+    : DirectFlatSlots<flattened_field_type_list_t<CleanS>> {};
+
 template <std::size_t _i, class FieldList>
 RFL_ALWAYS_INLINE auto& get_slot(DirectFlatSlots<FieldList>& _s) noexcept {
   return _s.template get<_i>();
@@ -303,6 +326,17 @@ RFL_ALWAYS_INLINE auto& get_slot(DirectFlatSlots<FieldList>& _s) noexcept {
 template <std::size_t _i, class FieldList>
 RFL_ALWAYS_INLINE const auto& get_slot(
     const DirectFlatSlots<FieldList>& _s) noexcept {
+  return _s.template get<_i>();
+}
+
+template <std::size_t _i, class CleanS>
+RFL_ALWAYS_INLINE auto& get_slot(DirectStructSlots<CleanS>& _s) noexcept {
+  return _s.template get<_i>();
+}
+
+template <std::size_t _i, class CleanS>
+RFL_ALWAYS_INLINE const auto& get_slot(
+    const DirectStructSlots<CleanS>& _s) noexcept {
   return _s.template get<_i>();
 }
 
@@ -491,16 +525,36 @@ inline constexpr bool is_direct_struct_base_v = []() consteval {
 // Optional-slot aggregate reconstruction
 // ---------------------------------------------------------------------------
 
-template <class S, std::size_t _offset, class SlotsT>
+template <class S, std::size_t _offset, bool _allow_empty_opt = false,
+          class SlotsT>
 RFL_ALWAYS_INLINE S reconstruct_from_slots(SlotsT& _slots);
 
-template <class FieldT, std::size_t _offset, class SlotsT>
+template <class Sub, std::size_t _offset, bool _allow_empty_opt, class SlotsT>
+struct ReconstructSubFromSlots {
+  SlotsT& slots_;
+
+  RFL_ALWAYS_INLINE Sub operator()() const {
+    return reconstruct_from_slots<Sub, _offset, _allow_empty_opt>(slots_);
+  }
+};
+
+template <class FieldT, std::size_t _offset, bool _allow_empty_opt,
+          class SlotsT>
 RFL_ALWAYS_INLINE std::remove_cvref_t<FieldT> reconstruct_one_member(
     SlotsT& _slots) {
   using U = std::remove_cvref_t<FieldT>;
   if constexpr (rfl::internal::is_flatten_field<U>::value) {
     using Sub = std::remove_cvref_t<typename U::Type>;
-    return U{reconstruct_from_slots<Sub, _offset>(_slots)};
+    return U::emplace_from(
+        ReconstructSubFromSlots<Sub, _offset, _allow_empty_opt, SlotsT>{
+            _slots});
+  } else if constexpr (_allow_empty_opt &&
+                       (is_optional_v<U> || is_omittable_v<U>)) {
+    auto& sl = get_slot<_offset>(_slots);
+    if (sl.has_value()) {
+      return std::move(*sl);
+    }
+    return U{};
   } else {
     return std::move(*get_slot<_offset>(_slots));
   }
@@ -519,19 +573,146 @@ compute_member_slot_offsets(
   return out;
 }
 
-template <class S, std::size_t _offset, class SlotsT>
+template <class S, std::size_t _offset, bool _allow_empty_opt, class SlotsT,
+          class... Ms, std::size_t... _is>
+RFL_ALWAYS_INLINE S reconstruct_from_slots_impl(
+    SlotsT& _slots, rfl::internal::MemberTypeList<Ms...>,
+    std::index_sequence<_is...>) {
+  constexpr auto kOffsets =
+      compute_member_slot_offsets(rfl::internal::MemberTypeList<Ms...>{});
+  return S{reconstruct_one_member<Ms, _offset + kOffsets[_is],
+                                  _allow_empty_opt>(_slots)...};
+}
+
+template <class S, std::size_t _offset, bool _allow_empty_opt, class SlotsT>
 RFL_ALWAYS_INLINE S reconstruct_from_slots(SlotsT& _slots) {
   using Members = rfl::internal::member_type_list_t<std::remove_cvref_t<S>>;
-  return
-      [&]<class... Ms, std::size_t... _is>(rfl::internal::MemberTypeList<Ms...>,
-                                           std::index_sequence<_is...>)
-          -> S {
-        constexpr auto kOffsets =
-            compute_member_slot_offsets(rfl::internal::MemberTypeList<Ms...>{});
-        return S{
-            reconstruct_one_member<Ms, _offset + kOffsets[_is]>(_slots)...};
-      }(Members{},
-          std::make_index_sequence<rfl::num_fields<std::remove_cvref_t<S>>>{});
+  return reconstruct_from_slots_impl<S, _offset, _allow_empty_opt>(
+      _slots, Members{},
+      std::make_index_sequence<rfl::num_fields<std::remove_cvref_t<S>>>{});
+}
+
+template <class S, bool _allow_empty_opt = false>
+struct EmplaceReconstructedFromSlots {
+  using SlotsT = DirectFlatSlots<flattened_field_type_list_t<S>>;
+  SlotsT& slots_;
+
+  RFL_ALWAYS_INLINE operator S() const {
+    return reconstruct_from_slots<S, 0, _allow_empty_opt>(slots_);
+  }
+};
+
+template <class Helper, class MemberList>
+inline constexpr bool single_member_accepts_emplace_helper_v = false;
+
+template <class Helper, class OnlyMember>
+inline constexpr bool single_member_accepts_emplace_helper_v<
+    Helper, rfl::internal::MemberTypeList<OnlyMember>> =
+    std::is_constructible_v<std::remove_cvref_t<OnlyMember>, Helper>;
+
+/// Raw placement-construction target for direct non-default-init struct
+/// decoding directly into caller storage (e.g. `Result<T>`), avoiding an
+/// intermediate `std::optional<T>` and move construction.
+template <class T>
+struct DirectRawSlot : DirectRawSlotBase {
+  DirectRawSlot() noexcept = default;
+  DirectRawSlot(void* _ptr, const bool _constructed = false) noexcept
+      : DirectRawSlotBase{_ptr, _constructed} {}
+
+  RFL_ALWAYS_INLINE void emplace() {
+    ::new (ptr) T();
+    constructed = true;
+  }
+
+  template <class Arg>
+  RFL_ALWAYS_INLINE void emplace(Arg&& _arg) {
+    ::new (ptr) T(std::forward<Arg>(_arg));
+    constructed = true;
+  }
+
+  RFL_ALWAYS_INLINE T& operator*() noexcept {
+    return *std::launder(static_cast<T*>(ptr));
+  }
+
+  RFL_ALWAYS_INLINE void reset() noexcept {
+    if (constructed) {
+      (**this).~T();
+      constructed = false;
+    }
+  }
+};
+
+/// Strict-aliasing-safe typed view over a `DirectRawSlotBase&` passed through
+/// type-erased out-of-line drivers.
+template <class T>
+struct DirectRawSlotRef {
+  DirectRawSlotBase& base;
+
+  RFL_ALWAYS_INLINE void emplace() {
+    ::new (base.ptr) T();
+    base.constructed = true;
+  }
+
+  template <class Arg>
+  RFL_ALWAYS_INLINE void emplace(Arg&& _arg) {
+    ::new (base.ptr) T(std::forward<Arg>(_arg));
+    base.constructed = true;
+  }
+
+  RFL_ALWAYS_INLINE T& operator*() noexcept {
+    return *std::launder(static_cast<T*>(base.ptr));
+  }
+
+  RFL_ALWAYS_INLINE void reset() noexcept {
+    if (base.constructed) {
+      (**this).~T();
+      base.constructed = false;
+    }
+  }
+};
+
+/// Stack-backed RAII wrapper owning a `DirectRawSlot<T>` for non-root callers
+/// that transfer the reconstructed value into an `std::optional<T>` or variant.
+template <class T>
+struct ScopedDirectRawSlot {
+  alignas(T) unsigned char storage[sizeof(T)];
+  DirectRawSlot<T> raw{storage, false};
+
+  ScopedDirectRawSlot() noexcept = default;
+  ~ScopedDirectRawSlot() noexcept { raw.reset(); }
+  ScopedDirectRawSlot(const ScopedDirectRawSlot&) = delete;
+  ScopedDirectRawSlot& operator=(const ScopedDirectRawSlot&) = delete;
+
+  RFL_ALWAYS_INLINE T& operator*() noexcept { return *raw; }
+};
+
+template <class S, bool _allow_empty_opt = false, class Target, class SlotsT>
+RFL_ALWAYS_INLINE void emplace_reconstructed_from_slots(Target& _target,
+                                                        SlotsT& _slots) {
+  using CleanS = std::remove_cvref_t<S>;
+  if constexpr (std::is_same_v<std::remove_cvref_t<Target>,
+                               DirectRawSlot<CleanS>>) {
+    ::new (_target.ptr)
+        CleanS(reconstruct_from_slots<CleanS, 0, _allow_empty_opt>(_slots));
+    _target.constructed = true;
+  } else if constexpr (std::is_same_v<std::remove_cvref_t<Target>,
+                                      DirectRawSlotRef<CleanS>>) {
+    ::new (_target.base.ptr)
+        CleanS(reconstruct_from_slots<CleanS, 0, _allow_empty_opt>(_slots));
+    _target.base.constructed = true;
+  } else {
+    using ExpectedSlots = DirectFlatSlots<flattened_field_type_list_t<CleanS>>;
+    using Helper = EmplaceReconstructedFromSlots<CleanS, _allow_empty_opt>;
+    using Members = rfl::internal::member_type_list_t<CleanS>;
+    if constexpr (std::is_same_v<std::remove_cvref_t<SlotsT>, ExpectedSlots> &&
+                  !single_member_accepts_emplace_helper_v<Helper, Members> &&
+                  requires { _target.emplace(Helper{_slots}); }) {
+      _target.emplace(Helper{_slots});
+    } else {
+      _target.emplace(
+          reconstruct_from_slots<CleanS, 0, _allow_empty_opt>(_slots));
+    }
+  }
 }
 
 template <std::size_t _kN>
@@ -616,7 +797,8 @@ struct StructLayoutMeta {
       rfl::internal::metadata_has_field_skip_write_v<CleanS>;
   static_assert(
       !kStructMetaDefaultIfMissing || std::is_default_constructible_v<CleanS>,
-      "A struct with rfl::Metadata<T>::default_if_missing = true must be "
+      "A struct with rfl::WireMetadata<T>::default_if_missing = true or "
+      "rfl::Metadata<T>::default_if_missing = true must be "
       "default-constructible.");
   static constexpr bool kHasDefaultVal =
       rfl::internal::has_default_val_v<CleanS> ||
@@ -656,8 +838,9 @@ struct StructLayoutMeta {
              ...);
             return ok;
           }(FlatList{}),
-      "rfl::Metadata<T> marks a field as default_if_missing or skip_read, so "
-      "either T or that field must be default-constructible.");
+      "rfl::WireMetadata<T> / rfl::Metadata<T> marks a field as "
+      "default_if_missing or skip_read, so either T or that field must be "
+      "default-constructible.");
 
   static constexpr MaskT kRequiredMask =
       []<class... Fs>(rfl::internal::MemberTypeList<Fs...>) constexpr {
@@ -725,6 +908,44 @@ struct StructLayoutMeta {
   }
 };
 
+template <class FieldT>
+RFL_ALWAYS_INLINE bool resettable_field_is_nonempty(
+    const FieldT& _f) noexcept {
+  using U = std::remove_cvref_t<FieldT>;
+  if constexpr (rfl::internal::is_flatten_field<U>::value) {
+    bool any = false;
+    rfl::internal::apply_to_fields(
+        _f.value_, [&any](const auto&... _refs) noexcept {
+          any = (false || ... || resettable_field_is_nonempty(_refs));
+        });
+    return any;
+  } else if constexpr (is_optional_v<U> || is_omittable_v<U>) {
+    return _f.has_value();
+  } else if constexpr (is_unique_ptr_v<U> || is_shared_ptr_v<U>) {
+    return static_cast<bool>(_f);
+  } else if constexpr (non_default_wrapper<U>::value) {
+    return resettable_field_is_nonempty(_f.value_);
+  } else {
+    return false;
+  }
+}
+
+/// Observes at runtime whether any resettable field (`std::optional`,
+/// `rfl::Omittable`, `std::unique_ptr`, `std::shared_ptr`) of a freshly
+/// constructed struct is currently non-empty. When invoked immediately after
+/// default construction of ordinary structs, Clang and GCC constant-fold this
+/// to `false` (zero runtime instructions) while remaining 100% sound for
+/// non-empty or `std::is_constant_evaluated()`-dependent runtime initializers.
+template <class CleanS>
+RFL_ALWAYS_INLINE bool any_resettable_field_nonempty(
+    const CleanS& _obj) noexcept {
+  bool any = false;
+  rfl::internal::apply_to_fields(_obj, [&any](const auto&... _refs) noexcept {
+    any = (false || ... || resettable_field_is_nonempty(_refs));
+  });
+  return any;
+}
+
 /// Generic 16-way recursive binary field-index dispatcher usable by any direct
 /// streaming reader. Intentionally `inline` (not `RFL_ALWAYS_INLINE`) so wide
 /// 64..128-field structs do not trigger mega-inlining OptModule blowup.
@@ -786,6 +1007,69 @@ inline decltype(auto) dispatch_field_index(const int _idx, Fn&& _fn) {
         }
     }
   }
+}
+
+/// Compact-mangled unseen-field reset helper keyed solely by `CleanS` (no
+/// `ProcessorsType` or expanded `DirectFieldPtrs<MemberTypeList<...>>` in the
+/// symbol name). Caller pre-masks `_unseen` with `M::kResettableMask`.
+template <class CleanS>
+RFL_COLD inline void reset_unseen_fields_by_struct_cold(
+    CleanS& _target,
+    const FieldMask<rfl::internal::direct_flattened_field_count_v<CleanS>>
+        _unseen) noexcept {
+  using FlatList = flattened_field_type_list_t<CleanS>;
+  constexpr std::size_t kN =
+      rfl::internal::direct_flattened_field_count_v<CleanS>;
+  auto refs = tie_flattened_fields(_target);
+  [&]<class... Fs, std::size_t... _is>(rfl::internal::MemberTypeList<Fs...>,
+                                       std::index_sequence<_is...>) {
+    auto reset_one = [&]<class F, std::size_t _i>() {
+      if constexpr (field_is_resettable<F>()) {
+        if (_unseen.template test_c<_i>()) {
+          reset_unseen_field(get_slot<_i>(refs));
+        }
+      }
+    };
+    (reset_one.template operator()<Fs, _is>(), ...);
+  }(FlatList{}, std::make_index_sequence<kN>{});
+}
+
+/// Compact-mangled unseen-slot default-filler keyed solely by `CleanS` (no
+/// `ProcessorsType` or expanded `MemberTypeList<...>` in the symbol name).
+template <class CleanS>
+RFL_COLD inline bool fill_unseen_slots_by_struct_cold(
+    DirectStructSlots<CleanS>& _slots) {
+  using FlatList = flattened_field_type_list_t<CleanS>;
+  constexpr std::size_t kN =
+      rfl::internal::direct_flattened_field_count_v<CleanS>;
+  constexpr int kPosExtra = extra_fields_info<FlatList>::pos_;
+  bool init_ok = true;
+  [&]<std::size_t... _is>(std::index_sequence<_is...>) {
+    auto fill_one = [&]<std::size_t _i>() {
+      if (!init_ok) return;
+      if constexpr (static_cast<int>(_i) != kPosExtra) {
+        auto& sl = get_slot<_i>(_slots);
+        if (!sl.has_value()) {
+          using FT = typename std::remove_cvref_t<decltype(sl)>::value_type;
+          if constexpr (std::is_default_constructible_v<FT>) {
+#if RFL_HAS_EXCEPTIONS
+            try {
+#endif
+              sl.emplace();
+#if RFL_HAS_EXCEPTIONS
+            } catch (...) {
+              init_ok = false;
+            }
+#endif
+          } else {
+            init_ok = false;
+          }
+        }
+      }
+    };
+    (fill_one.template operator()<_is>(), ...);
+  }(std::make_index_sequence<kN>{});
+  return init_ok;
 }
 
 template <class S, class ProcessorsType, class StorageT>
@@ -917,28 +1201,61 @@ inline std::optional<std::string_view> lookup_enum_single_wire_name(
     constexpr std::uint64_t kSpan = static_cast<std::uint64_t>(kMinMax.second) -
                                     static_cast<std::uint64_t>(kMinMax.first);
     if constexpr (kSpan < 256ULL) {
-      static constexpr auto kLut = []() consteval {
-        std::array<std::string_view, static_cast<std::size_t>(kSpan) + 1U>
-            lut{};
+      constexpr std::size_t kLutSlots = static_cast<std::size_t>(kSpan) + 1U;
+      constexpr std::size_t kLutBlobBytes = []() consteval {
+        std::size_t tot = 0U;
+        std::array<bool, kLutSlots> seen{};
         for (const auto& kv : kArr) {
           const auto idx = static_cast<std::size_t>(
               static_cast<std::uint64_t>(
                   static_cast<Wide>(static_cast<Underlying>(kv.second))) -
               static_cast<std::uint64_t>(kMinMax.first));
-          if (lut[idx].empty()) lut[idx] = kv.first;
+          if (!seen[idx] && !kv.first.empty()) {
+            seen[idx] = true;
+            tot += kv.first.size();
+          }
         }
-        return lut;
+        return tot;
       }();
-      const Wide v = static_cast<Wide>(static_cast<Underlying>(_enum));
-      if (v >= kMinMax.first && v <= kMinMax.second) [[likely]] {
-        const auto idx =
-            static_cast<std::size_t>(static_cast<std::uint64_t>(v) -
-                                     static_cast<std::uint64_t>(kMinMax.first));
-        if (!kLut[idx].empty()) [[likely]] {
-          return kLut[idx];
+      if constexpr (kLutBlobBytes <= 65535U) {
+        struct PackedEnumLut {
+          std::array<std::uint16_t, kLutSlots> off{};
+          std::array<std::uint16_t, kLutSlots> len{};
+          char blob[kLutBlobBytes > 0U ? kLutBlobBytes : 1U]{};
+        };
+        static constexpr PackedEnumLut kLut = []() consteval {
+          PackedEnumLut out{};
+          std::size_t pos = 0U;
+          for (const auto& kv : kArr) {
+            const auto idx = static_cast<std::size_t>(
+                static_cast<std::uint64_t>(
+                    static_cast<Wide>(static_cast<Underlying>(kv.second))) -
+                static_cast<std::uint64_t>(kMinMax.first));
+            if (out.len[idx] == 0U && !kv.first.empty()) {
+              out.off[idx] = static_cast<std::uint16_t>(pos);
+              out.len[idx] = static_cast<std::uint16_t>(kv.first.size());
+              for (const char c : kv.first) out.blob[pos++] = c;
+            }
+          }
+          return out;
+        }();
+        const Wide v = static_cast<Wide>(static_cast<Underlying>(_enum));
+        if (v >= kMinMax.first && v <= kMinMax.second) [[likely]] {
+          const auto idx = static_cast<std::size_t>(
+              static_cast<std::uint64_t>(v) -
+              static_cast<std::uint64_t>(kMinMax.first));
+          const std::size_t l = kLut.len[idx];
+          if (l != 0U) [[likely]] {
+            return std::string_view(kLut.blob + kLut.off[idx], l);
+          }
         }
+        return std::nullopt;
+      } else {
+        for (const auto& kv : kArr) {
+          if (kv.second == _enum) return kv.first;
+        }
+        return std::nullopt;
       }
-      return std::nullopt;
     } else {
       for (const auto& kv : kArr) {
         if (kv.second == _enum) return kv.first;

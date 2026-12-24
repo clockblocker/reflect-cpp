@@ -1,14 +1,21 @@
 #ifndef RFL_VALIDATOR_HPP_
 #define RFL_VALIDATOR_HPP_
 
+#include <compare>
+#include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
 #include "AllOf.hpp"
 #include "Result.hpp"
+#include "internal/FastBuiltinValidator.hpp"
 #include "internal/HasValidation.hpp"
 #include "internal/exceptions.hpp"
 
@@ -25,25 +32,32 @@ template <class T, class V, class... Vs>
 struct Validator {
  public:
   using ReflectionType = T;
+  using ValueType = T;
   using ValidationType =
       std::conditional_t<sizeof...(Vs) == 0, V, AllOf<V, Vs...>>;
+  using Constraints = std::tuple<V, Vs...>;
 
   /// Exception-free validation from a value.
   /// @param _value The value to validate
   /// @return Result containing a Validator if validation succeeds, or an error
   /// if it fails
   static Result<Validator> from_value(const T& _value) noexcept {
-#if RFL_HAS_EXCEPTIONS
-    try {
-#endif
+    if constexpr (noexcept(ValidationType::validate(_value)) &&
+                  std::is_nothrow_move_constructible_v<T>) {
       return wrap_validated(ValidationType::validate(_value));
+    } else {
 #if RFL_HAS_EXCEPTIONS
-    } catch (const std::exception& e) {
-      return error(e.what());
-    } catch (...) {
-      return error("Unknown exception during validation.");
-    }
+      try {
 #endif
+        return wrap_validated(ValidationType::validate(_value));
+#if RFL_HAS_EXCEPTIONS
+      } catch (const std::exception& e) {
+        return error(e.what());
+      } catch (...) {
+        return error("Unknown exception during validation.");
+      }
+#endif
+    }
   }
 
   /// Exception-free validation from a value (move version).
@@ -51,17 +65,65 @@ struct Validator {
   /// @return Result containing a Validator if validation succeeds, or an error
   /// if it fails
   static Result<Validator> from_value(T&& _value) noexcept {
-#if RFL_HAS_EXCEPTIONS
-    try {
-#endif
+    if constexpr (noexcept(ValidationType::validate(std::move(_value))) &&
+                  std::is_nothrow_move_constructible_v<T>) {
       return wrap_validated(ValidationType::validate(std::move(_value)));
+    } else {
 #if RFL_HAS_EXCEPTIONS
-    } catch (const std::exception& e) {
-      return error(e.what());
-    } catch (...) {
-      return error("Unknown exception during validation.");
-    }
+      try {
 #endif
+        return wrap_validated(ValidationType::validate(std::move(_value)));
+#if RFL_HAS_EXCEPTIONS
+      } catch (const std::exception& e) {
+        return error(e.what());
+      } catch (...) {
+        return error("Unknown exception during validation.");
+      }
+#endif
+    }
+  }
+
+  /// Fast-path boolean-only validation + emplacement into `std::optional`
+  /// without constructing intermediate `Result<T>` / `Error` objects.
+  /// Strictly gated on exact built-in pure-predicate specializations of
+  /// `internal::FastBuiltinValidator` so derived, normalizing, or user
+  /// validators always execute `ValidationType::validate`.
+  static bool emplace_validated_fast(std::optional<Validator>& _slot,
+                                     T&& _value) noexcept(
+      std::is_nothrow_move_constructible_v<T>)
+    requires(internal::FastBuiltinValidator<ValidationType>::kSupported &&
+             requires(const T& _v) {
+               {
+                 internal::FastBuiltinValidator<ValidationType>::check(_v)
+               } -> std::convertible_to<bool>;
+             })
+  {
+    if (!internal::FastBuiltinValidator<ValidationType>::check(_value))
+        [[unlikely]] {
+      return false;
+    }
+    _slot.emplace(Validator(AlreadyValidated{}, std::move(_value)));
+    return true;
+  }
+
+  /// Fast-path boolean-only validation + in-place assignment into an existing
+  /// `Validator` without constructing intermediate `Result<T>` / `Error`
+  /// objects. Leaves `_dst` unmodified when validation fails.
+  static bool assign_validated_fast(Validator& _dst, T&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<T>)
+    requires(internal::FastBuiltinValidator<ValidationType>::kSupported &&
+             requires(const T& _v) {
+               {
+                 internal::FastBuiltinValidator<ValidationType>::check(_v)
+               } -> std::convertible_to<bool>;
+             })
+  {
+    if (!internal::FastBuiltinValidator<ValidationType>::check(_value))
+        [[unlikely]] {
+      return false;
+    }
+    _dst.value_ = std::move(_value);
+    return true;
   }
 
   /// Default constructor - validates a default-constructed T.
@@ -164,7 +226,11 @@ struct Validator {
   /// Equality operator for comparing with other Validators.
   /// @param _other The other validator to compare with
   /// @return true if the underlying values are equal
-  bool operator==(const Validator& _other) const {
+  bool operator==(const Validator& _other) const
+    requires requires(const T& _a, const T& _b) {
+      { _a == _b } -> std::convertible_to<bool>;
+    }
+  {
     return value() == _other.value();
   }
 
@@ -208,12 +274,17 @@ struct Validator {
   /// validated.
   struct AlreadyValidated {};
 
-  Validator(AlreadyValidated, T&& _value) : value_(std::move(_value)) {}
+  Validator(AlreadyValidated, T&& _value) noexcept(
+      std::is_nothrow_move_constructible_v<T>)
+      : value_(std::move(_value)) {}
 
   /// Wraps the result of a validation without throwing if it failed.
-  static Result<Validator> wrap_validated(Result<T>&& _res) {
-    return std::move(_res).transform(
-        [](T&& _v) { return Validator(AlreadyValidated{}, std::move(_v)); });
+  static Result<Validator> wrap_validated(Result<T>&& _res) noexcept(
+      std::is_nothrow_move_constructible_v<T>) {
+    if (_res) [[likely]] {
+      return Validator(AlreadyValidated{}, std::move(*_res));
+    }
+    return error(std::move(_res).error());
   }
 
  private:
@@ -229,6 +300,7 @@ struct Validator {
 /// @param _v2 The second validator to compare
 /// @return The ordering relationship between the underlying values
 template <class T, class V, class... Vs>
+  requires requires(const T& _a, const T& _b) { _a <=> _b; }
 inline auto operator<=>(const Validator<T, V, Vs...>& _v1,
                         const Validator<T, V, Vs...>& _v2) {
   return _v1.value() <=> _v2.value();
@@ -243,9 +315,35 @@ inline auto operator<=>(const Validator<T, V, Vs...>& _v1,
 /// @return The ordering relationship between the validator's value and the raw
 /// value
 template <class T, class V, class... Vs>
+  requires requires(const T& _a, const T& _b) { _a <=> _b; }
 inline auto operator<=>(const Validator<T, V, Vs...>& _v, const T& _t) {
   return _v.value() <=> _t;
 }
+
+namespace internal {
+
+template <class T, class V>
+struct DirectKnownValidatorTrait<Validator<T, V>> {
+  static constexpr DirectKnownValidatorKind value = []() consteval {
+    constexpr auto kCk = FastBuiltinConstraintKind<V>::value;
+    if constexpr (std::is_same_v<T, std::string>) {
+      if constexpr (kCk == BuiltinConstraintKind::SizeMinOneInt) {
+        return DirectKnownValidatorKind::NonEmptyString;
+      } else if constexpr (kCk == BuiltinConstraintKind::SizeMinOneOther) {
+        return DirectKnownValidatorKind::NonEmptyStringDiagOnly;
+      }
+    } else if constexpr (std::is_same_v<T, std::int64_t>) {
+      if constexpr (kCk == BuiltinConstraintKind::MinZeroInt) {
+        return DirectKnownValidatorKind::NonNegI64;
+      } else if constexpr (kCk == BuiltinConstraintKind::MinZeroOther) {
+        return DirectKnownValidatorKind::NonNegI64DiagOnly;
+      }
+    }
+    return DirectKnownValidatorKind::None;
+  }();
+};
+
+}  // namespace internal
 
 }  // namespace rfl
 

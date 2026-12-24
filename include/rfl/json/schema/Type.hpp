@@ -49,6 +49,8 @@ struct Type {
     rfl::Rename<"minLength", std::optional<size_t>> minSize{};
     rfl::Rename<"maxLength", std::optional<size_t>> maxSize{};
     std::optional<std::string> contentEncoding{};
+    std::optional<std::string> format{};
+    std::optional<std::string> pattern{};
   };
 
   using NumericType = rfl::Variant<Integer, Number>;
@@ -65,13 +67,13 @@ struct Type {
 
   struct ExclusiveMaximum {
     rfl::Flatten<Annotations> annotations{};
-    rfl::Variant<double, int> exclusiveMaximum{};
+    rfl::Variant<double, std::int64_t, std::uint64_t> exclusiveMaximum{};
     std::string type{};
   };
 
   struct ExclusiveMinimum {
     rfl::Flatten<Annotations> annotations{};
-    rfl::Variant<double, int> exclusiveMinimum{};
+    rfl::Variant<double, std::int64_t, std::uint64_t> exclusiveMinimum{};
     std::string type{};
   };
 
@@ -85,13 +87,13 @@ struct Type {
 
   struct Maximum {
     rfl::Flatten<Annotations> annotations{};
-    rfl::Variant<double, int> maximum{};
+    rfl::Variant<double, std::int64_t, std::uint64_t> maximum{};
     std::string type{};
   };
 
   struct Minimum {
     rfl::Flatten<Annotations> annotations{};
-    rfl::Variant<double, int> minimum{};
+    rfl::Variant<double, std::int64_t, std::uint64_t> minimum{};
     std::string type{};
   };
 

@@ -104,3 +104,39 @@ rfl::Result<Person> Person::from_msgpack(const InputVarType& _obj) {
 ```
 
 This will force the compiler to only compile the msgpack parsing when the source file is compiled.
+
+## Zero-dependency native MessagePack (`<rfl/msgpack/native.hpp>`, `<rfl/msgpack/Raw.hpp>`)
+
+For header-only, `-fno-exceptions`-safe MessagePack without linking `msgpack-c`
+(works with `-DREFLECTCPP_MSGPACK=OFF`), include `<rfl/msgpack/native.hpp>`
+and `<rfl/msgpack/Raw.hpp>`:
+
+```cpp
+#include <rfl/msgpack/native.hpp>
+
+const std::vector<std::byte> bytes =
+    rfl::msgpack::native::write<rfl::SnakeCaseToCamelCase>(person);
+const rfl::Result<Person> parsed =
+    rfl::msgpack::native::read<Person, rfl::SnakeCaseToCamelCase>(bytes);
+```
+
+- `rfl::msgpack::Raw` holds a validated, self-contained MessagePack value for
+  passthrough binary payloads (with explicit `to_generic()` / `from_generic()`
+  conversions that fail rather than silently losing `uint64 > INT64_MAX` or
+  `bin` payloads).
+- `rfl::msgpack::native::ReadOptions::json_compatible()` opts in to whole-
+  document strict JSON-subset validation (RFC 3629 UTF-8, finite floats, string
+  map keys, no `bin`/`ext`, bounded nesting depth) in a single decode pass.
+- `rfl::msgpack::native::scan_frame(...)` provides zero-recursion incremental
+  frame boundary scanning for binary streams.
+- For dual-encoding servers that must fan out opaque dynamic payloads across
+  JSON and MessagePack without widening 64-bit integers through `rfl::Generic`,
+  opt in to `<rfl/msgpack/transcode.hpp>` (`rfl::msgpack::native::from_json_raw`
+  and `rfl::msgpack::native::to_json_raw`, preserving `int64_t` and `uint64_t`
+  losslessly while keeping `<rfl/msgpack/native.hpp>` and `<rfl/msgpack/Raw.hpp>`
+  completely decoupled from JSON). `to_json_raw` always enforces valid RFC 8259
+  UTF-8 and rejects non-finite floats, `bin`, `ext`, and non-string keys; when
+  `allow_msgpackr_undefined` is explicitly opted in, `undefined` map values are
+  omitted and root/array `undefined` becomes `null`.
+
+

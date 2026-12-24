@@ -8,6 +8,7 @@
 /// - `<rfl/rpc/effect.hpp>`: Effect v4 `effect/rpc` wire dialects
 ///   (`rfl::rpc::effect::jsonrpc` and `rfl::rpc::effect::json`)
 
+#include "rpc/Bind.hpp"
 #include "rpc/Manifest.hpp"
 #include "rpc/Router.hpp"
 #include "rpc/Types.hpp"
