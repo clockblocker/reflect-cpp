@@ -42,3 +42,40 @@ opening the output file. Domain validators still run in C++. JavaScript
 numbers cannot represent every 64-bit integer exactly.
 
 For procedures, groups and MessagePack, see [Effect RPC](../rpc/).
+
+## Documentation and value sets
+
+`rfl::Description` supplies the field's JSDoc and Effect description annotation.
+A string enum with `rfl::config::enum_descriptions` becomes a documented
+`Schema.Enum`. Read the members through `.enums`. Explicitly name an enum with
+`rfl::SchemaName` to share one schema across fields.
+
+A catalog can also supply allowed values when the generator runs. Give the
+string a distinct C++ type so unrelated strings keep their original meaning.
+
+```cpp
+struct Code {
+  using ReflectionType = std::string;
+  std::string value;
+  const std::string& reflection() const { return value; }
+};
+struct Product {
+  rfl::Description<"Stable product code.", Code> code;
+};
+
+rfl::effect::StringEnums codes{
+    {"Code", {{"Alpha", "a-1", "First release."}, {"Beta", "b-2"}}}};
+auto result = rfl::effect::generate_typescript<Product>("products.ts", codes);
+```
+
+```ts
+import { Code, Product } from "./products";
+import { Schema } from "effect";
+
+const product = Schema.decodeUnknownSync(Product)({ code: Code.enums.Alpha });
+```
+
+Each member has a completion key, a wire value and optional documentation.
+Empty sets, empty keys, duplicate keys or values and unknown or non-string
+schema names fail generation. The restriction applies to the generated schema.
+The native application validates its catalog when loading it.
