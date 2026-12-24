@@ -60,9 +60,7 @@ class MapReader {
     }
     // Normalize first. Unique maps retain the first inserted value even
     // when the next spelling differs, e.g. "1" and "+1".
-    if constexpr (is_map_like_not_multimap<MapType>::value) {
-      if (map_->find(*key) != map_->end()) return;
-    }
+    if (contains_unique_key(*map_, *key)) return;
     auto value = Parser<R, W, ValueType, ProcessorsType>::read(*r_, _var);
     if (!value) {
       errors_->emplace_back(wrap_field_error(_name, std::move(value).error()));

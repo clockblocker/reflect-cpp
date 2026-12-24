@@ -9,7 +9,9 @@
 
 #include "../Result.hpp"
 #include "Parser_base.hpp"
+#include "ReadOwnership.hpp"
 #include "StringMapKey.hpp"
+#include "is_map_like_not_multimap.hpp"
 
 namespace rfl::parsing {
 
@@ -27,6 +29,7 @@ struct TypedMapReader {
                             const InputVarType& _value) const noexcept {
     // Archive readers can pass the same stream for both arguments. Always
     // finish reading the key before starting the value, and stop on failure.
+    ReadScope<ProcessorsType> scope(*reader);
     auto key = [&]() -> Result<Key> {
       if constexpr (StringMapKey<Key, ProcessorsType>::enabled) {
         return Parser<R, W, std::string, ProcessorsType>::read(*reader, _key)
@@ -37,6 +40,13 @@ struct TypedMapReader {
     }();
     if (!key) {
       return Error("Failed to parse map key: " + key.error().what());
+    }
+    if (contains_unique_key(*map, *key)) {
+      if constexpr (requires { typename R::IndependentMapValues; })
+        return std::nullopt;
+      else
+        return Error(
+            "Cannot skip a duplicate map value in a sequential archive.");
     }
     auto value = Parser<R, W, Value, ProcessorsType>::read(*reader, _value);
     if (!value) {
@@ -52,6 +62,7 @@ struct TypedMapReader {
       } else {
         map->emplace(std::move(*key), std::move(*value));
       }
+      scope.retain();
       return std::nullopt;
     } catch (const std::exception& e) {
       return Error(e.what());

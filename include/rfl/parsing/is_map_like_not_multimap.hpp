@@ -28,6 +28,16 @@ class is_map_like_not_multimap<
     std::unordered_map<K, V, Hash, KeyEqual, Allocator>>
     : public std::true_type {};
 
+// Both named and typed keys reach this point after decoding. The map's
+// comparator or equality predicate defines normalized identity.
+template <class Map, class Key>
+bool contains_unique_key(const Map& map, const Key& key) {
+  if constexpr (is_map_like_not_multimap<Map>::value)
+    return map.find(key) != map.end();
+  else
+    return false;
+}
+
 }  // namespace parsing
 }  // namespace rfl
 

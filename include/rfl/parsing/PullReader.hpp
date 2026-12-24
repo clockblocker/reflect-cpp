@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_PULLREADER_HPP_
 #define RFL_PARSING_PULLREADER_HPP_
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -29,6 +30,7 @@ struct Integer {
 template <class Source>
 struct PullReader {
   using PullSource = Source;
+  using IndependentMapValues = void;
   ReadOwnership* ownership = nullptr;
   using InputVarType = typename Source::Value;
   using InputArrayType = typename Source::Array;
@@ -100,6 +102,17 @@ struct PullReader {
     } else if constexpr (std::is_same_v<T, bool>) {
       return value.boolean();
     } else if constexpr (std::is_floating_point_v<T>) {
+      // Preserve exact integer values when the source still has integer
+      // identity. Fractional tokens already have binary64 semantics.
+      if (value.is_integer()) {
+        auto n = value.integer();
+        if (!n) return error(std::move(n).error());
+        const auto m = n->magnitude;
+        if (m && std::bit_width(m) - std::countr_zero(m) >
+                     std::numeric_limits<T>::digits)
+          return error("Integer loses precision in the target type.");
+        return n->negative ? -static_cast<T>(m) : static_cast<T>(m);
+      }
       auto n = value.real();
       if (!n) return error(std::move(n).error());
       if (std::abs(*n) > (std::numeric_limits<T>::max)())

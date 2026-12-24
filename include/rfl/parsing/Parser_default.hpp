@@ -251,6 +251,10 @@ struct Parser {
       return _r.template use_custom_constructor<T>(_var);
 
     } else {
+      if constexpr (requires { R::PullSource::template obsolete_hook<T>; })
+        static_assert(!R::PullSource::template obsolete_hook<T>,
+                      "from_json_obj is no longer called. Use rfl::Reflector<T> "
+                      "or an explicit rfl::json::read_document operation.");
       if constexpr (internal::has_reflection_type_v<T>) {
         using ReflectionType = std::remove_cvref_t<typename T::ReflectionType>;
         const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {

@@ -83,8 +83,13 @@ struct RecordReader {
   }
   std::optional<Error> read(const Input& value) const {
     if (stopped()) return {};
-    if (position == fields.size())
-      return make_stripped_view_too_many_fields_error(position);
+    if (position >= fields.size()) {
+      if (position == fields.size())
+        errors.emplace_back(wrap_error(
+            "", position, make_stripped_view_too_many_fields_error(position)));
+      ++position;
+      return {};
+    }
     const auto i = position++;
     accept(i, fields[i].name, value);
     return {};

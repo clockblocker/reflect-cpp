@@ -15,6 +15,8 @@
 namespace rfl::json {
 namespace detail {
 struct Nodes {
+  template <class T>
+  static constexpr bool obsolete_hook = Bytes::obsolete_hook<T>;
   struct Value {
     yyjson_val* node = nullptr;
     bool is_null() const { return yyjson_is_null(node); }
@@ -28,6 +30,7 @@ struct Nodes {
       if (!yyjson_is_bool(node)) return error("Could not cast to boolean.");
       return yyjson_get_bool(node);
     }
+    bool is_integer() const { return yyjson_is_int(node); }
     Result<double> real() const {
       if (!yyjson_is_num(node)) return error("Could not cast to double.");
       return yyjson_get_num(node);

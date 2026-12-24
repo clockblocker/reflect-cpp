@@ -28,6 +28,12 @@ struct RFL_API Token {
   Result<std::string> string() const;
   Result<bool> boolean() const;
   Result<parsing::Integer> integer() const;
+  bool is_integer() const {
+    return !bytes.empty() &&
+           (bytes.front() == '-' ||
+            (bytes.front() >= '0' && bytes.front() <= '9')) &&
+           bytes.find_first_of(".eE") == bytes.npos;
+  }
   Result<double> real() const;
 };
 
@@ -50,6 +56,10 @@ struct RFL_API ObjectCursor {
 };
 
 struct Bytes {
+  template <class T>
+  static constexpr bool obsolete_hook = requires(Token t) {
+    T::from_json_obj(t);
+  } || requires { &T::from_json_obj; };
   using Value = Token;
   using Array = ArrayCursor;
   using Object = ObjectCursor;

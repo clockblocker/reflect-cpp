@@ -20,6 +20,9 @@ struct Nodes {
     }
     auto string() const { return node->to_string(); }
     auto boolean() const { return node->to_bool(); }
+    bool is_integer() const {
+      return std::holds_alternative<std::int64_t>(node->variant());
+    }
     auto real() const { return node->to_double(); }
     auto integer() const {
       return node->to_int64().transform(parsing::Integer::from_signed);
