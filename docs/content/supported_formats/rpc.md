@@ -346,7 +346,72 @@ router.add<Copy>([](const CopyRequest& req) -> Copy::OutcomeType {
 - Calling `router.on_decode_error(...)` always overrides the automatic
   `InvalidParams` mapping.
 
-## Exporting schemas & RPC manifests for TypeScript / Effect codegen
+## Generating an Effect v4 client contract
+
+Include `<rfl/rpc/effect_typescript.hpp>` in a code generation tool or a
+server's export command. Give the generator the same wire processors as
+the router. The generated module imports only `effect` and `effect/rpc`.
+
+```cpp
+#include <rfl/Bytestring.hpp>
+#include <rfl/rpc/effect_typescript.hpp>
+#include <iostream>
+
+struct Request { int id; };
+struct Frame { rfl::Bytestring terrain; };
+struct MissingFrame { int id; };
+
+using ReadFrame = rfl::rpc::Procedure<"ReadFrame", Request, Frame, MissingFrame>;
+using GetStatus = rfl::rpc::Procedure<"GetStatus", rfl::Nothing, bool>;
+using API = rfl::rpc::Group<ReadFrame, GetStatus>;
+
+int main() {
+  const auto result = rfl::rpc::effect::generate_typescript<API>("api.ts");
+  if (!result) {
+    std::cerr << result.error().what() << '\n';
+    return 1;
+  }
+}
+```
+
+The file exports schemas such as `ReadFramePayload`, `ReadFrameSuccess`
+and `ReadFrameError`, the individual `ReadFrameRpc` and `GetStatusRpc`
+declarations, and their `Api` group. Use it with Effect's own client.
+
+```ts
+import { Effect } from "effect";
+import { RpcClient } from "effect/rpc";
+import { Api } from "./api.ts";
+
+export const read = Effect.scoped(Effect.gen(function* () {
+  const client = yield* RpcClient.make(Api);
+  if (!(yield* client.GetStatus())) return;
+  const frame = yield* client.ReadFrame({ id: 7 });
+  return frame.terrain; // Uint8Array
+}));
+```
+
+Provide a protocol layer when running the effect. The runnable
+`examples/effect-rpc` client connects directly to a subprocess. For NDJSON,
+use Effect's usual JSON codec. For native MessagePack, pass a parser factory
+to the generated `msgPackSerialization` helper. It selects `Schema.toCodecIso`
+so bytes stay binary inside requests, chunks and exits. A JSON codec expects
+Base64 strings and can report `Expected Exit` when it sees binary data.
+
+- `to_typescript<API, WirePs...>()` returns the source as an
+  `rfl::Result<std::string>` for builds that manage their own files.
+- Methods retain their wire names. In exported identifiers, characters such
+  as a dot are escaped as a dollar sign and two hex digits per byte.
+  Streaming procedures export a `Chunk` schema and set `stream: true`.
+  Declared domain errors become a union discriminated by `_tag`.
+- Schemas check wire structure. The C++ router remains responsible for
+  domain validators. JavaScript integer fields use safe numbers. Use a
+  string for an ID that needs the full 64-bit range.
+- Use `rfl::Bytestring` for binary data. An ordinary vector of integers is
+  an array. Recursive schemas, typed extra fields, non-object errors and
+  duplicate method names fail generation before the output file is opened.
+
+## Exporting schemas and RPC manifests
 
 Group your procedure contracts into `rfl::rpc::Group<...>` and export either:
 
@@ -364,7 +429,7 @@ Group your procedure contracts into `rfl::rpc::Group<...>` and export either:
 ```cpp
 using Api = rfl::rpc::Group<AddProc, CountStream>;
 
-// Structured RPC manifest (recommended for TS / Effect codegen):
+// Structured RPC manifest for other code generators
 const std::string manifest = rfl::rpc::to_manifest<
     Api, rfl::SnakeCaseToCamelCase, rfl::NoExtraFields>(rfl::json::pretty);
 
