@@ -30,5 +30,6 @@ SOFTWARE.
 // compilation.
 
 #include "rfl/json/DirectJsonUtf8.cpp"
+#include "rfl/json/Scanner.cpp"
 #include "rfl/json/Writer.cpp"
 #include "rfl/json/to_schema.cpp"

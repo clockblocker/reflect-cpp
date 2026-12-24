@@ -1,125 +1,67 @@
-/*
-
-MIT License
-
-Copyright (c) 2023-2024 Code17 GmbH
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-*/
-
 #include "rfl/json/Writer.hpp"
+
+#if __has_include(<yyjson.h>)
+#include <yyjson.h>
+#else
+#include "rfl/thirdparty/yyjson.h"
+#endif
+#include "rfl/json/internal/DirectJsonUtf8.hpp"
 
 namespace rfl::json {
 
-Writer::Writer()
-    : doc_(std::shared_ptr<yyjson_mut_doc>(yyjson_mut_doc_new(NULL),
-                                           yyjson_mut_doc_free)) {}
-
-Writer::OutputArrayType Writer::array_as_root(const size_t) const noexcept {
-  const auto arr = yyjson_mut_arr(doc());
-  yyjson_mut_doc_set_root(doc(), arr);
-  return OutputArrayType(arr);
+Writer::Writer(unsigned flags) {
+  if (flags & ~(YYJSON_WRITE_PRETTY | YYJSON_WRITE_PRETTY_TWO_SPACES))
+    throw std::invalid_argument("Unsupported direct JSON write flags.");
+  if (flags & YYJSON_WRITE_PRETTY_TWO_SPACES)
+    spaces_ = 2;
+  else if (flags & YYJSON_WRITE_PRETTY)
+    spaces_ = 4;
 }
 
-Writer::OutputObjectType Writer::object_as_root(const size_t) const noexcept {
-  const auto obj = yyjson_mut_obj(doc());
-  yyjson_mut_doc_set_root(doc(), obj);
-  return OutputObjectType(obj);
+void Writer::open(char c) const {
+  out_ += c;
+  ++depth_;
 }
-
-Writer::OutputVarType Writer::null_as_root() const noexcept {
-  const auto null = yyjson_mut_null(doc());
-  yyjson_mut_doc_set_root(doc(), null);
-  return OutputVarType(null);
+void Writer::close(char c, bool empty) const {
+  --depth_;
+  if (!empty) indent();
+  out_ += c;
 }
-
-Writer::OutputArrayType Writer::add_array_to_array(
-    const size_t, OutputArrayType* _parent) const {
-  const auto arr = yyjson_mut_arr(doc());
-  const bool ok = yyjson_mut_arr_add_val(_parent->val_, arr);
-  if (!ok) {
-    throw std::runtime_error("Adding an array to an array failed.");
+void Writer::indent() const {
+  if (spaces_) {
+    out_ += '\n';
+    out_.append(depth_ * spaces_, ' ');
   }
-  return OutputArrayType(arr);
 }
-
-Writer::OutputArrayType Writer::add_array_to_object(
-    const std::string_view& _name, const size_t,
-    OutputObjectType* _parent) const {
-  const auto arr = yyjson_mut_arr(doc());
-  const bool ok = yyjson_mut_obj_add(
-      _parent->val_, yyjson_mut_strncpy(doc(), _name.data(), _name.size()), arr);
-  if (!ok) {
-    throw std::runtime_error("Could not add field '" + std::string(_name) +
-                             "' to object.");
+void Writer::separate(bool& empty) const {
+  if (!std::exchange(empty, false)) out_ += ',';
+  indent();
+}
+void Writer::key(std::string_view name, OutputObjectType* p) const {
+  separate(p->empty);
+  quote(name);
+  out_ += spaces_ ? ": " : ":";
+}
+void Writer::quote(std::string_view value) const {
+  out_ += '"';
+  while (!value.empty()) {
+    char buf[512];
+    const auto copy = internal::utf8_simd::copy_json_str_utf8_escaped(
+        buf, sizeof(buf), value.data(), value.size());
+    if (!copy.valid || !copy.src_consumed)
+      throw std::runtime_error("Invalid UTF-8 in JSON string.");
+    out_.append(buf, copy.dst_written);
+    value.remove_prefix(copy.src_consumed);
   }
-  return OutputArrayType(arr);
+  out_ += '"';
 }
-
-Writer::OutputObjectType Writer::add_object_to_array(
-    const size_t, OutputArrayType* _parent) const {
-  const auto obj = yyjson_mut_obj(doc());
-  const bool ok = yyjson_mut_arr_add_val(_parent->val_, obj);
-  if (!ok) {
-    throw std::runtime_error("Adding an object to an array failed.");
-  }
-  return OutputObjectType(obj);
+void Writer::number(double value) const {
+  // Retain the queue's shortest round-trip spelling without a document.
+  yyjson_val scalar{};
+  yyjson_set_real(&scalar, value);
+  char buf[64];
+  const auto end = yyjson_write_number(&scalar, buf);
+  if (!end) throw std::runtime_error("Cannot encode a nonfinite JSON number.");
+  out_.append(buf, end);
 }
-
-Writer::OutputObjectType Writer::add_object_to_object(
-    const std::string_view& _name, const size_t,
-    OutputObjectType* _parent) const {
-  const auto obj = yyjson_mut_obj(doc());
-  const auto ok = yyjson_mut_obj_add(
-      _parent->val_, yyjson_mut_strncpy(doc(), _name.data(), _name.size()), obj);
-  if (!ok) {
-    throw std::runtime_error("Could not add field '" + std::string(_name) +
-                             "' to object.");
-  }
-  return OutputObjectType(obj);
-}
-
-Writer::OutputVarType Writer::add_null_to_array(
-    OutputArrayType* _parent) const {
-  const auto null = yyjson_mut_null(doc());
-  const bool ok = yyjson_mut_arr_add_val(_parent->val_, null);
-  if (!ok) {
-    throw std::runtime_error("Adding null to an array failed.");
-  }
-  return OutputVarType(null);
-}
-
-Writer::OutputVarType Writer::add_null_to_object(
-    const std::string_view& _name, OutputObjectType* _parent) const {
-  const auto null = yyjson_mut_null(doc());
-  const bool ok = yyjson_mut_obj_add(
-      _parent->val_, yyjson_mut_strncpy(doc(), _name.data(), _name.size()), null);
-  if (!ok) {
-    throw std::runtime_error("Could not add field '" + std::string(_name) +
-                             "' to object.");
-  }
-  return OutputVarType(null);
-}
-
-void Writer::end_array(OutputArrayType*) const noexcept {}
-
-void Writer::end_object(OutputObjectType*) const noexcept {}
-
 }  // namespace rfl::json
