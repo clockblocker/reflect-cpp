@@ -10,6 +10,7 @@
 #include "effect/StringEnums.hpp"
 #include "effect/internal/TypeScript.hpp"
 #include "internal/default_if_missing_v.hpp"
+#include "internal/int64_as_string_v.hpp"
 #include "json/Parser.hpp"
 #include "parsing/make_type_name.hpp"
 
@@ -46,7 +47,8 @@ Result<std::string> to_typescript(const StringEnums& enums = {},
   using P = Processors<UnqualifiedSchemaNames, Ps...>;
   internal::TypeScript module;
   module.validators = options.validators;
-  if (options.bigint) module.bigint_schema = "Schema.BigInt";
+  if (options.bigint || rfl::internal::int64_as_string_v<P>)
+    module.bigint_schema = "Schema.BigInt";
   module.default_if_missing = rfl::internal::default_if_missing_v<P>;
   internal::add_root<T, P>(module);
   (internal::add_root<Ts, P>(module), ...);

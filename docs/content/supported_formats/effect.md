@@ -78,10 +78,11 @@ Schema.encodeSync(Schema.toCodecJson(Counters))(value);
 **JSON requires a matching peer.** Effect's JSON codec writes quoted decimal
 strings and accepts decimal digits with an optional leading minus. Leading
 zeroes and `"-0"` are accepted. Bounds apply to the decoded integer.
-The default C++ JSON writer emits numeric tokens. This option changes only
-the generated TypeScript, so use a matching string representation on both
-ends or use [native MessagePack](../rpc/#native-messagepack). Converting
-a rounded JavaScript number to `bigint` cannot recover the original value.
+For a matching C++ peer, use `rfl::json::write<rfl::Int64AsString>(value)`
+and `rfl::json::read<Counters, rfl::Int64AsString>(text)`. Passing
+`rfl::Processors<rfl::Int64AsString>{}` to the standalone generator enables
+`bigint` automatically. The C++ reader requires canonical spelling, which
+Effect emits. The default C++ JSON writer still emits numeric tokens.
 
 ## Field validators
 

@@ -211,9 +211,9 @@ inline bool compat_is_compared_key(const std::string_view _key) noexcept {
   return compat_is_annotation_key(_key) || compat_is_bound_key(_key) ||
          _key == "type" || _key == "properties" || _key == "required" ||
          _key == "additionalProperties" || _key == "items" || _key == "enum" ||
-         _key == "const" || _key == "pattern" || _key == "multipleOf" ||
-         _key == "default" || _key == "oneOf" || _key == "anyOf" ||
-         _key == "allOf" || _key == "prefixItems";
+         _key == "format" || _key == "const" || _key == "pattern" ||
+         _key == "multipleOf" || _key == "default" || _key == "oneOf" ||
+         _key == "anyOf" || _key == "allOf" || _key == "prefixItems";
 }
 
 struct ParsedCompatError {
@@ -624,6 +624,19 @@ class ManifestCompatChecker {
                     (current_type ? compat_node_summary(current_type)
                                   : "untyped") +
                     ". Check the receiving side.");
+    }
+
+    const auto* old_format = compat_obj_get(prior, "format");
+    const auto* new_format = compat_obj_get(current, "format");
+    if (!compat_dom_equal(old_format, new_format)) {
+      const auto decimal = [](const auto* f) {
+        return f && f->is_str() &&
+               (f->as_str() == "int64" || f->as_str() == "uint64");
+      };
+      add_issue(decimal(old_format) || decimal(new_format)
+                    ? CompatSeverity::Breaking
+                    : CompatSeverity::Review,
+                _path, "format changed. Check the decoded type and range.");
     }
 
     // 2. Numeric & size bounds (directional: wider inputs & narrower outputs ok)

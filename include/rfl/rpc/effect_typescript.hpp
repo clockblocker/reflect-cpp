@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "../effect/internal/TypeScript.hpp"
+#include "../internal/int64_as_string_v.hpp"
 #include "Manifest.hpp"
 #include "internal/EffectMsgPackTypeScript.hpp"
 
@@ -113,7 +114,9 @@ export const msgPackSerialization = (makeUnsafe: () => RpcSerialization.Parser) 
 
 /// Generate a standalone Effect v4 module from a procedure or group.
 template <class Procedures, class... Ps>
-Result<std::string> to_typescript(const TypeScriptOptions options = {}) {
+Result<std::string> to_typescript(TypeScriptOptions options = {}) {
+  if constexpr (rfl::internal::int64_as_string_v<Processors<Ps...>>)
+    options.bigint = true;
   using Procs = flatten_group_t<Procedures>;
   internal::TypeScript module;
   module.validators = options.validators;
