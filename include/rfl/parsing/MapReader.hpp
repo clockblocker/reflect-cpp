@@ -18,6 +18,7 @@
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
 #include "StringMapKey.hpp"
+#include "is_map_like_not_multimap.hpp"
 #include "wrap_error.hpp"
 
 namespace rfl::parsing {
@@ -52,20 +53,26 @@ class MapReader {
   void read(const std::string_view& _name,
             const InputVarType& _var) const noexcept {
     if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
-    auto res = get_pair(_name, _var);
-    if (res) {
-      if constexpr (requires(MapType& _map,
-                             std::pair<KeyType, ValueType>&& _pair) {
-                      typename MapType::key_compare;
-                      _map.emplace_hint(_map.end(), std::move(_pair));
-                    }) {
-        map_->emplace_hint(map_->end(), std::move(*res));
-      } else {
-        map_->emplace(std::move(*res));
-      }
-    } else {
-      errors_->emplace_back(wrap_field_error(_name, std::move(res).error()));
+    auto key = make_key(_name);
+    if (!key) {
+      errors_->emplace_back(wrap_field_error(_name, std::move(key).error()));
+      return;
     }
+    // Normalize first. Unique maps retain the first inserted value even
+    // when the next spelling differs, e.g. "1" and "+1".
+    if constexpr (is_map_like_not_multimap<MapType>::value) {
+      if (map_->find(*key) != map_->end()) return;
+    }
+    auto value = Parser<R, W, ValueType, ProcessorsType>::read(*r_, _var);
+    if (!value) {
+      errors_->emplace_back(wrap_field_error(_name, std::move(value).error()));
+      return;
+    }
+    map_->emplace(std::move(*key), std::move(*value));
+  }
+
+  bool stopped() const {
+    return should_stop_on_field_error<ProcessorsType>(*errors_);
   }
 
  private:
@@ -132,10 +139,8 @@ class MapReader {
     } else if constexpr (std::is_floating_point_v<T>) {
 #if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L && \
     !defined(__APPLE__)
-      constexpr bool has_fp_from_chars =
-          requires(const char* b, const char* e, T& v) {
-            std::from_chars(b, e, v);
-          };
+      constexpr bool has_fp_from_chars = requires(
+          const char* b, const char* e, T& v) { std::from_chars(b, e, v); };
 #else
       constexpr bool has_fp_from_chars = false;
 #endif
@@ -175,26 +180,21 @@ class MapReader {
     }
   }
 
-  Result<std::pair<KeyType, ValueType>> make_key(
-      const std::string_view _name, ValueType&& _val) const noexcept {
-    const auto to_pair =
-        [&](auto&& _key) -> Result<std::pair<KeyType, ValueType>> {
+  Result<KeyType> make_key(std::string_view _name) const noexcept {
+    const auto to_key = [](auto&& _key) -> Result<KeyType> {
       using K = decltype(_key);
       if constexpr (internal::is_validator_v<KeyType>) {
         try {
-          return KeyType::from_value(std::forward<K>(_key))
-              .transform([&](KeyType&& _validated) {
-                return std::make_pair(std::move(_validated), std::move(_val));
-              });
+          return KeyType::from_value(std::forward<K>(_key));
         } catch (const std::exception& e) {
           return error(e.what());
         } catch (...) {
-          return error("Unknown exception while constructing validated map key.");
+          return error(
+              "Unknown exception while constructing validated map key.");
         }
       } else {
         try {
-          return std::make_pair(KeyType(std::forward<K>(_key)),
-                                std::move(_val));
+          return KeyType(std::forward<K>(_key));
         } catch (const std::exception& e) {
           return error(e.what());
         } catch (...) {
@@ -205,34 +205,24 @@ class MapReader {
 
     if constexpr (StringMapKey<KeyType, ProcessorsType>::enabled) {
       return StringMapKey<KeyType, ProcessorsType>::read(std::string(_name))
-          .and_then(to_pair);
+          .and_then(to_key);
     } else if constexpr (std::is_integral_v<KeyType> ||
                          std::is_floating_point_v<KeyType>) {
-      return key_to_numeric<KeyType>(_name).and_then(to_pair);
+      return key_to_numeric<KeyType>(_name).and_then(to_key);
 
     } else if constexpr (internal::has_reflection_type_v<KeyType>) {
       using ReflT = typename KeyType::ReflectionType;
 
       if constexpr (std::is_integral_v<ReflT> ||
                     std::is_floating_point_v<ReflT>) {
-        return key_to_numeric<ReflT>(_name).and_then(to_pair);
+        return key_to_numeric<ReflT>(_name).and_then(to_key);
       } else {
-        return to_pair(std::string(_name));
+        return to_key(std::string(_name));
       }
 
     } else {
-      return std::make_pair(std::string(_name), std::move(_val));
+      return std::string(_name);
     }
-  }
-
-  Result<std::pair<KeyType, ValueType>> get_pair(
-      const std::string_view& _name, const InputVarType& _var) const noexcept {
-    const auto to_pair = [&](ValueType&& _val) {
-      return make_key(_name, std::move(_val));
-    };
-    return Parser<R, W, std::remove_cvref_t<ValueType>, ProcessorsType>::read(
-               *r_, _var)
-        .and_then(to_pair);
   }
 
  private:

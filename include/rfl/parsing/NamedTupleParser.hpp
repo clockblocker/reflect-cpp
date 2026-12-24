@@ -7,6 +7,7 @@
 #include <map>
 #include <new>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -190,34 +191,71 @@ struct NamedTupleParser {
                                   OutputObjectOrArrayType* _ptr) {
     using FieldType = internal::nth_element_t<_i, FieldTypes...>;
     using ValueType = std::remove_cvref_t<typename FieldType::Type>;
-    const auto value = rfl::get<_i>(_tup);
+    const auto& value = rfl::get<_i>(_tup);
     if constexpr (internal::is_extra_fields_v<ValueType>) {
-      for (const auto& [k, v] : *value) {
-        const auto new_parent = make_parent(k, _ptr);
-        Parser<R, W, std::remove_cvref_t<decltype(v)>, ProcessorsType>::write(
-            _w, v, new_parent);
-      }
-    } else if constexpr (!_all_required && !_no_field_names &&
-                         !is_required<ValueType, _ignore_empty_containers>()) {
-      constexpr auto name = FieldType::name_.string_view();
-      const auto new_parent = make_parent(name, _ptr);
-      if (!is_empty(value)) {
-        if constexpr (internal::is_attribute_v<ValueType>) {
-          Parser<R, W, ValueType, ProcessorsType>::write(
-              _w, value, new_parent.as_attribute());
-        } else {
-          Parser<R, W, ValueType, ProcessorsType>::write(_w, value, new_parent);
+      const auto& entries = [&]() -> const auto& {
+        if constexpr (std::is_pointer_v<ValueType>)
+          return *value;
+        else
+          return value;
+      }();
+      for (const auto& [k, v] : entries) {
+        if (((!internal::is_extra_fields_v<typename FieldTypes::Type> &&
+              k == FieldTypes::name()) ||
+             ...)) {
+          throw std::runtime_error("Extra field collides with declared key '" +
+                                   k + "'.");
         }
+        Parser<R, W, std::remove_cvref_t<decltype(v)>, ProcessorsType>::write(
+            _w, v, make_parent(k, _ptr));
       }
     } else {
       constexpr auto name = FieldType::name_.string_view();
-      const auto new_parent = make_parent(name, _ptr);
+      const auto parent = make_parent(name, _ptr);
       if constexpr (internal::is_attribute_v<ValueType>) {
-        Parser<R, W, ValueType, ProcessorsType>::write(
-            _w, value, new_parent.as_attribute());
+        write_member(_w, value, parent.as_attribute());
       } else {
-        Parser<R, W, ValueType, ProcessorsType>::write(_w, value, new_parent);
+        write_member(_w, value, parent);
       }
+    }
+  }
+
+  template <class V, class Parent>
+  static void write_member(const W& writer, const V& value,
+                           const Parent& parent) {
+    using U = std::remove_cvref_t<V>;
+    using Rules =
+        wire::Rules<U, ProcessorsType, _all_required, _ignore_empty_containers>;
+    // Keep positional placeholders. In a named field, evaluate each
+    // representation once, and use that same value for omission and output.
+    if constexpr (_no_field_names || _all_required) {
+      Parser<R, W, U, ProcessorsType>::write(writer, value, parent);
+    } else if constexpr (std::is_pointer_v<U>) {
+      if (value)
+        write_member(writer, *value, parent);
+      else
+        ParentType::add_null(writer, parent);
+    } else if constexpr (Rules::skip_write) {
+      return;
+    } else if constexpr (internal::is_rename_v<U> || internal::is_short_v<U> ||
+                         internal::is_positional_v<U>) {
+      write_member(writer, value.value(), parent);
+    } else if constexpr (internal::has_write_reflector<U>) {
+      write_member(writer, Reflector<U>::from(value), parent);
+    } else if constexpr (Rules::omit_empty &&
+                         internal::has_reflection_type_v<U> &&
+                         !std::is_same_v<U, Generic> &&
+                         !internal::is_skip_v<U>) {
+      if constexpr (internal::has_reflection_method_v<U>)
+        write_member(writer, value.reflection(), parent);
+      else {
+        const auto& [inner] = value;
+        write_member(writer, inner, parent);
+      }
+    } else {
+      if constexpr (Rules::omit_empty)
+        if (is_empty(value)) return;
+      Parser<R, W, U, ProcessorsType>::write(writer, value, parent);
     }
   }
 
