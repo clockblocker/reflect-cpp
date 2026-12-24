@@ -19,6 +19,9 @@ struct TypeScriptOptions {
   /// Emit checks for declared schema constraints. Disable for shape-only
   /// output.
   bool validators = true;
+  /// Use bigint for 64-bit integers. Effect JSON codecs require decimal
+  /// strings.
+  bool bigint = false;
 };
 
 namespace internal {
@@ -43,6 +46,7 @@ Result<std::string> to_typescript(const StringEnums& enums = {},
   using P = Processors<UnqualifiedSchemaNames, Ps...>;
   internal::TypeScript module;
   module.validators = options.validators;
+  if (options.bigint) module.bigint_schema = "Schema.BigInt";
   module.default_if_missing = rfl::internal::default_if_missing_v<P>;
   internal::add_root<T, P>(module);
   (internal::add_root<Ts, P>(module), ...);

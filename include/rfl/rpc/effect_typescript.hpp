@@ -16,6 +16,9 @@ struct TypeScriptOptions {
   bool msgpack = false;
   /// Opt in to client checks. By default the router reports InvalidParams.
   bool validators = false;
+  /// Use bigint for 64-bit integers. Effect JSON codecs require decimal
+  /// strings.
+  bool bigint = false;
 };
 
 namespace internal {
@@ -68,6 +71,7 @@ import { Rpc, RpcGroup, RpcSerialization } from "effect/rpc";
     if (options.msgpack) {
       source += "import { Packr, Unpackr } from \"msgpackr\";\n";
     }
+    if (uses_bigint) source += bigint_typescript;
     source += "\n" + schemas_ + body_ + "export const Api = RpcGroup.make(\n" +
               group + R"();
 
@@ -81,7 +85,7 @@ export const msgPackSerialization = (makeUnsafe: () => RpcSerialization.Parser) 
     makeUnsafe,
   });
 )";
-    if (options.msgpack) source += msgpack_typescript;
+    if (options.msgpack) source += msgpack_typescript(options.bigint);
     return source;
   }
 
@@ -113,6 +117,7 @@ Result<std::string> to_typescript(const TypeScriptOptions options = {}) {
   using Procs = flatten_group_t<Procedures>;
   internal::TypeScript module;
   module.validators = options.validators;
+  if (options.bigint) module.bigint_schema = "$int64";
   module.default_if_missing =
       rfl::internal::default_if_missing_v<Processors<Ps...>>;
   rpc::internal::collect_manifest_procedures<Processors<Ps...>>(

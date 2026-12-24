@@ -3,9 +3,11 @@
 
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "../../Result.hpp"
 #include "../../Variant.hpp"
@@ -21,6 +23,35 @@ using Rule = parsing::schema::ValidationType;
 template <class T>
 inline bool is(const Type& type) {
   return rfl::holds_alternative<T>(type.variant_);
+}
+
+using Range = Type::BoundedInteger;
+
+inline std::optional<Range> int64_range(const Type& type) {
+  if (is<Type::Int64>(type)) return Range{INT64_MIN, INT64_MAX};
+  if (is<Type::UInt64>(type)) return Range{0, UINT64_MAX};
+  if (const auto* range = rfl::get_if<Range>(&type.variant_);
+      range && range->maximum_ > UINT32_MAX)
+    return *range;
+  return std::nullopt;
+}
+
+inline Result<std::string> bigint_bound(const Rule::BoundValue& value,
+                                        const Range& range) {
+  return value.visit([&](auto n) -> Result<std::string> {
+    if constexpr (std::is_same_v<decltype(n), double>) {
+      if (!std::isfinite(n) || std::trunc(n) != n ||
+          std::abs(n) > 9007199254740991.0)
+        return error("Inexact integer validator bound");
+      return bigint_bound(Rule::BoundValue{static_cast<std::int64_t>(n)},
+                          range);
+    } else {
+      if (std::cmp_less(n, range.minimum_) ||
+          std::cmp_greater(n, range.maximum_))
+        return error("Validator bound outside field range");
+      return std::to_string(n) + "n";
+    }
+  });
 }
 
 // JS number literals cannot faithfully express arbitrary 64-bit bounds.
@@ -144,6 +175,7 @@ inline Result<std::string> size_of(const Type& type) {
 enum class Mode { Check, Predicate };
 
 inline Result<std::string> checks(const Rule& rule, const Type& type,
+                                  std::optional<Range> bigint = std::nullopt,
                                   Mode mode = Mode::Check,
                                   const std::string& input = "value") {
   const bool as_check = mode == Mode::Check;
@@ -166,7 +198,7 @@ inline Result<std::string> checks(const Rule& rule, const Type& type,
       const auto separator = (one || separate) ? ", " : (all ? " && " : " || ");
       std::string terms;
       for (const auto& child : v.types_) {
-        auto term = checks(child, type,
+        auto term = checks(child, type, bigint,
                            separate ? Mode::Check : Mode::Predicate, input);
         if (!term) return error(term.error());
         if (!terms.empty()) terms += separator;
@@ -180,7 +212,8 @@ inline Result<std::string> checks(const Rule& rule, const Type& type,
     } else if constexpr (std::is_same_v<V, Rule::Size>) {
       const auto size = size_of(type);
       if (!size) return error(size.error());
-      return checks(*v.size_limit_, Type{Type::UInt64{}}, mode, *size);
+      return checks(*v.size_limit_, Type{Type::UInt64{}}, std::nullopt, mode,
+                    *size);
     } else if constexpr (std::is_same_v<V, Rule::Regex>) {
       if (!is<Type::String>(type))
         return error("Expected string for Effect pattern");
@@ -191,12 +224,13 @@ inline Result<std::string> checks(const Rule& rule, const Type& type,
             is<Type::Integer>(type) || is<Type::BoundedInteger>(type) ||
             is<Type::Float>(type) || is<Type::Double>(type)))
         return error("Expected number for Effect comparison");
-      const auto n = bound(v.value_, type);
+      const auto n =
+          bigint ? bigint_bound(v.value_, *bigint) : bound(v.value_, type);
       if (!n) return error(n.error());
       const bool single = is<Type::Float>(type);
       const auto compare = [&](std::string op, std::string builtin = {}) {
         if (as_check && !builtin.empty() && input == "value" && !single)
-          return "Schema." + builtin + "(" + *n + ")";
+          return "Schema." + builtin + (bigint ? "BigInt(" : "(") + *n + ")";
         const auto lhs =
             single ? "globalThis.Math.fround(" + input + ")" : input;
         const auto what = input == "value" ? "a value " : "a size ";

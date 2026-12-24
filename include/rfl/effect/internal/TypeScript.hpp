@@ -36,6 +36,8 @@ class TypeScript {
   std::map<std::string, Type> definitions;
   bool default_if_missing = false;
   bool validators = false;
+  std::string bigint_schema;
+  bool uses_bigint = false;
 
   Result<Nothing> finalize() {
 #if RFL_HAS_EXCEPTIONS
@@ -303,18 +305,27 @@ class TypeScript {
         return "Schema.Finite";
       } else if constexpr (std::is_same_v<T, Type::Any>) {
         return "Schema.Unknown";
-      } else if constexpr (std::is_same_v<T, Type::BoundedInteger>) {
-        return "Schema.Int.check(Schema.isBetween({ minimum: " +
-               std::to_string(value.minimum_) +
-               ", maximum: " + std::to_string(value.maximum_) + " }))";
+      } else if constexpr (std::is_same_v<T, Type::Int64> ||
+                           std::is_same_v<T, Type::UInt64> ||
+                           std::is_same_v<T, Type::BoundedInteger>) {
+        if (const auto range = bigint_range(type)) {
+          uses_bigint = true;
+          return bigint_schema + ".check(Schema.isBetweenBigInt({ minimum: " +
+                 std::to_string(range->minimum_) +
+                 "n, maximum: " + std::to_string(range->maximum_) + "n }))";
+        }
+        if constexpr (std::is_same_v<T, Type::BoundedInteger>) {
+          return "Schema.Int.check(Schema.isBetween({ minimum: " +
+                 std::to_string(value.minimum_) +
+                 ", maximum: " + std::to_string(value.maximum_) + " }))";
+        }
+        return std::is_same_v<T, Type::UInt64> ? "Schema.Natural"
+                                               : "Schema.Int";
       } else if constexpr (std::is_same_v<T, Type::Int32>) {
         return "Schema.Number.check(Schema.isInt32())";
       } else if constexpr (std::is_same_v<T, Type::UInt32>) {
         return "Schema.Number.check(Schema.isUint32())";
-      } else if constexpr (std::is_same_v<T, Type::UInt64>) {
-        return "Schema.Natural";
-      } else if constexpr (std::is_same_v<T, Type::Int64> ||
-                           std::is_same_v<T, Type::Integer>) {
+      } else if constexpr (std::is_same_v<T, Type::Integer>) {
         return "Schema.Int";
       } else if constexpr (std::is_same_v<T, Type::Description>) {
         optional = false;
@@ -325,7 +336,8 @@ class TypeScript {
         optional = false;
         auto inner = schema(*value.type_, parent);
         if (!validators || !problem_.empty()) return inner;
-        const auto checks = validation::checks(value.validation_, *value.type_);
+        const auto checks = validation::checks(value.validation_, *value.type_,
+                                               bigint_range(*value.type_));
         if (!checks) return fail(checks.error().what());
         return inner + ".check(" + *checks + ")";
       } else if constexpr (std::is_same_v<T, Type::Deprecated>) {
@@ -342,6 +354,10 @@ class TypeScript {
   std::string problem_;
 
  private:
+  std::optional<validation::Range> bigint_range(const Type& type) const {
+    return bigint_schema.empty() ? std::nullopt : validation::int64_range(type);
+  }
+
   bool named_ = false;
   std::map<std::string, std::string> refs_;
 };

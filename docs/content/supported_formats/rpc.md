@@ -420,6 +420,19 @@ example). The factory uses standard MessagePack maps and `Schema.toCodecIso`
 so bytes stay binary inside requests, chunks and exits. A JSON codec expects
 Base64 strings and can report `Expected Exit` when it sees binary data.
 
+For full-range `std::int64_t` and `std::uint64_t` fields, generate with
+`{.msgpack = true, .bigint = true}` and pass JavaScript `bigint` values
+such as `9007199254740993n`. The serializer preserves 64-bit MessagePack
+tags. The generated field codec also converts safe integers from compact
+tags to `bigint`, including inside RPC exits. Ordinary numeric fields stay
+numbers. For an envelope ID carried in a 64-bit tag, the parser returns a
+safe number when possible and a decimal string otherwise. With a custom
+parser, preserve 64-bit tags as `bigint` before schema decoding.
+
+For JSON and NDJSON, this option requires a peer that exchanges
+[quoted decimal strings](../effect/#lossless-64-bit-integers). The default
+C++ JSON router uses numeric tokens.
+
 Each connection has its own decoder. It accepts fragmented frames and
 multiple frames per read. `maxBufferSize` is a positive safe integer in bytes
 and defaults to 16 MiB per incoming frame, including the RPC envelope.
@@ -443,8 +456,8 @@ and calls your parser factory for each connection.
   Use `rfl::rpc::effect::to_typescript<API>({.validators = true})` to also
   emit [field checks](../effect/#field-validators) on the client. A failed
   client check can prevent the request from reaching the router.
-- JavaScript integer fields use safe numbers. Use a string for an ID that
-  needs the full 64-bit range.
+- JavaScript integer fields use safe numbers by default. Enable `.bigint`
+  for full-range 64-bit fields. This is independent of `.validators`.
 - Use `rfl::Bytestring` for binary data. An ordinary vector of integers is
   an array. Recursive schemas, typed extra fields, non-object errors and
   duplicate method names fail generation before the output file is opened.

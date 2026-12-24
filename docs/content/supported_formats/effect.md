@@ -47,6 +47,42 @@ numbers cannot represent every 64-bit integer exactly.
 
 For procedures, groups and MessagePack, see [Effect RPC](../rpc/).
 
+## Lossless 64-bit integers
+
+By default, integer fields use JavaScript numbers. Enable `.bigint` to
+represent `std::int64_t` and `std::uint64_t` with exact signed and unsigned
+bounds, including in arrays and declared validators. Smaller integer fields
+and collection lengths remain numbers. For other native integer spellings
+such as `long long`, pass `rfl::Processors<rfl::IntegerBounds>{}` before the
+options so the generator knows the width and signedness.
+
+```cpp
+struct Counters {
+  std::int64_t delta;
+  std::uint64_t total;
+};
+auto result = rfl::effect::generate_typescript<Counters>(
+    "counters.ts", {.bigint = true});
+```
+
+```ts
+import { Schema } from "effect";
+import { Counters } from "./counters.ts";
+
+const value = { delta: -1n, total: 18446744073709551615n };
+Schema.is(Counters)(value); // true
+Schema.encodeSync(Schema.toCodecJson(Counters))(value);
+// { delta: "-1", total: "18446744073709551615" }
+```
+
+**JSON requires a matching peer.** Effect's JSON codec writes quoted decimal
+strings and accepts decimal digits with an optional leading minus. Leading
+zeroes and `"-0"` are accepted. Bounds apply to the decoded integer.
+The default C++ JSON writer emits numeric tokens. This option changes only
+the generated TypeScript, so use a matching string representation on both
+ends or use [native MessagePack](../rpc/#native-messagepack). Converting
+a rounded JavaScript number to `bigint` cannot recover the original value.
+
 ## Field validators
 
 Standalone generation emits the constraints declared by `rfl::Validator` by
@@ -74,7 +110,8 @@ Schema.Number.check(Schema.isUint32()).check(
 ```
 
 - Numeric checks include inclusive and exclusive bounds, equality and
-  inequality. Integer bounds must fit JavaScript's safe integer range.
+  inequality. Bounds on number-valued integer fields must fit JavaScript's
+  safe integer range. Bigint fields use exact integer literals.
 - `rfl::AllOf`, `rfl::AnyOf` and `rfl::OneOf` require all, at least one or
   exactly one constraint to pass. They can be nested.
 - `rfl::Size` counts UTF-8 bytes for strings, elements for arrays and binary

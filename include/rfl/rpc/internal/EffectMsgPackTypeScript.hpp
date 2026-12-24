@@ -1,11 +1,50 @@
 #ifndef RFL_RPC_INTERNAL_EFFECTMSGPACKTYPESCRIPT_HPP_
 #define RFL_RPC_INTERNAL_EFFECTMSGPACKTYPESCRIPT_HPP_
 
+#include <string>
+
 namespace rfl::rpc::effect::internal {
+
+// Effect derives the ISO codec inside the Exit envelope. Put the conversion
+// on the field declaration so narrow integer tags keep their normal meaning
+// everywhere else, including control messages and request IDs.
+inline constexpr char bigint_typescript[] =
+    R"ts(import { SchemaTransformation } from "effect";
+
+const $int64 = Schema.declare<bigint, bigint | number>(
+  (value): value is bigint => typeof value === "bigint",
+  {
+    toCodecIso: () => Schema.link<bigint>()(
+      Schema.Union([Schema.BigInt, Schema.Int]),
+      SchemaTransformation.transform<bigint, bigint | number>({
+        decode: (value) => globalThis.BigInt(value),
+        encode: (value) => value,
+      }),
+    ),
+    toCodecJson: () => Schema.link<bigint>()(
+      Schema.String.check(Schema.isStringBigInt()),
+      SchemaTransformation.bigintFromString,
+    ),
+  },
+);
+)ts";
 
 // Only emitted for TypeScriptOptions::msgpack. Keep the parser independent
 // of Node's Buffer so the generated module also works with Uint8Array pipes.
-inline constexpr char msgpack_typescript[] = R"ts(
+inline std::string msgpack_typescript(bool bigint) {
+  const std::string int64_type = bigint ? "bigint" : "number";
+  const std::string unpack =
+      bigint ? R"ts(const message = reader.unpack(bytes.subarray(0, cursor));
+            // Effect envelope IDs are strings or numbers. Never coerce payload fields.
+            const key = message?._tag === "Request" ? "id" : "requestId";
+            if (typeof message?.[key] === "bigint" &&
+                ["Request", "Exit", "Chunk", "Ack", "Interrupt"].includes(message._tag)) {
+              const id = Number(message[key]);
+              message[key] = Number.isSafeInteger(id) ? id : String(message[key]);
+            }
+            messages.push(message);)ts"
+             : "messages.push(reader.unpack(bytes.subarray(0, cursor)));";
+  return R"ts(
 /** Standard MessagePack maps. The limit applies to each incoming wire frame. */
 export function makeMsgPackSerialization(
   { maxBufferSize = 16 * 1024 * 1024 }: { readonly maxBufferSize?: number } = {},
@@ -15,7 +54,8 @@ export function makeMsgPackSerialization(
   }
   return msgPackSerialization(() => {
     const writer = new Packr({ useRecords: false, encodeUndefinedAsNil: true });
-    const reader = new Unpackr({ useRecords: false, copyBuffers: true, int64AsType: "number" });
+    const reader = new Unpackr({ useRecords: false, copyBuffers: true, int64AsType: ")ts" +
+         int64_type + R"ts(" });
     let buffer = new Uint8Array(0);
     let used = 0;
     let cursor = 0;
@@ -86,7 +126,8 @@ export function makeMsgPackSerialization(
               used = bytes.length;
               break;
             }
-            messages.push(reader.unpack(bytes.subarray(0, cursor)));
+            )ts" +
+         unpack + R"ts(
             offset += cursor - used;
             used = cursor = 0;
             pending = 1;
@@ -102,6 +143,7 @@ export function makeMsgPackSerialization(
   });
 }
 )ts";
+}
 
 }  // namespace rfl::rpc::effect::internal
 
