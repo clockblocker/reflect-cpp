@@ -24,6 +24,7 @@
 #include "../../parsing/schema/Definition.hpp"
 #include "../../parsing/schema/Type.hpp"
 #include "../StringEnums.hpp"
+#include "Validation.hpp"
 
 namespace rfl::effect::internal {
 
@@ -34,6 +35,7 @@ class TypeScript {
   using Type = parsing::schema::Type;
   std::map<std::string, Type> definitions;
   bool default_if_missing = false;
+  bool validators = false;
 
   Result<Nothing> finalize() {
 #if RFL_HAS_EXCEPTIONS
@@ -100,18 +102,19 @@ class TypeScript {
   static std::string binding(const std::string& key) {
     // Drop no characters. "$_" cannot start an escaped wire name.
     static const std::set<std::string_view> reserved{
-        "Schema",   "arguments",  "eval",      "await",      "break",
-        "case",     "catch",      "class",     "const",      "continue",
-        "debugger", "default",    "delete",    "do",         "else",
-        "enum",     "export",     "extends",   "false",      "finally",
-        "for",      "function",   "if",        "implements", "import",
-        "in",       "instanceof", "interface", "let",        "new",
-        "null",     "package",    "private",   "protected",  "public",
-        "return",   "static",     "super",     "switch",     "this",
-        "throw",    "true",       "try",       "typeof",     "var",
-        "void",     "while",      "with",      "yield",      "any",
-        "boolean",  "bigint",     "never",     "number",     "object",
-        "string",   "symbol",     "undefined", "unknown",    "intrinsic"};
+        "Schema",    "arguments",  "eval",      "await",      "break",
+        "case",      "catch",      "class",     "const",      "continue",
+        "debugger",  "default",    "delete",    "do",         "else",
+        "enum",      "export",     "extends",   "false",      "finally",
+        "for",       "function",   "if",        "implements", "import",
+        "in",        "instanceof", "interface", "let",        "new",
+        "null",      "package",    "private",   "protected",  "public",
+        "return",    "static",     "super",     "switch",     "this",
+        "throw",     "true",       "try",       "typeof",     "var",
+        "void",      "while",      "with",      "yield",      "any",
+        "boolean",   "bigint",     "never",     "number",     "object",
+        "string",    "symbol",     "undefined", "unknown",    "intrinsic",
+        "globalThis"};
     return reserved.contains(key) ? "$_" + key : identifier(key);
   }
 
@@ -224,8 +227,12 @@ class TypeScript {
         out += jsdoc(doc->description_);
       }
       // Computed keys also preserve a literal "__proto__" property.
-      out +=
-          "  [" + rfl::json::write(key) + "]: " + schema(field, &obj) + ",\n";
+      const auto field_schema = schema(field, &obj);
+      if (!problem_.empty()) {
+        problem_ = key + ": " + problem_;
+        return {};
+      }
+      out += "  [" + rfl::json::write(key) + "]: " + field_schema + ",\n";
     }
     out += "})";
     const auto* rest =
@@ -314,9 +321,14 @@ class TypeScript {
         return schema(*value.type_, parent) +
                ".annotate({ description: " + json::write(value.description_) +
                " })";
-      } else if constexpr (std::is_same_v<T, Type::Deprecated> ||
-                           std::is_same_v<T, Type::Validated>) {
-        // Keep domain validation in the router so it can return InvalidParams.
+      } else if constexpr (std::is_same_v<T, Type::Validated>) {
+        optional = false;
+        auto inner = schema(*value.type_, parent);
+        if (!validators || !problem_.empty()) return inner;
+        const auto checks = validation::checks(value.validation_, *value.type_);
+        if (!checks) return fail(checks.error().what());
+        return inner + ".check(" + *checks + ")";
+      } else if constexpr (std::is_same_v<T, Type::Deprecated>) {
         optional = false;
         return schema(*value.type_, parent);
       } else {

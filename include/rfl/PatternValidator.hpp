@@ -3,7 +3,6 @@
 
 #include <string>
 #include <string_view>
-#include <utility>
 
 #if __has_include(<ctre.hpp>)
 #include <ctre.hpp>
@@ -35,7 +34,7 @@ struct PatternValidator {
   static Result<std::string> validate(std::string _str) noexcept {
     if (ctre::match<ctll::fixed_string<_regex.length>{
             ctll::construct_from_pointer, _regex.arr_.data()}>(_str)) {
-      return std::move(_str);
+      return _str;
     } else {
       return error("String '" + _str + "' did not match format '" +
                    _name.str() + "': '" + _regex.str() + "'.");

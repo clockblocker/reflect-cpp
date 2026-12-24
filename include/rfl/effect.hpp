@@ -15,6 +15,12 @@
 
 namespace rfl::effect {
 
+struct TypeScriptOptions {
+  /// Emit checks for declared schema constraints. Disable for shape-only
+  /// output.
+  bool validators = true;
+};
+
 namespace internal {
 template <class T, class P>
 void add_root(TypeScript& module) {
@@ -32,9 +38,11 @@ void add_root(TypeScript& module) {
 /// Export one or more C++ roots and their dependencies as Effect v4 codecs.
 template <class T, class... Ts, class... Ps>
 Result<std::string> to_typescript(const StringEnums& enums = {},
-                                  Processors<Ps...> = {}) {
+                                  Processors<Ps...> = {},
+                                  TypeScriptOptions options = {}) {
   using P = Processors<UnqualifiedSchemaNames, Ps...>;
   internal::TypeScript module;
+  module.validators = options.validators;
   module.default_if_missing = rfl::internal::default_if_missing_v<P>;
   internal::add_root<T, P>(module);
   (internal::add_root<Ts, P>(module), ...);
@@ -44,23 +52,37 @@ Result<std::string> to_typescript(const StringEnums& enums = {},
 }
 
 template <class T, class... Ts, class... Ps>
-Result<std::string> to_typescript(Processors<Ps...> processors) {
-  return to_typescript<T, Ts...>({}, processors);
+Result<std::string> to_typescript(Processors<Ps...> processors,
+                                  TypeScriptOptions options = {}) {
+  return to_typescript<T, Ts...>({}, processors, options);
+}
+
+template <class T, class... Ts>
+Result<std::string> to_typescript(TypeScriptOptions options) {
+  return to_typescript<T, Ts...>({}, Processors<>{}, options);
 }
 
 /// Contract errors leave the destination intact.
 template <class T, class... Ts, class... Ps>
 Result<Nothing> generate_typescript(const std::string& path,
                                     const StringEnums& enums = {},
-                                    Processors<Ps...> processors = {}) {
-  return internal::save_typescript(path,
-                                   to_typescript<T, Ts...>(enums, processors));
+                                    Processors<Ps...> processors = {},
+                                    TypeScriptOptions options = {}) {
+  return internal::save_typescript(
+      path, to_typescript<T, Ts...>(enums, processors, options));
 }
 
 template <class T, class... Ts, class... Ps>
 Result<Nothing> generate_typescript(const std::string& path,
-                                    Processors<Ps...> processors) {
-  return generate_typescript<T, Ts...>(path, {}, processors);
+                                    Processors<Ps...> processors,
+                                    TypeScriptOptions options = {}) {
+  return generate_typescript<T, Ts...>(path, {}, processors, options);
+}
+
+template <class T, class... Ts>
+Result<Nothing> generate_typescript(const std::string& path,
+                                    TypeScriptOptions options) {
+  return internal::save_typescript(path, to_typescript<T, Ts...>(options));
 }
 
 }  // namespace rfl::effect

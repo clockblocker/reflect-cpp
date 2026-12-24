@@ -47,6 +47,58 @@ numbers cannot represent every 64-bit integer exactly.
 
 For procedures, groups and MessagePack, see [Effect RPC](../rpc/).
 
+## Field validators
+
+Standalone generation emits the constraints declared by `rfl::Validator` by
+default. For example, a native reader and an Effect decoder can enforce the
+same level range.
+
+```cpp
+#include <cstdint>
+#include <rfl/Validator.hpp>
+#include <rfl/comparisons.hpp>
+#include <rfl/effect.hpp>
+
+using Level = rfl::Validator<std::uint32_t, rfl::Minimum<1>, rfl::Maximum<100>>;
+struct Item { Level level; };
+auto module = rfl::effect::to_typescript<Item>();
+```
+
+The generated field uses this schema.
+
+```ts
+Schema.Number.check(Schema.isUint32()).check(
+  Schema.isGreaterThanOrEqualTo(1),
+  Schema.isLessThanOrEqualTo(100)
+)
+```
+
+- Numeric checks include inclusive and exclusive bounds, equality and
+  inequality. Integer bounds must fit JavaScript's safe integer range.
+- `rfl::AllOf`, `rfl::AnyOf` and `rfl::OneOf` require all, at least one or
+  exactly one constraint to pass. They can be nested.
+- `rfl::Size` counts UTF-8 bytes for strings, elements for arrays and binary
+  buffers, and keys for string maps. For example, `"é"` occupies two UTF-8
+  bytes.
+- `rfl::Pattern` matches the entire string. Use the common ASCII syntax
+  supported by CTRE and JavaScript, such as `[A-Z]{2}|[0-9]+`. The generator
+  rejects non-ASCII pattern source and unsupported constructs such as
+  inline flags, backreferences and lookbehind.
+
+Generation uses the constraints in the validator's `to_schema()` result.
+Custom C++ logic and transformations cannot be inferred. Give custom
+validators an accurate schema representation. An empty constraint group,
+an unsupported target or an unrepresentable bound returns an error before
+opening the output file. Descriptions remain documentation. Keep relationships
+between fields in application code.
+
+To intentionally generate only wire shapes, use
+`rfl::effect::to_typescript<Item>({.validators = false})`. When passing a
+string enum catalog and processors, pass the options last, as in
+`rfl::effect::generate_typescript<Item>("item.ts", enums, rfl::Processors<>{}, {.validators = false})`.
+The [RPC generator](../rpc/) keeps these checks opt-in so the router can
+return typed validation errors.
+
 ## Documentation and value sets
 
 `rfl::Description` supplies the field's JSDoc and Effect description annotation.

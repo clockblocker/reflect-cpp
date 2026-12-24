@@ -438,9 +438,13 @@ and calls your parser factory for each connection.
   as a dot are escaped as a dollar sign and two hex digits per byte.
   Streaming procedures export a `Chunk` schema and set `stream: true`.
   Declared domain errors become a union discriminated by `_tag`.
-- Schemas check wire structure. The C++ router remains responsible for
-  domain validators. JavaScript integer fields use safe numbers. Use a
-  string for an ID that needs the full 64-bit range.
+- By default the generated schemas check wire structure and the C++ router
+  handles validators, allowing it to return typed `InvalidParams` errors.
+  Use `rfl::rpc::effect::to_typescript<API>({.validators = true})` to also
+  emit [field checks](../effect/#field-validators) on the client. A failed
+  client check can prevent the request from reaching the router.
+- JavaScript integer fields use safe numbers. Use a string for an ID that
+  needs the full 64-bit range.
 - Use `rfl::Bytestring` for binary data. An ordinary vector of integers is
   an array. Recursive schemas, typed extra fields, non-object errors and
   duplicate method names fail generation before the output file is opened.

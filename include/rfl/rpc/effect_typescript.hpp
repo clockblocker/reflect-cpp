@@ -14,6 +14,8 @@ namespace rfl::rpc::effect {
 struct TypeScriptOptions {
   /// Emit a ready-to-use MessagePack serialization backed by msgpackr.
   bool msgpack = false;
+  /// Opt in to client checks. By default the router reports InvalidParams.
+  bool validators = false;
 };
 
 namespace internal {
@@ -110,6 +112,7 @@ template <class Procedures, class... Ps>
 Result<std::string> to_typescript(const TypeScriptOptions options = {}) {
   using Procs = flatten_group_t<Procedures>;
   internal::TypeScript module;
+  module.validators = options.validators;
   module.default_if_missing =
       rfl::internal::default_if_missing_v<Processors<Ps...>>;
   rpc::internal::collect_manifest_procedures<Processors<Ps...>>(
