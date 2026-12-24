@@ -8,12 +8,9 @@ C++-23 introduced `std::expected` as the standard way of expressing the result o
 
 ## How `std::expected` is serialized
 
-A `std::expected<T, E>` is serialized as the two alternatives of an untagged variant (an `rfl::Variant`):
-
-- If it holds a value, the value is written as-is, i.e. exactly the same way as it would be written if it were of type `T`.
-- If it holds an error, an object with a single field named `error` is written, containing the value of type `E`.
-
-Wrapping the error in an object makes sure that the error is always recognized as an object, even if `T` itself is a struct.
+The wire format matches [`rfl::Result<T, E>`](../result). The `tag` field
+selects either `Success` with a `success` value or `Failure` with a `failure`
+value. This works even when the value and error have the same shape.
 
 ```cpp
 #include <expected>
@@ -21,11 +18,11 @@ Wrapping the error in an object makes sure that the error is always recognized a
 
 const std::expected<int, std::string> ok = 42;
 const std::string ok_json = rfl::json::write(ok);
-// -> 42
+// -> {"tag":"Success","success":42}
 
 const std::expected<int, std::string> err = std::unexpected("Something went wrong.");
 const std::string err_json = rfl::json::write(err);
-// -> {"error":"Something went wrong."}
+// -> {"tag":"Failure","failure":"Something went wrong."}
 ```
 
 Reading works in the reverse direction:
@@ -52,10 +49,10 @@ const Person homer = {.name = "Homer", .age = 42};
 const Person maggie = {.name = "Maggie", .age = std::unexpected("too young")};
 
 const std::string homer_json = rfl::json::write(homer);
-// -> {"name":"Homer","age":42}
+// -> {"name":"Homer","age":{"tag":"Success","success":42}}
 
 const std::string maggie_json = rfl::json::write(maggie);
-// -> {"name":"Maggie","age":{"error":"too young"}}
+// -> {"name":"Maggie","age":{"tag":"Failure","failure":"too young"}}
 ```
 
 Vectors of `std::expected` work as well:
@@ -71,30 +68,14 @@ const auto homer =
            .ages = {42, std::unexpected("unknown age")}};
 
 const std::string json = rfl::json::write(homer);
-// -> {"first_name":"Homer","ages":[42,{"error":"unknown age"}]}
+// -> {"first_name":"Homer","ages":[{"tag":"Success","success":42},{"tag":"Failure","failure":"unknown age"}]}
 ```
-
-## Structs as value types
-
-If `T` is a struct, the success case is serialized as the struct itself:
-
-```cpp
-const std::expected<Person, std::string> value =
-    Person{.first_name = "Bart", .ages = {10}};
-
-const std::string json_string = rfl::json::write(value);
-// -> {"first_name":"Bart","ages":[10]}
-```
-
-The error case is still serialized as an object with an `error` field, so the two alternatives remain unambiguous.
 
 ## JSON schema
 
-Schemata are generated for `std::expected` as well. The schema of `std::expected<int, std::string>` looks like this:
-
-```json
-{"$schema":"https://json-schema.org/draft/2020-12/schema","anyOf":[{"type":"integer"},{"type":"object","properties":{"error":{"type":"string"}},"required":["error"]}],"$defs":{}}
-```
+The generated schema uses `oneOf` with a distinct tag for each alternative.
+See [migration from the untagged representation](../result/#migration) before
+upgrading a protocol that exchanges `std::expected` values.
 
 ## Limitations
 
@@ -103,6 +84,6 @@ Schemata are generated for `std::expected` as well. The schema of `std::expected
 
 ## Relation to `rfl::Result`
 
-reflect-cpp's own result type, [`rfl::Result`](../result), is what `rfl::json::read` and `rfl::json::write` return and operate on. Supporting `std::expected` is a separate concern: it means that you can use `std::expected<T, E>` as a *data type* in your structs, which is what this section is about.
-
-Note that there is a CMake option `REFLECTCPP_USE_STD_EXPECTED` that makes `rfl::Result<T>` an alias for `std::expected<T, rfl::Error>`. This is a separate feature from the one described in this section, but the two can be combined.
+With `REFLECTCPP_USE_STD_EXPECTED` enabled, `rfl::Result<T, E>` aliases
+`std::expected<T, E>`. The error type defaults to `rfl::Error`. Both
+implementations use the same tagged representation.
