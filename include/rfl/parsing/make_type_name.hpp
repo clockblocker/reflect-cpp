@@ -31,8 +31,23 @@ inline std::string replace_non_alphanumeric(std::string _str) {
 template <class U>
 static std::string make_type_name() {
   if constexpr (is_tagged_union_wrapper_v<U>) {
-    return replace_non_alphanumeric(type_name_t<typename U::Type>().str() +
-                                    "__tagged");
+    // Encode every non-alphanumeric byte, including the escape marker.
+    // Two discriminator spellings cannot collapse through sanitization.
+    auto name =
+        replace_non_alphanumeric(type_name_t<typename U::Type>().str()) +
+        "__tagged_";
+    constexpr char hex[] = "0123456789abcdef";
+    for (unsigned char c : U::discriminator.string_view()) {
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9'))
+        name += static_cast<char>(c);
+      else {
+        name += '_';
+        name += hex[c >> 4];
+        name += hex[c & 15];
+      }
+    }
+    return name;
   } else {
     return replace_non_alphanumeric(type_name_t<U>().str());
   }

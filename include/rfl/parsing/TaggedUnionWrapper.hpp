@@ -14,6 +14,7 @@ namespace parsing {
 template <class T, class TagType, internal::StringLiteral _discriminator,
           bool _as_const_pointer = true>
 struct TaggedUnionWrapperNoFields {
+  static constexpr auto discriminator = _discriminator;
   using Type = std::remove_cvref_t<T>;
   using FlattenedType =
       std::conditional_t<_as_const_pointer, const Type*, Type>;
@@ -24,6 +25,7 @@ struct TaggedUnionWrapperNoFields {
 template <class T, class TagType, internal::StringLiteral _discriminator,
           bool _as_const_pointer = true>
 struct TaggedUnionWrapperWithFields {
+  static constexpr auto discriminator = _discriminator;
   using Type = T;
   using FlattenedType =
       std::conditional_t<_as_const_pointer, const Type*, Type>;

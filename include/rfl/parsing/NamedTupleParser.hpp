@@ -164,7 +164,7 @@ struct NamedTupleParser {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  template <typename View = void>
+  template <typename Owner = void, typename View = void>
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions,
       View* _view = nullptr) noexcept {
@@ -179,8 +179,8 @@ struct NamedTupleParser {
     if constexpr (num_schema_fields > 0) {
       schema.types_.reserve(num_schema_fields);
     }
-    build_schema(_definitions, &schema, _view,
-                 std::make_integer_sequence<int, size_>());
+    build_schema<Owner>(_definitions, &schema, _view,
+                        std::make_integer_sequence<int, size_>());
     return schema::Type{std::move(schema)};
   }
 
@@ -259,13 +259,16 @@ struct NamedTupleParser {
     }
   }
 
-  template <typename View, size_t _i>
+  template <typename Owner, typename View, size_t _i>
   static void add_field_to_schema(
       std::map<std::string, schema::Type>* _definitions, SchemaType* _schema,
       View* _view) noexcept {
     using F = internal::nth_element_t<_i, FieldTypes...>;
     using U = std::remove_cvref_t<typename F::Type>;
-    if constexpr (!internal::is_skip_v<U> && !internal::is_extra_fields_v<U>) {
+    using Rules =
+        wire::Rules<U, ProcessorsType, _all_required, _ignore_empty_containers>;
+    constexpr bool skip = Rules::skip_read || wire::skip_input<Owner, F::name_>;
+    if constexpr (!Rules::extra && (!skip || _no_field_names)) {
       // Add default value here
       auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
       if constexpr (!std::is_same_v<View, void> &&
@@ -277,6 +280,8 @@ struct NamedTupleParser {
         _schema->types_.emplace_back(std::move(s));
       } else {
         _schema->types_.insert(std::string(F::name()), std::move(s));
+        if constexpr (Rules::required)
+          _schema->required_.emplace_back(F::name());
       }
     }
   }
@@ -288,11 +293,11 @@ struct NamedTupleParser {
     (add_field_to_object<_is>(_w, _tup, _ptr), ...);
   }
 
-  template <typename View, int... _is>
+  template <typename Owner, typename View, int... _is>
   static void build_schema(std::map<std::string, schema::Type>* _definitions,
                            SchemaType* _schema, View* _view,
                            std::integer_sequence<int, _is...>) noexcept {
-    (add_field_to_schema<View, _is>(_definitions, _schema, _view), ...);
+    (add_field_to_schema<Owner, View, _is>(_definitions, _schema, _view), ...);
 
     if constexpr (NamedTupleType::pos_extra_fields() != -1) {
       using F = internal::nth_element_t<NamedTupleType::pos_extra_fields(),

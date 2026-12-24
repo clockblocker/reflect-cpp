@@ -70,6 +70,15 @@ struct FieldStorage {
     return {};
   }
 
+  static consteval bool can_initialize() {
+    if constexpr (internal::is_default_val_v<T>) {
+      using Value = typename internal::default_val_t<T>::Type;
+      return std::is_default_constructible_v<Value> &&
+             std::is_default_constructible_v<T>;
+    } else
+      return std::is_default_constructible_v<T>;
+  }
+
   template <bool All, bool IgnoreEmpty, bool FromRecord = false,
             bool Skip = false>
   static consteval auto describe(std::string_view name) {
@@ -81,7 +90,7 @@ struct FieldStorage {
       field.convert = convert;
     if constexpr (Mode != Storage::live && !Skip && !Rules::required &&
                   (!FromRecord || Rules::extra)) {
-      if constexpr (std::is_default_constructible_v<T>)
+      if constexpr (can_initialize())
         field.initialize = initialize;
       else
         field.required = true;

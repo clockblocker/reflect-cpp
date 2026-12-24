@@ -178,30 +178,6 @@ void add_arr_val(yyjson_mut_val* _arr, yyjson_mut_val* _val) {
   }
 }
 
-bool is_optional(const parsing::schema::Type& _t) {
-  using Type = parsing::schema::Type;
-  const Type* cur = &_t;
-  while (true) {
-    const Type* next = nullptr;
-    bool result = false;
-    cur->variant_.visit([&](const auto& _v) {
-      using T = std::remove_cvref_t<decltype(_v)>;
-      if constexpr (std::is_same_v<T, Type::Deprecated> ||
-                    std::is_same_v<T, Type::Description> ||
-                    std::is_same_v<T, Type::Validated>) {
-        next = _v.type_.get();
-      } else {
-        result = std::is_same_v<T, Type::Optional> ||
-                 std::is_same_v<T, Type::DefaultVal>;
-      }
-    });
-    if (!next) {
-      return result;
-    }
-    cur = next;
-  }
-}
-
 std::string_view numeric_type_to_string(const parsing::schema::Type& _type) {
   using Type = parsing::schema::Type;
   return _type.variant_.visit([]<class RawT>(const RawT&) -> std::string_view {
@@ -626,9 +602,9 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       for (const auto& [k, v] : _t.types_) {
         add_dyn_field(_doc, props, k,
                       emit_type_object(_doc, v, _no_required, {}, {}));
-        if (!is_optional(v) && !_no_required) {
-          add_arr_val(req, make_str(_doc, k));
-        }
+      }
+      if (!_no_required) {
+        for (const auto& k : _t.required_) add_arr_val(req, make_str(_doc, k));
       }
       add_field(_doc, _obj, "properties", props);
       add_field(_doc, _obj, "required", req);

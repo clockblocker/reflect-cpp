@@ -93,6 +93,8 @@ struct RFL_API Type {
   struct Object {
     rfl::Object<Type> types_;
     rfl::Variant<std::shared_ptr<Type>, bool> additional_properties_;
+    // Input key presence is orthogonal to the property's value schema.
+    std::vector<std::string> required_;
   };
 
   /// All values are assumed to be required unless explicitly stated otherwise

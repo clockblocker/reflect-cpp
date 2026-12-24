@@ -699,16 +699,16 @@ struct Parser {
       (*_definitions)[name] =
           Type{Type::Integer{}};  // Placeholder to avoid infinite loop.
 
-      if constexpr (internal::has_reflection_type_v<U>) {
+      if constexpr (internal::has_read_reflector<U> ||
+                    internal::has_reflection_type_v<U>) {
+        using Input = wire::representation_t<U, wire::Direction::input>;
         (*_definitions)[name] =
-            Parser<R, W, typename U::ReflectionType, ProcessorsType>::to_schema(
-                _definitions);
-
-      } else if constexpr (internal::has_read_reflector<U> ||
-                           internal::has_write_reflector<U>) {
-        (*_definitions)[name] = Parser<R, W, typename Reflector<U>::ReflType,
-                                       ProcessorsType>::to_schema(_definitions);
-
+            Parser<R, W, Input, ProcessorsType>::to_schema(_definitions);
+      } else if constexpr (internal::has_write_reflector<U> &&
+                           !std::is_aggregate_v<U>) {
+        using Output = wire::representation_t<U, wire::Direction::output>;
+        (*_definitions)[name] =
+            Parser<R, W, Output, ProcessorsType>::to_schema(_definitions);
       } else {
         using NamedTupleType = internal::processed_t<U, ProcessorsType>;
         // The schema takes the default values of rfl::DefaultVal fields from
@@ -717,20 +717,22 @@ struct Parser {
         // the wrapper that holds the alternative by value instead.
         using DefaultsType = tagged_union_wrapper_no_ptr_t<U>;
         if constexpr (internal::has_default_val_v<U>) {
-          static_assert(requires { DefaultsType{}; },
-                        "A struct with rfl::DefaultVal fields must be "
-                        "default-constructible, because the default values "
-                        "come from a default-constructed instance.");
+          static_assert(
+              requires { DefaultsType{}; },
+              "A struct with rfl::DefaultVal fields must be "
+              "default-constructible, because the default values "
+              "come from a default-constructed instance.");
           auto defaults = DefaultsType{};
-          auto view = ProcessorsType::template process<DefaultsType>(
-              to_view(defaults));
+          auto view =
+              ProcessorsType::template process<DefaultsType>(to_view(defaults));
           (*_definitions)[name] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
-                  _definitions, &view);
+              Parser<R, W, NamedTupleType,
+                     ProcessorsType>::template to_schema<U>(_definitions,
+                                                            &view);
         } else {
           (*_definitions)[name] =
-              Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
-                  _definitions);
+              Parser<R, W, NamedTupleType,
+                     ProcessorsType>::template to_schema<U>(_definitions);
         }
       }
     }
