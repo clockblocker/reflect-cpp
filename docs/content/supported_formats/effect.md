@@ -29,7 +29,11 @@ const decode = Schema.decodeUnknownSync(Catalog);
 const first = (input: unknown): ItemDto | undefined => decode(input).items[0];
 ```
 
-Each object has a named schema. Infer TypeScript types in the consumer.
+Infer TypeScript types in the consumer. The generated module gives field maps
+and enum member maps private type aliases so editors can display
+`Schema.Struct<CatalogFields>` without expanding every nested literal.
+You can still inspect `Catalog.fields` and use the exact member values in
+`.enums`.
 Dependencies are emitted once, before use. For multiple roots or in-memory
 generation, use `rfl::effect::to_typescript<Catalog, Other>()`. Pass
 `rfl::Processors<rfl::SnakeCaseToCamelCase>{}` as the last argument to match

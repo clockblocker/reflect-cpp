@@ -66,7 +66,7 @@ class TypeScript {
           return error("Empty key or duplicate member in " + key + ": " +
                        entry.key);
       }
-      declare_schema(key, string_enum(entries), doc);
+      declare_schema(key, string_enum(entries), doc, Shape::Enum);
       refs_.emplace(key, binding(key));
     }
     named_ = true;
@@ -148,8 +148,14 @@ class TypeScript {
         named_ ? binding(key) : "S" + std::to_string(refs_.size());
     if (named_) {
       const auto* doc = rfl::get_if<Type::Description>(&def->second.variant_);
-      const auto expr = schema(doc ? *doc->type_ : def->second);
-      declare_schema(key, expr, doc);
+      const auto& type = doc ? *doc->type_ : def->second;
+      auto shape = Shape::Other;
+      if (rfl::get_if<Type::Object>(&type.variant_)) shape = Shape::Struct;
+      if (const auto* values =
+              rfl::get_if<Type::DescribedLiteral>(&type.variant_);
+          values && !values->values_.empty())
+        shape = Shape::Enum;
+      declare_schema(key, schema(type), doc, shape);
     } else {
       const auto expr = schema(def->second);
       schemas_ += "const " + name + " = " + expr + ";\n";
@@ -158,10 +164,29 @@ class TypeScript {
     return name;
   }
 
-  void declare_schema(const std::string& key, const std::string& expr,
-                      const Type::Description* doc) {
+  enum class Shape { Other, Struct, Enum };
+
+  void declare_schema(const std::string& key, std::string value,
+                      const Type::Description* doc, Shape shape) {
+    const auto name = binding(key);
+    std::string annotation;
+    if (shape != Shape::Other) {
+      // A mapped alias keeps hovers compact even after .annotate(). A plain
+      // typeof expands the whole object. Private interfaces break declaration
+      // emit when another module re-exports a schema (TS4023).
+      const auto local = "$$" + name;
+      const auto fields = shape == Shape::Struct;
+      const auto alias = name + (fields ? "Fields" : "Members");
+      const auto map = "typeof " + local + (fields ? ".fields" : ".enums");
+      schemas_ += "const " + local + " = " + value + ";\n";
+      schemas_ += "type " + alias + " = { [K in keyof " + map + "]: " + map +
+                  "[K] };\n";
+      annotation =
+          (fields ? ": Schema.Struct<" : ": Schema.Enum<") + alias + ">";
+      value = local;
+    }
     if (doc) schemas_ += jsdoc(doc->description_, "");
-    schemas_ += "export const " + binding(key) + " = " + expr +
+    schemas_ += "export const " + name + annotation + " = " + value +
                 ".annotate({ identifier: " + json::write(key);
     if (doc) schemas_ += ", description: " + json::write(doc->description_);
     schemas_ += " });\n\n";

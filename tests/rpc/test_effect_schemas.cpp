@@ -30,13 +30,14 @@ TEST(effect, standalone) {
   EXPECT_EQ(source->find("msgpackr"), std::string::npos);
   EXPECT_NE(source->find(R"(["rowId"]:)"), std::string::npos);
   EXPECT_NE(source->find("Schema.Array(Entry)"), std::string::npos);
-  EXPECT_NE(source->find("export const Catalog = Schema.Struct("),
-            std::string::npos);
+  EXPECT_NE(
+      source->find("export const Catalog: Schema.Struct<CatalogFields> = "),
+      std::string::npos);
   EXPECT_EQ(source->find("export interface "), std::string::npos);
   EXPECT_EQ(source->find("export type "), std::string::npos);
-  const auto pos = source->find("export const Entry ");
-  EXPECT_LT(pos, source->find("export const Catalog "));
-  EXPECT_EQ(pos, source->rfind("export const Entry "));
+  const auto pos = source->find("export const Entry:");
+  EXPECT_LT(pos, source->find("export const Catalog:"));
+  EXPECT_EQ(pos, source->rfind("export const Entry:"));
 }
 
 TEST(effect, invalid_graph) {
@@ -82,6 +83,11 @@ TEST(effect, documented_schemas) {
   const auto source = rfl::effect::to_typescript<Product>(enums);
   ASSERT_TRUE(source) << source.error().what();
   EXPECT_NE(source->find("/** A catalog entry. */\nexport const Product"),
+            std::string::npos);
+  EXPECT_NE(source->find("type CodeMembers = { [K in keyof typeof "
+                         "$$Code.enums]: typeof $$Code.enums[K] };"),
+            std::string::npos);
+  EXPECT_NE(source->find("export const Code: Schema.Enum<CodeMembers>"),
             std::string::npos);
   EXPECT_NE(source->find("/** First * / item. */"), std::string::npos);
   EXPECT_NE(source->find(R"(["Alpha"]: "a\"1")"), std::string::npos);
