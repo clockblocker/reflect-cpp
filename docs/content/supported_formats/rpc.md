@@ -429,9 +429,26 @@ numbers. For an envelope ID carried in a 64-bit tag, the parser returns a
 safe number when possible and a decimal string otherwise. With a custom
 parser, preserve 64-bit tags as `bigint` before schema decoding.
 
-For JSON and NDJSON, this option requires a peer that exchanges
-[quoted decimal strings](../effect/#lossless-64-bit-integers). The default
-C++ JSON router uses numeric tokens.
+For JSON and NDJSON, use the same processor for the C++ router and
+the exporter. The processor enables [bigint fields](../effect/#lossless-64-bit-integers)
+in generated Effect code and preserves the exact range in JSON Schema.
+
+```cpp
+using Wire = rfl::Int64AsString;
+rfl::rpc::Router<Wire> router;
+const auto manifest = rfl::rpc::to_manifest<Api, Wire>();
+const auto generated = rfl::rpc::effect::generate_typescript<Api, Wire>("api.ts");
+```
+
+Use the same processor with `jsonrpc::encode_request<Wire>` when sending
+typed C++ requests. JSON-RPC envelope IDs and error codes keep their protocol
+types. The default JSON router continues to use numeric tokens.
+
+For plain TypeScript or Zod, save the manifest and run
+`node tools/jsonrpc/generate.mjs typescript manifest.json api.ts` or
+`node tools/jsonrpc/generate.mjs zod manifest.json api.ts` from the source
+tree. See `tools/jsonrpc/README.md` for the supported schema subset and an
+example transport.
 
 Each connection has its own decoder. It accepts fragmented frames and
 multiple frames per read. `maxBufferSize` is a positive safe integer in bytes
