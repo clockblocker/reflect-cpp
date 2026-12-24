@@ -166,8 +166,8 @@ Any Reader needs to define the following:
    `InputArrayType`, `InputObjectType` or a basic type (bool, integral,
    floating point, std::string).
 4) A `static constexpr bool has_custom_constructor<T>`, that determines
-   whether the class in question as a custom constructor, which might
-   be called something like `from_json_obj(...)`. If you do not want to
+   whether the class in question has a custom constructor, which might
+   be called something like `from_my_format(...)`. If you do not want to
    support this functionality, just set it to false.
 
 It also needs to support the following methods:

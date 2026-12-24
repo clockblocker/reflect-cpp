@@ -13,7 +13,7 @@ namespace json {
 /// @tparam T The type to parse into
 /// @tparam Ps Processors to apply during parsing (transforms the data)
 /// @param _fname The filename/path of the JSON file to load
-/// @param _flag Optional yyjson flags for parsing (default: 0)
+/// @param _flag Only zero is supported. Use parse_document for yyjson options.
 /// @return Result containing either the parsed object of type T or an error message
 template <class T, class... Ps>
 Result<T> load(const std::string& _fname, const yyjson_read_flag _flag = 0) {
