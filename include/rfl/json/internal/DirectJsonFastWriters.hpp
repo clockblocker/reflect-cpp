@@ -201,7 +201,9 @@ consteval std::size_t direct_max_serialized_bytes() noexcept {
   } else if constexpr (std::is_floating_point_v<U>) {
     return 40;
   } else if constexpr (std::is_integral_v<U>) {
-    if constexpr (sizeof(U) == 1)
+    if constexpr (rfl::internal::decimal_int64_v<U, ProcessorsType>)
+      return 22;  // 20 decimal characters and two quotes.
+    else if constexpr (sizeof(U) == 1)
       return 4;
     else if constexpr (sizeof(U) == 2)
       return 6;
@@ -467,6 +469,14 @@ struct DirectJsonFastWriters {
             p, static_cast<double>(_v), _allow_inf_nan);
       }
       return next;
+    } else if constexpr (rfl::internal::decimal_int64_v<U, ProcessorsType>) {
+      *p++ = '"';
+      if constexpr (std::is_unsigned_v<U>)
+        p = write_u64_fast(p, _v);
+      else
+        p = write_i64_fast(p, _v);
+      *p++ = '"';
+      return p;
     } else if constexpr (std::is_unsigned_v<U>) {
       return _inline_int ? write_u64_inline(p, static_cast<std::uint64_t>(_v))
                          : write_u64_fast(p, static_cast<std::uint64_t>(_v));

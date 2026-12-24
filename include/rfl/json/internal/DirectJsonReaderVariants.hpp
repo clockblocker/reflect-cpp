@@ -70,7 +70,8 @@ consteval std::uint8_t direct_json_token_mask() noexcept {
   } else if constexpr (std::is_floating_point_v<U>) {
     return kTokInt | kTokFloat;
   } else if constexpr (std::is_integral_v<U>) {
-    return kTokInt;
+    return rfl::internal::decimal_int64_v<U, ProcessorsType> ? kTokStr
+                                                             : kTokInt;
   } else if constexpr (std::is_same_v<U, std::string> ||
                        direct::is_filepath_v<U> ||
                        rfl::internal::is_literal_v<U>) {

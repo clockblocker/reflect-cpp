@@ -904,6 +904,7 @@ struct DirectJsonDiag {
     if constexpr (is_json_raw_v<U>) {
       return &diag_raw_cold;
     } else if constexpr (Reader::template has_custom_constructor<U> ||
+                         rfl::internal::decimal_int64_v<U, ProcessorsType> ||
                          rfl::internal::is_extra_fields_v<U>) {
       return &diag_fallback_slice_fn<U>;
     } else if constexpr (!direct::has_effective_read_reflector_v<U>) {
@@ -951,6 +952,7 @@ struct DirectJsonDiag {
       } else if constexpr (direct::is_optional_v<U>) {
         using Inner = std::remove_cvref_t<typename U::value_type>;
         if constexpr (!Reader::template has_custom_constructor<Inner> &&
+                      !rfl::internal::decimal_int64_v<Inner, ProcessorsType> &&
                       !direct::has_effective_read_reflector_v<Inner>) {
           if constexpr (is_json_raw_v<Inner>) {
             return &diag_opt_raw_cold;
@@ -997,6 +999,7 @@ struct DirectJsonDiag {
     if constexpr (is_json_raw_v<U>) {
       return DirectDiagFieldKind::Raw;
     } else if constexpr (Reader::template has_custom_constructor<U> ||
+                         rfl::internal::decimal_int64_v<U, ProcessorsType> ||
                          rfl::internal::is_extra_fields_v<U>) {
       return DirectDiagFieldKind::CustomBase;
     } else if constexpr (!direct::has_effective_read_reflector_v<U>) {
@@ -1042,16 +1045,14 @@ struct DirectJsonDiag {
                            !direct::has_effective_read_reflector_v<
                                std::string>) {
         return DirectDiagFieldKind::NonEmptyString;
-      } else if constexpr ((rfl::internal::DirectKnownValidatorTrait<U>::value ==
-                                rfl::internal::DirectKnownValidatorKind::
-                                    NonNegI64 ||
-                            rfl::internal::DirectKnownValidatorTrait<U>::value ==
-                                rfl::internal::DirectKnownValidatorKind::
-                                    NonNegI64DiagOnly) &&
-                           !Reader::template has_custom_constructor<
-                               std::int64_t> &&
-                           !direct::has_effective_read_reflector_v<
-                               std::int64_t>) {
+      } else if constexpr (
+          (rfl::internal::DirectKnownValidatorTrait<U>::value ==
+               rfl::internal::DirectKnownValidatorKind::NonNegI64 ||
+           rfl::internal::DirectKnownValidatorTrait<U>::value ==
+               rfl::internal::DirectKnownValidatorKind::NonNegI64DiagOnly) &&
+          !rfl::internal::int64_as_string_v<ProcessorsType> &&
+          !Reader::template has_custom_constructor<std::int64_t> &&
+          !direct::has_effective_read_reflector_v<std::int64_t>) {
         return DirectDiagFieldKind::NonNegI64;
       } else if constexpr (direct::is_wrapper_v<U> ||
                            direct::is_omittable_v<U> ||
@@ -1062,6 +1063,7 @@ struct DirectJsonDiag {
       } else if constexpr (direct::is_optional_v<U>) {
         using Inner = std::remove_cvref_t<typename U::value_type>;
         if constexpr (!Reader::template has_custom_constructor<Inner> &&
+                      !rfl::internal::decimal_int64_v<Inner, ProcessorsType> &&
                       !direct::has_effective_read_reflector_v<Inner>) {
           if constexpr (is_json_raw_v<Inner>) {
             return DirectDiagFieldKind::OptRaw;
@@ -1100,6 +1102,7 @@ struct DirectJsonDiag {
                rfl::internal::DirectKnownValidatorTrait<Inner>::value ==
                    rfl::internal::DirectKnownValidatorKind::
                        NonNegI64DiagOnly) &&
+              !rfl::internal::int64_as_string_v<ProcessorsType> &&
               !Reader::template has_custom_constructor<std::int64_t> &&
               !direct::has_effective_read_reflector_v<std::int64_t>) {
             return DirectDiagFieldKind::OptNonNegI64;

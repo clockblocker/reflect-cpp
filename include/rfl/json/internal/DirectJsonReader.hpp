@@ -24,6 +24,7 @@
 #include "../../internal/always_inline.hpp"
 #include "../../internal/bind_to_tuple.hpp"
 #include "../../internal/cold.hpp"
+#include "../../internal/decimal_int64.hpp"
 #include "../../internal/default_if_missing_v.hpp"
 #include "../../internal/direct/StructMeta.hpp"
 #include "../../internal/direct/TypeTraits.hpp"
@@ -111,10 +112,15 @@ using direct_json_table_field_processors_t = std::conditional_t<
         rfl::internal::direct::canonical_direct_reader_processors_no_enum_t<
             ProcessorsType>>>;
 
-template <class T, bool _allow_aliased_int>
+template <class T, bool _allow_aliased_int, class Ps = Processors<>>
 consteval DirectJsonFieldKind direct_json_table_prim_base_kind() noexcept {
   using Raw = std::remove_reference_t<T>;
-  if constexpr (std::is_const_v<Raw> || std::is_volatile_v<Raw>) {
+  if constexpr (rfl::internal::decimal_int64_v<Raw, Ps> ||
+                (rfl::internal::int64_as_string_v<Ps> &&
+                 rfl::internal::DirectKnownValidatorTrait<Raw>::value ==
+                     rfl::internal::DirectKnownValidatorKind::NonNegI64)) {
+    return DirectJsonFieldKind::Custom;
+  } else if constexpr (std::is_const_v<Raw> || std::is_volatile_v<Raw>) {
     return DirectJsonFieldKind::Custom;
   } else if constexpr (is_json_raw_v<Raw>) {
     return DirectJsonFieldKind::BaseRaw;
@@ -497,7 +503,15 @@ struct DirectJsonReader {
       _out = static_cast<U>(d);
       return p;
     } else if constexpr (std::is_integral_v<U>) {
-      return read_int_direct(p, _end, _out);
+      if constexpr (rfl::internal::decimal_int64_v<U, ProcessorsType>) {
+        std::string_view text;
+        std::string scratch;
+        p = scan_string_view_or_unescape(p, _end, text, scratch);
+        return p && rfl::internal::parse_decimal_int64(text, _out) ? p
+                                                                   : nullptr;
+      } else {
+        return read_int_direct(p, _end, _out);
+      }
     } else if constexpr (std::is_same_v<U, std::string>) {
       return scan_string_into_fast(p, _end, _out);
     } else if constexpr (std::is_same_v<U, Bytestring>) {
@@ -960,7 +974,7 @@ struct DirectJsonReader {
           } else if constexpr (std::is_same_v<Inner, bool>) {
             p = scan_bool_fast(p, _end, inner);
           } else if constexpr (std::is_integral_v<Inner>) {
-            p = read_int_direct(p, _end, inner);
+            p = read_val(p, _end, inner, _depth);
           } else {
             p = scan_string_into_fast(p, _end, inner);
           }
@@ -1196,6 +1210,7 @@ struct DirectJsonReader {
           return nullptr;
         _vec.push_back(static_cast<E>(dv));
       } else if constexpr (std::is_integral_v<E> &&
+                           !rfl::internal::decimal_int64_v<E, ProcessorsType> &&
                            !rfl::internal::has_read_reflector<E>) {
         E iv{};
         p = read_int_direct_inline(p, _end, iv);
@@ -1874,7 +1889,8 @@ struct DirectJsonReader {
                                        _lit_off};
       } else {
         using P = direct_json_peel_inplace_field_t<RawF>;
-        constexpr auto kBase = direct_json_table_prim_base_kind<P, true>();
+        constexpr auto kBase =
+            direct_json_table_prim_base_kind<P, true, ProcessorsType>();
         if constexpr (kBase != DirectJsonFieldKind::Custom) {
           return make_json_prim_field_desc(
               key_off, key_len, DirectJsonFieldKind::ModeInPlace, kBase);
@@ -1883,17 +1899,29 @@ struct DirectJsonReader {
                              !direct::has_effective_read_reflector_v<P>) {
           if constexpr (direct::is_optional_v<P>) {
             constexpr auto kOptBase =
-                direct_json_table_prim_base_kind<typename P::value_type,
-                                                 false>();
+                direct_json_table_prim_base_kind<typename P::value_type, false,
+                                                 ProcessorsType>();
             if constexpr (kOptBase != DirectJsonFieldKind::Custom) {
               return make_json_prim_field_desc(
                   key_off, key_len, DirectJsonFieldKind::ModeOpt, kOptBase);
             }
           } else if constexpr (direct_json_is_table_omittable_prim<P>()) {
             constexpr auto kOmitBase =
-                direct_json_table_prim_base_kind<typename P::Type, false>();
-            return make_json_prim_field_desc(
-                key_off, key_len, DirectJsonFieldKind::ModeSlot, kOmitBase);
+                direct_json_table_prim_base_kind<typename P::Type, false,
+                                                 ProcessorsType>();
+            if constexpr (kOmitBase == DirectJsonFieldKind::Custom) {
+              // The inplace table stores a pointer to the optional slot.
+              return DirectJsonReadFieldDesc{
+                  &tbl_read_opt<ProcessorsType, typename P::Type>,
+                  key_off,
+                  key_len,
+                  DirectJsonFieldKind::Custom,
+                  0U,
+                  0U};
+            } else {
+              return make_json_prim_field_desc(
+                  key_off, key_len, DirectJsonFieldKind::ModeSlot, kOmitBase);
+            }
           }
           using FieldProc =
               direct_json_table_field_processors_t<P, ProcessorsType>;
@@ -1916,7 +1944,8 @@ struct DirectJsonReader {
       }
     } else {
       using U = std::remove_cvref_t<RawF>;
-      constexpr auto kBase = direct_json_table_prim_base_kind<U, false>();
+      constexpr auto kBase =
+          direct_json_table_prim_base_kind<U, false, ProcessorsType>();
       if constexpr (kBase != DirectJsonFieldKind::Custom) {
         return make_json_prim_field_desc(
             key_off, key_len, DirectJsonFieldKind::ModeSlot, kBase);
@@ -1924,7 +1953,8 @@ struct DirectJsonReader {
                            !direct::has_effective_read_reflector_v<U> &&
                            direct::is_optional_v<U>) {
         constexpr auto kOptBase =
-            direct_json_table_prim_base_kind<typename U::value_type, false>();
+            direct_json_table_prim_base_kind<typename U::value_type, false,
+                                             ProcessorsType>();
         if constexpr (kOptBase != DirectJsonFieldKind::Custom) {
           return make_json_prim_field_desc(
               key_off, key_len, DirectJsonFieldKind::ModeSlotOpt, kOptBase);

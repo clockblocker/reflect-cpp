@@ -85,6 +85,7 @@ struct CamelCaseToKebabCase;
 struct SnakeCaseToKebabCase;
 struct ToAllCaps;
 struct VariantsAsOneOf;
+struct Int64AsString;
 struct IntegerBounds;
 }  // namespace rfl
 
@@ -114,16 +115,14 @@ concept IsDirectSchemaNamePolicyMarker = requires {
 
 template <class T>
 struct is_known_direct_processor
-    : std::bool_constant<is_one_of_v<
-                             T, DefaultIfMissing, NoExtraFields, NoOptionals,
-                             FailFast, UnderlyingEnums, EnumNamesOnly,
-                             DurationsAsCount, AllowRawPtrs,
-                             SnakeCaseToCamelCase, SnakeCaseToPascalCase,
-                             CamelCaseToSnakeCase, CamelCaseToKebabCase,
-                             SnakeCaseToKebabCase, ToAllCaps, VariantsAsOneOf,
-                             IntegerBounds> ||
-                         IsDirectDocPolicyMarker<T> ||
-                         IsDirectSchemaNamePolicyMarker<T>> {};
+    : std::bool_constant<
+          is_one_of_v<T, DefaultIfMissing, NoExtraFields, NoOptionals, FailFast,
+                      UnderlyingEnums, EnumNamesOnly, DurationsAsCount,
+                      AllowRawPtrs, SnakeCaseToCamelCase, SnakeCaseToPascalCase,
+                      CamelCaseToSnakeCase, CamelCaseToKebabCase,
+                      SnakeCaseToKebabCase, ToAllCaps, VariantsAsOneOf,
+                      IntegerBounds, Int64AsString> ||
+          IsDirectDocPolicyMarker<T> || IsDirectSchemaNamePolicyMarker<T>> {};
 
 template <EnumNameTransform _transform>
 struct is_known_direct_processor<TransformEnumNames<_transform>>

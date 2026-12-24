@@ -8,6 +8,7 @@
 #include "../../internal/direct/TypeTraits.hpp"
 #include "../../internal/enums/is_scoped_enum.hpp"
 #include "../../internal/has_reflection_type_v.hpp"
+#include "../../internal/int64_as_string_v.hpp"
 #include "../../internal/is_basic_type.hpp"
 #include "../../internal/is_literal.hpp"
 #include "../../internal/is_validator.hpp"

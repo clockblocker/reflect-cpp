@@ -280,6 +280,8 @@ struct DirectJsonWriter {
       _buf.write_bool(_v);
     } else if constexpr (std::is_floating_point_v<U>) {
       _buf.write_double(static_cast<double>(_v));
+    } else if constexpr (rfl::internal::decimal_int64_v<U, ProcessorsType>) {
+      DirectJsonFastWriters<ProcessorsType>::write_bounded_val(_buf, _v);
     } else if constexpr (std::is_unsigned_v<U>) {
       _buf.write_u64(static_cast<std::uint64_t>(_v));
     } else if constexpr (std::is_integral_v<U>) {
