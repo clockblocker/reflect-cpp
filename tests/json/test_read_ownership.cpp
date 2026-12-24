@@ -3,6 +3,7 @@
 #include <map>
 #include <memory>
 #include <rfl/json.hpp>
+#include <rfl/json/document.hpp>
 #include <set>
 namespace ownership_test {
 struct Adopt {
@@ -22,6 +23,30 @@ TEST(ownership, conversion_cannot_take_provisional_allocations) {
   ASSERT_FALSE(bad);
   EXPECT_EQ(Adopt::calls, 0);
   EXPECT_NE(bad.error().what().find("AllowRawPtrs"), std::string::npos);
+}
+struct Checked {
+  struct ReflectionType {
+    int* data;
+    int tail;
+  };
+  explicit Checked(ReflectionType) { ADD_FAILURE() << "unexpected conversion"; }
+};
+TEST(ownership, failed_representation_keeps_field_error) {
+  constexpr auto input = R"({"data":1,"tail":false})";
+  auto check = [](const auto& result) {
+    ASSERT_FALSE(result);
+    const auto& details = result.error().details();
+    ASSERT_EQ(details.size(), 1u);
+    ASSERT_EQ(details[0].path.size(), 1u);
+    EXPECT_EQ(details[0].path[0], rfl::ErrorDetail::PathSegment{"tail"});
+  };
+  check(rfl::json::read<Checked, rfl::AllowRawPtrs>(input));
+  auto doc = rfl::json::parse_document(input);
+  ASSERT_TRUE(doc);
+  check(rfl::json::read_document<Checked, rfl::AllowRawPtrs>(*doc));
+  auto g = rfl::json::read<rfl::Generic>(input);
+  ASSERT_TRUE(g);
+  check(rfl::from_generic<Checked, rfl::AllowRawPtrs>(*g));
 }
 TEST(ownership, discarded_allocations) {
   using Strings = std::set<std::string_view>;

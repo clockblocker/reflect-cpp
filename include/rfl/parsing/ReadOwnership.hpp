@@ -99,7 +99,7 @@ auto read_representation(const R& reader, const typename R::InputVarType& input,
   ReadScope<P> scope(reader);
   auto value = Parser::read(reader, input);
   using Output = decltype(std::move(value).and_then(convert));
-  if (scope.acquired())
+  if (value && scope.acquired())
     return Output(
         error("AllowRawPtrs cannot transfer allocations through a "
               "conversion. Use an owning representation."));
