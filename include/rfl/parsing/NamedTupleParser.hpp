@@ -128,11 +128,12 @@ struct NamedTupleParser {
                                           std::make_index_sequence<size_>{});
   }
 
+  template <class Owner = void>
   static auto read_view_with_default(const R& reader, const InputVarType& input,
                                      NamedTupleType* view) {
     return read_view_fields<R, W, ProcessorsType, _all_required,
                             _ignore_empty_containers, _no_field_names,
-                            Storage::live>(reader, input, *view,
+                            Storage::live, Owner>(reader, input, *view,
                                            std::make_index_sequence<size_>{});
   }
 

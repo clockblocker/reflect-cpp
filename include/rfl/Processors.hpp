@@ -100,6 +100,11 @@ using active_processor_list_t =
 /// Processors are applied from left to right, each transforming the output of the previous one.
 template <class... Ps>
 struct Processors {
+  // A transforming processor may permute equal-typed fields or rebind a
+  // pointer while leaving the named tuple type unchanged.
+  static constexpr bool preserves_bindings =
+      (internal::is_marker_processor_v<Ps> && ...);
+
   /// Processes a named tuple by applying all non-marker processors in order.
   /// @tparam T The type of the struct being processed
   /// @tparam NamedTupleType The type of the named tuple

@@ -21,8 +21,9 @@ struct RecordSlots<T, P, NamedTuple<F...>> {
       (false || ... || wire::skip_input<T, F::name_>);
   static constexpr bool positional = internal::no_field_names_v<P>;
   using Values = Tuple<std::optional<typename F::Type>...>;
-  static constexpr bool supported =
-      requires { T{std::declval<typename F::Type>()...}; };
+  static constexpr bool supported = P::preserves_bindings && requires {
+    T{std::declval<typename F::Type>()...};
+  };
   static_assert(!(positional &&
                   (... || internal::is_extra_fields_v<typename F::Type>)),
                 "Positional records cannot expand extra fields.");

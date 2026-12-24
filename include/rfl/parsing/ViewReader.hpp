@@ -8,7 +8,8 @@ namespace rfl::parsing {
 // Bind existing flattened views, C arrays and backends with processor-specific
 // projections to the same selection, duplicate and finalization operations.
 template <class R, class W, class P, bool All, bool IgnoreEmpty,
-          bool Positional, Storage Mode, class View, size_t... I>
+          bool Positional, Storage Mode, class Owner = void, class View,
+          size_t... I>
 auto read_view_fields(const R& reader, const typename R::InputVarType& input,
                       View& view, std::index_sequence<I...>) {
   using Executor = RecordReader<R, P>;
@@ -19,7 +20,8 @@ auto read_view_fields(const R& reader, const typename R::InputVarType& input,
     using M = typename F::Type;
     using Binding = FieldStorage<R, W, P, std::remove_pointer_t<M>,
                                  std::is_pointer_v<M> ? Mode : Storage::live>;
-    return Binding::template describe<All, IgnoreEmpty>(F::name());
+    constexpr bool skip = wire::skip_input<Owner, F::name_>;
+    return Binding::template describe<All, IgnoreEmpty, false, skip>(F::name());
   };
   static constexpr std::array<typename Executor::Field, n> fields{
       describe

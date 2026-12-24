@@ -291,7 +291,8 @@ struct Parser {
                                internal::ptr_tuple_t<T>>()) {
         return read_slots(_r, _var);
       } else if constexpr (internal::default_if_missing_v<ProcessorsType> ||
-                           internal::has_default_val_v<T>) {
+                           internal::has_default_val_v<T> ||
+                           RecordSlots<T, ProcessorsType>::external) {
         return read_struct_with_default(_r, _var);
 
       } else {
@@ -803,7 +804,7 @@ struct Parser {
         auto view = ProcessorsType::template process<T>(to_view(t));
         using ViewType = decltype(view);
         auto err =
-            Parser<R, W, ViewType, ProcessorsType>::read_view_with_default(
+            Parser<R, W, ViewType, ProcessorsType>::template read_view_with_default<T>(
                 _r, _var, &view);
         if (err) [[unlikely]] {
           return error(std::move(*err));
