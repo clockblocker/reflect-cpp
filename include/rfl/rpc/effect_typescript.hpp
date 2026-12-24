@@ -1,28 +1,11 @@
 #ifndef RFL_RPC_EFFECT_TYPESCRIPT_HPP_
 #define RFL_RPC_EFFECT_TYPESCRIPT_HPP_
 
-#include <cstddef>
-#include <map>
-#include <memory>
-#include <optional>
-#include <ostream>
 #include <set>
-#include <stdexcept>
 #include <string>
-#include <string_view>
-#include <type_traits>
-#include <utility>
 #include <vector>
 
-#include "../Processors.hpp"
-#include "../Result.hpp"
-#include "../Variant.hpp"
-#include "../internal/default_if_missing_v.hpp"
-#include "../internal/exceptions.hpp"
-#include "../io/save_bytes.hpp"
-#include "../json/write.hpp"
-#include "../parsing/schema/Definition.hpp"
-#include "../parsing/schema/Type.hpp"
+#include "../effect/internal/TypeScript.hpp"
 #include "Manifest.hpp"
 #include "internal/EffectMsgPackTypeScript.hpp"
 
@@ -35,18 +18,12 @@ struct TypeScriptOptions {
 
 namespace internal {
 
-// Use the manifest's schema graph before JSON Schema lowers binary fields.
-// Wire names are string literals. Only generated binding names are identifiers.
-class TypeScript {
-  using Type = parsing::schema::Type;
+class TypeScript : public rfl::effect::internal::TypeScript {
   using ProcedureSlot = rpc::internal::ManifestProcedureSlot;
 
  public:
-  std::map<std::string, Type> definitions;
   std::vector<Type> types;
   std::vector<ProcedureSlot> procedures;
-  bool default_if_missing = false;
-
   Result<std::string> render(const TypeScriptOptions options) {
     std::string group;
     std::set<std::string> names;
@@ -107,61 +84,8 @@ export const msgPackSerialization = (makeUnsafe: () => RpcSerialization.Parser) 
   }
 
  private:
-  static std::string identifier(const std::string_view wire) {
-    // Escape '$' too so distinct names (including dotted names) stay distinct.
-    constexpr auto hex = "0123456789abcdef";
-    std::string name;
-    for (const unsigned char c : wire) {
-      if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' ||
-          (c >= '0' && c <= '9' && !name.empty())) {
-        name += static_cast<char>(c);
-      } else {
-        name += '$';
-        name += hex[c >> 4];
-        name += hex[c & 15];
-      }
-    }
-    return name;
-  }
-
   void declare(const std::string& name, const std::string& expr) {
     body_ += "export const " + name + " = " + expr + ";\n";
-  }
-
-  static std::string list(const std::vector<std::string>& items) {
-    std::string out;
-    for (const auto& item : items) {
-      if (!out.empty()) out += ", ";
-      out += item;
-    }
-    return "[" + out + "]";
-  }
-
-  static std::string union_of(const std::vector<std::string>& items) {
-    if (items.empty()) return "Schema.Never";
-    if (items.size() == 1) return items.front();
-    return "Schema.Union(" + list(items) + ")";
-  }
-
-  std::string fail(std::string message) {
-    if (problem_.empty()) problem_ = std::move(message);
-    return {};
-  }
-
-  std::string reference(const std::string& key) {
-    // A pending entry means we reached a back edge. Avoid TypeScript's
-    // implicit 'any' for inferred self-referential declarations.
-    auto [it, fresh] = refs_.try_emplace(key);
-    if (!fresh) {
-      return it->second.empty() ? fail("Recursive schema: " + key) : it->second;
-    }
-    const auto def = definitions.find(key);
-    if (def == definitions.end()) return fail("Unknown schema: " + key);
-    const auto name = "S" + std::to_string(refs_.size());
-    const auto expr = schema(def->second);
-    schemas_ += "const " + name + " = " + expr + ";\n";
-    it->second = name;
-    return name;
   }
 
   std::string tagged_error(const Type& type, const std::string& tag) {
@@ -176,114 +100,7 @@ export const msgPackSerialization = (makeUnsafe: () => RpcSerialization.Parser) 
     return object(*obj, tag);
   }
 
-  std::string object(const Type::Object& obj,
-                     const std::optional<std::string>& tag = {}) {
-    std::string out = "Schema.Struct({\n";
-    if (tag) out += "  _tag: Schema.Literal(" + rfl::json::write(*tag) + "),\n";
-    for (const auto& [key, field] : obj.types_) {
-      if (tag && key == "_tag") continue;
-      // Computed keys also preserve a literal "__proto__" property.
-      out +=
-          "  [" + rfl::json::write(key) + "]: " + schema(field, &obj) + ",\n";
-    }
-    out += "})";
-    const auto* rest =
-        rfl::get_if<std::shared_ptr<Type>>(&obj.additional_properties_);
-    if (rest && *rest) {
-      return fail("Typed extra fields require an explicit Effect schema");
-    }
-    return out;
-  }
-
-  std::string schema(const Type& type, const Type::Object* parent = nullptr) {
-    bool optional = parent && default_if_missing;
-    auto expr = type.variant_.visit([&](const auto& value) -> std::string {
-      using T = std::remove_cvref_t<decltype(value)>;
-      if constexpr (std::is_same_v<T, Type::Reference>) {
-        return reference(value.name_);
-      } else if constexpr (std::is_same_v<T, Type::Object>) {
-        return object(value);
-      } else if constexpr (std::is_same_v<T, Type::Optional>) {
-        optional = optional || (parent && !parent->all_required_);
-        return "Schema.NullOr(" + schema(*value.type_) + ")";
-      } else if constexpr (std::is_same_v<T, Type::Omittable>) {
-        optional = optional || (parent && !parent->all_required_);
-        return schema(*value.type_);
-      } else if constexpr (std::is_same_v<T, Type::Present>) {
-        // A required key can still have a nullable value.
-        return schema(*value.type_);
-      } else if constexpr (std::is_same_v<T, Type::DefaultVal>) {
-        optional = parent != nullptr;
-        return schema(*value.type_);
-      } else if constexpr (std::is_same_v<T, Type::StringMap>) {
-        return "Schema.Record(Schema.String, " + schema(*value.value_type_) +
-               ")";
-      } else if constexpr (std::is_same_v<T, Type::TypedArray>) {
-        return "Schema.Array(" + schema(*value.type_) + ")";
-      } else if constexpr (std::is_same_v<T, Type::FixedSizeTypedArray>) {
-        const auto size = std::to_string(value.size_);
-        return "Schema.Array(" + schema(*value.type_) +
-               ").check(Schema.isBetweenLength(" + size + ", " + size + "))";
-      } else if constexpr (std::is_same_v<T, Type::Tuple> ||
-                           std::is_same_v<T, Type::AnyOf>) {
-        std::vector<std::string> items;
-        for (const auto& item : value.types_) items.push_back(schema(item));
-        if constexpr (std::is_same_v<T, Type::AnyOf>) return union_of(items);
-        return "Schema.Tuple(" + list(items) + ")";
-      } else if constexpr (std::is_same_v<T, Type::Literal> ||
-                           std::is_same_v<T, Type::DescribedLiteral>) {
-        std::vector<std::string> items;
-        for (const auto& item : value.values_) {
-          if constexpr (std::is_same_v<T, Type::Literal>) {
-            items.push_back(rfl::json::write(item));
-          } else {
-            items.push_back(rfl::json::write(item.value_));
-          }
-        }
-        return items.empty() ? "Schema.Never"
-                             : "Schema.Literals(" + list(items) + ")";
-      } else if constexpr (std::is_same_v<T, Type::Bytestring> ||
-                           std::is_same_v<T, Type::Vectorstring>) {
-        return "Schema.Uint8Array";
-      } else if constexpr (std::is_same_v<T, Type::Boolean>) {
-        return "Schema.Boolean";
-      } else if constexpr (std::is_same_v<T, Type::String>) {
-        return "Schema.String";
-      } else if constexpr (std::is_same_v<T, Type::Float> ||
-                           std::is_same_v<T, Type::Double>) {
-        return "Schema.Finite";
-      } else if constexpr (std::is_same_v<T, Type::Any>) {
-        return "Schema.Unknown";
-      } else if constexpr (std::is_same_v<T, Type::BoundedInteger>) {
-        return "Schema.Int.check(Schema.isBetween({ minimum: " +
-               std::to_string(value.minimum_) +
-               ", maximum: " + std::to_string(value.maximum_) + " }))";
-      } else if constexpr (std::is_same_v<T, Type::Int32>) {
-        return "Schema.Number.check(Schema.isInt32())";
-      } else if constexpr (std::is_same_v<T, Type::UInt32>) {
-        return "Schema.Number.check(Schema.isUint32())";
-      } else if constexpr (std::is_same_v<T, Type::UInt64>) {
-        return "Schema.Natural";
-      } else if constexpr (std::is_same_v<T, Type::Int64> ||
-                           std::is_same_v<T, Type::Integer>) {
-        return "Schema.Int";
-      } else if constexpr (std::is_same_v<T, Type::Description> ||
-                           std::is_same_v<T, Type::Deprecated> ||
-                           std::is_same_v<T, Type::Validated>) {
-        // Keep domain validation in the router so it can return InvalidParams.
-        optional = false;
-        return schema(*value.type_, parent);
-      } else {
-        return fail("Unsupported Effect schema");
-      }
-    });
-    return optional ? "Schema.optionalKey(" + expr + ")" : expr;
-  }
-
-  std::map<std::string, std::string> refs_;
-  std::string schemas_;
   std::string body_;
-  std::string problem_;
 };
 
 }  // namespace internal
@@ -298,16 +115,8 @@ Result<std::string> to_typescript(const TypeScriptOptions options = {}) {
   rpc::internal::collect_manifest_procedures<Processors<Ps...>>(
       static_cast<Procs*>(nullptr), &module.definitions, &module.types,
       &module.procedures);
-  // Match to_manifest: resolve private keys only after collecting the group.
-#if RFL_HAS_EXCEPTIONS
-  try {
-#endif
-    parsing::schema::finalize_definition_names(module.definitions);
-#if RFL_HAS_EXCEPTIONS
-  } catch (const std::invalid_argument& e) {
-    return error(e.what());
-  }
-#endif
+  const auto status = module.finalize();
+  if (!status) return error(status.error());
   return module.render(options);
 }
 
@@ -315,10 +124,8 @@ Result<std::string> to_typescript(const TypeScriptOptions options = {}) {
 template <class Procedures, class... Ps>
 Result<Nothing> generate_typescript(const std::string& path,
                                     const TypeScriptOptions options = {}) {
-  const auto source = to_typescript<Procedures, Ps...>(options);
-  if (!source) return error(source.error());
-  return io::save_bytes(
-      path, *source, [](const auto& text, std::ostream& out) { out << text; });
+  return rfl::effect::internal::save_typescript(
+      path, to_typescript<Procedures, Ps...>(options));
 }
 
 }  // namespace rfl::rpc::effect
