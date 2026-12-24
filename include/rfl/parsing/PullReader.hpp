@@ -17,6 +17,10 @@ namespace rfl::parsing {
 struct Integer {
   std::uint64_t magnitude;
   bool negative;
+  static Integer from_signed(std::int64_t n) {
+    const auto bits = static_cast<std::uint64_t>(n);
+    return {n < 0 ? 0 - bits : bits, n < 0};
+  }
 };
 
 // Input is structurally checked before entering a conversion. A cursor can

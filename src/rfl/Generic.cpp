@@ -130,7 +130,7 @@ Result<double> Generic::to_double() const noexcept {
   if (auto* ptr = std::get_if<double>(&value_)) return *ptr;
   if (auto* ptr = std::get_if<int64_t>(&value_)) {
     auto _d = static_cast<double>(*ptr);
-    if (static_cast<int64_t>(_d) == *ptr) {
+    if (_d < 0x1p63 && static_cast<int64_t>(_d) == *ptr) {
       return _d;
     }
     return error(
