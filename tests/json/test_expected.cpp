@@ -22,13 +22,14 @@ struct Person {
 
 TEST(json, test_expected_success) {
   const std::expected<int, std::string> value = 42;
-  write_and_read(value, "42");
+  write_and_read(value, R"({"tag":"Success","success":42})");
 }
 
 TEST(json, test_expected_error) {
   const std::expected<int, std::string> value =
       std::unexpected("Something went wrong.");
-  write_and_read(value, R"({"error":"Something went wrong."})");
+  write_and_read(value,
+                 R"({"tag":"Failure","failure":"Something went wrong."})");
 }
 
 TEST(json, test_expected_in_struct) {
@@ -36,14 +37,17 @@ TEST(json, test_expected_in_struct) {
                         .ages = std::vector<std::expected<int, std::string>>(
                             {42, std::unexpected("unknown age")})};
   write_and_read(
-      homer, R"({"firstName":"Homer","ages":[42,{"error":"unknown age"}]})");
+      homer,
+      R"({"firstName":"Homer","ages":[{"tag":"Success","success":42},{"tag":"Failure","failure":"unknown age"}]})");
 }
 
 TEST(json, test_expected_struct_value) {
   const std::expected<Person, std::string> value =
       Person{.first_name = "Bart",
-             .ages = std::vector<std::expected<int, std::string>>({10})};
-  write_and_read(value, R"({"firstName":"Bart","ages":[10]})");
+             .ages = std::vector<std::expected<int, std::string>>{10}};
+  write_and_read(
+      value,
+      R"({"tag":"Success","success":{"firstName":"Bart","ages":[{"tag":"Success","success":10}]}})");
 }
 
 }  // namespace test_expected

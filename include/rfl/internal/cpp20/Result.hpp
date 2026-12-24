@@ -52,48 +52,46 @@ struct Unexpected {
 };
 
 /// The Result class is used for monadic error handling.
-/// It can either contain a value of type T (indicating success) or an Error
-/// (indicating failure). The class provides various methods for chaining
+/// It can either contain a value of type T (indicating success) or an error of
+/// type E (indicating failure). The class provides various methods for chaining
 /// operations, transforming values, and handling errors in a functional style.
-template <class T>
+template <class T, class E = Error>
 class Result {
-  static_assert(!std::is_same<T, Error>(), "The result type cannot be Error.");
-
-  using TOrErr =
-      std::array<unsigned char,
-                 (sizeof(T) > sizeof(Error) ? sizeof(T) : sizeof(Error))>;
+  using TOrErr = std::array<unsigned char,
+                            (sizeof(T) > sizeof(E) ? sizeof(T) : sizeof(E))>;
 
  public:
   using value_type = T;
-  using error_type = Error;
+  using error_type = E;
   /// @brief Constructs a successful Result holding a copy of the given value.
   /// @param _val The value to copy into the Result.
-  Result(const T& _val) : success_(true) { new (&get_t()) T(_val); }
+  Result(const T& _val) : success_(true) { ::new (t_or_err_.data()) T(_val); }
 
   /// @brief Constructs a successful Result by moving the given value.
   /// @param _val The value to move into the Result.
   Result(T&& _val) noexcept : success_(true) {
-    new (&get_t()) T(std::move(_val));
+    ::new (t_or_err_.data()) T(std::move(_val));
   }
 
   /// @brief Constructs an unsuccessful Result holding a copy of the given
   /// error.
   /// @param _err The Unexpected error to copy into the Result.
-  Result(const Unexpected<Error>& _err) : success_(false) {
-    new (&get_err()) Error(_err.error());
+  Result(const Unexpected<E>& _err) : success_(false) {
+    ::new (t_or_err_.data()) E(_err.error());
   }
 
   /// @brief Constructs an unsuccessful Result by moving the given error.
   /// @param _err The Unexpected error to move into the Result.
-  Result(Unexpected<Error>&& _err) : success_(false) {
-    new (&get_err()) Error(std::move(_err.error()));
+  Result(Unexpected<E>&& _err) : success_(false) {
+    ::new (t_or_err_.data()) E(std::move(_err.error()));
   }
 
   /// @brief Move constructor. Transfers ownership of the value or error from
   /// another Result.
   /// @param _other The Result to move from. After the move, _other is in a
   /// valid but unspecified state.
-  Result(Result<T>&& _other) noexcept : success_(_other.success_) {
+  Result(Result&& _other) noexcept(std::is_nothrow_move_constructible_v<E>)
+      : success_(_other.success_) {
     move_from_other(_other);
   }
 
@@ -101,7 +99,7 @@ class Result {
   /// @param _other The other Result object to copy from.
   /// @details Copies the success state and the contained value (if any) from
   /// another Result of the same type.
-  Result(const Result<T>& _other) : success_(_other.success_) {
+  Result(const Result& _other) : success_(_other.success_) {
     copy_from_other(_other);
   }
 
@@ -114,8 +112,8 @@ class Result {
   /// the error is propagated to this Result.
   template <class U>
     requires std::is_convertible_v<U, T>
-  Result(Result<U>&& _other) : success_(_other && true) {
-    auto temp = std::forward<Result<U> >(_other).transform(
+  Result(Result<U, E>&& _other) : success_(_other && true) {
+    auto temp = std::forward<Result<U, E> >(_other).transform(
         [](U&& _u) { return T(std::forward<U>(_u)); });
     move_from_other(temp);
   }
@@ -129,7 +127,7 @@ class Result {
   /// to this Result.
   template <class U>
     requires std::is_convertible_v<U, T>
-  Result(const Result<U>& _other) : success_(_other && true) {
+  Result(const Result<U, E>& _other) : success_(_other && true) {
     auto temp = _other.transform([](const U& _u) { return T(_u); });
     move_from_other(temp);
   }
@@ -159,7 +157,7 @@ class Result {
     if (success_) {
       return Result_U(_f(std::move(*this).get_t()));
     } else {
-      return Result_U(std::move(*this).get_err());
+      return Result_U(Unexpected<E>(std::move(*this).get_err()));
     }
   }
 
@@ -183,7 +181,7 @@ class Result {
     if (success_) {
       return Result_U(_f(get_t()));
     } else {
-      return Result_U(get_err());
+      return Result_U(Unexpected<E>(get_err()));
     }
   }
 
@@ -205,20 +203,18 @@ class Result {
   /// @brief Copy assignment operator.
   ///
   /// Assigns the contents of another Result<T> to this object. If the source
-  /// and destination are the same, no action is taken. Otherwise, destroys the
-  /// current contents, copies the success state, and copies the underlying
-  /// value or error from the other object.
+  /// and destination differ, copy before destroying the current contents.
+  /// This leaves the original intact if copying the error throws.
   ///
   /// @param _other The Result<T> object to copy from.
   /// @return Reference to this Result<T>.
-  Result<T>& operator=(const Result<T>& _other) {
+  Result& operator=(const Result& _other)
+    requires std::is_nothrow_move_constructible_v<E>
+  {
     if (this == &_other) {
       return *this;
     }
-    destroy();
-    success_ = _other.success_;
-    copy_from_other(_other);
-    return *this;
+    return *this = Result(_other);
   }
 
   /// @brief Move assignment operator.
@@ -230,7 +226,9 @@ class Result {
   ///
   /// @param _other The Result<T> object to move from.
   /// @return Reference to this Result<T>.
-  Result<T>& operator=(Result<T>&& _other) noexcept {
+  Result& operator=(Result&& _other) noexcept
+    requires std::is_nothrow_move_constructible_v<E>
+  {
     if (this == &_other) {
       return *this;
     }
@@ -240,34 +238,35 @@ class Result {
     return *this;
   }
 
-  /// @brief Move assignment from Unexpected<Error>.
+  /// @brief Move assignment from Unexpected<E>.
   ///
-  /// Assigns an error to this Result<T> by moving from an Unexpected<Error>
+  /// Assigns an error to this Result<T> by moving from an Unexpected<E>
   /// object. Destroys the current contents, sets the state to failure, and
   /// constructs the error in place.
   ///
-  /// @param _err The Unexpected<Error> object to move the error from.
+  /// @param _err The Unexpected<E> object to move the error from.
   /// @return Reference to this Result<T>.
-  Result<T>& operator=(Unexpected<Error>&& _err) noexcept {
+  Result& operator=(Unexpected<E>&& _err) noexcept
+    requires std::is_nothrow_move_constructible_v<E>
+  {
     destroy();
     success_ = false;
-    new (&get_err()) Error(std::move(_err.error()));
+    ::new (t_or_err_.data()) E(std::move(_err.error()));
     return *this;
   }
 
-  /// @brief Copy assignment from Unexpected<Error>.
+  /// @brief Copy assignment from Unexpected<E>.
   ///
-  /// Assigns an error to this Result<T> by copying from an Unexpected<Error>
+  /// Assigns an error to this Result<T> by copying from an Unexpected<E>
   /// object. Destroys the current contents, sets the state to failure, and
   /// constructs the error in place.
   ///
-  /// @param _err The Unexpected<Error> object to copy the error from.
+  /// @param _err The Unexpected<E> object to copy the error from.
   /// @return Reference to this Result<T>.
-  Result<T>& operator=(const Unexpected<Error>& _err) noexcept {
-    destroy();
-    success_ = false;
-    new (&get_err()) Error(_err.error());
-    return *this;
+  Result& operator=(const Unexpected<E>& _err)
+    requires std::is_nothrow_move_constructible_v<E>
+  {
+    return *this = Result(_err);
   }
 
   /// @brief Assigns the underlying object from another Result<U>.
@@ -278,27 +277,24 @@ class Result {
   /// U is convertible to T. It transforms the contained value (if any) from U
   /// to T, destroys the current value, and moves the result.
   template <class U>
-    requires std::is_convertible_v<U, T>
-  auto& operator=(const Result<U>& _other) {
+    requires(std::is_convertible_v<U, T> &&
+             std::is_nothrow_move_constructible_v<E>)
+  auto& operator=(const Result<U, E>& _other) {
     const auto to_t = [](const U& _u) -> T { return _u; };
-    auto temp = _other.transform(to_t);
-    destroy();
-    success_ = temp.success_;
-    move_from_other(temp);
-    return *this;
+    return *this = _other.transform(to_t);
   }
 
   /// @brief Applies a recovery function if the Result is an error (rvalue
   /// overload).
   /// @tparam F The type of the recovery function.
-  /// @param _f A function that takes an Error and returns a Result<T>.
+  /// @param _f A function that takes an E and returns a Result<T>.
   /// @return Result<T> after applying the recovery function if this is an
   /// error, otherwise the contained value.
   /// @details This method is used for error recovery in a monadic style. If the
   /// Result is successful, it returns the value. If it contains an error, it
   /// calls the provided function with the error and returns its result.
   template <class F>
-  Result<T> or_else(const F& _f) && {
+  Result or_else(const F& _f) && {
     if (success_) {
       return std::move(*this).get_t();
     } else {
@@ -309,14 +305,14 @@ class Result {
   /// @brief Applies a recovery function if the Result is an error (const lvalue
   /// overload).
   /// @tparam F The type of the recovery function.
-  /// @param _f A function that takes an Error and returns a Result<T>.
+  /// @param _f A function that takes an E and returns a Result<T>.
   /// @return Result<T> after applying the recovery function if this is an
   /// error, otherwise the contained value.
   /// @details This method is used for error recovery in a monadic style. If the
   /// Result is successful, it returns the value. If it contains an error, it
   /// calls the provided function with the error and returns its result.
   template <class F>
-  Result<T> or_else(const F& _f) const& {
+  Result or_else(const F& _f) const& {
     if (success_) {
       return get_t();
     } else {
@@ -338,9 +334,9 @@ class Result {
     /// Result_U is expected to be of type Result<U>.
     using U = decltype(_f(std::move(*this).get_t()));
     if (success_) {
-      return Result<U>(_f(std::move(*this).get_t()));
+      return Result<U, E>(_f(std::move(*this).get_t()));
     } else {
-      return Result<U>(Unexpected(std::move(*this).get_err()));
+      return Result<U, E>(Unexpected(std::move(*this).get_err()));
     }
   }
 
@@ -358,9 +354,9 @@ class Result {
     /// Result_U is expected to be of type Result<U>.
     using U = decltype(_f(get_t()));
     if (success_) {
-      return Result<U>(_f(get_t()));
+      return Result<U, E>(_f(get_t()));
     } else {
-      return Result<U>(get_err());
+      return Result<U, E>(Unexpected<E>(get_err()));
     }
   }
 
@@ -380,7 +376,7 @@ class Result {
     if (success_) {
       return std::move(*this).get_t();
     } else {
-      throw std::runtime_error(get_err().what());
+      throw_bad_access();
     }
   }
 
@@ -399,7 +395,7 @@ class Result {
     if (success_) {
       return get_t();
     } else {
-      throw std::runtime_error(get_err().what());
+      throw_bad_access();
     }
   }
 
@@ -418,7 +414,7 @@ class Result {
     if (success_) {
       return get_t();
     } else {
-      throw std::runtime_error(get_err().what());
+      throw_bad_access();
     }
   }
 
@@ -462,8 +458,8 @@ class Result {
   /// error.
   /// @note This overload is for rvalue-qualified objects and moves the
   /// contained error.
-  template <class G = Error>
-  Error error_or(G&& _default) && {
+  template <class G = E>
+  E error_or(G&& _default) && {
     if (success_) {
       return std::forward<G>(_default);
     } else {
@@ -483,8 +479,8 @@ class Result {
   /// error.
   /// @note This overload is for const lvalue-qualified objects and copies the
   /// contained error.
-  template <class G = Error>
-  Error error_or(G&& _default) const& {
+  template <class G = E>
+  E error_or(G&& _default) const& {
     if (success_) {
       return std::forward<G>(_default);
     } else {
@@ -501,7 +497,7 @@ class Result {
   /// @return The contained error, moved from the Expected.
   /// @throws std::runtime_error if the Expected contains a value instead of an
   /// error.
-  Error&& error() && {
+  E&& error() && {
     if (success_) throw std::runtime_error("Expected does not contain value");
     return std::move(*this).get_err();
   }
@@ -510,7 +506,7 @@ class Result {
   /// @return Reference to the contained error.
   /// @throws std::runtime_error if the Expected contains a value instead of an
   /// error.
-  Error& error() & {
+  E& error() & {
     if (success_) throw std::runtime_error("Expected does not contain value");
     return get_err();
   }
@@ -519,7 +515,7 @@ class Result {
   /// @return Const reference to the contained error.
   /// @throws std::runtime_error if the Expected contains a value instead of an
   /// error.
-  const Error& error() const& {
+  const E& error() const& {
     if (success_) throw std::runtime_error("Expected does not contain value");
     return get_err();
   }
@@ -533,87 +529,54 @@ class Result {
   /// @return Const pointer to the contained value of type T.
   const T* operator->() const noexcept { return &get_t(); }
 
-  /**
-   * @brief Transforms the error contained in this Result using the provided
-   * function, if there is an error.
-   *
-   * This method is an rvalue overload and allows the caller to provide a
-   * function that takes an Error and returns a new Error. If this
-   * Result does not contain a value (i.e., it contains an error), the error is
-   * transformed using the provided function and a new Result is returned
-   * containing the transformed error. If this Result contains a value, the
-   * value is moved into a new Result and returned as-is.
-   *
-   * @tparam F A callable type that takes an Error and returns an
-   * Error.
-   * @param f The function to apply to the error if present.
-   * @return A new Result<T> containing either the transformed error or the
-   * original value.
-   */
+  /// Map the failure while preserving a successful value.
   template <class F>
-   Result<T> transform_error(F&& f) && {
-     static_assert(
-         std::is_same<decltype(std::declval<F>()(std::declval<Error>())), Error>(),
-         "A function passed to transform_error must return an error.");
-    if (!has_value()) {
-      return Result<T>{std::forward<F>(f)(std::move(*this).get_err())};
-    } else {
-      return Result<T>{std::move(*this).value()};
-    }
+  auto transform_error(F&& _f) && {
+    using G =
+        std::remove_cvref_t<decltype(std::forward<F>(_f)(std::declval<E>()))>;
+    if (success_) return Result<T, G>(std::move(*this).get_t());
+    return Result<T, G>(
+        Unexpected<G>(std::forward<F>(_f)(std::move(*this).get_err())));
   }
 
-  /**
-   * @brief Transforms the error contained in this Result using the provided
-   * function, if there is an error (const lvalue overload).
-   *
-   * This method is a const lvalue overload and allows the caller to provide a
-   * function that takes an Error and returns a new Error. If this
-   * Result does not contain a value (i.e., it contains an error), the error is
-   * transformed using the provided function and a new Result is returned
-   * containing the transformed error. If this Result contains a value, the
-   * value is copied into a new Result and returned as-is.
-   *
-   * @tparam F A callable type that takes an Error and returns an
-   * Error.
-   * @param f The function to apply to the error if present.
-   * @return A new Result<T> containing either the transformed error or the
-   * original value.
-   */
   template <class F>
-   Result<T> transform_error(F&& f) const& {
-     static_assert(
-         std::is_same<decltype(std::declval<F>()(std::declval<Error>())), Error>(),
-         "A function passed to transform_error must return an error.");
-    if (!has_value()) {
-      return Result<T>{std::forward<F>(f)(get_err())};
-    } else {
-      return Result<T>{value()};
-    }
+  auto transform_error(F&& _f) const& {
+    using G = std::remove_cvref_t<decltype(std::forward<F>(_f)(get_err()))>;
+    if (success_) return Result<T, G>(get_t());
+    return Result<T, G>(Unexpected<G>(std::forward<F>(_f)(get_err())));
   }
 
  private:
+  [[noreturn]] void throw_bad_access() const {
+    if constexpr (std::is_same_v<E, Error>) {
+      throw std::runtime_error(get_err().what());
+    } else {
+      throw std::runtime_error("Result contains an error");
+    }
+  }
+
   /// @brief Copies the value or error from another Result<T> instance.
   /// @param _other The other Result<T> to copy from.
   /// @details If this Result holds a value, constructs a new T from the other's
-  /// value. Otherwise, constructs a new Error from the other's error.
-  void copy_from_other(const Result<T>& _other) {
+  /// value. Otherwise, constructs a new E from the other's error.
+  void copy_from_other(const Result& _other) {
     if (success_) {
-      new (&get_t()) T(_other.get_t());
+      ::new (t_or_err_.data()) T(_other.get_t());
     } else {
-      new (&get_err()) Error(_other.get_err());
+      ::new (t_or_err_.data()) E(_other.get_err());
     }
   }
 
   /// @brief Destroys the contained value or error.
   /// @details If this Result holds a value and T is destructible, calls the
-  /// destructor for T. Otherwise, calls the destructor for Error.
+  /// destructor for T. Otherwise, calls the destructor for E.
   void destroy() {
     if (success_) {
       if constexpr (std::is_destructible_v<std::remove_cv_t<T> >) {
         get_t().~T();
       }
     } else {
-      get_err().~Error();
+      get_err().~E();
     }
   }
 
@@ -639,24 +602,24 @@ class Result {
   }
 
   /// @brief Retrieves the contained error as an rvalue reference.
-  /// @return Rvalue reference to the contained Error.
+  /// @return Rvalue reference to the contained E.
   /// @note Only call if this Result holds an error.
-  Error&& get_err() && noexcept {
-    return std::move(*std::launder(reinterpret_cast<Error*>(t_or_err_.data())));
+  E&& get_err() && noexcept {
+    return std::move(*std::launder(reinterpret_cast<E*>(t_or_err_.data())));
   }
 
   /// @brief Retrieves the contained error as an lvalue reference.
-  /// @return Lvalue reference to the contained Error.
+  /// @return Lvalue reference to the contained E.
   /// @note Only call if this Result holds an error.
-  Error& get_err() & noexcept {
-    return *std::launder(reinterpret_cast<Error*>(t_or_err_.data()));
+  E& get_err() & noexcept {
+    return *std::launder(reinterpret_cast<E*>(t_or_err_.data()));
   }
 
   /// @brief Retrieves the contained error as a const lvalue reference.
-  /// @return Const lvalue reference to the contained Error.
+  /// @return Const lvalue reference to the contained E.
   /// @note Only call if this Result holds an error.
-  const Error& get_err() const& noexcept {
-    return *std::launder(reinterpret_cast<const Error*>(t_or_err_.data()));
+  const E& get_err() const& noexcept {
+    return *std::launder(reinterpret_cast<const E*>(t_or_err_.data()));
   }
 
   /// @brief Moves the contents from another Result<T> instance.
@@ -664,26 +627,25 @@ class Result {
   /// This method transfers ownership of the value or error from the given
   /// Result<T> reference (_other) into this instance. If this Result holds a
   /// successful value (success_ is true), it move-constructs the value of type
-  /// T from _other into this instance. Otherwise, it move-constructs the Error
-  /// from _other. This operation does not throw exceptions.
+  /// T from _other into this instance. Otherwise, it move-constructs the E
+  /// from _other.
   ///
   /// @param _other Reference to another Result<T> to move from.
   /// @note After this operation, the state of _other is valid but unspecified.
-  /// @note This function is noexcept and should not throw exceptions.
-  void move_from_other(Result<T>& _other) noexcept {
+  void move_from_other(Result& _other) noexcept(
+      std::is_nothrow_move_constructible_v<E>) {
     if (success_) {
-      new (&get_t()) T(std::move(_other.get_t()));
+      ::new (t_or_err_.data()) T(std::move(_other.get_t()));
     } else {
-      new (&get_err()) Error(std::move(_other.get_err()));
+      ::new (t_or_err_.data()) E(std::move(_other.get_err()));
     }
   }
 
   /// Signifies whether this was a success.
   bool success_;
 
-  /// The underlying data, can either be T or Error.
-  alignas((alignof(T) > alignof(Error) ? alignof(T)
-                                       : alignof(Error))) TOrErr t_or_err_;
+  /// The underlying data, can either be T or E.
+  alignas((alignof(T) > alignof(E) ? alignof(T) : alignof(E))) TOrErr t_or_err_;
 };
 
 }  // namespace rfl::internal::cpp20

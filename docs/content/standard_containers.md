@@ -55,7 +55,7 @@ All other supported standard containers
 will be represented as arrays. Containers for which the `value_type`
 is a key-value-pair will be represented as arrays of pairs.
 
-`std::expected` is an exception to this: it is serialized as its value type, or as an object with a single `error` field. Refer to the [std::expected](../expected) section for details.
+`std::expected` is an exception to this: it is serialized as a tagged success or failure. Refer to the [std::expected](../expected) section for details.
 
 `std::bitset<N>` uses the native representation in Cereal, YAS, CBOR, and
 Boost.Serialization (packed in the first three, a string in Boost). Other

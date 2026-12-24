@@ -1,13 +1,15 @@
 #ifndef RFL_PARSING_PARSER_RESULT_HPP_
 #define RFL_PARSING_PARSER_RESULT_HPP_
 
+#include <functional>
 #include <map>
+#include <string>
 #include <type_traits>
+#include <utility>
 
-#include "../Field.hpp"
-#include "../NamedTuple.hpp"
+#include "../Literal.hpp"
 #include "../Result.hpp"
-#include "../internal/StringLiteral.hpp"
+#include "../TaggedUnion.hpp"
 #include "Parser_base.hpp"
 #include "schema/Type.hpp"
 
@@ -16,77 +18,74 @@ namespace rfl::parsing {
 template <class T>
 struct is_result : std::false_type {};
 
-template <class T>
-struct is_result<Result<T>> : std::true_type {};
+template <class T, class E>
+struct is_result<Result<T, E>> : std::true_type {};
 
 template <class T>
 constexpr bool is_result_v = is_result<std::remove_cvref_t<T>>::value;
 
-template <class R, class W, class ResultType, class ProcessorsType>
+template <class T>
+struct ResultSuccess {
+  using Tag = Literal<"Success">;
+  T success;
+};
+
+template <class E>
+struct ResultFailure {
+  using Tag = Literal<"Failure">;
+  E failure;
+};
+
+template <class R, class W, class ResultType, class ProcessorsType,
+          class UnexpectedType = Unexpected<typename ResultType::error_type>>
 struct ParserResult {
   using T = typename ResultType::value_type;
+  using E = typename ResultType::error_type;
+  static_assert(!std::is_void_v<T>, "Use rfl::Nothing for an empty success.");
 
-  using InputVarType = typename R::InputVarType;
+  // The library error has always traveled as its message. Domain errors
+  // retain their own wire representation.
+  using WireError =
+      std::conditional_t<std::is_same_v<E, Error>, std::string, E>;
+  using VariantType =
+      TaggedUnion<"tag", ResultSuccess<T>, ResultFailure<WireError>>;
+  using WireParser = Parser<R, W, VariantType, ProcessorsType>;
 
-  using ErrorType = NamedTuple<Field<"error", std::string>>;
-  using VariantType = std::variant<std::remove_cvref_t<T>, ErrorType>;
-
-  /**
-   * @brief Reads a Result from the input.
-   *
-   * @param _r The reader to use.
-   * @param _var The input variable to read from.
-   * @return A Result containing the parsed Result or an error.
-   */
-  static Result<Result<T>> read(const R& _r,
-                                const InputVarType& _var) noexcept {
-    const auto handle = [](auto&& _t) -> Result<T> {
-      using Type = std::remove_cvref_t<decltype(_t)>;
-      if constexpr (std::is_same<Type, ErrorType>()) {
-        return error(_t.template get<"error">());
-      } else {
-        return std::forward<std::remove_cvref_t<T>>(_t);
-      }
-    };
-
-    const auto to_res = [&](VariantType&& _v) -> Result<T> {
-      return std::visit(handle, std::forward<VariantType>(_v));
-    };
-
-    return Result<Result<T>>(
-        Parser<R, W, VariantType, ProcessorsType>::read(_r, _var).transform(
-            to_res));
+  // An invalid envelope fails the outer read. A valid Failure is data.
+  static Result<ResultType> read(
+      const R& _r, const typename R::InputVarType& _var) noexcept {
+    return WireParser::read(_r, _var).transform([](auto&& _wire) {
+      return _wire.visit([](auto& _branch) -> ResultType {
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(_branch)>,
+                                     ResultSuccess<T>>) {
+          return ResultType(std::move(_branch.success));
+        } else {
+          return UnexpectedType(std::move(_branch.failure));
+        }
+      });
+    });
   }
 
-  /**
-   * @brief Writes a Result to the output.
-   *
-   * @tparam P The type of the parent.
-   * @param _w The writer to use.
-   * @param _r The Result to write.
-   * @param _parent The parent object.
-   */
   template <class P>
-  static void write(const W& _w, const Result<T>& _r, const P& _parent) {
-    if (_r) {
-      Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::write(
-          _w, _r.value(), _parent);
+  static void write(const W& _w, const ResultType& _result, const P& _parent) {
+    // Borrow the active payload so writing also works for move-only types.
+    using Success = ResultSuccess<std::reference_wrapper<const T>>;
+    using Failure = ResultFailure<std::reference_wrapper<const WireError>>;
+    using View = TaggedUnion<"tag", Success, Failure>;
+    using ViewParser = Parser<R, W, View, ProcessorsType>;
+    if (_result) {
+      ViewParser::write(_w, Success{std::cref(*_result)}, _parent);
+    } else if constexpr (std::is_same_v<E, Error>) {
+      ViewParser::write(_w, Failure{std::cref(_result.error().what())},
+                        _parent);
     } else {
-      Parser<R, W, ErrorType, ProcessorsType>::write(
-          _w, ErrorType(make_field<"error">(_r.error().what())), _parent);
+      ViewParser::write(_w, Failure{std::cref(_result.error())}, _parent);
     }
   }
 
-  /**
-   * @brief Generates the schema for the Result.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::to_schema(
-        _definitions);
+    return WireParser::to_schema(_definitions);
   }
 };
 
