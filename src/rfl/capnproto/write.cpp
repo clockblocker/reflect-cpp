@@ -41,7 +41,7 @@ class VectorCharOutputStream final : public kj::BufferedOutputStream {
 
   kj::ArrayPtr<kj::byte> getWriteBuffer() override {
     if (pos_ == buf_.size()) {
-      constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
+      constexpr std::size_t kMaxSize = (std::numeric_limits<std::size_t>::max)();
       const std::size_t min_size =
           buf_.size() > kMaxSize - kDefaultBufferSize
               ? kMaxSize
@@ -78,7 +78,7 @@ class VectorCharOutputStream final : public kj::BufferedOutputStream {
         aliases_buf ? static_cast<std::size_t>(src - begin) : 0;
 
     if (_size > buf_.size() - pos_) {
-      if (_size > std::numeric_limits<std::size_t>::max() - pos_) {
+      if (_size > (std::numeric_limits<std::size_t>::max)() - pos_) {
         throw std::length_error("Cap'n Proto output buffer size overflow.");
       }
       grow(pos_ + _size);
@@ -99,7 +99,7 @@ class VectorCharOutputStream final : public kj::BufferedOutputStream {
 
  private:
   void grow(const std::size_t _min_size) {
-    constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
+    constexpr std::size_t kMaxSize = (std::numeric_limits<std::size_t>::max)();
     std::size_t new_cap = buf_.empty() ? kDefaultBufferSize : buf_.size();
     while (new_cap < _min_size) {
       if (new_cap > kMaxSize / 2) {
@@ -121,13 +121,13 @@ std::vector<char> write_packed_to_vector(
     capnp::MessageBuilder& _message_builder) {
   const auto segments = _message_builder.getSegmentsForOutput();
   constexpr std::size_t kMaxWords =
-      (std::numeric_limits<std::size_t>::max() - 64) / sizeof(capnp::word);
+      ((std::numeric_limits<std::size_t>::max)() - 64) / sizeof(capnp::word);
   std::size_t total_words = 0;
   for (const auto& seg : segments) {
     total_words += seg.size();
   }
   const std::size_t unpacked_bytes =
-      total_words > kMaxWords ? std::numeric_limits<std::size_t>::max() - 64
+      total_words > kMaxWords ? (std::numeric_limits<std::size_t>::max)() - 64
                               : total_words * sizeof(capnp::word);
   const std::size_t hint = std::max<std::size_t>(
       kMinHintSize, unpacked_bytes - unpacked_bytes / 4 + 64);

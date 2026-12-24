@@ -55,7 +55,7 @@ class VectorOutputStreamBuf final : public std::streambuf {
     }
     if constexpr (sizeof(std::streamsize) > sizeof(std::size_t)) {
       if (_count >
-          static_cast<std::streamsize>(std::numeric_limits<std::size_t>::max())) {
+          static_cast<std::streamsize>((std::numeric_limits<std::size_t>::max)())) {
         throw std::length_error("VectorOutputStreamBuf overflow");
       }
     }
@@ -63,7 +63,7 @@ class VectorOutputStreamBuf final : public std::streambuf {
     const auto avail = static_cast<std::size_t>(epptr() - pptr());
     if (n <= avail) {
       std::memcpy(pptr(), _s, n);
-      if (n <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+      if (n <= static_cast<std::size_t>((std::numeric_limits<int>::max)())) {
         pbump(static_cast<int>(n));
       } else {
         written_ += static_cast<std::size_t>(pptr() - pbase()) + n;
@@ -72,7 +72,7 @@ class VectorOutputStreamBuf final : public std::streambuf {
       return _count;
     }
     flush_put_area();
-    if (n > std::numeric_limits<std::size_t>::max() - written_) {
+    if (n > (std::numeric_limits<std::size_t>::max)() - written_) {
       throw std::length_error("VectorOutputStreamBuf overflow");
     }
     grow(written_ + n);
@@ -89,7 +89,7 @@ class VectorOutputStreamBuf final : public std::streambuf {
   }
 
   void grow(const std::size_t _min_size) {
-    constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
+    constexpr std::size_t kMaxSize = (std::numeric_limits<std::size_t>::max)();
     std::size_t new_cap = buf_.empty() ? std::size_t{256} : buf_.size();
     while (new_cap < _min_size) {
       if (new_cap > kMaxSize / 2) {

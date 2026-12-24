@@ -122,8 +122,8 @@ class MapReader {
         Wide val{};
         const auto [ptr, ec] = std::from_chars(begin, end, val);
         if (ec != std::errc{} || ptr != end ||
-            val < static_cast<Wide>(std::numeric_limits<T>::min()) ||
-            val > static_cast<Wide>(std::numeric_limits<T>::max())) {
+            val < static_cast<Wide>((std::numeric_limits<T>::min)()) ||
+            val > static_cast<Wide>((std::numeric_limits<T>::max)())) {
           return error("Could not parse numeric map key '" +
                        std::string(_name) + "'.");
         }

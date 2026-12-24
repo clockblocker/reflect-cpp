@@ -80,9 +80,9 @@ struct ParserBasicType {
           .minimum_ = std::is_unsigned_v<U>
                           ? std::int64_t{0}
                           : static_cast<std::int64_t>(
-                                std::numeric_limits<U>::min()),
+                                (std::numeric_limits<U>::min)()),
           .maximum_ = static_cast<std::uint64_t>(
-              std::numeric_limits<U>::max())}};
+              (std::numeric_limits<U>::max)())}};
 
     } else if constexpr (std::is_same<U, std::int32_t>()) {
       return Type{Type::Int32{}};

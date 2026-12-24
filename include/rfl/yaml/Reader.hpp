@@ -144,10 +144,10 @@ struct Reader {
         }
         const auto value = _var.node_.as<uint64_t>();
         if constexpr (static_cast<uint64_t>(
-                          std::numeric_limits<Target>::max()) <
-                      std::numeric_limits<uint64_t>::max()) {
+                          (std::numeric_limits<Target>::max)()) <
+                      (std::numeric_limits<uint64_t>::max)()) {
           if (value >
-              static_cast<uint64_t>(std::numeric_limits<Target>::max())) {
+              static_cast<uint64_t>((std::numeric_limits<Target>::max)())) {
             return error("Integer is out of range for the target type.");
           }
         }
@@ -158,14 +158,14 @@ struct Reader {
           return error("Could not cast to int.");
         }
         const auto value = _var.node_.as<int64_t>();
-        if constexpr (std::numeric_limits<Target>::min() >
-                          std::numeric_limits<int64_t>::min() ||
-                      std::numeric_limits<Target>::max() <
-                          std::numeric_limits<int64_t>::max()) {
+        if constexpr ((std::numeric_limits<Target>::min)() >
+                          (std::numeric_limits<int64_t>::min)() ||
+                      (std::numeric_limits<Target>::max)() <
+                          (std::numeric_limits<int64_t>::max)()) {
           if (value <
-                  static_cast<int64_t>(std::numeric_limits<Target>::min()) ||
+                  static_cast<int64_t>((std::numeric_limits<Target>::min)()) ||
               value >
-                  static_cast<int64_t>(std::numeric_limits<Target>::max())) {
+                  static_cast<int64_t>((std::numeric_limits<Target>::max)())) {
             return error("Integer is out of range for the target type.");
           }
         }

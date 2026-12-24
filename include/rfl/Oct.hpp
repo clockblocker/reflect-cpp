@@ -190,7 +190,7 @@ struct Oct {
       using Promoted = std::conditional_t<sizeof(Unsigned) < sizeof(unsigned int),
                                           unsigned int, Unsigned>;
       constexpr Unsigned kShiftLimit = static_cast<Unsigned>(
-          static_cast<Promoted>(std::numeric_limits<Unsigned>::max()) >> 3U);
+          static_cast<Promoted>((std::numeric_limits<Unsigned>::max)()) >> 3U);
       Unsigned acc = 0;
       bool any = false;
       bool overflow = false;
@@ -214,26 +214,26 @@ struct Oct {
       }
       if (overflow) {
         if constexpr (std::is_signed_v<Type>) {
-          return negative ? std::numeric_limits<Type>::min()
-                          : std::numeric_limits<Type>::max();
+          return negative ? (std::numeric_limits<Type>::min)()
+                          : (std::numeric_limits<Type>::max)();
         } else {
-          return std::numeric_limits<Type>::max();
+          return (std::numeric_limits<Type>::max)();
         }
       }
       if (negative) {
         if constexpr (std::is_signed_v<Type>) {
           constexpr Unsigned kMinAbs = static_cast<Unsigned>(
-              static_cast<Promoted>(std::numeric_limits<Type>::max()) +
+              static_cast<Promoted>((std::numeric_limits<Type>::max)()) +
               Promoted{1});
           if (acc > kMinAbs) {
-            return std::numeric_limits<Type>::min();
+            return (std::numeric_limits<Type>::min)();
           }
         }
         acc = static_cast<Unsigned>(Promoted{0} - static_cast<Promoted>(acc));
       } else if constexpr (std::is_signed_v<Type>) {
         if (explicit_plus &&
-            acc > static_cast<Unsigned>(std::numeric_limits<Type>::max())) {
-          return std::numeric_limits<Type>::max();
+            acc > static_cast<Unsigned>((std::numeric_limits<Type>::max)())) {
+          return (std::numeric_limits<Type>::max)();
         }
       } else {
         static_cast<void>(explicit_plus);

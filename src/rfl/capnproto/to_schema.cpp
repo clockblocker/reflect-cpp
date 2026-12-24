@@ -218,14 +218,14 @@ schema::Type type_to_capnproto_schema_type(
     } else if constexpr (std::is_same<T, Type::BoundedInteger>()) {
       if (_t.minimum_ < 0) {
         const bool fits_i32 =
-            _t.minimum_ >= std::numeric_limits<std::int32_t>::min() &&
+            _t.minimum_ >= (std::numeric_limits<std::int32_t>::min)() &&
             _t.maximum_ <= static_cast<std::uint64_t>(
-                               std::numeric_limits<std::int32_t>::max());
+                               (std::numeric_limits<std::int32_t>::max)());
         return fits_i32 ? schema::Type{.value = schema::Type::Int32{}}
                         : schema::Type{.value = schema::Type::Int64{}};
       }
       const bool fits_u32 =
-          _t.maximum_ <= std::numeric_limits<std::uint32_t>::max();
+          _t.maximum_ <= (std::numeric_limits<std::uint32_t>::max)();
       return fits_u32 ? schema::Type{.value = schema::Type::UInt32{}}
                       : schema::Type{.value = schema::Type::UInt64{}};
 
