@@ -58,17 +58,52 @@ auto read_root(R reader, const typename R::InputVarType& input) {
     return Parser::read(reader, input);
 }
 
+// A failed alternative or a discarded element cannot publish allocations
+// through the returned object. Declare the scope before the value so the
+// value's destructor runs before its borrowed storage is released.
+template <class P>
+class ReadScope {
+  ReadOwnership* owner_ = nullptr;
+  size_t mark_ = 0;
+
+ public:
+  template <class R>
+  explicit ReadScope(const R& reader) {
+    if constexpr (internal::allow_raw_ptrs_v<P> &&
+                  requires { reader.ownership; }) {
+      owner_ = reader.ownership;
+      if (owner_) mark_ = owner_->mark();
+    }
+  }
+  ReadScope(const ReadScope&) = delete;
+  ~ReadScope() {
+    if (owner_) owner_->rollback(mark_);
+  }
+  bool acquired() const { return owner_ && owner_->mark() != mark_; }
+  void retain() { owner_ = nullptr; }
+};
+
 template <class Parser, class P, class R>
 auto read_alternative(const R& reader, const typename R::InputVarType& input) {
-  if constexpr (internal::allow_raw_ptrs_v<P> &&
-                requires { reader.ownership; }) {
-    auto* owner = reader.ownership;
-    const auto mark = owner ? owner->mark() : 0;
-    auto result = Parser::read(reader, input);
-    if (!result && owner) owner->rollback(mark);
-    return result;
-  } else
-    return Parser::read(reader, input);
+  ReadScope<P> scope(reader);
+  auto result = Parser::read(reader, input);
+  if (result) scope.retain();
+  return result;
+}
+
+// An arbitrary conversion can adopt, release or lose the representation.
+// Its signature gives us no way to distinguish those outcomes.
+template <class Parser, class P, class R, class Convert>
+auto read_representation(const R& reader, const typename R::InputVarType& input,
+                         Convert convert) {
+  ReadScope<P> scope(reader);
+  auto value = Parser::read(reader, input);
+  using Output = decltype(std::move(value).and_then(convert));
+  if (scope.acquired())
+    return Output(
+        error("AllowRawPtrs cannot transfer allocations through a "
+              "conversion. Use an owning representation."));
+  return std::move(value).and_then(convert);
 }
 }  // namespace rfl::parsing
 #endif

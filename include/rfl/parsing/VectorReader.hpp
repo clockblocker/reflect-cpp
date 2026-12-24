@@ -10,6 +10,7 @@
 #include "../Result.hpp"
 #include "../internal/always_inline.hpp"
 #include "Parser_base.hpp"
+#include "ReadOwnership.hpp"
 #include "is_inplace_vector.hpp"
 #include "is_map_like.hpp"
 #include "is_set_like.hpp"
@@ -66,6 +67,7 @@ class VectorReader {
    * @return An optional error.
    */
   RFL_ALWAYS_INLINE std::optional<Error> read(const InputVarType& _var) const {
+    ReadScope<ProcessorsType> scope(*r_);
     auto res = Parser<R, W, ParsedType, ProcessorsType>::read(*r_, _var);
     if (!res) {
       // The message stays as it is, but the index of the element becomes
@@ -73,6 +75,7 @@ class VectorReader {
       return wrap_error("", index(), std::move(res).error());
     }
     if constexpr (is_map_like_v<VecType> || is_set_like_v<VecType>) {
+      const auto before = vec_->size();
       if constexpr (requires(VecType& _vec, ParsedType&& _val) {
                       typename VecType::key_compare;
                       _vec.emplace_hint(_vec.end(), std::move(_val));
@@ -82,6 +85,7 @@ class VectorReader {
         vec_->insert(std::move(*res));
       }
       ++num_inserted_;
+      if (vec_->size() == before) return std::nullopt;
     } else if constexpr (is_inplace_vector_v<VecType>) {
       if (!vec_->try_emplace_back(std::move(*res))) {
         return Error("Too many elements, capacity is " +
@@ -90,6 +94,7 @@ class VectorReader {
     } else {
       vec_->emplace_back(std::move(*res));
     }
+    scope.retain();
     return std::nullopt;
   }
 

@@ -30,6 +30,7 @@
 #include "AreReaderAndWriter.hpp"
 #include "MapParser.hpp"
 #include "Parent.hpp"
+#include "ReadOwnership.hpp"
 #include "RecordSlots.hpp"
 #include "ParserArray.hpp"
 #include "ParserAtomic.hpp"
@@ -238,9 +239,8 @@ struct Parser {
           return error("Unknown exception in Reflector::to.");
         }
       };
-      return Parser<R, W, typename Reflector<T>::ReflType,
-                    ProcessorsType>::read(_r, _var)
-          .and_then(wrap_in_t);
+      using Repr = Parser<R, W, typename Reflector<T>::ReflType, ProcessorsType>;
+      return read_representation<Repr, ProcessorsType>(_r, _var, wrap_in_t);
 
     } else if constexpr (schemaful::IsSchemafulReader<R> &&
                          internal::is_literal_v<T>) {
@@ -274,8 +274,8 @@ struct Parser {
             return error("Unknown exception while constructing reflected type.");
           }
         };
-        return Parser<R, W, ReflectionType, ProcessorsType>::read(_r, _var)
-            .and_then(wrap_in_t);
+        using Repr = Parser<R, W, ReflectionType, ProcessorsType>;
+        return read_representation<Repr, ProcessorsType>(_r, _var, wrap_in_t);
 
       } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, std::byte>) {
         static_assert(always_false_v<T>,
