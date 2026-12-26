@@ -51,6 +51,13 @@ struct Unexpected {
   E err_;
 };
 
+/// Internal tag type for direct in-place construction of `Result<T>` from a
+/// prvalue-returning factory (C++17 guaranteed copy elision avoids an
+/// intermediate `T` temporary and second move).
+struct FromFactoryTag {
+  explicit constexpr FromFactoryTag() = default;
+};
+
 /// The Result class is used for monadic error handling.
 /// It can either contain a value of type T (indicating success) or an Error
 /// (indicating failure). The class provides various methods for chaining
@@ -68,32 +75,52 @@ class Result {
   using error_type = Error;
   /// @brief Constructs a successful Result holding a copy of the given value.
   /// @param _val The value to copy into the Result.
-  Result(const T& _val) : success_(true) { new (&get_t()) T(_val); }
+  Result(const T& _val) noexcept(std::is_nothrow_copy_constructible_v<T>)
+      : success_(true) {
+    ::new (t_or_err_.data()) T(_val);
+  }
 
   /// @brief Constructs a successful Result by moving the given value.
   /// @param _val The value to move into the Result.
-  Result(T&& _val) noexcept : success_(true) {
-    new (&get_t()) T(std::move(_val));
+  Result(T&& _val) noexcept(std::is_nothrow_move_constructible_v<T>)
+      : success_(true) {
+    ::new (t_or_err_.data()) T(std::move(_val));
+  }
+
+  /// @brief Constructs a successful Result in-place from a factory returning
+  /// `T`. If `_fn()` throws, construction does not complete and `~Result()`
+  /// never runs on uninitialized storage.
+  template <class Fn>
+    requires requires(Fn&& _f) { T(std::forward<Fn>(_f)()); }
+  explicit Result(FromFactoryTag, Fn&& _fn) noexcept(
+      noexcept(T(std::forward<Fn>(_fn)())))
+      : success_(true) {
+    ::new (t_or_err_.data()) T(std::forward<Fn>(_fn)());
   }
 
   /// @brief Constructs an unsuccessful Result holding a copy of the given
   /// error.
   /// @param _err The Unexpected error to copy into the Result.
   Result(const Unexpected<Error>& _err) : success_(false) {
-    new (&get_err()) Error(_err.error());
+    ::new (t_or_err_.data()) Error(_err.error());
   }
 
   /// @brief Constructs an unsuccessful Result by moving the given error.
   /// @param _err The Unexpected error to move into the Result.
-  Result(Unexpected<Error>&& _err) : success_(false) {
-    new (&get_err()) Error(std::move(_err.error()));
+  Result(Unexpected<Error>&& _err) noexcept(
+      std::is_nothrow_move_constructible_v<Error>)
+      : success_(false) {
+    ::new (t_or_err_.data()) Error(std::move(_err.error()));
   }
 
   /// @brief Move constructor. Transfers ownership of the value or error from
   /// another Result.
   /// @param _other The Result to move from. After the move, _other is in a
   /// valid but unspecified state.
-  Result(Result<T>&& _other) noexcept : success_(_other.success_) {
+  Result(Result<T>&& _other) noexcept(
+      std::is_nothrow_move_constructible_v<T> &&
+      std::is_nothrow_move_constructible_v<Error>)
+      : success_(_other.success_) {
     move_from_other(_other);
   }
 
@@ -205,38 +232,82 @@ class Result {
   /// @brief Copy assignment operator.
   ///
   /// Assigns the contents of another Result<T> to this object. If the source
-  /// and destination are the same, no action is taken. Otherwise, destroys the
-  /// current contents, copies the success state, and copies the underlying
-  /// value or error from the other object.
+  /// and destination differ, copy before destroying the current contents.
+  /// This leaves the original intact if copying the value or error throws.
   ///
   /// @param _other The Result<T> object to copy from.
   /// @return Reference to this Result<T>.
-  Result<T>& operator=(const Result<T>& _other) {
+  Result<T>& operator=(const Result<T>& _other)
+    requires(std::is_copy_constructible_v<T> &&
+             std::is_copy_constructible_v<Error> &&
+             std::is_move_constructible_v<T> &&
+             std::is_nothrow_move_constructible_v<Error> &&
+             (std::is_move_assignable_v<T> ||
+              std::is_nothrow_move_constructible_v<T>))
+  {
     if (this == &_other) {
       return *this;
     }
-    destroy();
-    success_ = _other.success_;
-    copy_from_other(_other);
-    return *this;
+    return *this = Result<T>(_other);
   }
 
   /// @brief Move assignment operator.
   ///
   /// Assigns the contents of another Result<T> to this object by moving. If the
   /// source and destination are the same, no action is taken. Otherwise,
-  /// destroys the current contents, copies the success state, and moves the
-  /// underlying value or error from the other object.
+  /// preserves the prior error state if moving `T` throws on an error-to-value
+  /// transition.
   ///
   /// @param _other The Result<T> object to move from.
   /// @return Reference to this Result<T>.
-  Result<T>& operator=(Result<T>&& _other) noexcept {
+  Result<T>& operator=(Result<T>&& _other) noexcept(
+      std::is_nothrow_move_constructible_v<T> &&
+      (!std::is_move_assignable_v<T> || std::is_nothrow_move_assignable_v<T>) &&
+      std::is_nothrow_move_constructible_v<Error>)
+    requires(std::is_move_constructible_v<T> &&
+             std::is_nothrow_move_constructible_v<Error> &&
+             (std::is_move_assignable_v<T> ||
+              std::is_nothrow_move_constructible_v<T>))
+  {
     if (this == &_other) {
       return *this;
     }
-    destroy();
-    success_ = _other.success_;
-    move_from_other(_other);
+    if (success_) {
+      if (_other.success_) {
+        if constexpr (std::is_move_assignable_v<T>) {
+          get_t() = std::move(_other.get_t());
+        } else {
+          destroy();
+          ::new (t_or_err_.data()) T(std::move(_other.get_t()));
+        }
+      } else {
+        destroy();
+        success_ = false;
+        ::new (t_or_err_.data()) Error(std::move(_other.get_err()));
+      }
+    } else {
+      if (_other.success_) {
+        if constexpr (std::is_nothrow_move_constructible_v<T>) {
+          destroy();
+          ::new (t_or_err_.data()) T(std::move(_other.get_t()));
+          success_ = true;
+        } else {
+          Error backup(std::move(get_err()));
+          destroy();
+          try {
+            ::new (t_or_err_.data()) T(std::move(_other.get_t()));
+            success_ = true;
+          } catch (...) {
+            ::new (t_or_err_.data()) Error(std::move(backup));
+            success_ = false;
+            throw;
+          }
+        }
+      } else {
+        destroy();
+        ::new (t_or_err_.data()) Error(std::move(_other.get_err()));
+      }
+    }
     return *this;
   }
 
@@ -248,25 +319,31 @@ class Result {
   ///
   /// @param _err The Unexpected<Error> object to move the error from.
   /// @return Reference to this Result<T>.
-  Result<T>& operator=(Unexpected<Error>&& _err) noexcept {
+  Result<T>& operator=(Unexpected<Error>&& _err) noexcept
+    requires std::is_nothrow_move_constructible_v<Error>
+  {
     destroy();
     success_ = false;
-    new (&get_err()) Error(std::move(_err.error()));
+    ::new (t_or_err_.data()) Error(std::move(_err.error()));
     return *this;
   }
 
   /// @brief Copy assignment from Unexpected<Error>.
   ///
   /// Assigns an error to this Result<T> by copying from an Unexpected<Error>
-  /// object. Destroys the current contents, sets the state to failure, and
-  /// constructs the error in place.
+  /// object. Copies before destroying current contents so the prior value or
+  /// error stays intact if copying fails.
   ///
   /// @param _err The Unexpected<Error> object to copy the error from.
   /// @return Reference to this Result<T>.
-  Result<T>& operator=(const Unexpected<Error>& _err) noexcept {
+  Result<T>& operator=(const Unexpected<Error>& _err)
+    requires(std::is_copy_constructible_v<Error> &&
+             std::is_nothrow_move_constructible_v<Error>)
+  {
+    Error copy(_err.error());
     destroy();
     success_ = false;
-    new (&get_err()) Error(_err.error());
+    ::new (t_or_err_.data()) Error(std::move(copy));
     return *this;
   }
 
@@ -278,14 +355,15 @@ class Result {
   /// U is convertible to T. It transforms the contained value (if any) from U
   /// to T, destroys the current value, and moves the result.
   template <class U>
-    requires std::is_convertible_v<U, T>
+    requires(!std::is_same_v<U, T> && std::is_convertible_v<const U&, T> &&
+             std::is_copy_constructible_v<Error> &&
+             std::is_move_constructible_v<T> &&
+             std::is_nothrow_move_constructible_v<Error> &&
+             (std::is_move_assignable_v<T> ||
+              std::is_nothrow_move_constructible_v<T>))
   auto& operator=(const Result<U>& _other) {
     const auto to_t = [](const U& _u) -> T { return _u; };
-    auto temp = _other.transform(to_t);
-    destroy();
-    success_ = temp.success_;
-    move_from_other(temp);
-    return *this;
+    return *this = _other.transform(to_t);
   }
 
   /// @brief Applies a recovery function if the Result is an error (rvalue
@@ -430,7 +508,8 @@ class Result {
   /// value.
   /// @note This overload is for rvalue-qualified objects and moves the
   /// contained value.
-  T value_or(T&& _default) && noexcept {
+  T value_or(T&& _default) && noexcept(
+      std::is_nothrow_move_constructible_v<T>) {
     if (success_) {
       return std::move(*this).get_t();
     } else {
@@ -446,7 +525,8 @@ class Result {
   /// value.
   /// @note This overload is for const lvalue-qualified objects and copies the
   /// contained value.
-  T value_or(const T& _default) const& noexcept {
+  T value_or(const T& _default) const& noexcept(
+      std::is_nothrow_copy_constructible_v<T>) {
     if (success_) {
       return get_t();
     } else {
@@ -598,9 +678,9 @@ class Result {
   /// value. Otherwise, constructs a new Error from the other's error.
   void copy_from_other(const Result<T>& _other) {
     if (success_) {
-      new (&get_t()) T(_other.get_t());
+      ::new (t_or_err_.data()) T(_other.get_t());
     } else {
-      new (&get_err()) Error(_other.get_err());
+      ::new (t_or_err_.data()) Error(_other.get_err());
     }
   }
 
@@ -670,11 +750,13 @@ class Result {
   /// @param _other Reference to another Result<T> to move from.
   /// @note After this operation, the state of _other is valid but unspecified.
   /// @note This function is noexcept and should not throw exceptions.
-  void move_from_other(Result<T>& _other) noexcept {
+  void move_from_other(Result<T>& _other) noexcept(
+      std::is_nothrow_move_constructible_v<T> &&
+      std::is_nothrow_move_constructible_v<Error>) {
     if (success_) {
-      new (&get_t()) T(std::move(_other.get_t()));
+      ::new (t_or_err_.data()) T(std::move(_other.get_t()));
     } else {
-      new (&get_err()) Error(std::move(_other.get_err()));
+      ::new (t_or_err_.data()) Error(std::move(_other.get_err()));
     }
   }
 
