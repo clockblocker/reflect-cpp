@@ -81,7 +81,6 @@ class ReflectCppConan(ConanFile):
     def requirements(self):
         self.requires("ctre/3.9.0", transitive_headers=True)
         self.requires("enchantum/0.5.0", transitive_headers=True)
-        self.requires("yyjson/0.10.0", transitive_headers=True)
         if self.options.with_boost_serialization:
             self.requires("boost/1.90.0", transitive_headers=True)
         if self.options.with_capnproto:
@@ -149,12 +148,13 @@ class ReflectCppConan(ConanFile):
         cmake.build()
 
     def package(self):
-        copy(
-            self,
-            pattern="LICENSE",
-            dst=os.path.join(self.package_folder, "licenses"),
-            src=self.source_folder,
-        )
+        for notice in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            copy(
+                self,
+                pattern=notice,
+                dst=os.path.join(self.package_folder, "licenses"),
+                src=self.source_folder,
+            )
         cmake = CMake(self)
         cmake.install()
         rmdir(self, os.path.join(self.package_folder, "lib", "cmake"))

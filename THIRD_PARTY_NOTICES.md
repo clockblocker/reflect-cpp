@@ -3,35 +3,43 @@
 `reflect-cpp` itself is licensed under the MIT License (see [LICENSE](LICENSE)).
 
 For out-of-the-box builds (`REFLECTCPP_USE_BUNDLED_DEPENDENCIES=ON`, the default),
-this repository vendors the third-party components listed below under
-`include/rfl/thirdparty/` and `src/yyjson.c`. When all bundled dependencies are
-used, the composite SPDX license expression is:
+this repository vendors the header-only third-party components listed below under
+`include/rfl/thirdparty/`. Native JSON support requires zero external or vendored
+libraries (`yyjson` is no longer bundled or linked). When all bundled dependencies
+are used, the composite SPDX license expression is:
 
 `MIT AND Apache-2.0 WITH LLVM-exception`
 
 Passing `-DREFLECTCPP_USE_BUNDLED_DEPENDENCIES=OFF` disables all bundled
-components in CMake, resolving `ctre` and `enchantum` unconditionally via
-`find_package` and resolving `yyjson` via `find_package` only when JSON, Avro,
-CBOR, or UBJSON is enabled (`CMakeLists.txt`). Note that `REFLECTCPP_INSTALL=ON`
-installs the entire `include/` tree, including `include/rfl/thirdparty/`.
+components in CMake, resolving `ctre` and `enchantum` via `find_package`.
 
 ## Vendored Components
 
 | Component | Vendored Path(s) | Version | Upstream URL | SPDX License | CMake / Feature Condition |
 |---|---|---|---|---|---|
-| **yyjson** | `include/rfl/thirdparty/yyjson.h`, `src/yyjson.c` | `0.12.0` | <https://github.com/ibireme/yyjson> | `MIT` | Compiled only when `REFLECTCPP_USE_BUNDLED_DEPENDENCIES=ON` **and** at least one of `REFLECTCPP_JSON=ON` (default), `REFLECTCPP_AVRO=ON`, `REFLECTCPP_CBOR=ON`, or `REFLECTCPP_UBJSON=ON` is enabled (`_REFLECTCPP_NEEDS_JSON_IMPL` in `CMakeLists.txt`). Not compiled when all four options are `OFF`. |
 | **CTRE** (compile-time-regular-expressions) | `include/rfl/thirdparty/ctre.hpp` | `3.10.0` | <https://github.com/hanickadot/compile-time-regular-expressions> | `Apache-2.0 WITH LLVM-exception` | Header-only; included by `include/rfl/PatternValidator.hpp`, which is unconditionally included by `include/rfl.hpp` (and transitively every format umbrella header `include/rfl/<format>.hpp` and `reflectcpp`'s precompiled header). With `REFLECTCPP_USE_BUNDLED_DEPENDENCIES=ON`, CMake adds `include/rfl/thirdparty` to `BUILD_INTERFACE` include directories so `__has_include(<ctre.hpp>)` resolves to the bundled header; installed/non-CMake builds fall back to `thirdparty/ctre.hpp` when no external `<ctre.hpp>` is on the include path. |
 | **enchantum** | `include/rfl/thirdparty/enchantum/` | Vendored from upstream `main` in reflect-cpp PR #441 (`750e67d6`, 2025-05-30; minor unused-include cleanup in PR #519 / `732e9fe8`; no embedded version macro; external installs require `>= 0.5.0` in `vcpkg.json`) | <https://github.com/ZXShady/enchantum> | `MIT` | Header-only; included by `include/rfl/internal/enums/cpp20/enchantum.hpp` for C++20 enum reflection when `REFLECTCPP_USE_CPP26_REFLECTION=OFF` (default). With `REFLECTCPP_USE_BUNDLED_DEPENDENCIES=ON`, CMake adds `include/rfl/thirdparty` to `BUILD_INTERFACE` include directories so `__has_include(<enchantum/enchantum.hpp>)` resolves to the bundled copy (installed/non-CMake builds fall back to `thirdparty/enchantum/enchantum.hpp` when no external copy is on the include path). Not included by C++ headers when `REFLECTCPP_USE_CPP26_REFLECTION=ON` (CMake still runs `find_package(enchantum)` if `REFLECTCPP_USE_BUNDLED_DEPENDENCIES=OFF`). |
 
+## Adapted / Derived Algorithms & Tables
+
+The native JSON engine (`src/rfl/json/numconv_internal.hpp`, `src/rfl/json/numconv.cpp`,
+and `src/rfl/json/DirectJsonUtf8.cpp`) incorporates tables and algorithmic formulations
+derived from or based on the following MIT-compatible sources and published papers:
+
+- **Schubfach IEEE-754 double formatting:** Raffaello Giulietti, *"The Schubfach way to render doubles"* (2020/2022), <https://github.com/c4f7fcce9cb06515/Schubfach>.
+- **Derived `yy_double` Schubfach structure & precomputed power-of-10 / trailing-zero tables (`kPow10SigTable`, `kDecTrailingZeroTable`):** Adapted from `yyjson` `0.12.0` (MIT License, verbatim notice below).
+- **SIMD UTF-8 validation (`lookup4`):** John Keiser & Daniel Lemire, *"Validating UTF-8 In Less Than One Instruction Per Byte"*, SPE 51(5), 2021, DOI `10.1002/spe.2920`, arXiv:2010.03090.
+- **Digit-pair LUT & invariant-multiplier division:** Andrei Alexandrescu, *"Three Optimization Tips for C++"* (2013); Torbjörn Granlund & Peter L. Montgomery, *"Division by Invariant Integers using Multiplication"*, PLDI 1994, DOI `10.1145/178243.178249`.
+
 ---
 
-## yyjson
+## yyjson (Derived Tables & Schubfach Formulation Notice)
 
 - **Upstream:** <https://github.com/ibireme/yyjson>
 - **Author:** YaoYuan
-- **Version:** `0.12.0` (`YYJSON_VERSION_STRING` in `include/rfl/thirdparty/yyjson.h`)
+- **Version:** `0.12.0` (source of derived tables and `yy_double` Schubfach structure in `src/rfl/json/numconv_internal.hpp` and `src/rfl/json/numconv.cpp`; `yyjson` itself is no longer vendored or linked)
 - **SPDX License:** `MIT`
-- **Source of notice:** Verbatim from `include/rfl/thirdparty/yyjson.h` and `src/yyjson.c`
+- **Source of notice:** Verbatim MIT copyright and license notice from `yyjson` `0.12.0`
 
 ```text
  Copyright (c) 2020 YaoYuan <ibireme@gmail.com>
