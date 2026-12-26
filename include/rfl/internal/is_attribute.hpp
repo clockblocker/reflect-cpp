@@ -3,22 +3,18 @@
 
 #include <type_traits>
 
-#include "../Attribute.hpp"
-#include "remove_rename.hpp"
+#include "unwrap_field.hpp"
 
 namespace rfl::internal {
 
 template <class T>
-class is_attribute;
+struct is_attribute
+    : std::bool_constant<
+          UnwrapField<std::remove_pointer_t<std::remove_cvref_t<T>>>::
+              is_attribute> {};
 
 template <class T>
-class is_attribute : public std::false_type {};
-
-template <class Type>
-class is_attribute<Attribute<Type>> : public std::true_type {};
-
-template <class T>
-constexpr bool is_attribute_v = is_attribute<remove_rename_t<T>>::value;
+constexpr bool is_attribute_v = is_attribute<T>::value;
 
 }  // namespace rfl::internal
 

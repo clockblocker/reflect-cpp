@@ -2,31 +2,157 @@
 #define RFL_PARSING_SCHEMA_MAKE_HPP_
 
 #include <map>
+#include <string>
 #include <utility>
 
+#include "../../Processors.hpp"
+#include "../../schema/make.hpp"
+#include "../NamedTupleParser.hpp"
 #include "../Parser.hpp"
 #include "Definition.hpp"
+#include "LegacyParserHook.hpp"
+#include "Policy.hpp"
 #include "Type.hpp"
 
-namespace rfl::parsing::schema {
+namespace rfl::parsing {
+
+// Out-of-line schema forwarding bridges for `Parser<R, W, T, ProcessorsType>`
+// and `NamedTupleParser<...>` so ordinary read/write translation units never
+// include `rfl/schema/make.hpp` or `default_to_generic.hpp` (SIMP-76).
+template <class R, class W, class T, class ProcessorsType>
+  requires AreReaderAndWriter<R, W, T>
+schema::Type Parser<R, W, T, ProcessorsType>::to_schema(
+    std::map<std::string, schema::Type>* _definitions) {
+  constexpr schema::Policy pol =
+      schema::detail::policy_for_codec<R, W, ProcessorsType>();
+  return rfl::schema::detail::SchemaBuilder<
+      pol, ProcessorsType, schema::detail::LegacyParserHook<R, W>>::
+      template build<T>(_definitions);
+}
+
+template <class R, class W, bool _ignore_empty_containers, bool _all_required,
+          bool _no_field_names, class ProcessorsType, class... FieldTypes>
+  requires AreReaderAndWriter<R, W, NamedTuple<FieldTypes...>>
+template <typename Owner, typename View>
+schema::Type NamedTupleParser<R, W, _ignore_empty_containers, _all_required,
+                              _no_field_names, ProcessorsType, FieldTypes...>::
+    to_schema(std::map<std::string, schema::Type>* _definitions, View* _view) {
+  constexpr schema::Policy pol =
+      schema::detail::policy_from_named_tuple_parser(
+          static_cast<const NamedTupleParser*>(nullptr));
+  return rfl::schema::detail::SchemaBuilder<
+      pol, ProcessorsType, schema::detail::LegacyParserHook<R, W>>::
+      template build_named_tuple<Owner, View, NamedTupleType>(_definitions,
+                                                              _view);
+}
+
+template <class R, class W, std::size_t N, class ProcessorsType,
+          class Representation>
+schema::Type ParserBitset<R, W, N, ProcessorsType, Representation>::to_schema(
+    std::map<std::string, schema::Type>* _definitions) {
+  constexpr schema::Policy pol =
+      schema::detail::policy_for_codec<R, W, ProcessorsType>();
+  return rfl::schema::detail::SchemaBuilder<
+      pol, ProcessorsType,
+      schema::detail::SkipSelfHook<std::bitset<N>,
+                                   schema::detail::LegacyParserHook<R, W>>>::
+      template build<std::bitset<N>>(_definitions);
+}
+
+template <class R, class W, bool _ignore_empty_containers, bool _all_required,
+          class ProcessorsType, class TupleType>
+  requires AreReaderAndWriter<R, W, TupleType>
+schema::Type TupleParser<R, W, _ignore_empty_containers, _all_required,
+                         ProcessorsType, TupleType>::
+    to_schema(std::map<std::string, schema::Type>* _definitions) {
+  constexpr schema::Policy pol =
+      schema::detail::policy_for_codec<R, W, ProcessorsType>();
+  return rfl::schema::detail::SchemaBuilder<
+      pol, ProcessorsType,
+      schema::detail::SkipSelfHook<TupleType,
+                                   schema::detail::LegacyParserHook<R, W>>>::
+      template build<TupleType>(_definitions);
+}
+
+template <class R, class W, class VecType, class ProcessorsType>
+  requires AreReaderAndWriter<R, W, VecType>
+schema::Type VectorParser<R, W, VecType, ProcessorsType>::to_schema(
+    std::map<std::string, schema::Type>* _definitions) {
+  constexpr schema::Policy pol =
+      schema::detail::policy_for_codec<R, W, ProcessorsType>();
+  return rfl::schema::detail::SchemaBuilder<
+      pol, ProcessorsType,
+      schema::detail::SkipSelfHook<VecType,
+                                   schema::detail::LegacyParserHook<R, W>>>::
+      template build<VecType>(_definitions);
+}
+
+template <class R, class W, class T, size_t _size, class ProcessorsType>
+schema::Type ParserArray<R, W, T, _size, ProcessorsType>::to_schema(
+    std::map<std::string, schema::Type>* _definitions) {
+  constexpr schema::Policy pol =
+      schema::detail::policy_for_codec<R, W, ProcessorsType>();
+  return rfl::schema::detail::SchemaBuilder<
+      pol, ProcessorsType,
+      schema::detail::SkipSelfHook<std::array<T, _size>,
+                                   schema::detail::LegacyParserHook<R, W>>>::
+      template build<std::array<T, _size>>(_definitions);
+}
+
+template <class R, class W, class T, class ProcessorsType>
+schema::Type ParserBasicType<R, W, T, ProcessorsType>::to_schema(
+    std::map<std::string, schema::Type>* _definitions) {
+  constexpr schema::Policy pol =
+      schema::detail::policy_for_codec<R, W, ProcessorsType>();
+  return rfl::schema::detail::SchemaBuilder<
+      pol, ProcessorsType,
+      schema::detail::SkipSelfHook<T, schema::detail::LegacyParserHook<R, W>>>::
+      template build<T>(_definitions);
+}
+
+namespace schema {
+
+namespace detail {
+
+template <class... Ps>
+struct normalize_processors {
+  using type = Processors<Ps...>;
+};
+
+template <class... Ps>
+struct normalize_processors<Processors<Ps...>> {
+  using type = Processors<Ps...>;
+};
+
+template <class... Ps>
+using normalize_processors_t = typename normalize_processors<Ps...>::type;
+
+}  // namespace detail
 
 /**
- * @brief Generates the schema for the type T.
+ * @brief Generates the schema for the type T using a codec `<R, W>`.
  *
- * @tparam R The reader type.
- * @tparam W The writer type.
- * @tparam T The type to generate the schema for.
- * @tparam ProcessorsType The processors to use.
- * @return The generated schema.
+ * Delegates directly to the single authoritative `rfl::schema::detail::SchemaBuilder`
+ * while preserving backward compatibility for legacy custom
+ * `Parser<R, W, Custom, ProcessorsType>` specializations via `LegacyParserHook`.
+ *
+ * Prefer the codec-free `rfl::schema::make<T, Ps...>()` (or
+ * `rfl::schema::make_with_policy<Pol, T, Ps...>()`) in new code.
  */
-template <class R, class W, class T, class ProcessorsType>
+template <class R, class W, class T, class... Ps>
 Definition make() {
+  using ProcessorsType = detail::normalize_processors_t<Ps...>;
+  constexpr Policy pol = detail::policy_for_codec<R, W, ProcessorsType>();
   std::map<std::string, Type> definitions;
-  auto root = Parser<R, W, T, ProcessorsType>::to_schema(&definitions);
+  auto root =
+      rfl::schema::detail::SchemaBuilder<pol, ProcessorsType,
+                                         detail::LegacyParserHook<R, W>>::
+          template build<T>(&definitions);
   return Definition{.root_ = std::move(root),
                     .definitions_ = std::move(definitions)};
 }
 
-}  // namespace rfl::parsing::schema
+}  // namespace schema
+}  // namespace rfl::parsing
 
 #endif

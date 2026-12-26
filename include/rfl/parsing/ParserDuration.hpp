@@ -2,16 +2,15 @@
 #define RFL_PARSING_PARSER_DURATION_HPP_
 
 #include <chrono>
-#include <map>
+#include <cstdint>
+#include <limits>
 #include <type_traits>
 
-#include "../Literal.hpp"
-#include "../Variant.hpp"
-#include "../always_false.hpp"
 #include "../internal/durations_as_count_v.hpp"
-#include "Parent.hpp"
+#include "../internal/float_checks.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "detail/checked_scale.hpp"
+#include "detail/duration_repr.hpp"
 
 namespace rfl::parsing {
 
@@ -29,23 +28,11 @@ struct ParserDuration {
  public:
   using InputVarType = typename R::InputVarType;
 
-  using ParentType = Parent<W>;
-
   using DurationType = std::chrono::duration<Rep, Period>;
 
-  using Unit = Literal<"nanoseconds", "microseconds", "milliseconds", "seconds",
-                       "minutes", "hours", "days", "weeks", "months", "years">;
+  using Unit = detail::DurationUnit;
 
-  using SupportedTypes =
-      Variant<std::chrono::nanoseconds, std::chrono::microseconds,
-              std::chrono::milliseconds, std::chrono::seconds,
-              std::chrono::minutes, std::chrono::hours, std::chrono::days,
-              std::chrono::weeks, std::chrono::months, std::chrono::years>;
-
-  struct RType {
-    int64_t count;
-    Unit unit;
-  };
+  using RType = detail::RType;
 
   /**
    * @brief Reads a duration from the input.
@@ -61,12 +48,7 @@ struct ParserDuration {
           [](const Rep _count) { return DurationType(_count); });
     } else {
       return Parser<R, W, RType, ProcessorsType>::read(_r, _var)
-          .and_then(to_duration)
-          .transform([](auto&& _duration) {
-            return _duration.visit([](auto&& _d) -> DurationType {
-              return std::chrono::duration_cast<DurationType>(std::move(_d));
-            });
-          });
+          .and_then(from_rtype);
     }
   }
 
@@ -83,103 +65,86 @@ struct ParserDuration {
     if constexpr (internal::durations_as_count_v<ProcessorsType>) {
       Parser<R, W, Rep, ProcessorsType>::write(_w, _d.count(), _parent);
     } else {
-      const auto r = RType{.count = static_cast<int64_t>(_d.count()),
-                           .unit = make_unit()};
+      const auto r = detail::duration_to_rtype(_d);
       Parser<R, W, RType, ProcessorsType>::write(_w, r, _parent);
     }
   }
 
-  /**
-   * @brief Generates the schema for the duration.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    if constexpr (internal::durations_as_count_v<ProcessorsType>) {
-      return Parser<R, W, Rep, ProcessorsType>::to_schema(_definitions);
+ private:
+  template <class SrcPeriod>
+  static Result<DurationType> checked_scale_count(
+      const std::int64_t _count) noexcept {
+    if constexpr (std::is_integral_v<Rep>) {
+      if (_count == 0) {
+        return DurationType(Rep{0});
+      }
+      const bool neg = _count < 0;
+      const std::uint64_t mag =
+          neg ? (static_cast<std::uint64_t>(-(_count + 1)) + 1ULL)
+              : static_cast<std::uint64_t>(_count);
+      const auto scaled = detail::scale_u128_by_ratio<
+          static_cast<std::uint64_t>(SrcPeriod::num),
+          static_cast<std::uint64_t>(SrcPeriod::den),
+          static_cast<std::uint64_t>(Period::num),
+          static_cast<std::uint64_t>(Period::den)>(detail::U128{0U, mag});
+      if (!scaled) {
+        return error("Duration count overflows target duration type.");
+      }
+      const auto narrowed = detail::checked_narrow_to_rep<Rep>(neg, *scaled);
+      if (!narrowed) {
+        return error("Duration count overflows target duration type.");
+      }
+      return DurationType(*narrowed);
     } else {
-      return Parser<R, W, RType, ProcessorsType>::to_schema(_definitions);
+      const long double scaled =
+          (static_cast<long double>(_count) *
+           static_cast<long double>(SrcPeriod::num) *
+           static_cast<long double>(Period::den)) /
+          (static_cast<long double>(SrcPeriod::den) *
+           static_cast<long double>(Period::num));
+      if (!internal::is_finite_fp(scaled) ||
+          internal::fabs_fp(scaled) >
+              static_cast<long double>((std::numeric_limits<Rep>::max)())) {
+        return error("Duration count overflows target duration type.");
+      }
+      return DurationType(static_cast<Rep>(scaled));
     }
   }
 
- private:
-  static Result<SupportedTypes> to_duration(const RType& _r) {
+  static Result<DurationType> from_rtype(const RType& _r) noexcept {
     switch (_r.unit.value()) {
       case Unit::value_of<"nanoseconds">():
-        return SupportedTypes(std::chrono::nanoseconds(_r.count));
+        return checked_scale_count<std::chrono::nanoseconds::period>(_r.count);
 
       case Unit::value_of<"microseconds">():
-        return SupportedTypes(std::chrono::microseconds(_r.count));
+        return checked_scale_count<std::chrono::microseconds::period>(_r.count);
 
       case Unit::value_of<"milliseconds">():
-        return SupportedTypes(std::chrono::milliseconds(_r.count));
+        return checked_scale_count<std::chrono::milliseconds::period>(_r.count);
 
       case Unit::value_of<"seconds">():
-        return SupportedTypes(std::chrono::seconds(_r.count));
+        return checked_scale_count<std::chrono::seconds::period>(_r.count);
 
       case Unit::value_of<"minutes">():
-        return SupportedTypes(std::chrono::minutes(_r.count));
+        return checked_scale_count<std::chrono::minutes::period>(_r.count);
 
       case Unit::value_of<"hours">():
-        return SupportedTypes(std::chrono::hours(_r.count));
+        return checked_scale_count<std::chrono::hours::period>(_r.count);
 
       case Unit::value_of<"days">():
-        return SupportedTypes(std::chrono::days(_r.count));
+        return checked_scale_count<std::chrono::days::period>(_r.count);
 
       case Unit::value_of<"weeks">():
-        return SupportedTypes(std::chrono::weeks(_r.count));
+        return checked_scale_count<std::chrono::weeks::period>(_r.count);
 
       case Unit::value_of<"months">():
-        return SupportedTypes(std::chrono::months(_r.count));
+        return checked_scale_count<std::chrono::months::period>(_r.count);
 
       case Unit::value_of<"years">():
-        return SupportedTypes(std::chrono::years(_r.count));
+        return checked_scale_count<std::chrono::years::period>(_r.count);
 
       default:
         return error("Unsupported unit.");
-    }
-  }
-
-  template <typename OtherDuration>
-  inline static constexpr bool samePeriodAs =
-      std::is_same_v<typename DurationType::period,
-                     typename OtherDuration::period>;
-
-  static auto make_unit() noexcept {
-    if constexpr (samePeriodAs<std::chrono::nanoseconds>) {
-      return Unit::make<"nanoseconds">();
-
-    } else if constexpr (samePeriodAs<std::chrono::microseconds>) {
-      return Unit::make<"microseconds">();
-
-    } else if constexpr (samePeriodAs<std::chrono::milliseconds>) {
-      return Unit::make<"milliseconds">();
-
-    } else if constexpr (samePeriodAs<std::chrono::seconds>) {
-      return Unit::make<"seconds">();
-
-    } else if constexpr (samePeriodAs<std::chrono::minutes>) {
-      return Unit::make<"minutes">();
-
-    } else if constexpr (samePeriodAs<std::chrono::hours>) {
-      return Unit::make<"hours">();
-
-    } else if constexpr (samePeriodAs<std::chrono::days>) {
-      return Unit::make<"days">();
-
-    } else if constexpr (samePeriodAs<std::chrono::weeks>) {
-      return Unit::make<"weeks">();
-
-    } else if constexpr (samePeriodAs<std::chrono::months>) {
-      return Unit::make<"months">();
-
-    } else if constexpr (samePeriodAs<std::chrono::years>) {
-      return Unit::make<"years">();
-
-    } else {
-      static_assert(always_false_v<DurationType>, "Unsupported type.");
     }
   }
 };

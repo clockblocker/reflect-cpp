@@ -2,15 +2,16 @@
 #define RFL_PARSING_PARSER_STRING_VIEW_HPP_
 
 #include <cstring>
-#include <map>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/allow_raw_ptrs_v.hpp"
+#include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "ReadOwnership.hpp"
 
 namespace rfl::parsing {
 
@@ -51,11 +52,11 @@ struct ParserStringView {
       return error("Unsupported.");
     } else {
       return Parser<R, W, std::string, ProcessorsType>::read(_r, _var)
-          .transform([](std::string&& str) {
-            char* data =
-                new char[str.size() + 1];  // +1 for the null terminator
-            std::memcpy(data, str.data(), str.size() + 1);
-            return std::string_view(data, str.size());
+          .transform([&_r](std::string&& str) {
+            auto data = std::make_unique<char[]>(str.size() + 1);
+            std::memcpy(data.get(), str.data(), str.size() + 1);
+            return std::string_view(provisional(_r, std::move(data)),
+                                    str.size());
           });
     }
   }
@@ -70,19 +71,18 @@ struct ParserStringView {
    */
   template <class P>
   static void write(const W& _w, const std::string_view& _str, const P& _p) {
-    Parser<R, W, std::string, ProcessorsType>::write(_w, std::string(_str), _p);
+    using StrParser = Parser<R, W, std::string, ProcessorsType>;
+    if constexpr (requires {
+                    requires W::kDirectStringViewWrite;
+                    requires std::is_same_v<typename StrParser::DefaultDispatch,
+                                            StrParser>;
+                  }) {
+      Parent<W>::add_value(_w, _str, _p);
+    } else {
+      StrParser::write(_w, std::string(_str), _p);
+    }
   }
 
-  /**
-   * @brief Generates the schema for the string_view.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, std::string, ProcessorsType>::to_schema(_definitions);
-  }
 };
 
 }  // namespace rfl::parsing

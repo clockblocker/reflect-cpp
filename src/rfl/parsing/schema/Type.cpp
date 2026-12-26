@@ -51,6 +51,7 @@ Type::Type(BoundedInteger _v) noexcept : variant_(_v) {}
 Type::Type(Float _v) noexcept : variant_(_v) {}
 Type::Type(Double _v) noexcept : variant_(_v) {}
 Type::Type(String _v) noexcept : variant_(_v) {}
+Type::Type(Null _v) noexcept : variant_(_v) {}
 Type::Type(AnyOf _v) : variant_(std::move(_v)) {}
 Type::Type(DefaultVal _v) : variant_(std::move(_v)) {}
 Type::Type(Deprecated _v) : variant_(std::move(_v)) {}
@@ -77,8 +78,18 @@ Type& Type::operator=(const Type& _other) = default;
 Type& Type::operator=(Type&& _other) noexcept = default;
 
 void set_default_value(Generic _default, Type* _schema) {
-  if (auto* def = rfl::get_if<Type::DefaultVal>(&_schema->variant_)) {
-    def->default_value_ = std::move(_default);
+  while (_schema != nullptr) {
+    if (auto* def = rfl::get_if<Type::DefaultVal>(&_schema->variant_)) {
+      def->default_value_ = std::move(_default);
+      return;
+    }
+    if (auto* desc = rfl::get_if<Type::Description>(&_schema->variant_)) {
+      _schema = desc->type_.get();
+    } else if (auto* dep = rfl::get_if<Type::Deprecated>(&_schema->variant_)) {
+      _schema = dep->type_.get();
+    } else {
+      return;
+    }
   }
 }
 

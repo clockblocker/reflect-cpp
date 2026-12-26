@@ -4,6 +4,7 @@
 #include <type_traits>
 
 #include "from_named_tuple.hpp"
+#include "to_named_tuple.hpp"
 
 namespace rfl {
 

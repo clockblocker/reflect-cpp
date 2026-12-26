@@ -15,10 +15,14 @@ struct Array {
   using StdArrayType = to_std_array_t<T>;
 
   Array() = default;
+  Array(const Array&) = default;
+  Array(Array&&) = default;
+  Array& operator=(const Array&) = default;
+  Array& operator=(Array&&) = default;
   Array(const StdArrayType& _arr) : arr_(_arr) {}
   Array(StdArrayType&& _arr) : arr_(std::move(_arr)) {}
   Array(const T& _arr) : arr_(to_std_array(_arr)) {}
-  Array(T&& _arr) : arr_(to_std_array(_arr)) {}
+  Array(T&& _arr) : arr_(to_std_array(std::move(_arr))) {}
 
   ~Array() = default;
 

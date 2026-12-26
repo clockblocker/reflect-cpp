@@ -9,6 +9,7 @@ namespace rfl {
 
 struct CamelCaseToSnakeCase {
  public:
+  static constexpr bool preserves_bindings = true;
   /// Replaces all instances of camelCase field names with snake_case.
   /// A named tuple is a tuple-like structure where each element has a name/key.
   /// @tparam StructType The type of the struct being processed

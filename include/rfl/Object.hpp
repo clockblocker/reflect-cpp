@@ -42,7 +42,7 @@ class Object {
   using const_reverse_iterator = typename DataType::const_reverse_iterator;
 
   /// Default constructor - creates an empty object.
-  Object() : data_(), i_(0) {}
+  Object() = default;
 
   /// Copy constructor.
   /// @param _f The object to copy from
@@ -50,10 +50,7 @@ class Object {
 
   /// Move constructor.
   /// @param _f The object to move from
-  Object(Object<T>&& _f) noexcept
-      : data_(std::move(_f.data_)), i_(_f.i_) {
-    _f.i_ = 0;
-  }
+  Object(Object<T>&& _f) noexcept = default;
 
   /// Destructor.
   ~Object() = default;
@@ -114,14 +111,7 @@ class Object {
   /// Move assignment operator.
   /// @param _f The object to move from
   /// @return Reference to this object
-  Object<T>& operator=(Object<T>&& _f) noexcept {
-    if (this != &_f) {
-      data_ = std::move(_f.data_);
-      i_ = _f.i_;
-      _f.i_ = 0;
-    }
-    return *this;
-  }
+  Object<T>& operator=(Object<T>&& _f) noexcept = default;
 
   /// Whether the object is empty.
   /// @return true if the object contains no elements
@@ -131,9 +121,10 @@ class Object {
   /// @return The number of key-value pairs
   auto size() const { return data_.size(); }
 
-  /// Counts occurrences of a key (0 or 1 since keys should be unique).
+  /// Counts occurrences of a key (usually 0 or 1; duplicate keys may exist if
+  /// inserted via emplace()).
   /// @param key The key to count
-  /// @return The number of elements with the specified key (typically 0 or 1)
+  /// @return The number of elements with the specified key
   std::size_t count(const key_type& key) const {
     return count_sv(std::string_view(key));
   }
@@ -160,7 +151,6 @@ class Object {
   template <class... Args>
   void insert(const Args&... _values) {
     (data_.push_back(_values), ...);
-    i_ = 0;
   }
 
   /// Inserts new elements at the end (variadic move version).
@@ -169,7 +159,6 @@ class Object {
   template <class... Args>
   void insert(Args&&... _values) {
     (data_.emplace_back(std::move(_values)), ...);
-    i_ = 0;
   }
 
   /// Inserts a new key-value pair at the end (copy version).
@@ -264,7 +253,6 @@ class Object {
       return data_[i].second;
     }
     data_.emplace_back(std::move(_key), T());
-    i_ = 0;
     return data_.back().second;
   }
 
@@ -280,10 +268,7 @@ class Object {
   }
 
   /// Deletes all elements from the object.
-  void clear() {
-    data_.clear();
-    i_ = 0;
-  }
+  void clear() { data_.clear(); }
 
   /// Returns the element signified by the key or throws an exception.
   /// @param _key The key to look up
@@ -315,11 +300,12 @@ class Object {
     return at_sv(std::string_view(_key));
   }
 
-  /// Returns a result wrapping the element signified by the key.
-  /// This is a non-throwing alternative to at().
+  /// Returns a result wrapping a copy of the first matching element, or an
+  /// error if the key is not found. Propagates exceptions thrown by T's copy
+  /// constructor.
   /// @param _key The key to look up
   /// @return Result containing the value if found, or an error if not found
-  Result<T> get(const std::string& _key) const noexcept {
+  Result<T> get(const std::string& _key) const {
     return get_sv(std::string_view(_key));
   }
 
@@ -327,7 +313,7 @@ class Object {
   template <class K>
     requires(!std::same_as<std::remove_cvref_t<K>, std::string> &&
              std::convertible_to<const K&, std::string_view>)
-  Result<T> get(const K& _key) const noexcept {
+  Result<T> get(const K& _key) const {
     return get_sv(std::string_view(_key));
   }
 
@@ -360,7 +346,6 @@ class Object {
       return data_[i].second;
     }
     data_.emplace_back(std::string(_key), T());
-    i_ = 0;
     return data_.back().second;
   }
 
@@ -382,7 +367,7 @@ class Object {
     return data_[i].second;
   }
 
-  Result<T> get_sv(const std::string_view _key) const noexcept {
+  Result<T> get_sv(const std::string_view _key) const {
     const auto i = find(_key);
     if (i == size()) {
       return error("Key named '" + std::string(_key) + "' not found.");
@@ -390,22 +375,12 @@ class Object {
     return data_[i].second;
   }
 
-  /// Finds the index of a key in the data vector.
-  /// Uses a rotating search pattern starting from i_ for better cache locality.
-  /// @param _key The key to find
-  /// @return The index of the key, or size() if not found
-  std::size_t find(const std::string_view _key) const {
+  /// Finds the index of the first occurrence of a key in insertion order.
+  /// Pure const read (thread-safe under concurrent const access).
+  std::size_t find(const std::string_view _key) const noexcept {
     const std::size_t n = data_.size();
-    const std::size_t start = i_ < n ? i_ : 0;
-    for (std::size_t i = start; i < n; ++i) {
+    for (std::size_t i = 0; i < n; ++i) {
       if (data_[i].first == _key) {
-        i_ = (i + 1 < n) ? (i + 1) : 0;
-        return i;
-      }
-    }
-    for (std::size_t i = 0; i < start; ++i) {
-      if (data_[i].first == _key) {
-        i_ = (i + 1 < n) ? (i + 1) : 0;
         return i;
       }
     }
@@ -415,9 +390,6 @@ class Object {
  private:
   /// The underlying data storage - vector of key-value pairs
   DataType data_;
-
-  /// Allows faster access by remembering the last accessed position
-  mutable std::size_t i_;
 };
 
 }  // namespace rfl

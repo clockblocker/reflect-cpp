@@ -2,14 +2,12 @@
 #define RFL_PARSING_PARSER_ATOMIC_HPP_
 
 #include <atomic>
-#include <map>
 #include <type_traits>
 
 #include "../DefaultVal.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -42,18 +40,6 @@ struct ParserAtomic {
         _w, _a.load(std::memory_order_relaxed), _parent);
   }
 
-  /**
-   * @brief Generates the schema for the atomic value.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    using U = std::remove_cvref_t<T>;
-    return schema::Type{
-        Parser<R, W, U, ProcessorsType>::to_schema(_definitions)};
-  }
 };
 
 }  // namespace rfl::parsing

@@ -1,7 +1,6 @@
 #ifndef RFL_TUPLE_HPP_
 #define RFL_TUPLE_HPP_
 
-#include <array>
 #include <compare>
 #include <cstddef>
 #include <new>
@@ -67,7 +66,10 @@ class Tuple {
 
   /// Constructs a Tuple by moving from the provided arguments.
   /// @param _t The values to move into the Tuple.
-  Tuple(Types&&... _t) noexcept { move_from_types(std::move(_t)..., seq_); }
+  Tuple(Types&&... _t) noexcept(
+      (std::is_nothrow_move_constructible_v<Types> && ...)) {
+    move_from_types(std::move(_t)..., seq_);
+  }
 
   /// Default constructor. Initializes each element with its default
   /// constructor.
@@ -79,7 +81,10 @@ class Tuple {
 
   /// Move constructor. Moves all elements from another Tuple.
   /// @param _other The Tuple to move from.
-  Tuple(Tuple&& _other) noexcept { move_from_other(std::move(_other), seq_); }
+  Tuple(Tuple&& _other) noexcept(
+      (std::is_nothrow_move_constructible_v<Types> && ...)) {
+    move_from_other(std::move(_other), seq_);
+  }
 
   /// Destructor. Trivial when all elements are trivially destructible.
   ~Tuple()
@@ -124,21 +129,32 @@ class Tuple {
     if (this == &_other) {
       return *this;
     }
-    auto temp = Tuple(_other);
-    destroy_if_necessary(seq_);
-    move_from_other(std::move(temp), seq_);
+    if constexpr ((std::is_copy_assignable_v<Types> && ...)) {
+      assign_copy(_other, seq_);
+    } else {
+      auto temp = Tuple(_other);
+      destroy_if_necessary(seq_);
+      commit_move_from_other(std::move(temp), seq_);
+    }
     return *this;
   }
 
   /// Move assignment operator. Assigns from another Tuple by move.
   /// @param _other The Tuple to move from.
   /// @return Reference to this Tuple.
-  Tuple& operator=(Tuple&& _other) noexcept {
+  Tuple& operator=(Tuple&& _other) noexcept(
+      (std::is_move_assignable_v<Types> && ...)
+          ? (std::is_nothrow_move_assignable_v<Types> && ...)
+          : true) {
     if (this == &_other) {
       return *this;
     }
-    destroy_if_necessary(seq_);
-    move_from_other(std::move(_other), seq_);
+    if constexpr ((std::is_move_assignable_v<Types> && ...)) {
+      assign_move(std::move(_other), seq_);
+    } else {
+      destroy_if_necessary(seq_);
+      commit_move_from_other(std::move(_other), seq_);
+    }
     return *this;
   }
 
@@ -269,22 +285,87 @@ class Tuple {
      ...);
   }
 
+  template <size_t... _is>
+  void assign_copy(const Tuple& _other, std::index_sequence<_is...>) {
+    ((*internal::ptr_cast<Types*>(data_ + positions_[_is]) =
+          *internal::ptr_cast<const Types*>(_other.data_ + positions_[_is])),
+     ...);
+  }
+
+  template <size_t... _is>
+  void assign_move(Tuple&& _other, std::index_sequence<_is...>) noexcept(
+      (std::is_nothrow_move_assignable_v<Types> && ...)) {
+    ((*internal::ptr_cast<Types*>(data_ + positions_[_is]) = std::move(
+          *internal::ptr_cast<Types*>(_other.data_ + positions_[_is]))),
+     ...);
+  }
+
+  /// Fail-closed commit used only after destroy_if_necessary() when an element
+  /// is non-assignable (Tuple has no valueless state). Truly noexcept whenever
+  /// all elements are nothrow-move-constructible.
+  template <size_t... _is>
+  void commit_move_from_other(Tuple&& _other,
+                              std::index_sequence<_is...> _seq) noexcept {
+    move_from_other(std::move(_other), _seq);
+  }
+
   /// Moves all elements from another Tuple.
   template <size_t... _is>
-  void move_from_other(Tuple&& _other, std::index_sequence<_is...>) noexcept {
-    (::new (static_cast<void*>(data_ + positions_[_is]))
-         Types(std::move(*internal::ptr_cast<Types*>(_other.data_ +
-                                                     positions_[_is]))),
-     ...);
+  void move_from_other(Tuple&& _other, std::index_sequence<_is...>) noexcept(
+      (std::is_nothrow_move_constructible_v<Types> && ...)) {
+    if constexpr ((std::is_nothrow_move_constructible_v<Types> && ...)) {
+      (::new (static_cast<void*>(data_ + positions_[_is]))
+           Types(std::move(*internal::ptr_cast<Types*>(_other.data_ +
+                                                       positions_[_is]))),
+       ...);
+    } else {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+      size_t constructed = 0;
+      try {
+        ((::new (static_cast<void*>(data_ + positions_[_is]))
+              Types(std::move(*internal::ptr_cast<Types*>(_other.data_ +
+                                                          positions_[_is]))),
+          ++constructed),
+         ...);
+      } catch (...) {
+        destroy_prefix(constructed, seq_);
+        throw;
+      }
+#else
+      (::new (static_cast<void*>(data_ + positions_[_is]))
+           Types(std::move(*internal::ptr_cast<Types*>(_other.data_ +
+                                                       positions_[_is]))),
+       ...);
+#endif
+    }
   }
 
   /// Moves all elements from provided arguments.
   template <size_t... _is>
-  void move_from_types(Types&&... _types,
-                       std::index_sequence<_is...>) noexcept {
-    (::new (static_cast<void*>(data_ + positions_[_is]))
-         Types(std::move(_types)),
-     ...);
+  void move_from_types(Types&&... _types, std::index_sequence<_is...>) noexcept(
+      (std::is_nothrow_move_constructible_v<Types> && ...)) {
+    if constexpr ((std::is_nothrow_move_constructible_v<Types> && ...)) {
+      (::new (static_cast<void*>(data_ + positions_[_is]))
+           Types(std::move(_types)),
+       ...);
+    } else {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+      size_t constructed = 0;
+      try {
+        ((::new (static_cast<void*>(data_ + positions_[_is]))
+              Types(std::move(_types)),
+          ++constructed),
+         ...);
+      } catch (...) {
+        destroy_prefix(constructed, seq_);
+        throw;
+      }
+#else
+      (::new (static_cast<void*>(data_ + positions_[_is]))
+           Types(std::move(_types)),
+       ...);
+#endif
+    }
   }
 
  private:

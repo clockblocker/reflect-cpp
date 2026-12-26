@@ -1,28 +1,32 @@
 #ifndef RFL_PARSING_PARSER_TAGGED_UNION_HPP_
 #define RFL_PARSING_PARSER_TAGGED_UNION_HPP_
 
-#include <map>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <exception>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 #include "../Result.hpp"
 #include "../TaggedUnion.hpp"
 #include "../always_false.hpp"
+#include "../internal/exceptions.hpp"
 #include "../internal/no_field_names_v.hpp"
+#include "../internal/to_ptr_named_tuple.hpp"
 #include "../named_tuple_t.hpp"
 #include "../visit.hpp"
+#include "../wire.hpp"
 #include "Parser_base.hpp"
 #include "TaggedUnionWrapper.hpp"
 #include "cold_errors.hpp"
 #include "is_tagged_union_wrapper.hpp"
-#include "schema/Type.hpp"
+#include "read_and_wrap.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "tagged_union_wrapper_no_ptr.hpp"
-#include "wrap_error.hpp"
 
 namespace rfl::parsing {
 
@@ -66,33 +70,24 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
    * @param _var The input variable to read from.
    * @return A Result containing the parsed tagged union or an error.
    */
-  static ResultType read(const R& _r, const InputVarType& _var) noexcept {
+  static ResultType read(const R& _r, const InputVarType& _var) {
     if constexpr (schemaful::IsSchemafulReader<R>) {
-      return Parser<R, W, Variant<AlternativeTypes...>, ProcessorsType>::read(
-                 _r, _var)
-          .transform([](auto&& _variant) {
-            return TaggedUnion<_discriminator, AlternativeTypes...>(
-                std::move(_variant));
-          });
+      return read_and_wrap<TaggedUnion<_discriminator, AlternativeTypes...>,
+                           Variant<AlternativeTypes...>, R, W, ProcessorsType>(
+          _r, _var, "Unknown exception while constructing tagged union.");
 
-    } else {
-      const auto get_disc =
-          [&_r](InputObjectOrArrayType _obj_or_arr) -> Result<std::string> {
-        return get_discriminator(_r, _obj_or_arr);
-      };
-
-      const auto to_result =
-          [&_r, _var](const std::string& _disc_value) -> ResultType {
-        return find_matching_alternative(
-            _r, _disc_value, _var,
-            std::make_integer_sequence<int, sizeof...(AlternativeTypes)>());
-      };
-
-      if constexpr (no_field_names_) {
-        return _r.to_array(_var).and_then(get_disc).and_then(to_result);
-      } else {
-        return _r.to_object(_var).and_then(get_disc).and_then(to_result);
+    } else if constexpr (no_field_names_) {
+      auto arr = _r.to_array(_var);
+      if (!arr) [[unlikely]] {
+        return error(std::move(arr).error());
       }
+      return read_from_array(_r, *arr, _var);
+    } else {
+      auto obj = _r.to_object(_var);
+      if (!obj) [[unlikely]] {
+        return error(std::move(obj).error());
+      }
+      return read_from_object(_r, *obj, _var);
     }
   }
 
@@ -118,122 +113,218 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
     }
   }
 
-  /**
-   * @brief Generates the schema for the tagged union.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) noexcept {
-    if constexpr (schemaful::IsSchemafulReader<R> &&
-                  schemaful::IsSchemafulWriter<W>) {
-      return Parser<R, W, Variant<AlternativeTypes...>,
-                    ProcessorsType>::to_schema(_definitions);
+ private:
+  struct DiscriminatorView {
+    std::string_view value;
+  };
+
+  static constexpr bool kSupportsCursorScan =
+      !no_field_names_ &&
+      requires(InputObjectType& o, std::string_view& k, InputVarType& v) {
+        { o.next(k, v) } -> std::convertible_to<bool>;
+      };
+
+  using UnionType = TaggedUnion<_discriminator, AlternativeTypes...>;
+  using TagInfo = wire::TaggedUnionInfo<UnionType>;
+  using ReadAltFn = ResultType (*)(const R&, DiscriminatorView,
+                                   const InputVarType&);
+
+  template <class Fn>
+  static ResultType dispatch_disc_field(const R& _r, const InputVarType& _field,
+                                        Fn&& _fn) {
+    if constexpr (requires(const InputVarType& v, std::string_view& sv) {
+                    v.try_clean_string_view(sv);
+                  }) {
+      std::string_view sv;
+      if (_field.try_clean_string_view(sv)) [[likely]] {
+        return std::forward<Fn>(_fn)(DiscriminatorView{sv});
+      }
+    }
+    auto s = _r.template to_basic_type<std::string>(_field);
+    if (!s) [[unlikely]] {
+      return error(make_tagged_union_missing_discriminator_error(
+          _discriminator.string_view(), no_field_names_));
+    }
+    return std::forward<Fn>(_fn)(DiscriminatorView{*s});
+  }
+
+  static ResultType read_from_array(const R& _r,
+                                    const typename R::InputArrayType& _arr,
+                                    const InputVarType& _var) {
+
+    constexpr int disc_idx = []() consteval -> int {
+      if constexpr (sizeof...(AlternativeTypes) > 0) {
+        using FirstAlt =
+            std::variant_alternative_t<0, std::variant<AlternativeTypes...>>;
+        constexpr int first = alt_disc_idx<FirstAlt>();
+        return first >= 0 ? first : 0;
+      } else {
+        return 0;
+      }
+    }();
+    static_assert(
+        ((alt_disc_idx<AlternativeTypes>() == disc_idx) && ...),
+        "Under rfl::NoFieldNames, every TaggedUnion alternative must place "
+        "the discriminator at the same positional index.");
+    auto field = _r.get_field_from_array(disc_idx, _arr);
+    if (!field) [[unlikely]] {
+      return error(make_tagged_union_missing_discriminator_error(
+          _discriminator.string_view(), true));
+    }
+    return dispatch_disc_field(
+        _r, *field, [&](const DiscriminatorView _disc) -> ResultType {
+          return find_matching_alternative(_r, _disc, _var);
+        });
+  }
+
+  static ResultType handle_missing_discriminator(const R& /*_r*/,
+                                                 const InputVarType& /*_var*/) {
+    return error(make_tagged_union_missing_discriminator_error(
+        _discriminator.string_view(), false));
+  }
+
+  static ResultType read_from_object(const R& _r, InputObjectType& _obj,
+                                     const InputVarType& _var) {
+    if constexpr (kSupportsCursorScan) {
+      std::string_view key;
+      InputVarType field;
+      bool found = false;
+      while (_obj.next(key, field)) {
+        if (key == _discriminator.string_view()) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        return handle_missing_discriminator(_r, _var);
+      }
+      return dispatch_disc_field(
+          _r, field, [&](const DiscriminatorView _disc) -> ResultType {
+            return find_matching_alternative(_r, _disc, _var);
+          });
     } else {
-      // The tags are unique, so a value can match at most one alternative.
-      return schema::Type{schema::Type::AnyOf{
-          .types_ = std::vector<schema::Type>(
-              {Parser<R, W,
-                      decltype(wrap_if_necessary<AlternativeTypes>(
-                          std::declval<AlternativeTypes>())),
-                      ProcessorsType>::to_schema(_definitions)...}),
-          .mutually_exclusive_ = true}};
+      auto field = [&]() {
+        if constexpr (requires {
+                        _r.get_field_from_object(_discriminator.string_view(),
+                                                 _obj);
+                      }) {
+          return _r.get_field_from_object(_discriminator.string_view(), _obj);
+        } else {
+          return _r.get_field_from_object(_discriminator.str(), _obj);
+        }
+      }();
+      if (!field) {
+        return handle_missing_discriminator(_r, _var);
+      }
+      return dispatch_disc_field(
+          _r, *field, [&](const DiscriminatorView _disc) -> ResultType {
+            return find_matching_alternative(_r, _disc, _var);
+          });
     }
   }
 
- private:
-  template <int... _is>
-  static ResultType find_matching_alternative(
-      const R& _r, const std::string& _disc_value, const InputVarType& _var,
-      std::integer_sequence<int, _is...>) noexcept {
-    using PossibleTags =
-        possible_tags_t<TaggedUnion<_discriminator, AlternativeTypes...>>;
+  static ResultType find_matching_alternative(const R& _r,
+                                              const DiscriminatorView _disc,
+                                              const InputVarType& _var) {
+    using PossibleTags = possible_tags_t<UnionType>;
     static_assert(!PossibleTags::has_duplicates(),
                   "Duplicate tags are not allowed inside tagged unions.");
-    ResultType res = error("");
-    bool match_found = false;
-    (set_if_disc_value_matches<_is>(_r, _disc_value, _var, &res, &match_found),
-     ...);
-    if (match_found) [[likely]] {
-      return res;
-    } else {
-      const auto names = PossibleTags::names();
-      return error(make_tagged_union_unknown_tag_error(
-          _discriminator.string_view(), _disc_value, no_field_names_, names));
+
+    if constexpr (sizeof...(AlternativeTypes) > 0) {
+      const std::size_t alt_idx = TagInfo::find_alternative(_disc.value);
+      if (alt_idx < sizeof...(AlternativeTypes)) [[likely]] {
+        static constexpr auto kReadAlts = []() consteval {
+          return []<std::size_t... _is>(
+                     std::index_sequence<_is...>) consteval {
+            return std::array<ReadAltFn, sizeof...(AlternativeTypes)>{
+                &read_alternative<_is>...};
+          }(std::make_index_sequence<sizeof...(AlternativeTypes)>{});
+        }();
+        return kReadAlts[alt_idx](_r, _disc, _var);
+      }
     }
+    const auto names = PossibleTags::names();
+    return error(make_tagged_union_unknown_tag_error(
+        _discriminator.string_view(), _disc.value, no_field_names_, names));
   }
 
-  template <int _i>
-  static void set_if_disc_value_matches(const R& _r,
-                                        const std::string& _disc_value,
-                                        const InputVarType& _var,
-                                        ResultType* _result,
-                                        bool* _match_found) {
+  template <std::size_t _i>
+  static ResultType read_alternative(const R& _r, const DiscriminatorView _disc,
+                                     const InputVarType& _var) {
     using AlternativeType = std::remove_cvref_t<
         std::variant_alternative_t<_i, std::variant<AlternativeTypes...>>>;
 
-    if (!*_match_found && contains_disc_value<AlternativeType>(_disc_value)) {
-      const auto get_fields = [](auto&& _val) -> AlternativeType {
-        if constexpr (is_tagged_union_wrapper_v<decltype(_val)>) {
-          return std::move(_val.fields());
-        } else {
-          return std::move(_val);
+    const auto embellish_error = [&](Error _e) {
+      return make_tagged_union_alternative_error(
+          _discriminator.string_view(), _disc.value, std::move(_e));
+    };
+
+    using T = tagged_union_wrapper_no_ptr_t<decltype(
+        wrap_if_necessary<AlternativeType>(std::declval<AlternativeType>()))>;
+
+    auto parsed = Parser<R, W, T, ProcessorsType>::read(_r, _var);
+    if (!parsed) {
+      return error(embellish_error(std::move(parsed).error()));
+    }
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      if constexpr (is_tagged_union_wrapper_v<T>) {
+        return ResultType(UnionType(std::move(parsed->fields())));
+      } else {
+        return ResultType(UnionType(std::move(*parsed)));
+      }
+#if RFL_HAS_EXCEPTIONS
+    } catch (const std::exception& e) {
+      return error(embellish_error(Error(e.what())));
+    } catch (...) {
+      return error(embellish_error(
+          Error("Unknown exception while constructing tagged union.")));
+    }
+#endif
+  }
+
+  template <class Alt>
+  static consteval int alt_disc_idx() noexcept {
+    using EmptyProcNT = internal::processed_t<NamedTuple<>, ProcessorsType>;
+    using RawDiscNT = NamedTuple<Field<_discriminator, std::string>>;
+    using ProcDiscNT = internal::processed_t<RawDiscNT, ProcessorsType>;
+    constexpr std::string_view kTransformedDisc = []() consteval {
+      constexpr auto empty_names = EmptyProcNT::Names::kNames;
+      constexpr auto disc_names = ProcDiscNT::Names::kNames;
+      std::string_view found{};
+      std::size_t count = 0;
+      for (const auto n : disc_names) {
+        bool in_empty = false;
+        for (const auto e : empty_names) {
+          if (n == e) {
+            in_empty = true;
+            break;
+          }
         }
-      };
+        if (!in_empty) {
+          found = n;
+          ++count;
+        }
+      }
+      if (count == 1U) {
+        return found;
+      }
+      return _discriminator.string_view();
+    }();
 
-      const auto to_tagged_union = [](auto&& _val) {
-        return TaggedUnion<_discriminator, AlternativeTypes...>(
-            std::move(_val));
-      };
-
-      const auto embellish_error = [&](Error _e) {
-        return make_tagged_union_alternative_error(
-            _discriminator.string_view(), _disc_value, std::move(_e));
-      };
-
-      using T = tagged_union_wrapper_no_ptr_t<decltype(
-          wrap_if_necessary<AlternativeType>(std::declval<AlternativeType>()
-                                             ))>;
-
-      *_result = Parser<R, W, T, ProcessorsType>::read(_r, _var)
-                     .transform(get_fields)
-                     .transform(to_tagged_union)
-                     .transform_error(embellish_error);
-
-      *_match_found = true;
+    using U = std::remove_cvref_t<Alt>;
+    using Wrapped = tagged_union_wrapper_no_ptr_t<decltype(
+        wrap_if_necessary<U>(std::declval<U>()))>;
+    using Processed = internal::processed_t<Wrapped, ProcessorsType>;
+    constexpr auto names = Processed::Names::kNames;
+    for (std::size_t idx = 0; idx < names.size(); ++idx) {
+      if (names[idx] == _discriminator.string_view() ||
+          names[idx] == kTransformedDisc) {
+        return static_cast<int>(idx);
+      }
     }
-  }
-
-  /// Retrieves the discriminator from an object
-  static Result<std::string> get_discriminator(
-      const R& _r, const InputObjectOrArrayType& _obj_or_arr) noexcept {
-    const auto to_type = [&_r](auto _var) {
-      return _r.template to_basic_type<std::string>(_var);
-    };
-
-    const auto embellish_error = [](const auto&) {
-      return make_tagged_union_missing_discriminator_error(
-          _discriminator.string_view(), no_field_names_);
-    };
-
-    if constexpr (no_field_names_) {
-      return _r.get_field_from_array(0, _obj_or_arr)
-          .and_then(to_type)
-          .transform_error(embellish_error);
-    } else {
-      return _r.get_field_from_object(_discriminator.str(), _obj_or_arr)
-          .and_then(to_type)
-          .transform_error(embellish_error);
-    }
-  }
-
-  /// Determines whether the discriminating literal contains the value
-  /// retrieved from the object.
-  template <class T>
-  static inline bool contains_disc_value(
-      const std::string& _disc_value) noexcept {
-    return internal::tag_t<_discriminator, T>::contains(_disc_value);
+    return -1;
   }
 
   /// Writes a wrapped version of the original object, which contains the tag.
@@ -246,8 +337,12 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       Parser<R, W, T, ProcessorsType>::write(_w, _val, _parent);
     } else {
       const auto wrapped = wrap_if_necessary<T>(_val);
-      Parser<R, W, std::remove_cvref_t<decltype(wrapped)>,
-             ProcessorsType>::write(_w, wrapped, _parent);
+      using TargetWrapper = tagged_union_wrapper_no_ptr_t<decltype(wrapped)>;
+      auto processed = ProcessorsType::template process<TargetWrapper>(
+          internal::to_ptr_named_tuple(wrapped));
+      using ProcessedType = std::remove_cvref_t<decltype(processed)>;
+      Parser<R, W, ProcessedType, ProcessorsType>::write(_w, processed,
+                                                         _parent);
     }
   }
 

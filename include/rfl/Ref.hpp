@@ -3,6 +3,8 @@
 
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 #include "Result.hpp"
 
@@ -25,9 +27,13 @@ class Ref {
   /// @return A new Ref containing the constructed object
   template <class... Args>
   static Ref<T> make(Args&&... _args) {
-    // Necessary workaround to avoid false positive warning.
-    auto raw = new T(std::forward<Args>(_args)...);
-    return Ref<T>(std::shared_ptr<T>(raw));
+    if constexpr (!std::is_array_v<T> &&
+                  std::is_constructible_v<T, Args&&...>) {
+      return Ref<T>(std::make_shared<T>(std::forward<Args>(_args)...));
+    } else {
+      auto raw = new T(std::forward<Args>(_args)...);
+      return Ref<T>(std::shared_ptr<T>(raw));
+    }
   }
 
   /// Creates a Ref from a shared_ptr (move version), returns an Error if the

@@ -45,6 +45,8 @@ struct RFL_API Type {
 
   struct String {};
 
+  struct Null {};
+
   struct AnyOf {
     std::vector<Type> types_;
     /// True if a value may match only one of the types: always for a tagged
@@ -93,6 +95,8 @@ struct RFL_API Type {
   struct Object {
     rfl::Object<Type> types_;
     rfl::Variant<std::shared_ptr<Type>, bool> additional_properties_;
+    // Input key presence is orthogonal to the property's value schema.
+    std::vector<std::string> required_;
   };
 
   /// All values are assumed to be required unless explicitly stated otherwise
@@ -127,7 +131,7 @@ struct RFL_API Type {
 
   using VariantType =
       rfl::Variant<Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
-                   UInt64, Integer, BoundedInteger, Float, Double, String,
+                   UInt64, Integer, BoundedInteger, Float, Double, String, Null,
                    AnyOf, DefaultVal, Deprecated, Description, DescribedLiteral,
                    FixedSizeTypedArray, Literal, Object, Optional, Reference,
                    StringMap, Tuple, TypedArray, Validated>;
@@ -152,8 +156,8 @@ struct RFL_API Type {
   Type(VariantType&& _variant) noexcept;
 
   /// Out-of-line per-alternative constructors so callers constructing
-  /// `Type{Type::Foo{...}}` do not instantiate `Variant<25>` constructors or
-  /// `~Variant<25>()` inline in every `to_schema` translation unit.
+  /// `Type{Type::Foo{...}}` do not instantiate `VariantType` constructors or
+  /// `~VariantType()` inline in every `to_schema` translation unit.
   Type(Boolean _v) noexcept;
   Type(Bytestring _v) noexcept;
   Type(Vectorstring _v) noexcept;
@@ -166,6 +170,7 @@ struct RFL_API Type {
   Type(Float _v) noexcept;
   Type(Double _v) noexcept;
   Type(String _v) noexcept;
+  Type(Null _v) noexcept;
   Type(AnyOf _v);
   Type(DefaultVal _v);
   Type(Deprecated _v);

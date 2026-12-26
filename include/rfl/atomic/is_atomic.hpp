@@ -72,8 +72,7 @@ constexpr bool is_atomic_field() {
   if constexpr (rfl::internal::is_field<U>::value) {
     return IsAtomicValue<std::remove_cvref_t<typename U::Type>>::value;
   } else if constexpr (rfl::internal::is_flatten_field<U>::value) {
-    return IsAtomicFlattened<
-        std::remove_cvref_t<std::remove_pointer_t<typename U::Type>>>::value;
+    return IsAtomicFlattened<rfl::internal::unwrap_flatten_t<U>>::value;
   } else if constexpr (std::is_array_v<U>) {
     // named_tuple_t<S> wraps C-array struct members into rfl::internal::Array,
     // which is not an aggregate and has no is_atomic specialization.

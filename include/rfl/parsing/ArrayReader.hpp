@@ -2,6 +2,8 @@
 #define RFL_PARSING_ARRAYREADER_HPP_
 
 #include <array>
+#include <exception>
+#include <memory>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -59,14 +61,24 @@ class ArrayReader {
                    " elements, got at least " + std::to_string(size_ + 1) +
                    ".");
     }
-    auto res =
-        Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(*r_, _var);
-    if (res) {
-      move_to(&((*array_)[num_set_]), &(*res));
-    } else {
+    try {
+      auto res =
+          Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(*r_, _var);
+      if (res) {
+        move_to(&((*array_)[num_set_]), &(*res));
+      } else {
+        return wrap_error(
+            "Failed to parse element " + std::to_string(num_set_) + ": ",
+            num_set_, std::move(res).error());
+      }
+    } catch (const std::exception& e) {
       return wrap_error(
           "Failed to parse element " + std::to_string(num_set_) + ": ",
-          num_set_, std::move(res).error());
+          num_set_, Error(e.what()));
+    } catch (...) {
+      return wrap_error(
+          "Failed to parse element " + std::to_string(num_set_) + ": ",
+          num_set_, Error("Unknown exception while reading array element."));
     }
     ++num_set_;
     return std::optional<Error>();
@@ -88,12 +100,30 @@ class ArrayReader {
                          !std::is_array_v<Target>) {
       ::new (_t) Target(std::move(*_s));
     } else if constexpr (internal::is_array_v<Source>) {
-      for (size_t i = 0; i < _s->arr_.size(); ++i) {
-        move_to(&((*_t)[i]), &(_s->arr_[i]));
+      size_t constructed = 0;
+      try {
+        for (; constructed < _s->arr_.size(); ++constructed) {
+          move_to(&((*_t)[constructed]), &(_s->arr_[constructed]));
+        }
+      } catch (...) {
+        while (constructed > 0) {
+          --constructed;
+          std::destroy_at(&((*_t)[constructed]));
+        }
+        throw;
       }
     } else {
-      for (size_t i = 0; i < _s->size(); ++i) {
-        move_to(&((*_t)[i]), &((*_s)[i]));
+      size_t constructed = 0;
+      try {
+        for (; constructed < _s->size(); ++constructed) {
+          move_to(&((*_t)[constructed]), &((*_s)[constructed]));
+        }
+      } catch (...) {
+        while (constructed > 0) {
+          --constructed;
+          std::destroy_at(&((*_t)[constructed]));
+        }
+        throw;
       }
     }
   }

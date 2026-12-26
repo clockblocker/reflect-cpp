@@ -6,6 +6,7 @@
 
 #if defined(__cpp_lib_expected) && __cpp_lib_expected >= 202202L && \
     __has_include(<expected>)
+#include <exception>
 #include <expected>
 #include <map>
 #include <string>

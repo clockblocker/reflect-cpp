@@ -3,8 +3,12 @@
 
 #include <bson/bson.h>
 
+#include <map>
+#include <string>
+
 #include "../parsing/AreReaderAndWriter.hpp"
 #include "../parsing/Parser.hpp"
+#include "../parsing/schema/Type.hpp"
 #include "Reader.hpp"
 #include "Writer.hpp"
 
@@ -23,7 +27,7 @@ namespace rfl::parsing {
 /// as a struct.
 template <class R, class W, class ProcessorsType>
   requires AreReaderAndWriter<R, W, bson_oid_t>
-struct Parser<R, W, ProcessorsType, bson_oid_t> {
+struct Parser<R, W, bson_oid_t, ProcessorsType> {
   using InputVarType = typename R::InputVarType;
 
   using ParentType = Parent<W>;

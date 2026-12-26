@@ -12,6 +12,8 @@
 
 namespace rfl::parsing {
 
+inline constexpr std::size_t kDefaultMultiErrorLimit = 10U;
+
 /**
  * @brief Combines a set of error messages to a single error message.
  *
@@ -23,7 +25,7 @@ namespace rfl::parsing {
 RFL_API std::string to_single_error_message(
     std::vector<std::string> _errors,
     std::optional<std::string> _msg_prefix = std::nullopt,
-    std::size_t _err_limit = 10);
+    std::size_t _err_limit = kDefaultMultiErrorLimit);
 
 /**
  * @brief Combines a set of errors to a single error.

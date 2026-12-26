@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_VECTORPARSER_HPP_
 #define RFL_PARSING_VECTORPARSER_HPP_
 
+#include <cstddef>
 #include <iterator>
 #include <map>
 #include <string>
@@ -10,19 +11,21 @@
 #include "../Result.hpp"
 #include "../Vectorstring.hpp"
 #include "../always_false.hpp"
+#include "../internal/max_depth.hpp"
 #include "MapParser.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "StringMapKey.hpp"
 #include "VectorReader.hpp"
+#include "detail/adaptive_reserve.hpp"
+#include "detail/treat_as_map.hpp"
 #include "is_forward_list.hpp"
-#include "is_map_like.hpp"
-#include "is_map_like_not_multimap.hpp"
-#include "is_set_like.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl {
 namespace parsing {
+
+namespace schema {
+struct Type;
+}  // namespace schema
 
 /// This can be used for data structures that would be expressed as array in
 /// serialized format (std::vector, std::set, std::deque, ...),
@@ -32,6 +35,10 @@ template <class R, class W, class VecType, class ProcessorsType>
   requires AreReaderAndWriter<R, W, VecType>
 struct VectorParser {
  public:
+  using DefaultDispatch = Parser<R, W, VecType, ProcessorsType>;
+  struct DefaultToSchemaTag {};
+  using DefaultSchemaTarget = VecType;
+  static DefaultToSchemaTag to_schema(DefaultToSchemaTag);
   using InputArrayType = typename R::InputArrayType;
   using InputVarType = typename R::InputVarType;
 
@@ -51,7 +58,7 @@ struct VectorParser {
    * @param _var The input variable to read from.
    * @return A Result containing the parsed type or an error.
    */
-  static Result<VecType> read(const R& _r, const InputVarType& _var) noexcept {
+  static Result<VecType> read(const R& _r, const InputVarType& _var) {
     if constexpr (treat_as_map()) {
       return MapParser<R, W, VecType, ProcessorsType>::read(_r, _var);
     } else if constexpr (is_forward_list<VecType>()) {
@@ -66,14 +73,30 @@ struct VectorParser {
           .transform(to_forward_list);
     } else {
       const auto parse = [&](const InputArrayType& _arr) -> Result<VecType> {
-        VecType vec;
-        auto vector_reader =
-            VectorReader<R, W, VecType, ProcessorsType>(&_r, &vec);
-        auto err = _r.read_array(vector_reader, _arr);
-        if (err) {
-          return error(std::move(*err));
+        if constexpr (internal::max_depth_v<ProcessorsType> > 0) {
+          const internal::ParseDepthGuard<internal::max_depth_v<ProcessorsType>>
+              depth_guard;
+          if (depth_guard.exceeded()) {
+            return error(depth_guard.make_error());
+          }
+          VecType vec;
+          auto vector_reader =
+              VectorReader<R, W, VecType, ProcessorsType>(&_r, &vec);
+          auto err = _r.read_array(vector_reader, _arr);
+          if (err) {
+            return error(std::move(*err));
+          }
+          return vec;
+        } else {
+          VecType vec;
+          auto vector_reader =
+              VectorReader<R, W, VecType, ProcessorsType>(&_r, &vec);
+          auto err = _r.read_array(vector_reader, _arr);
+          if (err) {
+            return error(std::move(*err));
+          }
+          return vec;
         }
-        return vec;
       };
       return _r.to_array(_var).and_then(parse);
     }
@@ -92,64 +115,40 @@ struct VectorParser {
     if constexpr (treat_as_map()) {
       MapParser<R, W, VecType, ProcessorsType>::write(_w, _vec, _parent);
     } else {
-      auto arr = ParentType::add_array(
-          _w, static_cast<size_t>(std::distance(_vec.begin(), _vec.end())),
-          _parent);
+      const std::size_t total = [&]() -> std::size_t {
+        if constexpr (requires { static_cast<std::size_t>(_vec.size()); }) {
+          return static_cast<std::size_t>(_vec.size());
+        } else {
+          return static_cast<std::size_t>(
+              std::distance(_vec.begin(), _vec.end()));
+        }
+      }();
+      auto arr = ParentType::add_array(_w, total, _parent);
       const auto new_parent = typename ParentType::Array{&arr};
-      for (const auto& v : _vec) {
-        Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::write(_w, v,
-                                                                    new_parent);
+      if constexpr (detail::HasReserveHint<W>) {
+        detail::AdaptiveReserveSampler sampler(total, _w.current_size());
+        for (const auto& v : _vec) {
+          Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::write(
+              _w, v, new_parent);
+          sampler.after_element(_w);
+        }
+      } else {
+        for (const auto& v : _vec) {
+          Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::write(
+              _w, v, new_parent);
+        }
       }
       _w.end_array(&arr);
     }
   }
 
-  /**
-   * @brief Generates the schema for the vector-like type.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
+  /// Defined out-of-line in `rfl/parsing/schema/make.hpp` (SIMP-80 / CP43-3).
   static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    if constexpr (treat_as_map()) {
-      return MapParser<R, W, VecType, ProcessorsType>::to_schema(_definitions);
-    } else {
-      using Type = schema::Type;
-      return Type{Type::TypedArray{
-          .type_ = Ref<Type>::make(
-              Parser<R, W, T, ProcessorsType>::to_schema(_definitions))}};
-    }
-  }
+      std::map<std::string, schema::Type>* _definitions);
 
  private:
-  /**
-   * @brief Determines if the vector-like type should be treated as a map.
-   *
-   * @return true if the type should be treated as a map, false otherwise.
-   */
   static constexpr bool treat_as_map() {
-    if constexpr (is_map_like_not_multimap<VecType>()) {
-      using Key = std::remove_cvref_t<typename T::first_type>;
-      if constexpr (StringMapKey<Key, ProcessorsType>::enabled) {
-        return true;
-      } else if constexpr (internal::has_reflection_type_v<
-                               typename T::first_type>) {
-        using U = std::remove_cvref_t<typename T::first_type::ReflectionType>;
-        return std::is_same<U, std::string>() || std::is_integral_v<U> ||
-               std::is_floating_point_v<U>;
-
-        // We do not need std::string here, it is already caught by the template
-        // specialization.
-      } else if constexpr (std::is_integral_v<typename T::first_type> ||
-                           std::is_floating_point_v<typename T::first_type>) {
-        return true;
-      } else {
-        return false;
-      }
-    } else {
-      return false;
-    }
+    return detail::treat_as_map<VecType, ProcessorsType>();
   }
 };
 

@@ -225,18 +225,19 @@ struct Reader {
   template <class ObjectReader>
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    const InputObjectType& _obj) const noexcept {
-    constexpr bool has_view_type =
-        requires { typename std::remove_cvref_t<ObjectReader>::ViewType; };
+    constexpr bool has_record_fields = requires { _object_reader.fields; };
 
-    if constexpr (has_view_type) {
-      using ViewType = typename std::remove_cvref_t<ObjectReader>::ViewType;
-      using NamesType = typename ViewType::Names;
-      const auto names = NamesType::names();
-      for (const auto& name : names) {
+    if constexpr (has_record_fields) {
+      for (const auto& field : _object_reader.fields) {
+        if constexpr (requires { _object_reader.stopped(); }) {
+          if (_object_reader.stopped()) return std::nullopt;
+        }
+        if (field.extra) continue;
+        const std::string name(field.name);
         const auto child_path = _obj.prefix.empty() ? name : _obj.prefix + name;
         const auto var = InputVarType{.path = child_path};
         if (!is_empty(var)) {
-          _object_reader.read(std::string_view(name), var);
+          _object_reader.read(field.name, var);
         }
       }
 

@@ -1,6 +1,9 @@
 #ifndef RFL_PARSING_FIELDVARIANTREADER_HPP_
 #define RFL_PARSING_FIELDVARIANTREADER_HPP_
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 #include <type_traits>
@@ -9,7 +12,9 @@
 #include "../Result.hpp"
 #include "../Variant.hpp"
 #include "../internal/is_array.hpp"
+#include "../internal/no_duplicate_keys_v.hpp"
 #include "../internal/nth_element_t.hpp"
+#include "../wire.hpp"
 #include "Parser_base.hpp"
 #include "cold_errors.hpp"
 #include "wrap_error.hpp"
@@ -22,8 +27,17 @@ class FieldVariantReader {
   using InputVarType = typename R::InputVarType;
   using FieldVariantType = rfl::Variant<FieldTypes...>;
   using ResultType = Result<FieldVariantType>;
+  using ReadFn = ResultType (*)(const R&, std::string_view,
+                                const InputVarType&) noexcept;
+  static constexpr std::size_t kCount = sizeof...(FieldTypes);
 
  public:
+  static constexpr bool no_duplicate_keys =
+      internal::no_duplicate_keys_v<ProcessorsType>;
+  static_assert(!no_duplicate_keys ||
+                    internal::reader_supports_no_duplicate_keys_v<R>,
+                "rfl::NoDuplicateKeys is not supported by this reader.");
+
   /**
    * @brief Constructor.
    *
@@ -37,53 +51,54 @@ class FieldVariantReader {
   ~FieldVariantReader() = default;
 
   /**
-   * @brief Reads a field from the input.
+   * @brief Reads a field from the input using the shared NameIndex and O(1)
+   * indexed dispatch (no second linear fold).
    *
    * @param _disc_value The name of the field.
    * @param _var The input variable to read from.
    */
   void read(const std::string_view& _disc_value,
-            const InputVarType& _var) const noexcept {
+            const InputVarType& _var) const {
     if (*field_variant_) {
       *field_variant_ = error(
           "Could not parse rfl::Variant: Expected the object to have "
           "exactly one field, but found more than one.");
       return;
     }
-    try_matching_fields(
-        _disc_value, _var,
-        std::make_integer_sequence<int, sizeof...(FieldTypes)>());
-    if (!*field_variant_) {
-      *field_variant_ = error(make_field_variant_unknown_field_error(_disc_value));
+    if constexpr (kCount > 0) {
+      using Index = wire::detail::WireNamesIndex<
+          kCount, 5U, std::remove_cvref_t<FieldTypes>::name_...>;
+      const std::uint32_t idx = Index::find(_disc_value);
+      if (idx != Index::kNotFound) {
+        static constexpr auto kReaders = []() consteval {
+          return []<std::size_t... _is>(
+                     std::index_sequence<_is...>) consteval {
+            return std::array<ReadFn, kCount>{&read_one<_is>...};
+          }(std::make_index_sequence<kCount>{});
+        }();
+        *field_variant_ = kReaders[idx](*r_, _disc_value, _var);
+        return;
+      }
     }
+    *field_variant_ = error(make_field_variant_unknown_field_error(_disc_value));
   }
 
  private:
-  template <int... _is>
-  void try_matching_fields(const std::string_view& _disc_value,
-                           const InputVarType& _var,
-                           std::integer_sequence<int, _is...>) const noexcept {
-    (try_one<_is>(_disc_value, _var), ...);
-  }
-
-  template <int _i>
-  void try_one(const std::string_view& _disc_value,
-               const InputVarType& _var) const noexcept {
+  template <std::size_t _i>
+  static ResultType read_one(const R& _r, const std::string_view _disc_value,
+                             const InputVarType& _var) noexcept {
     using FieldType =
         std::remove_cvref_t<internal::nth_element_t<_i, FieldTypes...>>;
     using ValueType = std::remove_cvref_t<typename FieldType::Type>;
-    constexpr auto key = FieldType::name_.string_view();
-    if (key == _disc_value) {
-      const auto to_variant = [](ValueType&& _val) {
-        return rfl::Variant<FieldTypes...>(FieldType(std::move(_val)));
-      };
-      const auto embellish_error = [&](Error _e) {
-        return make_field_variant_field_error(_disc_value, std::move(_e));
-      };
-      *field_variant_ = Parser<R, W, ValueType, ProcessorsType>::read(*r_, _var)
-                            .transform(to_variant)
-                            .transform_error(embellish_error);
-    }
+    const auto to_variant = [](ValueType&& _val) {
+      return FieldVariantType(FieldType(std::move(_val)));
+    };
+    const auto embellish_error = [&](Error _e) {
+      return make_field_variant_field_error(_disc_value, std::move(_e));
+    };
+    return Parser<R, W, ValueType, ProcessorsType>::read(_r, _var)
+        .transform(to_variant)
+        .transform_error(embellish_error);
   }
 
  private:

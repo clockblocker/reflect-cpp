@@ -8,7 +8,12 @@
 #include <variant>
 #include <vector>
 
+#include "../common.hpp"
 #include "cold.hpp"
+
+namespace rfl::parsing {
+class ErrorTreeAccess;
+}  // namespace rfl::parsing
 
 namespace rfl::internal {
 
@@ -35,6 +40,8 @@ struct ErrorDetail {
 /// This is used throughout reflect-cpp for error handling.
 class Error {
  public:
+  struct Storage;
+
   /// Default constructor - creates an empty error.
   Error() = default;
 
@@ -50,26 +57,34 @@ class Error {
   /// summarizes.
   /// @param _what The error message describing what went wrong
   /// @param _details The individual failures, see details()
-  Error(std::string _what, std::vector<ErrorDetail> _details)
-      : what_(std::move(_what)),
-        details_(_details.empty() ? OptionalDetails()
-                                  : OptionalDetails(std::move(_details))) {}
+  RFL_API Error(std::string _what, std::vector<ErrorDetail> _details);
 
   /// Destructor.
   ~Error() = default;
 
   /// Copy constructor.
   /// @param e The error to copy from
-  Error(const Error& e) = default;
+  Error(const Error& e)
+      : what_(e.what_),
+        storage_(e.storage_ ? copy_storage(e.storage_) : nullptr) {}
 
   /// Move constructor.
   /// @param e The error to move from
   Error(Error&& e) noexcept = default;
 
-  /// Copy assignment operator.
+  /// Copy assignment operator (strong exception safety).
   /// @param _other The error to copy from
   /// @return Reference to this error
-  Error& operator=(const Error& _other) = default;
+  Error& operator=(const Error& _other) {
+    if (this != &_other) {
+      StoragePtr next_storage =
+          _other.storage_ ? copy_storage(_other.storage_) : nullptr;
+      std::string next_what = _other.what_;
+      what_ = std::move(next_what);
+      storage_ = std::move(next_storage);
+    }
+    return *this;
+  }
 
   /// Move assignment operator.
   /// @param _other The error to move from
@@ -77,91 +92,65 @@ class Error {
   Error& operator=(Error&& _other) noexcept = default;
 
   /// Returns the error message, equivalent to .what() in std::exception.
-  const std::string& what() const& { return what_; }
+  const std::string& what() const& {
+    if (storage_) [[unlikely]] {
+      return materialize_what_const();
+    }
+    return what_;
+  }
+
   /// Moves the error message out of Error object and leaves what_ in a moved
-  /// from state
-  std::string what() && { return std::move(what_); }
+  /// from state.
+  std::string what() && {
+    if (storage_) [[unlikely]] {
+      return materialize_what_move();
+    }
+    return std::move(what_);
+  }
 
   /// Returns the individual failures summarized by what(), each with the
   /// location at which it occurred. An error that was constructed from a
   /// message only is reported as a single failure at the root.
   std::vector<ErrorDetail> details() const& {
-    if (!details_.has_value()) {
+    if (!storage_) {
       return {ErrorDetail{.path = {}, .message = what_}};
     }
-    return *details_;
+    return materialize_details_const();
   }
 
   /// Moves the individual failures out of the Error object and leaves it in a
   /// moved from state.
   std::vector<ErrorDetail> details() && {
-    if (!details_.has_value()) {
+    if (!storage_) {
       return {ErrorDetail{.path = {}, .message = std::move(what_)}};
     }
-    return std::move(*details_);
+    return materialize_details_move();
   }
 
  private:
-  /// Either nothing or a heap-allocated vector of details, deep-copied along
-  /// with the Error. Holding nothing is the common case: it means that the
-  /// Error is just its message, and it does not allocate.
-  ///
-  /// Errors are created and destroyed in many places, mostly as part of
-  /// rfl::Result. Deleting and copying the details out of line keeps that code
-  /// small, which matters for the performance of successful reads.
-  class OptionalDetails {
-   public:
-    /// Holds nothing.
-    OptionalDetails() = default;
+  friend class ::rfl::parsing::ErrorTreeAccess;
 
-    /// Holds a heap-allocated vector containing _details.
-    explicit OptionalDetails(std::vector<ErrorDetail>&& _details)
-        : ptr_(new std::vector<ErrorDetail>(std::move(_details))) {}
-
-    /// Holds a copy of the details _other holds, if any.
-    OptionalDetails(const OptionalDetails& _other) : ptr_(copy(_other.ptr_)) {}
-
-    OptionalDetails(OptionalDetails&&) noexcept = default;
-
-    /// Holds a copy of the details _other holds, if any.
-    OptionalDetails& operator=(const OptionalDetails& _other) {
-      ptr_ = copy(_other.ptr_);
-      return *this;
-    }
-
-    OptionalDetails& operator=(OptionalDetails&&) noexcept = default;
-
-    bool has_value() const { return ptr_ != nullptr; }
-
-    /// Must only be called if has_value() is true.
-    const std::vector<ErrorDetail>& operator*() const { return *ptr_; }
-
-    /// Must only be called if has_value() is true.
-    std::vector<ErrorDetail>& operator*() { return *ptr_; }
-
-   private:
-    struct Delete {
-      RFL_COLD void operator()(std::vector<ErrorDetail>* _ptr) const {
-        delete _ptr;
-      }
-    };
-
-    using Ptr = std::unique_ptr<std::vector<ErrorDetail>, Delete>;
-
-    RFL_COLD static Ptr copy(const Ptr& _ptr) {
-      return _ptr ? Ptr(new std::vector<ErrorDetail>(*_ptr)) : nullptr;
-    }
-
-    Ptr ptr_;
+  struct StorageDelete {
+    RFL_API RFL_COLD void operator()(Storage* _ptr) const noexcept;
   };
 
- private:
-  /// Documents what went wrong
+  using StoragePtr = std::unique_ptr<Storage, StorageDelete>;
+
+  explicit Error(StoragePtr&& _storage) noexcept
+      : storage_(std::move(_storage)) {}
+
+  RFL_API RFL_COLD static StoragePtr copy_storage(const StoragePtr& _ptr);
+  RFL_API RFL_COLD const std::string& materialize_what_const() const;
+  RFL_API RFL_COLD std::string materialize_what_move();
+  RFL_API RFL_COLD std::vector<ErrorDetail> materialize_details_const() const;
+  RFL_API RFL_COLD std::vector<ErrorDetail> materialize_details_move();
+
+  /// Documents what went wrong (empty when deferred inside `storage_`).
   std::string what_;
 
-  /// The individual failures summarized by what_. Holds nothing, unless what_
-  /// was assembled from failures at nested locations.
-  OptionalDetails details_;
+  /// Optional out-of-line details or deferred error tree. Null for root errors
+  /// and never allocated on successful reads.
+  StoragePtr storage_;
 };
 
 }  // namespace rfl::internal

@@ -89,10 +89,10 @@ consteval auto get_field_name() {
   using Type = std::remove_cvref_t<std::remove_pointer_t<decltype(ptr)>>;
 #endif
   if constexpr (is_rename_v<Type>) {
-    using Name = typename Type::Name;
+    using Name = rename_name_t<Type>;
     return Name();
   } else if constexpr (is_flatten_field_v<Type>) {
-    return get_field_names<std::remove_cvref_t<typename Type::Type>>();
+    return get_field_names<unwrap_flatten_t<Type>>();
   } else {
     return rfl::Literal<get_field_name_str_lit<T, ptr>()>();
   }

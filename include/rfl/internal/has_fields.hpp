@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "../Tuple.hpp"
-//#include "all_fields.hpp"
 #include "is_field.hpp"
 #include "is_flatten_field.hpp"
 #include "ptr_tuple_t.hpp"
@@ -21,8 +20,12 @@ constexpr bool all_fields_or_flatten() {
       []<int _i>(std::integral_constant<int, _i>) -> bool {
     using T = std::remove_cvref_t<tuple_element_t<_i, TupleType>>;
     if constexpr (is_flatten_field_v<T>) {
-      return all_fields_or_flatten<
-          ptr_tuple_t<typename std::remove_pointer_t<T>::Type>>();
+      using Inner = unwrap_flatten_t<T>;
+      if constexpr (is_named_tuple_v<Inner>) {
+        return true;
+      } else {
+        return all_fields_or_flatten<ptr_tuple_t<Inner>>();
+      }
     } else {
       return is_field_v<T>;
     }
@@ -40,8 +43,12 @@ constexpr bool some_fields_or_flatten() {
       []<int _i>(std::integral_constant<int, _i>) -> bool {
     using T = std::remove_cvref_t<tuple_element_t<_i, TupleType>>;
     if constexpr (is_flatten_field_v<T>) {
-      return some_fields_or_flatten<
-          ptr_tuple_t<typename std::remove_pointer_t<T>::Type>>();
+      using Inner = unwrap_flatten_t<T>;
+      if constexpr (is_named_tuple_v<Inner>) {
+        return true;
+      } else {
+        return some_fields_or_flatten<ptr_tuple_t<Inner>>();
+      }
     } else {
       return is_field_v<T>;
     }

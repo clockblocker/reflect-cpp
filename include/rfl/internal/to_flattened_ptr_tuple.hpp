@@ -17,7 +17,8 @@ auto flatten_ptr_tuple(PtrTuple&& _t) {
     const auto get_one = [&]<int _i>(std::integral_constant<int, _i>) {
       using T = tuple_element_t<_i, std::remove_cvref_t<PtrTuple>>;
       if constexpr (is_flatten_field_v<T>) {
-        return flatten_ptr_tuple(to_ptr_tuple(rfl::get<_i>(_t)->get()));
+        return flatten_ptr_tuple(
+            to_ptr_tuple(unwrap_flatten_ref(rfl::get<_i>(_t))));
       } else {
         return rfl::make_tuple(rfl::get<_i>(_t));
       }

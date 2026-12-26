@@ -24,7 +24,8 @@ struct Flatten {
 
   /// Constructs a Flatten from an rvalue reference to the underlying type.
   /// @param _value The value to wrap (will be moved)
-  Flatten(Type&& _value) noexcept : value_(std::forward<Type>(_value)) {}
+  Flatten(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::forward<Type>(_value)) {}
 
   /// Copy constructor.
   /// @param _f The Flatten to copy from
@@ -32,7 +33,7 @@ struct Flatten {
 
   /// Move constructor.
   /// @param _f The Flatten to move from
-  Flatten(Flatten&& _f) noexcept = default;
+  Flatten(Flatten&& _f) = default;
 
   /// Constructs from another Flatten with a different but compatible type.
   /// @tparam U The type of the other Flatten

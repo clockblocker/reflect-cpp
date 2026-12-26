@@ -1,16 +1,13 @@
 #ifndef RFL_PARSING_PARSER_C_ARRAY_HPP_
 #define RFL_PARSING_PARSER_C_ARRAY_HPP_
 
-#include <map>
 #include <type_traits>
 
 #include "../Result.hpp"
-#include "../always_false.hpp"
 #include "../internal/Array.hpp"
-#include "../internal/to_std_array.hpp"
 #include "Parent.hpp"
+#include "ParserRflArray.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -42,10 +39,10 @@ struct ParserCArray {
    * @param _var The input variable to read from.
    * @return A Result containing the parsed C array or an error.
    */
-  static Result<internal::Array<CArray>> read(
-      const R& _r, const InputVarType& _var) noexcept {
-    using StdArray = internal::to_std_array_t<CArray>;
-    return Parser<R, W, StdArray, ProcessorsType>::read(_r, _var);
+  static Result<internal::Array<CArray>> read(const R& _r,
+                                              const InputVarType& _var) {
+    return ParserRflArray<R, W, internal::Array<CArray>, ProcessorsType>::read(
+        _r, _var);
   }
 
   /**
@@ -67,18 +64,6 @@ struct ParserCArray {
     _w.end_array(&arr);
   }
 
-  /**
-   * @brief Generates the schema for the C array.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    using StdArray = internal::to_std_array_t<CArray>;
-    return Parser<R, W, std::remove_cvref_t<StdArray>,
-                  ProcessorsType>::to_schema(_definitions);
-  }
 };
 
 }  // namespace rfl::parsing

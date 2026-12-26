@@ -1,14 +1,13 @@
 #ifndef RFL_PARSING_PARSER_COMMENTED_HPP_
 #define RFL_PARSING_PARSER_COMMENTED_HPP_
 
-#include <map>
 #include <type_traits>
 
 #include "../Commented.hpp"
 #include "../Result.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "read_and_wrap.hpp"
 #include "supports_comments.hpp"
 
 namespace rfl::parsing {
@@ -37,12 +36,10 @@ struct ParserCommented {
    * @param _var The input variable to read from.
    * @return A Result containing the parsed Commented value or an error.
    */
-  static Result<Commented<T>> read(const R& _r,
-                                   const InputVarType& _var) noexcept {
-    return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(_r, _var)
-        .transform([](auto&& _t) {
-          return Commented<T>(std::forward<decltype(_t)>(_t));
-        });
+  static Result<Commented<T>> read(const R& _r, const InputVarType& _var) {
+    return read_and_wrap<Commented<T>, std::remove_cvref_t<T>, R, W,
+                         ProcessorsType>(
+        _r, _var, "Unknown exception while moving Commented.");
   }
 
   /**
@@ -64,17 +61,6 @@ struct ParserCommented {
     }
   }
 
-  /**
-   * @brief Generates the schema for the Commented value.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::to_schema(
-        _definitions);
-  }
 };
 
 }  // namespace rfl::parsing

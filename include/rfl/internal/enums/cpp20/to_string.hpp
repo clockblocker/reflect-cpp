@@ -4,11 +4,18 @@
 #ifndef REFLECTCPP_USE_CPP26_REFLECTION
 
 #include <string>
+#include <string_view>
 #include <type_traits>
 
-#include "enchantum.hpp"  // NOLINT(unused-includes)
+#include "enchantum_traits.hpp"
 
 namespace rfl::internal::enums::cpp20 {
+
+template <class EnumType>
+auto to_string_view(const EnumType e) noexcept -> std::string_view {
+  const auto s = enchantum::to_string(e);
+  return std::string_view(s.data(), s.size());
+}
 
 template <class EnumType>
 auto to_string(const EnumType e) {

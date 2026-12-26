@@ -32,11 +32,12 @@ struct Field {
 
   /// Constructs a Field from an rvalue reference to the value.
   /// @param _value The value to store in the field (will be moved)
-  Field(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Field(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// Move constructor.
   /// @param _field The field to move from
-  Field(Field&& _field) noexcept = default;
+  Field(Field&& _field) = default;
 
   /// Copy constructor.
   /// @param _field The field to copy from
@@ -66,7 +67,8 @@ struct Field {
   /// @param _value The value to convert and store (will be moved)
   template <class U>
     requires std::is_convertible_v<U, Type>
-  Field(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Field(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
   /// Constructs from a Field with compatible type.
   /// @tparam U Type convertible to the field's type
@@ -136,7 +138,8 @@ struct Field {
   /// Assigns a new value to the field (move version).
   /// @param _value The value to assign (will be moved)
   /// @return Reference to this field
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }

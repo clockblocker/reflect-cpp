@@ -1,17 +1,26 @@
 #ifndef RFL_VALIDATOR_HPP_
 #define RFL_VALIDATOR_HPP_
 
+#include <compare>
+#include <concepts>
 #include <cstddef>
 #include <exception>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
 #include "AllOf.hpp"
 #include "Result.hpp"
 #include "internal/HasValidation.hpp"
+#include "internal/cold.hpp"
+#include "internal/exceptions.hpp"
 
 namespace rfl {
+
+namespace parsing {
+struct ValidatorAccess;
+}  // namespace parsing
 
 /// A wrapper that validates a value against one or more validation rules.
 /// The value is checked on construction and assignment, and will throw if
@@ -24,20 +33,63 @@ template <class T, class V, class... Vs>
 struct Validator {
  public:
   using ReflectionType = T;
+  using ValueType = T;
   using ValidationType =
       std::conditional_t<sizeof...(Vs) == 0, V, AllOf<V, Vs...>>;
+  using Constraints = std::tuple<V, Vs...>;
+
+  static constexpr bool kHasFastIsValid = requires(const T& _v) {
+    { ValidationType::is_valid(_v) } -> std::convertible_to<bool>;
+  };
+
+  /// Zero-Result fast predicate when all constraints provide `is_valid`.
+  static constexpr bool is_valid(const T& _value) noexcept(
+      noexcept(static_cast<bool>(ValidationType::is_valid(_value))))
+    requires kHasFastIsValid
+  {
+    return static_cast<bool>(ValidationType::is_valid(_value));
+  }
 
   /// Exception-free validation from a value.
   /// @param _value The value to validate
   /// @return Result containing a Validator if validation succeeds, or an error
   /// if it fails
   static Result<Validator> from_value(const T& _value) noexcept {
-    try {
-      return wrap_validated(ValidationType::validate(_value));
-    } catch (const std::exception& e) {
-      return error(e.what());
-    } catch (...) {
-      return error("Unknown exception during validation.");
+    if constexpr (kHasFastIsValid) {
+      if constexpr (noexcept(is_valid(_value)) &&
+                    std::is_nothrow_copy_constructible_v<T>) {
+        if (is_valid(_value)) [[likely]] {
+          return Result<Validator>(Validator(AlreadyValidated{}, _value));
+        }
+        return validate_failed_slow(_value);
+      } else {
+#if RFL_HAS_EXCEPTIONS
+        try {
+#endif
+          if (is_valid(_value)) [[likely]] {
+            return Result<Validator>(Validator(AlreadyValidated{}, _value));
+          }
+#if RFL_HAS_EXCEPTIONS
+        } catch (const std::exception& e) {
+          return error(e.what());
+        } catch (...) {
+          return error("Unknown exception during validation.");
+        }
+#endif
+        return validate_failed_slow(_value);
+      }
+    } else {
+#if RFL_HAS_EXCEPTIONS
+      try {
+#endif
+        return wrap_validated(ValidationType::validate(_value));
+#if RFL_HAS_EXCEPTIONS
+      } catch (const std::exception& e) {
+        return error(e.what());
+      } catch (...) {
+        return error("Unknown exception during validation.");
+      }
+#endif
     }
   }
 
@@ -46,12 +98,43 @@ struct Validator {
   /// @return Result containing a Validator if validation succeeds, or an error
   /// if it fails
   static Result<Validator> from_value(T&& _value) noexcept {
-    try {
-      return wrap_validated(ValidationType::validate(std::move(_value)));
-    } catch (const std::exception& e) {
-      return error(e.what());
-    } catch (...) {
-      return error("Unknown exception during validation.");
+    if constexpr (kHasFastIsValid) {
+      if constexpr (noexcept(is_valid(_value)) &&
+                    std::is_nothrow_move_constructible_v<T>) {
+        if (is_valid(_value)) [[likely]] {
+          return Result<Validator>(
+              Validator(AlreadyValidated{}, std::move(_value)));
+        }
+        return validate_failed_slow(std::move(_value));
+      } else {
+#if RFL_HAS_EXCEPTIONS
+        try {
+#endif
+          if (is_valid(_value)) [[likely]] {
+            return Result<Validator>(
+                Validator(AlreadyValidated{}, std::move(_value)));
+          }
+#if RFL_HAS_EXCEPTIONS
+        } catch (const std::exception& e) {
+          return error(e.what());
+        } catch (...) {
+          return error("Unknown exception during validation.");
+        }
+#endif
+        return validate_failed_slow(std::move(_value));
+      }
+    } else {
+#if RFL_HAS_EXCEPTIONS
+      try {
+#endif
+        return wrap_validated(ValidationType::validate(std::move(_value)));
+#if RFL_HAS_EXCEPTIONS
+      } catch (const std::exception& e) {
+        return error(e.what());
+      } catch (...) {
+        return error("Unknown exception during validation.");
+      }
+#endif
     }
   }
 
@@ -61,7 +144,7 @@ struct Validator {
 
   /// Move constructor.
   /// @param _other The validator to move from
-  Validator(Validator&& _other) noexcept = default;
+  Validator(Validator&& _other) = default;
 
   /// Copy constructor.
   /// @param _other The validator to copy from
@@ -126,7 +209,7 @@ struct Validator {
   /// Move assignment operator.
   /// @param _other The validator to move from
   /// @return Reference to this validator
-  Validator& operator=(Validator&& _other) noexcept = default;
+  Validator& operator=(Validator&& _other) = default;
 
   /// Assigns from a convertible type (validates after conversion).
   /// @tparam U Type convertible to T
@@ -155,7 +238,11 @@ struct Validator {
   /// Equality operator for comparing with other Validators.
   /// @param _other The other validator to compare with
   /// @return true if the underlying values are equal
-  bool operator==(const Validator& _other) const {
+  bool operator==(const Validator& _other) const
+    requires requires(const T& _a, const T& _b) {
+      { _a == _b } -> std::convertible_to<bool>;
+    }
+  {
     return value() == _other.value();
   }
 
@@ -195,11 +282,48 @@ struct Validator {
   const T& reflection() const { return value_; }
 
  private:
+  friend struct parsing::ValidatorAccess;
+
   /// Tag for constructing a Validator from a value that has already been
   /// validated.
   struct AlreadyValidated {};
 
-  Validator(AlreadyValidated, T&& _value) : value_(std::move(_value)) {}
+  constexpr Validator(AlreadyValidated, const T& _value) noexcept(
+      std::is_nothrow_copy_constructible_v<T>)
+      : value_(_value) {}
+
+  constexpr Validator(AlreadyValidated, T&& _value) noexcept(
+      std::is_nothrow_move_constructible_v<T>)
+      : value_(std::move(_value)) {}
+
+  static RFL_COLD Result<Validator> validate_failed_slow(
+      const T& _value) noexcept {
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      return wrap_validated(ValidationType::validate(_value));
+#if RFL_HAS_EXCEPTIONS
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown exception during validation.");
+    }
+#endif
+  }
+
+  static RFL_COLD Result<Validator> validate_failed_slow(T&& _value) noexcept {
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      return wrap_validated(ValidationType::validate(std::move(_value)));
+#if RFL_HAS_EXCEPTIONS
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown exception during validation.");
+    }
+#endif
+  }
 
   /// Wraps the result of a validation without throwing if it failed.
   static Result<Validator> wrap_validated(Result<T>&& _res) {
@@ -220,6 +344,7 @@ struct Validator {
 /// @param _v2 The second validator to compare
 /// @return The ordering relationship between the underlying values
 template <class T, class V, class... Vs>
+  requires requires(const T& _a, const T& _b) { _a <=> _b; }
 inline auto operator<=>(const Validator<T, V, Vs...>& _v1,
                         const Validator<T, V, Vs...>& _v2) {
   return _v1.value() <=> _v2.value();
@@ -234,6 +359,7 @@ inline auto operator<=>(const Validator<T, V, Vs...>& _v1,
 /// @return The ordering relationship between the validator's value and the raw
 /// value
 template <class T, class V, class... Vs>
+  requires requires(const T& _a, const T& _b) { _a <=> _b; }
 inline auto operator<=>(const Validator<T, V, Vs...>& _v, const T& _t) {
   return _v.value() <=> _t;
 }

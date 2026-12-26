@@ -1,8 +1,12 @@
 #ifndef RFL_PARSING_PARSER_RESULT_HPP_
 #define RFL_PARSING_PARSER_RESULT_HPP_
 
+#include <exception>
 #include <map>
+#include <stdexcept>
 #include <type_traits>
+#include <utility>
+#include <variant>
 
 #include "../Field.hpp"
 #include "../NamedTuple.hpp"

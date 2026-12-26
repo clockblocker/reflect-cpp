@@ -1,11 +1,13 @@
 #ifndef RFL_PARSING_TUPLEREADER_HPP_
 #define RFL_PARSING_TUPLEREADER_HPP_
 
+#include <array>
 #include <cstddef>
 #include <exception>
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #include "../Result.hpp"
 #include "../Tuple.hpp"
@@ -26,6 +28,12 @@ class TupleReader {
   using InputVarType = typename R::InputVarType;
   static constexpr size_t size_ = rfl::tuple_size_v<TupleType>;
 
+  struct ElementOps {
+    std::optional<Error> (*read)(const R&, const InputVarType&, TupleType*);
+    std::optional<Error> (*init_default)(TupleType*) noexcept;
+    bool required;
+  };
+
  public:
   /**
    * @brief Constructor.
@@ -37,18 +45,27 @@ class TupleReader {
       : num_set_(0), r_(_r), tuple_(_tuple) {}
 
   /**
-   * @brief Handles any fields that were missing from the input.
+   * @brief Handles any fields that were missing from the input in O(remaining)
+   * using direct indexed dispatch with no O(K^2) suffix expansion.
    *
    * @return An optional error.
    */
   std::optional<Error> handle_missing_fields() const {
-    std::optional<Error> err;
-    if (num_set_ < size_) {
-      [&]<size_t... _is>(std::integer_sequence<size_t, _is...>) {
-        (handle_missing_fields_impl<_is>(&err), ...);
-      }(std::make_integer_sequence<size_t, size_>());
+    if constexpr (size_ == 0) {
+      return std::nullopt;
+    } else {
+      while (num_set_ < size_) {
+        const auto& op = kOps[num_set_];
+        if (op.required) {
+          return make_tuple_missing_required_error(num_set_);
+        }
+        if (auto err = op.init_default(tuple_)) {
+          return err;
+        }
+        ++num_set_;
+      }
+      return std::nullopt;
     }
-    return err;
   }
 
   /**
@@ -59,23 +76,25 @@ class TupleReader {
   size_t num_set() const { return num_set_; }
 
   /**
-   * @brief Reads a single variable from the input.
+   * @brief Reads a single variable from the input in O(1) using the known
+   * element index.
    *
    * @param _var The input variable to read from.
    * @return An optional error.
    */
   std::optional<Error> read(const InputVarType& _var) const {
-    if (num_set_ == size_) {
+    if constexpr (size_ == 0) {
       return make_tuple_too_many_fields_error(size_);
-    }
-    std::optional<Error> err;
-    [&]<size_t... _is>(std::integer_sequence<size_t, _is...>) {
-      (read_impl<_is>(*this, _var, &err), ...);
-      if (!err) {
-        ++num_set_;
+    } else {
+      if (num_set_ == size_) {
+        return make_tuple_too_many_fields_error(size_);
       }
-    }(std::make_integer_sequence<size_t, size_>());
-    return err;
+      if (auto err = kOps[num_set_].read(*r_, _var, tuple_)) {
+        return err;
+      }
+      ++num_set_;
+      return std::nullopt;
+    }
   }
 
   /**
@@ -86,58 +105,59 @@ class TupleReader {
   static constexpr size_t size() { return size_; }
 
  private:
-  template <int _i>
-  void handle_missing_fields_impl(std::optional<Error>* _err) const noexcept {
-    if (num_set_ == _i) {
-      using CurrentType =
-          std::remove_cvref_t<rfl::tuple_element_t<_i, TupleType>>;
+  template <size_t _i>
+  static std::optional<Error> read_element(const R& _r,
+                                           const InputVarType& _var,
+                                           TupleType* _tuple) {
+    using CurrentType =
+        std::remove_cvref_t<rfl::tuple_element_t<_i, TupleType>>;
+    auto res = Parser<R, W, CurrentType, ProcessorsType>::read(_r, _var);
+    if (res) {
+      move_to(&(rfl::get<_i>(*_tuple)), &(*res));
+      return std::nullopt;
+    }
+    return make_tuple_element_parse_error(_i, std::move(res).error());
+  }
 
-      if constexpr (_all_required ||
-                    is_required<CurrentType, _ignore_empty_containers>()) {
-        *_err = make_tuple_missing_required_error(static_cast<std::size_t>(_i));
-        return;
-      } else if constexpr (std::is_nothrow_default_constructible_v<
-                               CurrentType>) {
-        ::new (&(rfl::get<_i>(*tuple_))) CurrentType();
-        ++num_set_;
-      } else {
-        // The default value can throw, for instance a Validator whose
-        // default value is invalid.
-        try {
-          ::new (&(rfl::get<_i>(*tuple_))) CurrentType();
-          ++num_set_;
-        } catch (const std::exception& e) {
-          *_err = make_tuple_default_ctor_error(static_cast<std::size_t>(_i),
-                                                e.what());
-          return;
-        } catch (...) {
-          *_err = make_tuple_default_ctor_error(static_cast<std::size_t>(_i),
-                                                "unknown exception.");
-          return;
-        }
+  template <size_t _i>
+  static std::optional<Error> init_default_element(
+      TupleType* _tuple) noexcept {
+    using CurrentType =
+        std::remove_cvref_t<rfl::tuple_element_t<_i, TupleType>>;
+    if constexpr (_all_required ||
+                  is_required<CurrentType, _ignore_empty_containers>()) {
+      return make_tuple_missing_required_error(_i);
+    } else if constexpr (std::is_nothrow_default_constructible_v<CurrentType>) {
+      ::new (const_cast<CurrentType*>(&(rfl::get<_i>(*_tuple)))) CurrentType();
+      return std::nullopt;
+    } else {
+      try {
+        ::new (const_cast<CurrentType*>(&(rfl::get<_i>(*_tuple))))
+            CurrentType();
+        return std::nullopt;
+      } catch (const std::exception& e) {
+        return make_tuple_default_ctor_error(_i, e.what());
+      } catch (...) {
+        return make_tuple_default_ctor_error(_i, "unknown exception.");
       }
     }
   }
 
   template <size_t _i>
-  static void read_impl(const TupleReader& _tuple_reader,
-                        const InputVarType& _var, std::optional<Error>* _err) {
-    if (_tuple_reader.num_set_ != _i) {
-      return;
-    }
+  static consteval ElementOps make_op() {
     using CurrentType =
         std::remove_cvref_t<rfl::tuple_element_t<_i, TupleType>>;
-
-    auto res = Parser<R, W, CurrentType, ProcessorsType>::read(
-        *_tuple_reader.r_, _var);
-
-    if (res) {
-      move_to(&(rfl::get<_i>(*_tuple_reader.tuple_)), &(*res));
-    } else {
-      *_err = make_tuple_element_parse_error(_i, std::move(res).error());
-    }
-    return;
+    constexpr bool req =
+        _all_required || is_required<CurrentType, _ignore_empty_containers>();
+    return ElementOps{&read_element<_i>,
+                      req ? nullptr : &init_default_element<_i>, req};
   }
+
+  static constexpr auto kOps = []() consteval {
+    return []<size_t... _is>(std::index_sequence<_is...>) consteval {
+      return std::array<ElementOps, size_>{make_op<_is>()...};
+    }(std::make_index_sequence<size_>{});
+  }();
 
   template <class Target, class Source>
   static void move_to(Target* _t, Source* _s) {

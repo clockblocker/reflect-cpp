@@ -26,7 +26,7 @@ auto wrap_in_fields(auto&& _tuple, Fields&&... _fields) {
       // The problem here is that the FieldNames are already flattened, but this
       // is not, so we need to determine how many field names to skip.
       constexpr auto n_skip = rfl::tuple_size_v<
-          std::remove_cvref_t<flattened_ptr_tuple_t<typename Type::Type>>>;
+          std::remove_cvref_t<flattened_ptr_tuple_t<unwrap_flatten_t<Type>>>>;
       return wrap_in_fields<FieldNames, j + n_skip>(
           std::move(_tuple), std::move(_fields)..., std::move(value));
     } else {

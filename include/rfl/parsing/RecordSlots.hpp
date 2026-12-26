@@ -1,0 +1,975 @@
+#ifndef RFL_PARSING_RECORDSLOTS_HPP_
+#define RFL_PARSING_RECORDSLOTS_HPP_
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <memory>
+#include <new>
+#include <optional>
+#include <span>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "../internal/always_inline.hpp"
+#include "../internal/bind_to_tuple.hpp"
+#include "../internal/exceptions.hpp"
+#include "../internal/has_default_val_v.hpp"
+#include "../internal/has_reflection_type_v.hpp"
+#include "../internal/has_reflector.hpp"
+#include "../internal/is_flatten_field.hpp"
+#include "../internal/max_depth.hpp"
+#include "../internal/no_duplicate_keys_v.hpp"
+#include "../internal/nth_element_t.hpp"
+#include "../internal/ptr_cast.hpp"
+#include "../internal/tuple/calculate_positions.hpp"
+#include "../to_view.hpp"
+#include "../type_name_t.hpp"
+#include "FieldStorage.hpp"
+#include "cold_errors.hpp"
+
+namespace rfl::parsing {
+
+namespace slot_detail {
+
+#ifdef REFLECTCPP_USE_STD_EXPECTED
+template <class T, class Fn>
+RFL_ALWAYS_INLINE Result<T> make_result_from(Fn&& _fn) noexcept(
+    noexcept(Result<T>(std::forward<Fn>(_fn)()))) {
+  return Result<T>(std::forward<Fn>(_fn)());
+}
+#else
+template <class T, class Fn>
+RFL_ALWAYS_INLINE Result<T> make_result_from(Fn&& _fn) noexcept(
+    noexcept(Result<T>(internal::cpp20::FromFactoryTag{},
+                       std::forward<Fn>(_fn)))) {
+  return Result<T>(internal::cpp20::FromFactoryTag{}, std::forward<Fn>(_fn));
+}
+#endif
+
+// Pure metadata wrappers whose wire::Rules match their inner `Type` exactly
+// and whose construction is just forwarding `Type&&` into `value_`.
+template <class T>
+inline constexpr bool is_pure_metadata_wrapper_v = false;
+
+template <internal::StringLiteral N, class T>
+inline constexpr bool is_pure_metadata_wrapper_v<Rename<N, T>> = true;
+
+template <internal::StringLiteral N, class T>
+inline constexpr bool is_pure_metadata_wrapper_v<Short<N, T>> = true;
+
+template <class T>
+inline constexpr bool is_pure_metadata_wrapper_v<Positional<T>> = true;
+
+template <internal::StringLiteral D, class T>
+inline constexpr bool is_pure_metadata_wrapper_v<Description<D, T>> = true;
+
+template <internal::StringLiteral M, internal::StringLiteral D, class T>
+inline constexpr bool is_pure_metadata_wrapper_v<Deprecated<M, D, T>> = true;
+
+template <class T>
+inline constexpr bool is_pure_metadata_wrapper_v<Attribute<T>> = true;
+
+// Avoid instantiating `U::Type` when `!can_peel()`.
+template <class R, class W, class P, class T, bool Peel>
+struct PeelTransparentStep {
+  using type = std::remove_cvref_t<T>;
+};
+
+template <class R, class W, class P, class T>
+consteval bool can_peel_transparent_once() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (!is_pure_metadata_wrapper_v<U> ||
+                internal::has_read_reflector<U>) {
+    return false;
+  } else if constexpr (!field_storage_detail::is_default_parser_v<R, W, U, P>) {
+    return false;
+  } else {
+    using Next = std::remove_cvref_t<typename U::Type>;
+    return !std::is_const_v<typename U::Type> &&
+           !std::is_reference_v<typename U::Type> &&
+           std::is_nothrow_constructible_v<U, Next&&>;
+  }
+}
+
+template <class R, class W, class P, class T>
+struct PeelTransparentStep<R, W, P, T, true> {
+  using Next = std::remove_cvref_t<typename std::remove_cvref_t<T>::Type>;
+  using type = typename PeelTransparentStep<
+      R, W, P, Next, can_peel_transparent_once<R, W, P, Next>()>::type;
+};
+
+template <class R, class W, class P, class T>
+using peel_transparent_read_t =
+    typename PeelTransparentStep<R, W, P, std::remove_cvref_t<T>,
+                                 can_peel_transparent_once<R, W, P, T>()>::type;
+
+template <class Target, class Val>
+RFL_ALWAYS_INLINE Target wrap_slot_value(Val&& v) noexcept(
+    std::is_same_v<std::remove_cvref_t<Target>, std::remove_cvref_t<Val>>
+        ? std::is_nothrow_constructible_v<Target, Val&&>
+        : true) {
+  if constexpr (std::is_same_v<std::remove_cvref_t<Target>,
+                               std::remove_cvref_t<Val>>) {
+    return std::forward<Val>(v);
+  } else {
+    using Next = std::remove_cvref_t<typename Target::Type>;
+    return Target(wrap_slot_value<Next>(std::forward<Val>(v)));
+  }
+}
+
+template <class R, class W, class P, class T>
+RFL_ALWAYS_INLINE decltype(auto) unwrap_transparent_value(T& v) noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (can_peel_transparent_once<R, W, P, U>()) {
+    return unwrap_transparent_value<R, W, P>(v.value());
+  } else {
+    return (v);
+  }
+}
+
+// Strict zero-cost, side-effect-free default-constructible type detection for
+// direct in-place `T out{}` reads (no staging buffer, no post-read move).
+template <class T>
+inline constexpr bool is_std_vector_v = false;
+template <class E>
+inline constexpr bool is_std_vector_v<std::vector<E, std::allocator<E>>> = true;
+
+template <class T>
+inline constexpr bool is_std_unique_ptr_v = false;
+template <class E>
+inline constexpr bool is_std_unique_ptr_v<std::unique_ptr<E, std::default_delete<E>>> =
+    true;
+
+template <class T>
+inline constexpr bool is_std_shared_ptr_v = false;
+template <class E>
+inline constexpr bool is_std_shared_ptr_v<std::shared_ptr<E>> = true;
+
+template <class T>
+inline constexpr bool is_std_array_v = false;
+template <class E, std::size_t K>
+inline constexpr bool is_std_array_v<std::array<E, K>> = true;
+
+template <class R, class W, class P, class T>
+consteval bool is_safe_live_type() noexcept {
+  if constexpr (std::is_const_v<T> || std::is_volatile_v<T> ||
+                std::is_reference_v<T> || std::is_array_v<T>) {
+    return false;
+  } else {
+    using U = std::remove_cvref_t<T>;
+    if constexpr (!std::is_move_assignable_v<U>) {
+      return false;
+    } else if constexpr (std::is_arithmetic_v<U> || std::is_enum_v<U> ||
+                         std::is_same_v<U, std::string> ||
+                         (internal::is_literal_v<U> &&
+                          !internal::has_read_reflector<U> &&
+                          field_storage_detail::is_default_parser_v<R, W, U,
+                                                                    P>) ||
+                         field_storage_detail::is_std_optional_v<U> ||
+                         is_std_vector_v<U> || is_std_unique_ptr_v<U> ||
+                         is_std_shared_ptr_v<U>) {
+      return true;
+    } else if constexpr (field_storage_detail::OmittablePresenceLeaf<U>) {
+      using Inner = field_storage_detail::presence_leaf_arg_t<U>;
+      return std::is_nothrow_default_constructible_v<U> &&
+             is_safe_live_type<R, W, P, Inner>();
+    } else if constexpr (is_std_array_v<U>) {
+      return is_safe_live_type<R, W, P, typename U::value_type>();
+    } else if constexpr (can_peel_transparent_once<R, W, P, U>()) {
+      return is_safe_live_type<R, W, P, typename U::Type>();
+    } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U> &&
+                         std::is_nothrow_default_constructible_v<U> &&
+                         field_storage_detail::is_default_parser_v<R, W, U, P> &&
+                         !R::template has_custom_constructor<U>) {
+      return field_storage_detail::has_direct_read_into<R, W, U, P>();
+    } else {
+      return false;
+    }
+  }
+}
+
+/// Zero-overhead aligned raw slot buffer: 0-instruction ctor, 0-instruction
+/// dtor, zero `std::optional` bool/alignment padding, O(1) template instantiation
+/// cost up to 1,024 fields. Every constructed element's lifetime is tracked by
+/// the `written` bitmask and cleaned up deterministically via `CleanupGuard`.
+template <class... Us>
+struct RawSlotTuple {
+  static constexpr std::size_t kSize = sizeof...(Us);
+  static constexpr auto kPositions =
+      internal::tuple::calculate_positions<Us...>();
+  static constexpr std::size_t kBytes = kPositions[kSize];
+
+  alignas(Us...) unsigned char data_[kBytes];
+
+  RawSlotTuple() noexcept = default;
+  ~RawSlotTuple() noexcept = default;
+  RawSlotTuple(const RawSlotTuple&) = delete;
+  RawSlotTuple& operator=(const RawSlotTuple&) = delete;
+
+  template <std::size_t K>
+  RFL_ALWAYS_INLINE void* addr() noexcept {
+    return static_cast<void*>(data_ + kPositions[K]);
+  }
+
+  template <std::size_t K>
+  RFL_ALWAYS_INLINE auto& get() noexcept {
+    using U = internal::nth_element_t<K, Us...>;
+    return *std::launder(internal::ptr_cast<U*>(data_ + kPositions[K]));
+  }
+};
+
+template <>
+struct RawSlotTuple<> {
+  static constexpr std::size_t kSize = 0U;
+  RawSlotTuple() noexcept = default;
+  ~RawSlotTuple() noexcept = default;
+};
+
+template <class U>
+void destroy_raw_slot(void* p) noexcept {
+  std::destroy_at(std::launder(static_cast<U*>(p)));
+}
+
+/// Single shared width-erased cleanup helper across all non-trivial records.
+inline void destroy_written_slots(
+    std::span<void* const> targets,
+    std::span<void (*const)(void*) noexcept> dtors,
+    std::span<const std::uint64_t> written,
+    std::span<const std::uint64_t> nontrivial_mask) noexcept {
+  for (std::size_t w = 0U; w < written.size(); ++w) {
+    std::uint64_t live = written[w] & nontrivial_mask[w];
+    while (live != 0U) {
+      const std::size_t bit = static_cast<std::size_t>(std::countr_zero(live));
+      live &= (live - 1U);
+      const std::size_t idx = (w << 6U) + bit;
+      dtors[idx](targets[idx]);
+    }
+  }
+}
+
+// Only instantiated for structs containing rfl::Flatten (Zero-Unused-Feature:
+// plain non-flattened structs bypass Flatten helpers completely — SIMP-62).
+template <class Target, std::size_t Offset>
+consteval auto member_leaf_offsets() noexcept {
+  using Members = internal::member_type_list_t<std::remove_cvref_t<Target>>;
+  return []<class... Ms>(internal::MemberTypeList<Ms...>) consteval {
+    constexpr std::size_t kM = sizeof...(Ms);
+    constexpr std::array<std::size_t, kM> sizes{
+        wire::detail::wire_member_leaf_count<Ms>()...};
+    std::array<std::size_t, kM> out{};
+    std::size_t cur = Offset;
+    for (std::size_t k = 0; k < kM; ++k) {
+      out[k] = cur;
+      cur += sizes[k];
+    }
+    return out;
+  }(Members{});
+}
+
+template <class Member, std::size_t Offset, class OrigTuple,
+          bool IsFlatten =
+              internal::is_flatten_field<std::remove_cvref_t<Member>>::value>
+struct ConstructedMember {
+  using type = std::remove_const_t<tuple_element_t<Offset, OrigTuple>>;
+};
+
+template <class Member, std::size_t Offset, class OrigTuple>
+struct ConstructedMember<Member, Offset, OrigTuple, true> {
+  using type = std::remove_cvref_t<Member>;
+};
+
+template <class Member, std::size_t Offset, class OrigTuple>
+using constructed_member_t =
+    typename ConstructedMember<Member, Offset, OrigTuple>::type;
+
+template <class Target, std::size_t Offset, class OrigTuple, class StorageT>
+auto construct_flattened_aggregate(StorageT& storage);
+
+template <class Member, std::size_t Offset, class OrigTuple, class StorageT>
+auto construct_flattened_member(StorageT& storage) {
+  using U = std::remove_cvref_t<Member>;
+  if constexpr (internal::is_flatten_field<U>::value) {
+    using Next = std::remove_cvref_t<typename U::Type>;
+    if constexpr (internal::is_flatten_field<Next>::value) {
+      return U(construct_flattened_member<Next, Offset, OrigTuple>(storage));
+    } else {
+      return U(construct_flattened_aggregate<Next, Offset, OrigTuple>(storage));
+    }
+  } else {
+    using OrigFieldT = std::remove_const_t<tuple_element_t<Offset, OrigTuple>>;
+    return wrap_slot_value<OrigFieldT>(
+        std::move(storage.template get<Offset>()));
+  }
+}
+
+template <class Target, std::size_t Offset, class OrigTuple, class StorageT>
+auto construct_flattened_aggregate(StorageT& storage) {
+  using U = std::remove_cvref_t<Target>;
+  if constexpr (internal::is_named_tuple_v<U>) {
+    return [&]<std::size_t... K>(std::index_sequence<K...>) {
+      return U(wrap_slot_value<
+               std::remove_const_t<tuple_element_t<Offset + K, OrigTuple>>>(
+          std::move(storage.template get<Offset + K>()))...);
+    }(std::make_index_sequence<U::size()>{});
+  } else if constexpr (!wire::detail::wire_owner_has_flatten<U>()) {
+    constexpr std::size_t kCnt = wire::detail::wire_owner_leaf_count<U>();
+    return [&]<std::size_t... K>(std::index_sequence<K...>) {
+      return U{wrap_slot_value<
+          std::remove_const_t<tuple_element_t<Offset + K, OrigTuple>>>(
+          std::move(storage.template get<Offset + K>()))...};
+    }(std::make_index_sequence<kCnt>{});
+  } else {
+    using Members = internal::member_type_list_t<U>;
+    constexpr auto offsets = member_leaf_offsets<U, Offset>();
+    return [&]<class... Ms>(internal::MemberTypeList<Ms...>) {
+      return [&]<std::size_t... K>(std::index_sequence<K...>) {
+        return U{construct_flattened_member<internal::nth_element_t<K, Ms...>,
+                                            offsets[K], OrigTuple>(storage)...};
+      }(std::make_index_sequence<sizeof...(Ms)>{});
+    }(Members{});
+  }
+}
+
+template <class Target, std::size_t Offset, class OrigTuple>
+consteval bool can_construct_flattened_aggregate() noexcept;
+
+template <class Member, std::size_t Offset, class OrigTuple>
+consteval bool can_construct_flattened_member() noexcept {
+  using U = std::remove_cvref_t<Member>;
+  if constexpr (std::is_array_v<U>) {
+    return false;
+  } else if constexpr (internal::is_flatten_field<U>::value) {
+    using Next = std::remove_cvref_t<typename U::Type>;
+    if constexpr (std::is_pointer_v<typename U::Type>) {
+      return false;
+    } else if constexpr (internal::is_flatten_field<Next>::value) {
+      return can_construct_flattened_member<Next, Offset, OrigTuple>() &&
+             std::is_constructible_v<U, Next&&>;
+    } else {
+      return can_construct_flattened_aggregate<Next, Offset, OrigTuple>() &&
+             std::is_constructible_v<U, Next&&>;
+    }
+  } else {
+    using SlotVal = std::remove_const_t<tuple_element_t<Offset, OrigTuple>>;
+    return !internal::is_array_v<SlotVal> &&
+           std::is_constructible_v<U, SlotVal&&>;
+  }
+}
+
+template <class Target, std::size_t Offset, class OrigTuple>
+consteval bool can_construct_flattened_aggregate() noexcept {
+  using U = std::remove_cvref_t<Target>;
+  if constexpr (internal::is_named_tuple_v<U>) {
+    return []<std::size_t... K>(std::index_sequence<K...>) consteval {
+      return (true && ... &&
+              std::is_constructible_v<
+                  typename tuple_element_t<K, typename U::Fields>::Type,
+                  std::remove_const_t<
+                      tuple_element_t<Offset + K, OrigTuple>>&&>) &&
+             requires {
+               U(std::declval<std::remove_const_t<
+                     tuple_element_t<Offset + K, OrigTuple>>>()...);
+             };
+    }(std::make_index_sequence<U::size()>{});
+  } else if constexpr (!std::is_aggregate_v<U>) {
+    return false;
+  } else if constexpr (!wire::detail::wire_owner_has_flatten<U>()) {
+    constexpr std::size_t kCnt = wire::detail::wire_owner_leaf_count<U>();
+    return []<std::size_t... K>(std::index_sequence<K...>) consteval {
+      return (true && ... &&
+              !internal::is_array_v<std::remove_const_t<
+                  tuple_element_t<Offset + K, OrigTuple>>>) &&
+             requires {
+               U{std::declval<std::remove_const_t<
+                   tuple_element_t<Offset + K, OrigTuple>>>()...};
+             };
+    }(std::make_index_sequence<kCnt>{});
+  } else {
+    using Members = internal::member_type_list_t<U>;
+    constexpr auto offsets = member_leaf_offsets<U, Offset>();
+    return [&]<class... Ms>(internal::MemberTypeList<Ms...>) consteval {
+      return [&]<std::size_t... K>(std::index_sequence<K...>) consteval {
+        return (true && ... &&
+                can_construct_flattened_member<
+                    internal::nth_element_t<K, Ms...>, offsets[K],
+                    OrigTuple>()) &&
+               requires {
+                 U{std::declval<constructed_member_t<
+                     internal::nth_element_t<K, Ms...>, offsets[K],
+                     OrigTuple>>()...};
+               };
+      }(std::make_index_sequence<sizeof...(Ms)>{});
+    }(Members{});
+  }
+}
+
+}  // namespace slot_detail
+
+template <class T, class P, class NT = internal::processed_t<T, P>,
+          bool AllRequired = internal::no_optionals_v<P>,
+          bool IgnoreEmpty = false,
+          bool Positional = internal::no_field_names_v<P>,
+          class Owner = T>
+struct RecordSlots;
+
+template <class T, class P, bool AllRequired, bool IgnoreEmpty, bool Positional,
+          class Owner, class... F>
+struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
+                   Positional, Owner> {
+  using NamedTupleType = NamedTuple<F...>;
+  using OrigTypes = Tuple<std::remove_const_t<typename F::Type>...>;
+  static constexpr size_t n = sizeof...(F);
+  static constexpr std::size_t kPrefix = P::added_prefix_fields;
+  static constexpr bool defaults =
+      internal::has_default_val_v<T> && !internal::is_named_tuple_v<T>;
+  static constexpr bool global =
+      internal::default_if_missing_v<P> && !internal::is_named_tuple_v<T>;
+  static constexpr bool external = []() consteval {
+    const auto& flags =
+        wire::detail::kSkipInputFlags<Owner, typename NamedTupleType::Names,
+                                      P::preserves_bindings, kPrefix>;
+    for (const bool f : flags) {
+      if (f) return true;
+    }
+    return false;
+  }();
+  static constexpr bool can_seed =
+      std::is_default_constructible_v<T> && !internal::is_named_tuple_v<T>;
+  static constexpr bool positional = Positional;
+  static constexpr bool needs_seed =
+      defaults || global || (!internal::is_named_tuple_v<T> && external);
+
+  static consteval bool can_construct() noexcept {
+    if constexpr (!P::preserves_bindings) {
+      return false;
+    } else if constexpr (internal::is_named_tuple_v<T>) {
+      if constexpr (kPrefix != 0U || T::size() != n) {
+        return false;
+      } else {
+        return []<std::size_t... K>(std::index_sequence<K...>) consteval {
+          return (true && ... &&
+                  std::is_constructible_v<
+                      typename tuple_element_t<K, typename T::Fields>::Type,
+                      tuple_element_t<K, OrigTypes>&&>) &&
+                 requires {
+                   T(std::declval<tuple_element_t<K, OrigTypes>>()...);
+                 };
+        }(std::make_index_sequence<n>{});
+      }
+    } else if constexpr (!std::is_aggregate_v<T> || n < kPrefix) {
+      return false;
+    } else if constexpr (!wire::detail::wire_owner_has_flatten<T>()) {
+      constexpr std::size_t kBody = n - kPrefix;
+      return []<std::size_t... K>(std::index_sequence<K...>) consteval {
+        return (true && ... &&
+                !internal::is_array_v<tuple_element_t<kPrefix + K, OrigTypes>>) &&
+               requires {
+                 T{std::declval<tuple_element_t<kPrefix + K, OrigTypes>>()...};
+               };
+      }(std::make_index_sequence<kBody>{});
+    } else if constexpr (wire::detail::wire_owner_leaf_count<T>() !=
+                         n - kPrefix) {
+      return false;
+    } else {
+      return slot_detail::can_construct_flattened_aggregate<T, kPrefix,
+                                                            OrigTypes>();
+    }
+  }
+
+  static constexpr bool supported = can_construct();
+  static_assert(!(positional &&
+                  (... || internal::is_extra_fields_v<typename F::Type>)),
+                "Positional records cannot expand extra fields.");
+
+  static constexpr std::size_t extra_index =
+      wire::detail::NamedTupleIndexTraits<NamedTupleType>::kExtraIndex;
+  static constexpr bool has_extra = (extra_index < n);
+
+  /// True when `T` can be read directly into a live `T` instance without a
+  /// staging buffer, post-read move, or manual `CleanupGuard`.
+  template <class R, class W>
+  static consteval bool can_read_live() noexcept {
+    if constexpr (!supported || internal::is_named_tuple_v<T> ||
+                  !std::is_aggregate_v<T> || !P::preserves_bindings ||
+                  kPrefix != 0U || has_extra || needs_seed ||
+                  internal::no_duplicate_keys_v<P> ||
+                  (internal::max_depth_v<P> > 0U) ||
+                  wire::detail::wire_owner_has_flatten<T>() ||
+                  !std::is_nothrow_default_constructible_v<T>) {
+      return false;
+    } else {
+      using Members = internal::member_type_list_t<T>;
+      return []<class... Ms>(internal::MemberTypeList<Ms...>) consteval {
+        if constexpr (sizeof...(Ms) != n) {
+          return false;
+        } else {
+          return (true && ... &&
+                  (std::is_same_v<std::remove_cvref_t<Ms>,
+                                  std::remove_cvref_t<typename F::Type>> &&
+                   slot_detail::is_safe_live_type<R, W, P, Ms>()));
+        }
+      }(Members{});
+    }
+  }
+
+  template <class R, class W, std::size_t Idx, class Field, Storage Mode,
+            bool ResetLive = false>
+  static consteval auto describe() {
+    using OrigT = std::remove_const_t<typename Field::Type>;
+    using SlotT = slot_detail::peel_transparent_read_t<R, W, P, OrigT>;
+    using Slot = FieldStorage<R, W, P, SlotT, Mode>;
+    constexpr bool skip_wire =
+        wire::skip_input_at<Owner, NamedTupleType, Idx, P>();
+    constexpr bool seed =
+        defaults || global || (!internal::is_named_tuple_v<T> && skip_wire);
+    return Slot::template describe<AllRequired, IgnoreEmpty, seed, skip_wire,
+                                   ResetLive>(Field::name());
+  }
+
+  static constexpr DefaultConstructReason default_reason() noexcept {
+    if constexpr (defaults) {
+      return DefaultConstructReason::default_val;
+    } else if constexpr (global) {
+      return DefaultConstructReason::default_if_missing;
+    } else {
+      return DefaultConstructReason::skip_input;
+    }
+  }
+
+  static RFL_COLD std::optional<Error> emplace_seed(
+      std::optional<T>& initial) {
+    static_assert(
+        std::is_default_constructible_v<T>,
+        "rfl::wire::skip_input / rfl::DefaultIfMissing / rfl::DefaultVal on an "
+        "aggregate struct requires the struct to be default-constructible so "
+        "skipped or omitted members can preserve their default member "
+        "initializers.");
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      initial.emplace();
+      return std::nullopt;
+#if RFL_HAS_EXCEPTIONS
+    } catch (const std::exception& e) {
+      return make_default_construction_error(type_name_t<T>::name_view(),
+                                             default_reason(), e.what());
+    } catch (...) {
+      return make_default_construction_error(type_name_t<T>::name_view(),
+                                             default_reason(),
+                                             "unknown exception");
+    }
+#endif
+  }
+
+  template <class StorageT>
+  static T construct(StorageT& storage) {
+    if constexpr (n == 0U) {
+      return T{};
+    } else if constexpr (internal::is_named_tuple_v<T>) {
+      return [&]<std::size_t... K>(std::index_sequence<K...>) {
+        return T(slot_detail::wrap_slot_value<tuple_element_t<K, OrigTypes>>(
+            std::move(storage.template get<K>()))...);
+      }(std::make_index_sequence<n>{});
+    } else if constexpr (!wire::detail::wire_owner_has_flatten<T>()) {
+      constexpr std::size_t kBody = n - kPrefix;
+      return [&]<std::size_t... K>(std::index_sequence<K...>) {
+        return T{
+            slot_detail::wrap_slot_value<tuple_element_t<kPrefix + K, OrigTypes>>(
+                std::move(storage.template get<kPrefix + K>()))...};
+      }(std::make_index_sequence<kBody>{});
+    } else {
+      return slot_detail::construct_flattened_aggregate<T, kPrefix, OrigTypes>(
+          storage);
+    }
+  }
+
+  /// Single canonical live-mode descriptor + `NameIndex` table shared by both
+  /// `read_live_into_container` (root/container path) and `read_live_into`
+  /// (direct/nested path) so each `(T, P, R, W)` emits only one `.rodata` copy.
+  template <class R, class W, size_t... I>
+  struct LiveDescriptor {
+    using Executor = RecordReader<R, P>;
+    static constexpr std::array<typename Executor::Field, n> fields{
+        describe<R, W, I, F, Storage::live, /*ResetLive=*/true>()...};
+    static constexpr auto masks = make_record_masks(fields);
+    static const internal::StaticIndexView* index_view() noexcept {
+      return record_index_view<positional, extra_index, fields>();
+    }
+  };
+
+  template <class R, class W, size_t... I>
+  static std::array<void*, n> bind_live_targets(T& out,
+                                                std::index_sequence<I...>) {
+    auto ptrs = internal::bind_to_tuple(out);
+    (void)ptrs;
+    return std::array<void*, n>{static_cast<void*>(
+        std::addressof(slot_detail::unwrap_transparent_value<R, W, P>(
+            *rfl::get<I>(ptrs))))...};
+  }
+
+  template <class R, class W, class Container, size_t... I>
+  static bool read_live_into_container(const R& reader, Container&& container,
+                                       T& out, std::optional<Error>& err_out,
+                                       std::index_sequence<I...> seq) {
+    using Desc = LiveDescriptor<R, W, I...>;
+    std::array<void*, n> targets = bind_live_targets<R, W>(out, seq);
+    std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
+
+    if (auto err = read_record_container<positional, R, P>(
+            reader, std::forward<Container>(container), Desc::fields,
+            Desc::masks, targets, seen, std::span<std::uint64_t>{},
+            Desc::index_view(), extra_index, nullptr, nullptr)) [[unlikely]] {
+      err_out.emplace(std::move(*err));
+      return false;
+    }
+    return true;
+  }
+
+  /// Direct in-place read into an already-default-constructed live `T& out`
+  /// (zero staging tuple, zero post-read moves, zero `CleanupGuard`).
+  template <class R, class W, size_t... I>
+  static bool read_live_into(const R& reader,
+                             const typename R::InputVarType& input, T& out,
+                             std::optional<Error>& err_out,
+                             std::index_sequence<I...> seq) {
+    using Desc = LiveDescriptor<R, W, I...>;
+    std::array<void*, n> targets = bind_live_targets<R, W>(out, seq);
+    std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
+
+    if (auto err = read_record<positional, R, P>(
+            reader, input, Desc::fields, Desc::masks, targets, seen,
+            std::span<std::uint64_t>{}, Desc::index_view(), extra_index,
+            nullptr, nullptr)) [[unlikely]] {
+      err_out.emplace(std::move(*err));
+      return false;
+    }
+    return true;
+  }
+
+  /// Validates/opens the container ONCE before invoking `make_target()` to
+  /// construct `T` in place, rolling back via `rollback()` if reading fails or
+  /// throws (SIMP-142: prevents duplicate `to_object`/`to_array` calls and
+  /// premature NSDMI execution on wrong-kind inputs at root and nested levels).
+  template <class R, class W, class MakeTarget, class Rollback, size_t... I>
+  static bool read_live_into_lazy(const R& reader,
+                                  const typename R::InputVarType& input,
+                                  MakeTarget&& make_target,
+                                  Rollback&& rollback,
+                                  std::optional<Error>& err_out,
+                                  std::index_sequence<I...> seq) {
+    struct RollbackGuard {
+      Rollback& fn;
+      bool armed = true;
+      ~RollbackGuard() noexcept {
+        if (armed) fn();
+      }
+    };
+    constexpr bool kHasDirectValue = []() consteval {
+      if constexpr (positional) {
+        return requires {
+          reader.read_array_value(std::declval<RecordReader<R, P>&>(), input);
+        };
+      } else {
+        return requires {
+          reader.read_object_value(std::declval<RecordReader<R, P>&>(), input);
+        };
+      }
+    }();
+    if constexpr (kHasDirectValue) {
+      if constexpr (positional) {
+        if constexpr (requires { input.is_array(); }) {
+          if (!input.is_array()) [[unlikely]] {
+            err_out.emplace("Could not cast to array!");
+            return false;
+          }
+        }
+      } else {
+        if constexpr (requires { input.is_object(); }) {
+          if (!input.is_object()) [[unlikely]] {
+            err_out.emplace("Could not cast to object!");
+            return false;
+          }
+        }
+      }
+      T& out = make_target();
+      RollbackGuard guard{rollback};
+      if (!read_live_into<R, W>(reader, input, out, err_out, seq))
+          [[unlikely]] {
+        return false;
+      }
+      guard.armed = false;
+      return true;
+    } else {
+      auto container = [&]() {
+        if constexpr (positional) {
+          return reader.to_array(input);
+        } else {
+          return reader.to_object(input);
+        }
+      }();
+      if (!container) [[unlikely]] {
+        err_out.emplace(std::move(container).error());
+        return false;
+      }
+      T& out = make_target();
+      RollbackGuard guard{rollback};
+      if (!read_live_into_container<R, W>(reader, std::move(*container), out,
+                                          err_out, seq)) [[unlikely]] {
+        return false;
+      }
+      guard.armed = false;
+      return true;
+    }
+  }
+
+  template <class R, class W, size_t... I>
+  static Result<T> read(const R& reader, const typename R::InputVarType& input,
+                        std::index_sequence<I...> seq) {
+    if constexpr (can_read_live<R, W>()) {
+      constexpr bool kHasDirectValue = []() consteval {
+        if constexpr (positional) {
+          return requires {
+            reader.read_array_value(std::declval<RecordReader<R, P>&>(), input);
+          };
+        } else {
+          return requires {
+            reader.read_object_value(std::declval<RecordReader<R, P>&>(),
+                                     input);
+          };
+        }
+      }();
+      if constexpr (kHasDirectValue) {
+        if constexpr (positional) {
+          if constexpr (requires { input.is_array(); }) {
+            if (!input.is_array()) [[unlikely]] {
+              return error("Could not cast to array!");
+            }
+          }
+        } else {
+          if constexpr (requires { input.is_object(); }) {
+            if (!input.is_object()) [[unlikely]] {
+              return error("Could not cast to object!");
+            }
+          }
+        }
+        T out{};
+        std::optional<Error> err;
+        if (!read_live_into<R, W>(reader, input, out, err, seq)) [[unlikely]] {
+          return error(std::move(*err));
+        }
+        return out;
+      } else {
+        auto container = [&]() {
+          if constexpr (positional) {
+            return reader.to_array(input);
+          } else {
+            return reader.to_object(input);
+          }
+        }();
+        if (!container) [[unlikely]] {
+          return error(std::move(container).error());
+        }
+        T out{};
+        std::optional<Error> err;
+        if (!read_live_into_container<R, W>(reader, std::move(*container), out,
+                                            err, seq)) [[unlikely]] {
+          return error(std::move(*err));
+        }
+        return out;
+      }
+    } else {
+      return read_raw_impl<R, W>(reader, input, seq);
+    }
+  }
+
+ private:
+  /// Single canonical raw-mode descriptor + `NameIndex` table for `(T, P, R, W)`.
+  template <class R, class W, size_t... I>
+  struct RawDescriptor {
+    using Executor = RecordReader<R, P>;
+    static constexpr std::array<typename Executor::Field, n> fields{
+        describe<R, W, I, F, Storage::raw>()...};
+    static constexpr auto masks = make_record_masks(fields);
+    static const internal::StaticIndexView* index_view() noexcept {
+      return record_index_view<positional, extra_index, fields>();
+    }
+  };
+
+  template <class R, class W, size_t... I>
+  static Result<T> read_raw_impl(const R& reader,
+                                 const typename R::InputVarType& input,
+                                 std::index_sequence<I...>) {
+    using Desc = RawDescriptor<R, W, I...>;
+    using RawStorage = slot_detail::RawSlotTuple<
+        slot_detail::peel_transparent_read_t<
+            R, W, P, std::remove_const_t<typename F::Type>>...>;
+
+    static constexpr bool has_active_extra =
+        has_extra && Desc::fields[extra_index].extra;
+    static constexpr bool all_trivial_dtor =
+        (true && ... &&
+         std::is_trivially_destructible_v<
+             slot_detail::peel_transparent_read_t<
+                 R, W, P, std::remove_const_t<typename F::Type>>>);
+    static constexpr std::size_t nontrivial_count =
+        (std::size_t{0} + ... +
+         (std::is_trivially_destructible_v<
+              slot_detail::peel_transparent_read_t<
+                  R, W, P, std::remove_const_t<typename F::Type>>>
+              ? std::size_t{0}
+              : std::size_t{1}));
+    static constexpr bool track_written =
+        !all_trivial_dtor || has_active_extra || needs_seed;
+
+    RawStorage storage;
+    std::array<void*, n> targets{storage.template addr<I>()...};
+    std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
+
+    std::conditional_t<track_written,
+                       std::array<std::uint64_t, kRecordMaskWords<n>>,
+                       std::monostate>
+        written_storage{};
+    std::span<std::uint64_t> written_span{};
+    if constexpr (track_written) written_span = written_storage;
+
+    // D8 deterministic RAII cleanup for all constructed non-trivial raw slots
+    // across error returns, throwing seeds, and throwing aggregate moves.
+    struct CleanupGuard {
+      RawStorage& storage_ref;
+      std::array<void*, n>& targets_ref;
+      decltype(written_storage)& written_ref;
+      ~CleanupGuard() noexcept {
+        if constexpr (!all_trivial_dtor) {
+          if constexpr (nontrivial_count <= 4U) {
+            auto destroy_one = [&]<std::size_t K>() noexcept {
+              using SlotT = slot_detail::peel_transparent_read_t<
+                  R, W, P, tuple_element_t<K, OrigTypes>>;
+              if constexpr (!std::is_trivially_destructible_v<SlotT>) {
+                if ((written_ref[K >> 6U] &
+                     (std::uint64_t{1} << (K & 63U))) != 0U) {
+                  std::destroy_at(
+                      std::addressof(storage_ref.template get<K>()));
+                }
+              }
+            };
+            (destroy_one.template operator()<I>(), ...);
+          } else {
+            static constexpr std::array<void (*)(void*) noexcept, n> dtors{
+                (std::is_trivially_destructible_v<
+                     slot_detail::peel_transparent_read_t<
+                         R, W, P, std::remove_const_t<typename F::Type>>>
+                     ? nullptr
+                     : &slot_detail::destroy_raw_slot<
+                           slot_detail::peel_transparent_read_t<
+                               R, W, P,
+                               std::remove_const_t<typename F::Type>>>)...};
+            static constexpr auto nontrivial_mask = []() consteval {
+              std::array<std::uint64_t, kRecordMaskWords<n>> m{};
+              constexpr std::array<bool, n> nt{
+                  (!std::is_trivially_destructible_v<
+                      slot_detail::peel_transparent_read_t<
+                          R, W, P,
+                          std::remove_const_t<typename F::Type>>>)...};
+              for (std::size_t k = 0U; k < n; ++k) {
+                if (nt[k]) m[k >> 6U] |= (std::uint64_t{1} << (k & 63U));
+              }
+              return m;
+            }();
+            slot_detail::destroy_written_slots(targets_ref, dtors, written_ref,
+                                               nontrivial_mask);
+          }
+        }
+      }
+    } cleanup_guard{storage, targets, written_storage};
+
+    std::conditional_t<has_active_extra, ExtraKeyTracker, std::monostate>
+        extras_storage{};
+    void* extras_ptr = nullptr;
+    bool (*remember_extra)(void*, std::string_view) = nullptr;
+    if constexpr (has_active_extra) {
+      extras_ptr = &extras_storage;
+      remember_extra = &ExtraKeyTracker::remember;
+    }
+
+    // DefaultVal promises a valid initial record even on complete input.
+    // Retain eager validation for assignable DefaultIfMissing models.
+    // A nonassignable aggregate only needs a seed if a slot is missing.
+    // Catch default-construction failures only around initial.emplace() so
+    // final aggregate move construction cannot be mislabeled.
+    std::conditional_t<needs_seed, std::optional<T>, std::monostate> initial{};
+    if constexpr (defaults || (global && std::is_move_assignable_v<T>)) {
+      if (auto err = emplace_seed(initial)) [[unlikely]]
+        return error(std::move(*err));
+    }
+    if (auto err = read_record<positional, R, P>(
+            reader, input, Desc::fields, Desc::masks, targets, seen,
+            written_span, Desc::index_view(), extra_index, extras_ptr,
+            remember_extra)) [[unlikely]] {
+      return error(std::move(*err));
+    }
+    if constexpr (needs_seed && n > 0U) {
+      const auto is_slot_written = [&](const std::size_t idx) noexcept {
+        return (written_storage[idx >> 6U] &
+                (std::uint64_t{1} << (idx & 63U))) != 0U;
+      };
+      const bool missing_any = (false || ... || !is_slot_written(I));
+      if (missing_any || has_active_extra) {
+        if (!initial) {
+          if (auto err = emplace_seed(initial)) [[unlikely]]
+            return error(std::move(*err));
+        }
+        auto view = P::template process<T>(to_view(*initial));
+        auto fill = [&]<std::size_t K>(auto&& member) {
+          using OrigT = tuple_element_t<K, OrigTypes>;
+          using SlotT = slot_detail::peel_transparent_read_t<R, W, P, OrigT>;
+          auto* dst = internal::ptr_cast<SlotT*>(storage.template addr<K>());
+          const bool present = is_slot_written(K);
+          if constexpr (std::is_pointer_v<
+                            std::remove_cvref_t<decltype(member)>>) {
+            if (!present) {
+              if constexpr (internal::is_extra_fields_v<SlotT> &&
+                            has_active_extra) {
+                std::construct_at(dst);
+                written_storage[K >> 6U] |= (std::uint64_t{1} << (K & 63U));
+                merge_extra_fields_presets(
+                    internal::unwrap_field_value(*member),
+                    internal::unwrap_field_value(*dst));
+              } else {
+                auto&& src_val =
+                    slot_detail::unwrap_transparent_value<R, W, P>(*member);
+                std::construct_at(dst, std::move(src_val));
+                written_storage[K >> 6U] |= (std::uint64_t{1} << (K & 63U));
+              }
+            } else if constexpr (internal::is_extra_fields_v<SlotT>) {
+              merge_extra_fields_presets(internal::unwrap_field_value(*member),
+                                         internal::unwrap_field_value(*dst));
+            }
+          } else {
+            if (!present) {
+              if constexpr (std::is_same_v<
+                                std::remove_cvref_t<decltype(member)>, SlotT>) {
+                std::construct_at(dst, std::forward<decltype(member)>(member));
+              } else {
+                auto&& src_val =
+                    slot_detail::unwrap_transparent_value<R, W, P>(member);
+                std::construct_at(dst, std::move(src_val));
+              }
+              written_storage[K >> 6U] |= (std::uint64_t{1} << (K & 63U));
+            }
+          }
+        };
+        (fill.template operator()<I>(rfl::get<I>(view)), ...);
+      }
+    }
+    return slot_detail::make_result_from<T>(
+        [&]() -> T { return construct(storage); });
+  }
+};
+}  // namespace rfl::parsing
+#endif

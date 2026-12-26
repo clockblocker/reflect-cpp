@@ -10,15 +10,23 @@
 #include "../Result.hpp"
 #include "../internal/bitset.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
+
+namespace schema {
+struct Type;
+}  // namespace schema
 
 // Text formats use strings; binary formats can select Bytestring. Both
 // representations use the normal parser path to retain parent metadata.
 template <class R, class W, std::size_t N, class ProcessorsType,
           class Representation = std::string>
 struct ParserBitset {
+  using DefaultDispatch = Parser<R, W, std::bitset<N>, ProcessorsType>;
+  struct DefaultToSchemaTag {};
+  using DefaultSchemaTarget = std::bitset<N>;
+  static DefaultToSchemaTag to_schema(DefaultToSchemaTag);
+  using BitsetRepresentation = Representation;
   using Type = std::bitset<N>;
   using ReprParser = Parser<R, W, Representation, ProcessorsType>;
 
@@ -43,18 +51,9 @@ struct ParserBitset {
     }
   }
 
+  /// Defined out-of-line in `rfl/parsing/schema/make.hpp` (SIMP-80 / CP43-3).
   static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    if constexpr (std::is_same_v<Representation, std::string>) {
-      // Unlike $, the final assertion also rejects a trailing newline.
-      return schema::Type{schema::Type::Validated{
-          .type_ = Ref<schema::Type>::make(schema::Type::String{}),
-          .validation_ = schema::ValidationType{schema::ValidationType::Regex{
-              "^[01]{" + std::to_string(N) + "}(?![\\s\\S])"}}}};
-    } else {
-      return ReprParser::to_schema(_definitions);
-    }
-  }
+      std::map<std::string, schema::Type>* _definitions);
 };
 
 template <class R, class W, std::size_t N, class ProcessorsType>

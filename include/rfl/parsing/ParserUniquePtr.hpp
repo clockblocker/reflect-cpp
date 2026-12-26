@@ -1,7 +1,6 @@
 #ifndef RFL_PARSING_PARSER_UNIQUE_PTR_HPP_
 #define RFL_PARSING_PARSER_UNIQUE_PTR_HPP_
 
-#include <map>
 #include <memory>
 #include <type_traits>
 
@@ -15,7 +14,6 @@
 #include "../internal/has_default_val_v.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "schemaful/UniquePtrReader.hpp"
@@ -113,18 +111,6 @@ struct ParserUniquePtr {
     }
   }
 
-  /**
-   * @brief Generates the schema for the unique_ptr.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    using U = std::remove_cvref_t<T>;
-    return schema::Type{schema::Type::Optional{Ref<schema::Type>::make(
-        Parser<R, W, U, ProcessorsType>::to_schema(_definitions))}};
-  }
 };
 
 }  // namespace rfl::parsing

@@ -184,6 +184,8 @@ struct Reader {
     return std::nullopt;
   }
 
+  using IndependentMapValues = void;
+
   /// Reads native map entries without converting keys to field names.
   template <class MapReader>
   std::optional<Error> read_typed_map(
@@ -215,6 +217,11 @@ struct Reader {
       }
       const auto name = std::string_view(key.via.str.ptr, key.via.str.size);
       _object_reader.read(name, val);
+      if constexpr (requires { _object_reader.stopped(); }) {
+        if (_object_reader.stopped()) {
+          break;
+        }
+      }
     }
     return std::nullopt;
   }

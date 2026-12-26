@@ -5,11 +5,36 @@
 #include <type_traits>
 
 #include "../always_false.hpp"
+#include "../internal/StringLiteral.hpp"
+#include "../internal/always_inline.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "supports_attributes.hpp"
 #include "supports_comments.hpp"
 
 namespace rfl::parsing {
+
+/// Opt-in capability for format writers that pre-encode static wire keys
+/// locally at compile time (e.g. JSON quoted+escaped keys, MessagePack/CBOR
+/// length-prefixed binary keys). Format bytes stay local to the writer and
+/// never leak into shared reflection metadata.
+template <class W>
+concept HasPreparedKey = requires {
+  typename W::PreparedKeyType;
+} && requires(const typename W::PreparedKeyType& pk) {
+  { pk.valid() } -> std::convertible_to<bool>;
+};
+
+/// Opt-in capability for JSON writers that accept pre-validated raw JSON text
+/// directly without building an intermediate DOM.
+template <class W>
+concept HasRawJsonWriter = requires(const W& w, std::string_view raw,
+                                    typename W::OutputArrayType* arr,
+                                    typename W::OutputObjectType* obj,
+                                    std::string_view key) {
+  w.raw_json_as_root(raw);
+  w.add_raw_json_to_array(raw, arr);
+  w.add_raw_json_to_object(key, raw, obj);
+};
 
 template <class W>
 struct Parent {
@@ -34,11 +59,40 @@ struct Parent {
     T* map_;
   };
 
+  struct EmptyPreparedKey {
+    constexpr bool valid() const noexcept { return false; }
+  };
+
+  template <class WriterT, bool HasKey = HasPreparedKey<WriterT>>
+  struct PreparedKeyOf {
+    using type = EmptyPreparedKey;
+  };
+  template <class WriterT>
+  struct PreparedKeyOf<WriterT, true> {
+    using type = typename WriterT::PreparedKeyType;
+  };
+
+  using StoredPreparedKey = typename PreparedKeyOf<W>::type;
+
   struct Object {
     std::string_view name_;
     OutputObjectType* obj_;
     bool is_attribute_ = false;
-    Object as_attribute() const { return Object{name_, obj_, true}; }
+    [[no_unique_address]] StoredPreparedKey prepared_{};
+
+    Object as_attribute() const {
+      return Object{name_, obj_, true, prepared_};
+    }
+
+    template <internal::StringLiteral Name>
+    static Object from_static(OutputObjectType* obj) noexcept {
+      if constexpr (HasPreparedKey<W>) {
+        return Object{Name.string_view(), obj, false,
+                      W::template prepare_key<Name>()};
+      } else {
+        return Object{Name.string_view(), obj, false, {}};
+      }
+    }
   };
 
   // For schemaful formats only.
@@ -60,8 +114,9 @@ struct Parent {
    * @return The new array.
    */
   template <class ParentType>
-  static OutputArrayType add_array(const W& _w, const size_t _size,
-                                   const ParentType& _parent) {
+  RFL_ALWAYS_INLINE static OutputArrayType add_array(const W& _w,
+                                                     const size_t _size,
+                                                     const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
     if constexpr (std::is_same<Type, Array>()) {
       return _w.add_array_to_array(_size, _parent.arr_);
@@ -70,6 +125,24 @@ struct Parent {
       return _w.add_array_to_map_entry(_size, _parent.entry_);
 
     } else if constexpr (std::is_same<Type, Object>()) {
+      if constexpr (HasPreparedKey<W> &&
+                    requires {
+                      _w.add_array_to_object(_parent.name_, _parent.prepared_,
+                                             _size, _parent.obj_);
+                    }) {
+        if (_parent.prepared_.valid()) {
+          return _w.add_array_to_object(_parent.name_, _parent.prepared_, _size,
+                                        _parent.obj_);
+        }
+      } else if constexpr (HasPreparedKey<W> &&
+                           requires {
+                             _w.add_array_to_object(_parent.prepared_, _size,
+                                                    _parent.obj_);
+                           }) {
+        if (_parent.prepared_.valid()) {
+          return _w.add_array_to_object(_parent.prepared_, _size, _parent.obj_);
+        }
+      }
       return _w.add_array_to_object(_parent.name_, _size, _parent.obj_);
 
     } else if constexpr (std::is_same<Type, Root>()) {
@@ -189,8 +262,8 @@ struct Parent {
    * @return The new object.
    */
   template <class ParentType>
-  static OutputObjectType add_object(const W& _w, const size_t _size,
-                                     const ParentType& _parent) {
+  RFL_ALWAYS_INLINE static OutputObjectType add_object(
+      const W& _w, const size_t _size, const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
     if constexpr (std::is_same<Type, Array>()) {
       return _w.add_object_to_array(_size, _parent.arr_);
@@ -199,6 +272,25 @@ struct Parent {
       return _w.add_object_to_map_entry(_size, _parent.entry_);
 
     } else if constexpr (std::is_same<Type, Object>()) {
+      if constexpr (HasPreparedKey<W> &&
+                    requires {
+                      _w.add_object_to_object(_parent.name_, _parent.prepared_,
+                                              _size, _parent.obj_);
+                    }) {
+        if (_parent.prepared_.valid()) {
+          return _w.add_object_to_object(_parent.name_, _parent.prepared_,
+                                         _size, _parent.obj_);
+        }
+      } else if constexpr (HasPreparedKey<W> &&
+                           requires {
+                             _w.add_object_to_object(_parent.prepared_, _size,
+                                                     _parent.obj_);
+                           }) {
+        if (_parent.prepared_.valid()) {
+          return _w.add_object_to_object(_parent.prepared_, _size,
+                                         _parent.obj_);
+        }
+      }
       return _w.add_object_to_object(_parent.name_, _size, _parent.obj_);
 
     } else if constexpr (std::is_same<Type, Root>()) {
@@ -228,7 +320,8 @@ struct Parent {
    * @return The new null value.
    */
   template <class ParentType>
-  static OutputVarType add_null(const W& _w, const ParentType& _parent) {
+  RFL_ALWAYS_INLINE static OutputVarType add_null(const W& _w,
+                                                  const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
     if constexpr (std::is_same<Type, Array>()) {
       return _w.add_null_to_array(_parent.arr_);
@@ -241,6 +334,24 @@ struct Parent {
         return _w.add_null_to_object(_parent.name_, _parent.obj_,
                                      _parent.is_attribute_);
       } else {
+        if constexpr (HasPreparedKey<W> &&
+                      requires {
+                        _w.add_null_to_object(_parent.name_, _parent.prepared_,
+                                              _parent.obj_);
+                      }) {
+          if (_parent.prepared_.valid()) {
+            return _w.add_null_to_object(_parent.name_, _parent.prepared_,
+                                         _parent.obj_);
+          }
+        } else if constexpr (HasPreparedKey<W> &&
+                             requires {
+                               _w.add_null_to_object(_parent.prepared_,
+                                                     _parent.obj_);
+                             }) {
+          if (_parent.prepared_.valid()) {
+            return _w.add_null_to_object(_parent.prepared_, _parent.obj_);
+          }
+        }
         return _w.add_null_to_object(_parent.name_, _parent.obj_);
       }
 
@@ -308,8 +419,8 @@ struct Parent {
    * @return The new value.
    */
   template <class ParentType, class T>
-  static OutputVarType add_value(const W& _w, const T& _var,
-                                 const ParentType& _parent) {
+  RFL_ALWAYS_INLINE static OutputVarType add_value(const W& _w, const T& _var,
+                                                   const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
     if constexpr (std::is_same<Type, Array>()) {
       return _w.add_value_to_array(_var, _parent.arr_);
@@ -322,6 +433,25 @@ struct Parent {
         return _w.add_value_to_object(_parent.name_, _var, _parent.obj_,
                                       _parent.is_attribute_);
       } else {
+        if constexpr (HasPreparedKey<W> &&
+                      requires {
+                        _w.add_value_to_object(_parent.name_, _parent.prepared_,
+                                               _var, _parent.obj_);
+                      }) {
+          if (_parent.prepared_.valid()) {
+            return _w.add_value_to_object(_parent.name_, _parent.prepared_,
+                                          _var, _parent.obj_);
+          }
+        } else if constexpr (HasPreparedKey<W> &&
+                             requires {
+                               _w.add_value_to_object(_parent.prepared_, _var,
+                                                      _parent.obj_);
+                             }) {
+          if (_parent.prepared_.valid()) {
+            return _w.add_value_to_object(_parent.prepared_, _var,
+                                          _parent.obj_);
+          }
+        }
         return _w.add_value_to_object(_parent.name_, _var, _parent.obj_);
       }
 
@@ -338,6 +468,44 @@ struct Parent {
         static_assert(always_false_v<Type>, "Unsupported option.");
       }
 
+    } else {
+      static_assert(always_false_v<Type>, "Unsupported option.");
+    }
+  }
+
+  /// Emits a pre-validated raw JSON slice directly into a supporting writer,
+  /// preserving compiled `PreparedKeyType` fast paths on objects.
+  template <class ParentType>
+    requires HasRawJsonWriter<W>
+  RFL_ALWAYS_INLINE static OutputVarType add_raw_json(
+      const W& _w, const std::string_view _raw, const ParentType& _parent) {
+    using Type = std::remove_cvref_t<ParentType>;
+    if constexpr (std::is_same_v<Type, Array>) {
+      return _w.add_raw_json_to_array(_raw, _parent.arr_);
+    } else if constexpr (std::is_same_v<Type, Object>) {
+      if constexpr (HasPreparedKey<W> &&
+                    requires {
+                      _w.add_raw_json_to_object(_parent.name_,
+                                                _parent.prepared_, _raw,
+                                                _parent.obj_);
+                    }) {
+        if (_parent.prepared_.valid()) {
+          return _w.add_raw_json_to_object(_parent.name_, _parent.prepared_,
+                                           _raw, _parent.obj_);
+        }
+      } else if constexpr (HasPreparedKey<W> &&
+                           requires {
+                             _w.add_raw_json_to_object(_parent.prepared_, _raw,
+                                                       _parent.obj_);
+                           }) {
+        if (_parent.prepared_.valid()) {
+          return _w.add_raw_json_to_object(_parent.prepared_, _raw,
+                                           _parent.obj_);
+        }
+      }
+      return _w.add_raw_json_to_object(_parent.name_, _raw, _parent.obj_);
+    } else if constexpr (std::is_same_v<Type, Root>) {
+      return _w.raw_json_as_root(_raw);
     } else {
       static_assert(always_false_v<Type>, "Unsupported option.");
     }

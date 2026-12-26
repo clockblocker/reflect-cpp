@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "../Generic.hpp"
@@ -51,11 +52,11 @@ struct RFL_API Writer {
   /// Creates a primitive value as the root element.
   /// @tparam T The type of the value (string, bool, number)
   /// @param _var The value to store
-  /// @return A Generic value wrapping the primitive
+  /// @return Unused `Generic::Null` sentinel; retrieve the serialized tree via `root()`.
   template <class T>
   OutputVarType value_as_root(const T& _var) const noexcept {
     root_ = to_generic(_var);
-    return root_;
+    return OutputVarType(Generic::Null);
   }
 
   /// Adds a nested array to an existing array.
@@ -90,21 +91,23 @@ struct RFL_API Writer {
       const std::string_view& _name, const size_t _size,
       OutputObjectType* _parent) const noexcept;
 
+  /// Appends a primitive value to an array.
+  /// @return Unused `Generic::Null` sentinel; retrieve the serialized tree via `root()`.
   template <class T>
   OutputVarType add_value_to_array(const T& _var,
                                    OutputArrayType* _parent) const noexcept {
-    const auto g = to_generic(_var);
-    _parent->val_->push_back(g);
-    return g;
+    _parent->val_->emplace_back(to_generic(_var));
+    return OutputVarType(Generic::Null);
   }
 
+  /// Inserts a primitive value into an object field.
+  /// @return Unused `Generic::Null` sentinel; retrieve the serialized tree via `root()`.
   template <class T>
   OutputVarType add_value_to_object(const std::string_view& _name,
                                     const T& _var,
                                     OutputObjectType* _parent) const noexcept {
-    const auto g = to_generic(_var);
-    _parent->val_->insert(_name, g);
-    return g;
+    _parent->val_->insert(_name, to_generic(_var));
+    return OutputVarType(Generic::Null);
   }
 
   /// Adds a null value to an array.

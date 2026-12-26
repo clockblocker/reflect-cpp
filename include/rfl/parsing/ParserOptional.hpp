@@ -1,16 +1,15 @@
 #ifndef RFL_PARSING_PARSER_OPTIONAL_HPP_
 #define RFL_PARSING_PARSER_OPTIONAL_HPP_
 
-#include <map>
 #include <optional>
 #include <type_traits>
 
 #include "../Ref.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/always_inline.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "schemaful/OptionalReader.hpp"
@@ -70,7 +69,8 @@ struct ParserOptional {
    * @param _parent The parent object.
    */
   template <class P>
-  static void write(const W& _w, const std::optional<T>& _o, const P& _parent) {
+  static RFL_ALWAYS_INLINE void write(const W& _w, const std::optional<T>& _o,
+                                      const P& _parent) {
     if constexpr (schemaful::IsSchemafulWriter<W>) {
       auto u = ParentType::add_union(_w, _parent);
       using UnionType = typename ParentType::template Union<decltype(u)>;
@@ -91,18 +91,6 @@ struct ParserOptional {
     }
   }
 
-  /**
-   * @brief Generates the schema for the optional value.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    using U = std::remove_cvref_t<T>;
-    return schema::Type{schema::Type::Optional{Ref<schema::Type>::make(
-        Parser<R, W, U, ProcessorsType>::to_schema(_definitions))}};
-  }
 };
 
 }  // namespace rfl::parsing

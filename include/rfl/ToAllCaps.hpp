@@ -9,6 +9,7 @@ namespace rfl {
 
 struct ToAllCaps {
  public:
+  static constexpr bool preserves_bindings = true;
   /// Replaces all instances of field names with all uppercase letters.
   /// A named tuple is a tuple-like structure where each element has a name/key.
   /// @tparam StructType The type of the struct being processed

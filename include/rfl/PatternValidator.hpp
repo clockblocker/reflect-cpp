@@ -2,6 +2,7 @@
 #define RFL_PATTERNVALIDATOR_HPP_
 
 #include <string>
+#include <string_view>
 #include <utility>
 
 #if __has_include(<ctre.hpp>)
@@ -25,14 +26,21 @@ template <internal::StringLiteral _regex, internal::StringLiteral _name>
 struct PatternValidator {
   using Name = Literal<_name>;
   using Regex = Literal<_regex>;
+  static constexpr std::string_view pattern = _regex.string_view();
+  static constexpr std::string_view name = _name.string_view();
+
+  /// Zero-Result fast predicate checking whether `_str` matches the pattern.
+  static constexpr bool is_valid(const std::string_view _str) noexcept {
+    return static_cast<bool>(ctre::match<ctll::fixed_string<_regex.length>{
+        ctll::construct_from_pointer, _regex.arr_.data()}>(_str));
+  }
 
   /// Validates that a string matches the regex pattern.
   /// @param _str The string to validate
   /// @return Result containing the string if it matches, or an error if it doesn't
   static Result<std::string> validate(std::string _str) noexcept {
-    if (ctre::match<ctll::fixed_string<_regex.length>{
-            ctll::construct_from_pointer, _regex.arr_.data()}>(_str)) {
-      return std::move(_str);
+    if (is_valid(_str)) {
+      return _str;
     } else {
       return error("String '" + _str + "' did not match format '" +
                    _name.str() + "': '" + _regex.str() + "'.");

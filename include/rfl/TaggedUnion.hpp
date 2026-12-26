@@ -28,7 +28,8 @@ struct TaggedUnion {
 
   /// Constructs from a variant (move).
   /// @param _variant The variant to wrap (will be moved)
-  TaggedUnion(VariantType&& _variant) noexcept
+  TaggedUnion(VariantType&& _variant) noexcept(
+      std::is_nothrow_move_constructible_v<VariantType>)
       : variant_(std::move(_variant)) {}
 
   /// Copy constructor.
@@ -38,8 +39,7 @@ struct TaggedUnion {
 
   /// Move constructor.
   /// @param _tagged_union The tagged union to move from
-  TaggedUnion(TaggedUnion<_discriminator, Ts...>&& _tagged_union) noexcept =
-      default;
+  TaggedUnion(TaggedUnion<_discriminator, Ts...>&& _tagged_union) = default;
 
   /// Constructs from any type convertible to the underlying variant (copy).
   /// @tparam T The type to convert from
@@ -53,7 +53,9 @@ struct TaggedUnion {
   /// @param _t The value to convert and wrap (will be moved)
   template <class T>
     requires std::is_convertible_v<T, VariantType>
-  TaggedUnion(T&& _t) noexcept : variant_(std::forward<T>(_t)) {}
+  TaggedUnion(T&& _t) noexcept(
+      std::is_nothrow_constructible_v<VariantType, T&&>)
+      : variant_(std::forward<T>(_t)) {}
 
   /// Destructor.
   ~TaggedUnion() = default;
@@ -160,6 +162,11 @@ using possible_tags_t = typename PossibleTags<T>::Type;
 template <internal::StringLiteral _discriminator, class... Ts>
 bool operator==(const TaggedUnion<_discriminator, Ts...>& lhs,
                 const TaggedUnion<_discriminator, Ts...>& rhs) {
+  if (lhs.variant().valueless_by_exception() ||
+      rhs.variant().valueless_by_exception()) {
+    return lhs.variant().valueless_by_exception() &&
+           rhs.variant().valueless_by_exception();
+  }
   return (lhs.variant().index() == rhs.variant().index()) &&
          lhs.variant().visit([&rhs](const auto& l) {
            return rhs.variant().visit([&l](const auto& r) -> bool {

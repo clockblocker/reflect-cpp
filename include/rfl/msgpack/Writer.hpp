@@ -3,6 +3,8 @@
 
 #include <msgpack.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -16,6 +18,8 @@ namespace rfl::msgpack {
 
 class RFL_API Writer {
  public:
+  static constexpr bool requires_exact_object_size = true;
+
   struct MsgpackOutputArray {};
 
   struct MsgpackOutputObject {};

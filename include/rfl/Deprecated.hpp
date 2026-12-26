@@ -36,7 +36,9 @@ struct Deprecated {
   using ReflectionType = Type;
 
   /// Default constructor.
-  Deprecated() : value_(Type()) {}
+  Deprecated()
+    requires std::is_default_constructible_v<Type>
+      : value_(Type()) {}
 
   /// Constructs from a const reference to the value.
   /// @param _value The value to store
@@ -44,11 +46,12 @@ struct Deprecated {
 
   /// Constructs from an rvalue reference to the value.
   /// @param _value The value to store (will be moved)
-  Deprecated(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Deprecated(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// Move constructor.
   /// @param _field The Deprecated to move from
-  Deprecated(Deprecated&& _field) noexcept = default;
+  Deprecated(Deprecated&& _field) = default;
 
   /// Copy constructor.
   /// @param _field The Deprecated to copy from
@@ -82,7 +85,8 @@ struct Deprecated {
   /// @param _value The value to convert and store (will be moved)
   template <class U, typename std::enable_if<std::is_convertible_v<U, Type>,
                                              bool>::type = true>
-  Deprecated(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Deprecated(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
   /// Assigns the underlying object to its default value using the Default sentinel.
   /// @tparam U The type (must be default constructible)
@@ -133,7 +137,8 @@ struct Deprecated {
   /// Assigns a new value (move version).
   /// @param _value The value to assign (will be moved)
   /// @return Reference to this Deprecated
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }

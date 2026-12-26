@@ -1,13 +1,11 @@
 #ifndef RFL_PARSING_PARSER_VECTORSRING_HPP_
 #define RFL_PARSING_PARSER_VECTORSRING_HPP_
 
-#include <map>
 
 #include "../Result.hpp"
 #include "../Vectorstring.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -51,15 +49,6 @@ struct ParserVectorstring {
     ParentType::add_value(_w, _b, _parent);
   }
 
-  /**
-   * @brief Generates the schema for the Vectorstring.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(std::map<std::string, schema::Type>*) {
-    return schema::Type{schema::Type::Vectorstring{}};
-  }
 };
 
 }  // namespace rfl::parsing

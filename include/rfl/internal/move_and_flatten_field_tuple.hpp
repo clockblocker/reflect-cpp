@@ -15,7 +15,7 @@ auto move_and_flatten_field_tuple(FieldTuple&& _t) {
     using T = tuple_element_t<_i, std::remove_cvref_t<FieldTuple>>;
     if constexpr (is_flatten_field_v<T>) {
       return move_and_flatten_field_tuple(
-          move_to_field_tuple(std::move(rfl::get<_i>(_t).value_)));
+          move_to_field_tuple(std::move(unwrap_flatten_ref(rfl::get<_i>(_t)))));
     } else {
       return rfl::make_tuple(std::move(rfl::get<_i>(_t)));
     }

@@ -2,13 +2,11 @@
 #define RFL_PARSING_PARSER_FILEPATH_HPP_
 
 #include <filesystem>
-#include <map>
 #include <string>
 #include <type_traits>
 
 #include "../Result.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -66,15 +64,6 @@ struct ParserFilepath {
         _parent);
   }
 
-  /**
-   * @brief Generates the schema for std::filesystem::path.
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type for std::filesystem::path.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, std::string, ProcessorsType>::to_schema(_definitions);
-  }
 };
 
 }  // namespace rfl::parsing

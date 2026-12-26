@@ -35,11 +35,12 @@ struct Short {
 
   /// @brief Constructs the Short wrapper by moving the underlying value.
   /// @param _value The value to move into the underlying field.
-  Short(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Short(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// @brief Move constructor.
   /// @param _field The Short field to move from.
-  Short(Short<_name, T>&& _field) noexcept = default;
+  Short(Short<_name, T>&& _field) = default;
 
   /// @brief Copy constructor.
   /// @param _field The Short field to copy from.
@@ -70,7 +71,8 @@ struct Short {
   /// @param _value The value to move.
   template <class U>
     requires std::is_convertible_v<U, Type>
-  Short(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Short(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
   /// @brief Constructs the underlying object to its default value using Default
   /// tag.
@@ -127,7 +129,8 @@ struct Short {
   /// @brief Move-assigns a new value to the underlying object.
   /// @param _value The value to move.
   /// @return Reference to this Short.
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }

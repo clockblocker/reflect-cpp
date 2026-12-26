@@ -2,234 +2,111 @@
 #define RFL_PARSING_VIEWREADER_HPP_
 
 #include <array>
-#include <cstddef>
-#include <new>
-#include <string>
-#include <string_view>
-#include <type_traits>
+#include <cstdint>
 #include <utility>
+#include <variant>
 
-#include "../Tuple.hpp"
-#include "../internal/always_inline.hpp"
-#include "../internal/is_array.hpp"
-#include "../internal/no_extra_fields_v.hpp"
-#include "FieldErrors.hpp"
-#include "Parser_base.hpp"
-#include "cold_errors.hpp"
-#include "schemaful/IsSchemafulReader.hpp"
-#include "wrap_error.hpp"
+#include "FieldStorage.hpp"
+#include "call_destructors_where_necessary.hpp"
 
 namespace rfl::parsing {
 
-template <class R, class W, class _ViewType, class ProcessorsType>
-class ViewReader {
- public:
-  using InputVarType = typename R::InputVarType;
-  using ViewType = _ViewType;
+// Bind existing flattened views, C arrays and backends with processor-specific
+// projections to the same selection, duplicate and finalization operations.
+template <class R, class W, class P, bool All, bool IgnoreEmpty,
+          bool Positional, Storage Mode, class Owner = void,
+          bool FromRecord = false, class View, size_t... I>
+auto read_view_fields(const R& reader, const typename R::InputVarType& input,
+                      View& view, std::index_sequence<I...>) {
+  using Executor = RecordReader<R, P>;
+  static constexpr size_t n = sizeof...(I);
+  using IndexTraits = wire::detail::NamedTupleIndexTraits<View>;
+  static constexpr bool has_extra = (IndexTraits::kExtraIndex < n);
+  // Processors can insert a live value (e.g. AddStructName) among
+  // pointers to destination members. Never placement-construct over it.
+  constexpr auto describe = []<std::size_t Idx>() {
+    using F = tuple_element_t<Idx, typename View::Fields>;
+    using M = typename F::Type;
+    using Binding = FieldStorage<R, W, P, std::remove_pointer_t<M>,
+                                 std::is_pointer_v<M> ? Mode : Storage::live>;
+    constexpr bool skip = wire::skip_input_at<Owner, View, Idx, P>();
+    return Binding::template describe<All, IgnoreEmpty, FromRecord, skip>(
+        F::name());
+  };
+  static constexpr std::array<typename Executor::Field, n> fields{
+      describe.template operator()<I>()...};
+  static constexpr auto masks = make_record_masks(fields);
+  static constexpr bool has_active_extra =
+      has_extra && fields[IndexTraits::kExtraIndex].extra;
+  static_assert(!(Positional && has_active_extra),
+                "Positional records cannot capture extra fields.");
+  const internal::StaticIndexView* index_view =
+      record_index_view<Positional, IndexTraits::kExtraIndex, fields>();
 
-  static constexpr size_t size_ = ViewType::size();
-
-  /**
-   * @brief Constructor.
-   *
-   * @param _r The reader to use.
-   * @param _view The view to read into.
-   * @param _found A boolean array indicating which fields have been found.
-   * @param _set A boolean array indicating which fields have been successfully
-   * set.
-   * @param _errors The field error collector.
-   */
-  ViewReader(const R* _r, ViewType* _view, std::array<bool, size_>* _found,
-             std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors)
-      : r_(_r), view_(_view), found_(_found), set_(_set), errors_(_errors) {}
-
-  ~ViewReader() = default;
-
-  /**
-   * @brief Reads a single field into the view.
-   *
-   * @param _name The name of the field.
-   * @param _var The input variable to read from.
-   */
-  void read(const std::string_view& _name, const InputVarType& _var) const {
-    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
-    assign_to_matching_field(*r_, _name, _var, view_, errors_, found_, set_,
-                             std::make_integer_sequence<int, size_>());
-  }
-
-  /**
-   * @brief Reads a single field into the view.
-   *
-   * @param _index The index of the field.
-   * @param _var The input variable to read from.
-   */
-  void read(const int _index, const InputVarType& _var) const {
-    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
-    assign_to_matching_field(*r_, _index, _var, view_, errors_, found_, set_,
-                             std::make_integer_sequence<int, size_>());
-  }
-
-  // Positional readers already know the field at compile time.
-  template <int i>
-  void read(std::integral_constant<int, i>, const InputVarType& _var) const {
-    if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
-    assign_to_matching_field(*r_, i, _var, view_, errors_, found_, set_,
-                             std::integer_sequence<int, i>());
-  }
-
-  /**
-   * @brief Returns the size of the view.
-   *
-   * @return The size of the view.
-   */
-  static constexpr size_t size() { return size_; }
-
- private:
-  template <int i, class FieldType>
-  static bool is_matching(const int _current_index) {
-    return _current_index == i;
-  }
-
-  template <int i, class FieldType>
-  static bool is_matching(const std::string_view& _current_name) {
-    return _current_name == FieldType::name();
-  }
-
-  template <int i>
-    requires(i == ViewType::pos_extra_fields())
-  static RFL_ALWAYS_INLINE void assign_if_field_matches(
-      const R&, const auto, const auto&, auto*, auto*, auto*, auto*, bool*) {}
-
-  template <int i>
-    requires(i != ViewType::pos_extra_fields())
-  static RFL_ALWAYS_INLINE void assign_if_field_matches(
-      const R& _r, const auto _current_name_or_index, const auto& _var,
-      auto* _view, auto* _errors, auto* _found, auto* _set,
-      bool* _already_assigned) {
-    using FieldType = tuple_element_t<i, typename ViewType::Fields>;
-    using OriginalType = typename FieldType::Type;
-    using T =
-        std::remove_cvref_t<std::remove_pointer_t<typename FieldType::Type>>;
-    if (!(*_already_assigned) && !std::get<i>(*_found) &&
-        is_matching<i, FieldType>(_current_name_or_index)) {
-      std::get<i>(*_found) = true;
-      *_already_assigned = true;
-      auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
-      if (!res) [[unlikely]] {
-        constexpr auto name = FieldType::name();
-        // Reserve lazily to avoid error-vector reallocations while keeping
-        // successful reads allocation-free.
-        _errors->reserve(size_);
-        _errors->emplace_back(wrap_field_error(name, std::move(res).error()));
-        return;
-      }
-      if constexpr (std::is_pointer_v<OriginalType>) {
-        move_to(rfl::get<i>(*_view), &(*res));
-      } else {
-        rfl::get<i>(*_view) = std::move(*res);
-      }
-      std::get<i>(*_set) = true;
-    }
-  }
-
-  template <int _pos>
-  static void assign_to_extra_fields(const R& _r,
-                                     const std::string_view& _current_name,
-                                     const auto& _var, auto* _view,
-                                     auto* _errors, auto* _found, auto* _set) {
-    auto* extra_fields = _view->template get<_pos>();
-    using ExtraFieldsType =
-        std::remove_cvref_t<std::remove_pointer_t<decltype(extra_fields)>>;
-    using T = std::remove_cvref_t<
-        std::remove_pointer_t<typename ExtraFieldsType::Type>>;
-    if (!std::get<_pos>(*_set)) {
-      ::new (extra_fields) ExtraFieldsType();
-      std::get<_pos>(*_set) = true;
-      std::get<_pos>(*_found) = true;
-    }
-    auto res = Parser<R, W, T, ProcessorsType>::read(_r, _var);
-    if (!res) [[unlikely]] {
-      _errors->emplace_back(
-          wrap_field_error(_current_name, std::move(res).error()));
-      return;
-    }
-    extra_fields->emplace(std::string(_current_name), std::move(*res));
-  }
-
-  template <int... is>
-  static void assign_to_matching_field(const R& _r,
-                                       const auto _current_name_or_index,
-                                       const auto& _var, auto* _view,
-                                       auto* _errors, auto* _found, auto* _set,
-                                       std::integer_sequence<int, is...>) {
-    bool already_assigned = false;
-
-    (assign_if_field_matches<is>(_r, _current_name_or_index, _var, _view,
-                                 _errors, _found, _set, &already_assigned),
-     ...);
-
-    if constexpr (ViewType::pos_extra_fields() != -1) {
-      static_assert(!schemaful::IsSchemafulReader<R>,
-                    "rfl::ExtraFields are not supported for schemaful formats, "
-                    "because schemaful formats cannot have extra fields.");
-      constexpr int pos = ViewType::pos_extra_fields();
-      if (!already_assigned) {
-        assign_to_extra_fields<pos>(_r, _current_name_or_index, _var, _view,
-                                    _errors, _found, _set);
-      }
-    } else if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
-      static_assert(
-          !schemaful::IsSchemafulReader<R>,
-          "Passing rfl::NoExtraFields to a schemaful format does not make "
-          "sense, because schemaful formats cannot have extra fields.");
-      if (!already_assigned) {
-        if constexpr (std::is_integral_v<decltype(_current_name_or_index)>) {
-          _errors->emplace_back(make_unused_index_error(_current_name_or_index));
-        } else {
-          _errors->emplace_back(make_unused_field_error(_current_name_or_index));
+  const auto bind = []<class M>(M& member) -> void* {
+    if constexpr (std::is_pointer_v<M>)
+      return const_cast<void*>(static_cast<const void*>(member));
+    else
+      return std::addressof(member);
+  };
+  std::array<void*, n> targets{bind(rfl::get<I>(view))...};
+  std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
+  std::array<std::uint64_t, kRecordMaskWords<n>> written{};
+  // Guard partial raw-storage constructions if read_record throws before
+  // returning `set` to the caller.
+  bool handed_off = false;
+  struct RawUnwindGuard {
+    bool& handed_off;
+    const std::array<std::uint64_t, kRecordMaskWords<n>>& written;
+    View& view;
+    ~RawUnwindGuard() {
+      if constexpr (Mode == Storage::raw) {
+        if (!handed_off) {
+          std::array<bool, n> set{
+              ((written[I >> 6] & (std::uint64_t{1} << (I & 63U))) != 0U)...};
+          call_destructors_where_necessary(set, &view);
         }
       }
     }
+  } unwind_guard{handed_off, written, view};
+
+  std::conditional_t<has_active_extra, ExtraKeyTracker, std::monostate>
+      extras_storage{};
+  void* extras_ptr = nullptr;
+  bool (*remember_extra)(void*, std::string_view) = nullptr;
+  if constexpr (has_active_extra) {
+    extras_ptr = &extras_storage;
+    remember_extra = &ExtraKeyTracker::remember;
   }
 
-  template <class Target, class Source>
-  static void move_to(Target* _t, Source* _s) {
-    if constexpr (std::is_const_v<Target>) {
-      return move_to(const_cast<std::remove_const_t<Target>*>(_t), _s);
-    } else if constexpr (!rfl::internal::is_array_v<Source> &&
-                         !std::is_array_v<Target>) {
-      ::new (_t) Target(std::move(*_s));
-    } else if constexpr (rfl::internal::is_array_v<Source>) {
-      static_assert(std::is_array_v<Target>,
-                    "Expected target to be a c-array.");
-      for (size_t i = 0; i < _s->arr_.size(); ++i) {
-        move_to(&((*_t)[i]), &(_s->arr_[i]));
-      }
+  // For Storage::live with active ExtraFields, stash any default-initialized
+  // presets before read_record so incoming keys insert in O(1) without
+  // rescanning, then merge presets back via the shared O(P + M) helper.
+  if constexpr (Mode == Storage::live && has_active_extra) {
+    auto& live_extra =
+        internal::unwrap_field_value(rfl::get<IndexTraits::kExtraIndex>(view));
+    auto preset_extra = std::move(live_extra);
+    live_extra.clear();
+    auto err = read_record<Positional, R, P>(
+        reader, input, fields, masks, targets, seen, written, index_view,
+        IndexTraits::kExtraIndex, extras_ptr, remember_extra);
+    if (!err) {
+      merge_extra_fields_presets(preset_extra, live_extra);
+    }
+    return err;
+  } else {
+    auto err = read_record<Positional, R, P>(
+        reader, input, fields, masks, targets, seen, written, index_view,
+        IndexTraits::kExtraIndex, extras_ptr, remember_extra);
+    if constexpr (Mode == Storage::live) {
+      return err;
     } else {
-      for (size_t i = 0; i < _s->size(); ++i) {
-        move_to(&((*_t)[i]), &((*_s)[i]));
-      }
+      std::array<bool, n> set{
+          ((written[I >> 6] & (std::uint64_t{1} << (I & 63U))) != 0U)...};
+      handed_off = true;
+      return std::make_pair(set, std::move(err));
     }
   }
-
- private:
-  /// The underlying reader.
-  const R* r_;
-
-  /// The underlying view.
-  ViewType* view_;
-
-  /// Indicates that a certain field has been found.
-  std::array<bool, size_>* found_;
-
-  /// Indicates that a certain field has been successfully set - necessary,
-  /// because we have to trigger the destructors manually.
-  std::array<bool, size_>* set_;
-
-  /// Stores field errors according to the selected processor policy.
-  FieldErrors<ProcessorsType>* errors_;
-};
-
+}
 }  // namespace rfl::parsing
-
 #endif

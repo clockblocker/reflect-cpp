@@ -1,6 +1,7 @@
 #ifndef RFL_LITERAL_HPP_
 #define RFL_LITERAL_HPP_
 
+#include <array>
 #include <compare>
 #include <cstdint>
 #include <functional>
@@ -13,6 +14,7 @@
 
 #include "Result.hpp"
 #include "Tuple.hpp"
+#include "internal/NameIndex.hpp"
 #include "internal/StringLiteral.hpp"
 #include "internal/find_index.hpp"
 #include "internal/no_duplicate_field_names.hpp"
@@ -108,10 +110,8 @@ class Literal {
   /// Determines whether the literal contains the string (runtime check).
   /// @param _str The string to check for
   /// @return true if the string is one of the allowed values, false otherwise
-  static bool contains(const std::string& _str) {
-    bool found = false;
-    has_value(_str, &found);
-    return found;
+  static bool contains(const std::string_view _str) noexcept {
+    return Index::contains(_str);
   }
 
   /// Determines whether the literal contains the string at compile time.
@@ -160,7 +160,7 @@ class Literal {
   /// @param _str The string to convert to a Literal
   /// @return Result containing the Literal or an error if the string is not
   /// recognized
-  static Result<Literal> from_string(const std::string& _str) {
+  static Result<Literal> from_string(const std::string_view _str) {
     const auto to_literal = [](const auto& _v) {
       return Literal<fields_...>(_v);
     };
@@ -179,11 +179,18 @@ class Literal {
     return tuple_element_t<0, FieldsType>::name_.string_view();
   }
 
+  /// Returns the string_view of the current literal value without allocating.
+  constexpr std::string_view string_view() const noexcept {
+    if constexpr (sizeof...(fields_) == 0) {
+      return {};
+    } else {
+      return kNames[value_];
+    }
+  }
+
   /// Returns all possible values of the literal as a std::vector<std::string>.
   /// @return A vector containing all allowed string values
-  static std::vector<std::string> names() {
-    return allowed_strings_vec(std::make_integer_sequence<int, num_fields_>());
-  }
+  static std::vector<std::string> names() { return allowed_strings_vec(); }
 
   /// Helper function to retrieve a name at compile time.
   /// @tparam _value The index of the value to retrieve
@@ -229,8 +236,8 @@ class Literal {
   /// @param _l2 The other literal to compare with
   /// @return The ordering relationship between the string values
   template <internal::StringLiteral... _fields>
-  inline auto operator<=>(const Literal<_fields...>& _l2) const {
-    return name() <=> _l2.name();
+  inline constexpr auto operator<=>(const Literal<_fields...>& _l2) const {
+    return compare_sv(string_view(), _l2.string_view());
   }
 
   /// Three-way comparison operator for strings.
@@ -238,18 +245,7 @@ class Literal {
   /// @return The ordering relationship between the literal's value and the
   /// string
   inline auto operator<=>(const std::string& _str) const {
-#if __cpp_lib_three_way_comparison >= 201907L
-    return name() <=> _str;
-#else
-    auto const& const_name = name();
-    if (const_name < _str) {
-      return std::strong_ordering::less;
-    }
-    if (const_name == _str) {
-      return std::strong_ordering::equal;
-    }
-    return std::strong_ordering::greater;
-#endif
+    return compare_sv(string_view(), _str);
   }
 
   /// Three-way comparison operator for const char*.
@@ -258,18 +254,7 @@ class Literal {
   /// @return The ordering relationship between the literal's value and the
   /// string
   inline auto operator<=>(const char* _str) const {
-#if __cpp_lib_three_way_comparison >= 201907L
-    return name() <=> _str;
-#else
-    auto const& const_name = name();
-    if (const_name < _str) {
-      return std::strong_ordering::less;
-    }
-    if (const_name == _str) {
-      return std::strong_ordering::equal;
-    }
-    return std::strong_ordering::greater;
-#endif
+    return compare_sv(string_view(), _str);
   }
 
   /// Equality operator - works with Literals, strings, and other comparable
@@ -296,9 +281,7 @@ class Literal {
 
   /// Alias for .names() - returns all possible string values.
   /// @return A vector containing all allowed string values
-  static std::vector<std::string> strings() {
-    return allowed_strings_vec(std::make_integer_sequence<int, num_fields_>());
-  }
+  static std::vector<std::string> strings() { return allowed_strings_vec(); }
 
   /// Returns the value actually contained in the Literal (the internal index).
   /// @return The index representing the current value
@@ -315,56 +298,77 @@ class Literal {
     return value;
   }
 
+  static constexpr std::array<std::string_view, sizeof...(fields_)> kNames{
+      fields_.string_view()...};
+
  private:
+  struct NameProvider {
+    static constexpr std::size_t kEntryCount = sizeof...(fields_);
+    static constexpr std::array<internal::NameEntry, kEntryCount> kEntries =
+        []() consteval {
+          std::array<internal::NameEntry, kEntryCount> out{};
+          for (std::size_t i = 0; i < kEntryCount; ++i) {
+            out[i] =
+                internal::NameEntry{kNames[i], static_cast<std::uint32_t>(i)};
+          }
+          return out;
+        }();
+  };
+
+ public:
+  template <std::size_t LinearThreshold = 5U>
+  using NameLookup = internal::NameIndex<NameProvider, LinearThreshold>;
+
+ private:
+  using Index = NameLookup<5U>;
+
   /// Only the static methods are allowed to access this constructor.
   /// @param _value The internal value index
   Literal(const ValueType _value) : value_(_value) {}
 
+  static constexpr std::strong_ordering compare_sv(
+      const std::string_view _lhs, const std::string_view _rhs) noexcept {
+#if __cpp_lib_three_way_comparison >= 201907L
+    return _lhs <=> _rhs;
+#else
+    if (_lhs < _rhs) {
+      return std::strong_ordering::less;
+    }
+    if (_lhs == _rhs) {
+      return std::strong_ordering::equal;
+    }
+    return std::strong_ordering::greater;
+#endif
+  }
+
   /// Returns all of the allowed fields.
   static std::string allowed_strings() {
-    const auto vec =
-        allowed_strings_vec(std::make_integer_sequence<int, num_fields_>());
     std::string str;
-    for (size_t i = 0; i < vec.size(); ++i) {
-      const auto head = "'" + vec[i] + "'";
-      str += i == 0 ? head : (", " + head);
+    for (std::size_t i = 0; i < kNames.size(); ++i) {
+      if (i != 0) str += ", ";
+      str += '\'';
+      str += kNames[i];
+      str += '\'';
     }
     return str;
   }
 
   /// Returns all of the allowed fields.
-  template <int... _is>
-  static std::vector<std::string> allowed_strings_vec(
-      std::integer_sequence<int, _is...>) {
+  static std::vector<std::string> allowed_strings_vec() {
     std::vector<std::string> values;
-    (allowed_strings_vec_add_one<_is>(&values), ...);
+    values.reserve(kNames.size());
+    for (const auto sv : kNames) {
+      values.emplace_back(sv);
+    }
     return values;
   }
 
-  template <int _i>
-  static void allowed_strings_vec_add_one(std::vector<std::string>* _values) {
-    using FieldType = tuple_element_t<_i, FieldsType>;
-    _values->emplace_back(FieldType::name_.str());
-  }
-
-  /// Finds the correct index associated with
-  /// the string at run time.
+  /// Finds the string associated with the current index in O(1).
   std::string find_name() const {
-    return find_name_set_str(std::make_integer_sequence<int, num_fields_>());
-  }
-
-  template <int... _is>
-  std::string find_name_set_str(std::integer_sequence<int, _is...>) const {
-    std::string name;
-    (find_name_set_if_matches<_is>(&name), ...);
-    return name;
-  }
-
-  template <int _i>
-  void find_name_set_if_matches(std::string* _name) const {
-    if (_i == value_) {
-      using FieldType = tuple_element_t<_i, FieldsType>;
-      *_name = FieldType::name_.str();
+    if constexpr (sizeof...(fields_) == 0) {
+      return {};
+    } else {
+      return std::string(kNames[value_]);
     }
   }
 
@@ -376,35 +380,15 @@ class Literal {
   }
 
   /// Finds the correct value associated with
-  /// the string at run time.
-  static Result<int> find_value(const std::string& _str) {
-    bool found = false;
-    const auto idx = find_value_set_idx(
-        _str, &found, std::make_integer_sequence<int, num_fields_>());
-    if (!found) {
+  /// the string at run time using the shared NameIndex.
+  static Result<ValueType> find_value(const std::string_view _str) {
+    const std::uint32_t idx = Index::find(_str);
+    if (idx == Index::kNotFound) {
       return error(
-          "Literal does not support string '" + _str +
+          "Literal does not support string '" + std::string(_str) +
           "'. The following strings are supported: " + allowed_strings() + ".");
     }
-    return idx;
-  }
-
-  template <int... _is>
-  static int find_value_set_idx(const std::string& _str, bool* _found,
-                                std::integer_sequence<int, _is...>) {
-    int idx = 0;
-    (find_value_set_if_matches<_is>(_str, _found, &idx), ...);
-    return idx;
-  }
-
-  template <int _i>
-  static void find_value_set_if_matches(const std::string& _str, bool* _found,
-                                        int* _idx) {
-    using FieldType = tuple_element_t<_i, FieldsType>;
-    if (!*_found && FieldType::name_.string_view() == _str) {
-      *_idx = _i;
-      *_found = true;
-    }
+    return static_cast<ValueType>(idx);
   }
 
   /// Finds the value of a string literal at compile time.
@@ -413,13 +397,7 @@ class Literal {
     return internal::find_index_or_minus_one<_name, FieldsType>();
   }
 
-  /// Whether the literal contains this string.
-  static void has_value(const std::string& _str, bool* _found) {
-    find_value_set_idx(_str, _found,
-                       std::make_integer_sequence<int, num_fields_>());
-  }
-
-  static_assert(sizeof...(fields_) <= std::numeric_limits<ValueType>::max(),
+  static_assert(sizeof...(fields_) <= (std::numeric_limits<ValueType>::max)(),
                 "Too many fields.");
 
  private:

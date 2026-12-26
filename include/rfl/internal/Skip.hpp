@@ -21,18 +21,23 @@ class Skip {
   using Type = T;
   using ReflectionType = std::optional<T>;
 
-  Skip() : value_(Type()) {}
+  Skip()
+    requires std::is_default_constructible_v<Type>
+      : value_(Type()) {}
 
   Skip(const Type& _value) : value_(_value) {}
 
-  Skip(ReflectionType&& _value) noexcept
+  Skip(ReflectionType&& _value) noexcept(
+      std::is_nothrow_move_constructible_v<Type> &&
+      std::is_nothrow_default_constructible_v<Type>)
       : value_(_value ? std::move(*_value) : Type()) {}
 
   Skip(const ReflectionType& _value) : value_(_value ? *_value : Type()) {}
 
-  Skip(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Skip(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
-  Skip(SelfType&& _skip) noexcept = default;
+  Skip(SelfType&& _skip) = default;
 
   Skip(const SelfType& _skip) = default;
 
@@ -47,7 +52,8 @@ class Skip {
 
   template <class U>
     requires std::is_convertible_v<U, Type>
-  Skip(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Skip(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
   template <class U, bool _skip_s, bool _skip_d>
     requires std::is_convertible_v<U, Type>
@@ -93,7 +99,8 @@ class Skip {
   }
 
   /// Assigns the underlying object.
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }

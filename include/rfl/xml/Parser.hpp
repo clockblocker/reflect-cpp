@@ -5,7 +5,6 @@
 
 #include "../Generic.hpp"
 #include "../always_false.hpp"
-#include "../internal/is_attribute.hpp"
 #include "../internal/no_optionals_v.hpp"
 #include "../parsing/NamedTupleParser.hpp"
 #include "../parsing/Parser.hpp"
@@ -49,12 +48,6 @@ struct Parser<xml::Reader, xml::Writer, Generic, ProcessorsType> {
                     const auto& _parent) {
     ParserGeneric<xml::Reader, xml::Writer, ProcessorsType>::write(
         _w, _generic, _parent);
-  }
-
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<xml::Reader, xml::Writer, Generic::ReflectionType,
-                  ProcessorsType>::to_schema(_definitions);
   }
 };
 

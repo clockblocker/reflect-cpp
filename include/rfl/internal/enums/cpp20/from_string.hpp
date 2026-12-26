@@ -5,13 +5,13 @@
 
 #include <string_view>
 
-#include "enchantum.hpp"  // NOLINT(unused-includes)
+#include "../EnumIndex.hpp"
 
 namespace rfl::internal::enums::cpp20 {
 
 template <class EnumType>
 auto from_string(const std::string_view _str) {
-  return enchantum::cast<EnumType>(_str);
+  return lookup_enum_by_name<EnumType>(_str);
 }
 
 }  // namespace rfl::internal::enums::cpp20

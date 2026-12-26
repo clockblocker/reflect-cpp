@@ -22,7 +22,7 @@ RFL_API std::string to_string_representation(
 /// This ensures that the schema is only generated once.
 template <class T, class... Ps>
 struct SchemaHolder {
-  static SchemaHolder<T, Ps...> make() noexcept {
+  static SchemaHolder<T, Ps...> make() {
     const auto internal_schema =
         parsing::schema::make<Reader, Writer, T,
                               Processors<SnakeCaseToCamelCase, Ps...>>();
@@ -33,14 +33,11 @@ struct SchemaHolder {
   rfl::Result<Schema<T>> schema_;
 };
 
-template <class T, class... Ps>
-static const SchemaHolder<T, Ps...> schema_holder =
-    SchemaHolder<T, Ps...>::make();
-
 /// Returns the Cap'n Proto schema for a class.
 template <class T, class... Ps>
 Schema<T> to_schema() {
-  return schema_holder<T, Ps...>.schema_.value();
+  static const SchemaHolder<T, Ps...> holder = SchemaHolder<T, Ps...>::make();
+  return holder.schema_.value();
 }
 }  // namespace rfl::capnproto
 

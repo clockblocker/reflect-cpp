@@ -552,6 +552,10 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       emit_annotations(_doc, _obj, ann);
       add_lit_field(_doc, _obj, "contentEncoding", "base64");
 
+    } else if constexpr (std::is_same_v<T, Type::Null>) {
+      add_lit_field(_doc, _obj, "type", "null");
+      emit_annotations(_doc, _obj, ann);
+
     } else if constexpr (std::is_same_v<T, Type::AnyOf>) {
       emit_annotations(_doc, _obj, ann);
       yyjson_mut_val* arr = make_arr(_doc);

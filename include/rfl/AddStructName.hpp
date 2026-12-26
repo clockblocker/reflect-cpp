@@ -16,6 +16,9 @@ namespace rfl {
 
 template <internal::StringLiteral field_name_>
 struct AddStructName {
+  static constexpr bool preserves_bindings = true;
+  static constexpr std::size_t added_prefix_fields = 1U;
+
   /// Adds the name of the struct as a new field.
   /// @param _view The view of the struct
   /// @return A new named tuple with the struct name added as a field

@@ -1,7 +1,9 @@
 #ifndef RFL_ENUMS_HPP_
 #define RFL_ENUMS_HPP_
 
+#include <array>
 #include <charconv>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -9,6 +11,7 @@
 #include <vector>
 
 #include "Result.hpp"
+#include "internal/enums/EnumIndex.hpp"
 #include "internal/enums/from_string.hpp"
 #include "internal/enums/get_enum_names.hpp"
 #include "internal/enums/get_enum_range.hpp"
@@ -35,19 +38,30 @@ auto get_underlying_enumerators() {
 }
 
 // Returns an std::array containing pairs of enumerator names (as
-// std::string_view) and values.
+// std::string_view) and values (uses EnumEntries<E> directly without
+// instantiating Literal<StringLiteral...>).
 template <class EnumType>
 constexpr auto get_enumerator_array() {
-  return internal::enums::names_to_enumerator_array(
-      internal::enums::get_enum_names<EnumType>());
+  using Entries = internal::enums::EnumEntries<EnumType>;
+  std::array<std::pair<std::string_view, EnumType>, Entries::kEntryCount> out{};
+  for (std::size_t i = 0; i < Entries::kEntryCount; ++i) {
+    out[i] = {Entries::name_at(i), Entries::value_at(i)};
+  }
+  return out;
 }
 
 // Returns an std::array containing pairs of enumerator names (as
 // std::string_view) and underlying values.
 template <class EnumType>
 constexpr auto get_underlying_enumerator_array() {
-  return internal::enums::names_to_underlying_enumerator_array(
-      internal::enums::get_enum_names<EnumType>());
+  using Entries = internal::enums::EnumEntries<EnumType>;
+  using Underlying = std::underlying_type_t<EnumType>;
+  std::array<std::pair<std::string_view, Underlying>, Entries::kEntryCount>
+      out{};
+  for (std::size_t i = 0; i < Entries::kEntryCount; ++i) {
+    out[i] = {Entries::name_at(i), static_cast<Underlying>(Entries::value_at(i))};
+  }
+  return out;
 }
 
 // Returns the range of the given enum type as a pair of the minimum and maximum
@@ -56,7 +70,28 @@ constexpr auto get_enum_range() {
   return internal::enums::get_enum_range<EnumType>();
 }
 
-// Converts an enum value to tis string representation.
+
+namespace internal {
+
+template <class EnumType>
+inline bool try_enum_to_single_wire_view(const EnumType _enum,
+                                         std::string_view& _out) noexcept {
+  using E = std::remove_cvref_t<EnumType>;
+  if constexpr (enums::is_flag_enum<E>) {
+    return false;
+  } else {
+    const auto sv = enums::to_string_view<E>(_enum);
+    if (!sv.empty()) [[likely]] {
+      _out = sv;
+      return true;
+    }
+    return false;
+  }
+}
+
+}  // namespace internal
+
+// Converts an enum value to its string representation.
 template <class EnumType>
 std::string enum_to_string(const EnumType _enum) {
   if constexpr (internal::enums::is_flag_enum<EnumType>) {
@@ -97,15 +132,17 @@ std::string enum_to_string(const EnumType _enum) {
 // EnumNamesOnly processor with a parser) to accept only the declared
 // enumerator names instead.
 template <class EnumType, bool enum_names_only = false>
-Result<EnumType> string_to_enum(const std::string_view _str) {
+Result<std::remove_cvref_t<EnumType>> string_to_enum(
+    const std::string_view _str) {
   const auto make_error_msg = [](const std::string_view name) {
     std::string msg = "Invalid enum value: '";
     msg += name;
     msg += "'. Must be one of [";
     const char* sep = "";
-    for (const auto& p : get_enumerator_array<EnumType>()) {
+    using Entries = internal::enums::EnumEntries<EnumType>;
+    for (std::size_t i = 0; i < Entries::kEntryCount; ++i) {
       msg += sep;
-      msg += p.first;
+      msg += Entries::name_at(i);
       sep = ", ";
     }
     msg += "].";

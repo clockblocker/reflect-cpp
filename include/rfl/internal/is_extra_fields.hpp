@@ -4,21 +4,23 @@
 #include <type_traits>
 
 #include "../ExtraFields.hpp"
+#include "unwrap_field.hpp"
 
 namespace rfl::internal {
 
 template <class T>
-class is_extra_fields;
+struct is_extra_fields_leaf : std::false_type {};
 
 template <class T>
-class is_extra_fields : public std::false_type {};
+struct is_extra_fields_leaf<ExtraFields<T>> : std::true_type {};
 
 template <class T>
-class is_extra_fields<ExtraFields<T>> : public std::true_type {};
+struct is_extra_fields
+    : is_extra_fields_leaf<typename UnwrapField<
+          std::remove_pointer_t<std::remove_cvref_t<T>>>::Inner> {};
 
 template <class T>
-constexpr bool is_extra_fields_v =
-    is_extra_fields<std::remove_cvref_t<std::remove_pointer_t<T>>>::value;
+constexpr bool is_extra_fields_v = is_extra_fields<T>::value;
 
 }  // namespace rfl::internal
 

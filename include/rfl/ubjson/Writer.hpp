@@ -37,6 +37,8 @@ class RFL_API Writer {
   using Encoder = jsoncons::ubjson::ubjson_bytes_encoder;
 
  public:
+  static constexpr bool requires_exact_object_size = true;
+
   struct UBJSONOutputArray {};
 
   struct UBJSONOutputObject {};

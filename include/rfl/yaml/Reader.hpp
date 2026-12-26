@@ -245,6 +245,11 @@ struct Reader {
         return Error(e.what());
       }
       _object_reader.read(key, InputVarType(p.second));
+      if constexpr (requires { _object_reader.stopped(); }) {
+        if (_object_reader.stopped()) {
+          break;
+        }
+      }
     }
     return std::nullopt;
   }

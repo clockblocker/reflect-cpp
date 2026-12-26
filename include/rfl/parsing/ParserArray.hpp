@@ -2,21 +2,26 @@
 #define RFL_PARSING_PARSER_ARRAY_HPP_
 
 #include <array>
+#include <exception>
 #include <map>
 #include <optional>
+#include <string>
 #include <type_traits>
 
-#include "../Ref.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/max_depth.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "ArrayReader.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
 #include "call_destructors_on_array_where_necessary.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
+
+namespace schema {
+struct Type;
+}  // namespace schema
 
 template <class T>
 struct is_array : std::false_type {};
@@ -33,6 +38,10 @@ constexpr bool is_array_v = is_array<std::remove_cvref_t<T>>::value;
 template <class R, class W, class T, size_t _size, class ProcessorsType>
 struct ParserArray {
  public:
+  using DefaultDispatch = Parser<R, W, std::array<T, _size>, ProcessorsType>;
+  struct DefaultToSchemaTag {};
+  using DefaultSchemaTarget = std::array<T, _size>;
+  static DefaultToSchemaTag to_schema(DefaultToSchemaTag);
   using InputArrayType = typename R::InputArrayType;
   using InputVarType = typename R::InputVarType;
 
@@ -45,37 +54,74 @@ struct ParserArray {
    * @return A Result containing the parsed array or an error.
    */
   static Result<std::array<T, _size>> read(const R& _r,
-                                           const InputVarType& _var) noexcept {
+                                           const InputVarType& _var) {
     alignas(
         std::array<T, _size>) unsigned char buf[sizeof(std::array<T, _size>)];
     auto ptr = internal::ptr_cast<std::array<T, _size>*>(&buf);
     const auto array_reader =
         ArrayReader<R, W, ProcessorsType, T, _size>(&_r, ptr);
-    auto err = [&]() -> std::optional<Error> {
-      if constexpr (requires {
-                      _r.template read_fixed_array<_size>(array_reader, _var);
-                    }) {
-        return _r.template read_fixed_array<_size>(array_reader, _var);
-      } else {
-        const auto arr = _r.to_array(_var);
-        if (!arr) {
-          return arr.error();
-        }
-        return _r.read_array(array_reader, *arr);
+    struct ArrayGuard {
+      const ArrayReader<R, W, ProcessorsType, T, _size>& reader;
+      std::array<T, _size>* ptr;
+      ~ArrayGuard() {
+        call_destructors_on_array_where_necessary(reader.num_set(), ptr);
       }
-    }();
+    } guard{array_reader, ptr};
+    std::optional<Error> err;
+    try {
+      err = [&]() -> std::optional<Error> {
+        if constexpr (internal::max_depth_v<ProcessorsType> > 0) {
+          const internal::ParseDepthGuard<internal::max_depth_v<ProcessorsType>>
+              depth_guard;
+          if (depth_guard.exceeded()) {
+            return depth_guard.make_error();
+          }
+          if constexpr (requires {
+                          _r.template read_fixed_array<_size>(array_reader,
+                                                              _var);
+                        }) {
+            return _r.template read_fixed_array<_size>(array_reader, _var);
+          } else {
+            const auto arr = _r.to_array(_var);
+            if (!arr) {
+              return arr.error();
+            }
+            return _r.read_array(array_reader, *arr);
+          }
+        } else {
+          if constexpr (requires {
+                          _r.template read_fixed_array<_size>(array_reader,
+                                                              _var);
+                        }) {
+            return _r.template read_fixed_array<_size>(array_reader, _var);
+          } else {
+            const auto arr = _r.to_array(_var);
+            if (!arr) {
+              return arr.error();
+            }
+            return _r.read_array(array_reader, *arr);
+          }
+        }
+      }();
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown exception while reading array.");
+    }
     if (err) {
-      call_destructors_on_array_where_necessary(array_reader.num_set(), ptr);
       return error(std::move(*err));
     }
     err = array_reader.check_size();
     if (err) {
-      call_destructors_on_array_where_necessary(array_reader.num_set(), ptr);
       return error(std::move(*err));
     }
-    auto result = Result<std::array<T, _size>>(std::move(*ptr));
-    call_destructors_on_array_where_necessary(array_reader.num_set(), ptr);
-    return result;
+    try {
+      return Result<std::array<T, _size>>(std::move(*ptr));
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown exception while moving array.");
+    }
   }
 
   /**
@@ -97,19 +143,9 @@ struct ParserArray {
     _w.end_array(&arr);
   }
 
-  /**
-   * @brief Generates the schema for std::array.
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type for std::array.
-   */
+  /// Defined out-of-line in `rfl/parsing/schema/make.hpp` (SIMP-80 / CP43-3).
   static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    using U = std::remove_cvref_t<T>;
-    return schema::Type{schema::Type::FixedSizeTypedArray{
-        .size_ = _size,
-        .type_ = Ref<schema::Type>::make(
-            Parser<R, W, U, ProcessorsType>::to_schema(_definitions))}};
-  }
+      std::map<std::string, schema::Type>* _definitions);
 };
 
 }  // namespace rfl::parsing

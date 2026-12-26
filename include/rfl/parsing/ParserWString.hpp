@@ -1,14 +1,12 @@
 #ifndef RFL_PARSING_PARSER_WSTRING_HPP_
 #define RFL_PARSING_PARSER_WSTRING_HPP_
 
-#include <map>
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/strings/utf8_conversions.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -76,16 +74,6 @@ struct ParserWString {
     ParentType::add_value(_w, outStr.value_or(std::string()), _parent);
   }
 
-  /**
-   * @brief Generates the schema for the wstring.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, std::string, ProcessorsType>::to_schema(_definitions);
-  }
 };
 
 }  // namespace rfl::parsing

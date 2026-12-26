@@ -1,14 +1,13 @@
 #ifndef RFL_PARSING_PARSER_RFL_ARRAY_HPP_
 #define RFL_PARSING_PARSER_RFL_ARRAY_HPP_
 
-#include <map>
 #include <type_traits>
 
 #include "../Result.hpp"
 #include "../internal/Array.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "read_and_wrap.hpp"
 
 namespace rfl::parsing {
 
@@ -35,11 +34,10 @@ struct ParserRflArray {
    * @param _var The input variable to read from.
    * @return A Result containing the parsed std::array or an error.
    */
-  static Result<ArrType> read(const R& _r, const InputVarType& _var) noexcept {
-    return Parser<R, W, typename ArrType::StdArrayType, ProcessorsType>::read(
-               _r, _var)
-        .transform(
-            [](auto&& _std_arr) { return ArrType(std::move(_std_arr)); });
+  static Result<ArrType> read(const R& _r, const InputVarType& _var) {
+    return read_and_wrap<ArrType, typename ArrType::StdArrayType, R, W,
+                         ProcessorsType>(
+        _r, _var, "Unknown exception while moving array.");
   }
 
   /**
@@ -55,16 +53,6 @@ struct ParserRflArray {
         _w, _arr.arr_, _parent);
   }
 
-  /**
-   * @brief Generates the schema for rfl::internal::Array.
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type for std::array.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, typename ArrType::StdArrayType,
-                  ProcessorsType>::to_schema(_definitions);
-  }
 };
 
 }  // namespace rfl::parsing

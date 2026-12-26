@@ -24,7 +24,9 @@ struct Commented {
 
   /// Default constructor - initializes with default-constructed value and no
   /// comment.
-  Commented() : value_(Type()) {}
+  Commented()
+    requires std::is_default_constructible_v<Type>
+      : value_(Type()) {}
 
   /// Constructs from a value without a comment.
   /// @param _value The value to store
@@ -32,7 +34,8 @@ struct Commented {
 
   /// Constructs from a value without a comment (move version).
   /// @param _value The value to store (will be moved)
-  Commented(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Commented(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// Constructs from a value with an optional comment.
   /// @param _value The value to store
@@ -43,12 +46,13 @@ struct Commented {
   /// Constructs from a value with an optional comment (move version).
   /// @param _value The value to store (will be moved)
   /// @param _comment The optional comment to associate with the value
-  Commented(Type&& _value, std::optional<std::string> _comment) noexcept
+  Commented(Type&& _value, std::optional<std::string> _comment) noexcept(
+      std::is_nothrow_move_constructible_v<Type>)
       : comment_(std::move(_comment)), value_(std::move(_value)) {}
 
   /// Move constructor.
   /// @param _commented The Commented to move from
-  Commented(Commented&& _commented) noexcept = default;
+  Commented(Commented&& _commented) = default;
 
   /// Copy constructor.
   /// @param _commented The Commented to copy from
@@ -65,9 +69,10 @@ struct Commented {
   /// @tparam U Type compatible with T
   /// @param _commented The Commented to move from
   template <class U>
-  Commented(Commented<U>&& _commented) noexcept
-      : comment_(std::move(_commented.comment())),
-        value_(std::move(_commented.value())) {}
+  Commented(Commented<U>&& _commented) noexcept(
+      std::is_nothrow_constructible_v<Type, typename Commented<U>::Type&&>)
+      : comment_(std::move(_commented.comment_)),
+        value_(std::move(_commented.value_)) {}
 
   /// Copy constructor from Commented with convertible type.
   /// @tparam U Type convertible to T
@@ -89,7 +94,8 @@ struct Commented {
   /// @param _value The value to convert and store (will be moved)
   template <class U>
     requires(std::is_convertible_v<U, Type>)
-  Commented(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Commented(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
   /// Assigns the underlying object to its default value using the Default
   /// sentinel.
@@ -154,7 +160,8 @@ struct Commented {
   /// Assigns a new value (move version, preserves the comment).
   /// @param _value The value to assign (will be moved)
   /// @return Reference to this Commented
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }

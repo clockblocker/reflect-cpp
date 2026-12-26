@@ -1,10 +1,14 @@
 #ifndef RFL_INTERNAL_PROCESSORS_HPP_
 #define RFL_INTERNAL_PROCESSORS_HPP_
 
+#include <cstddef>
 #include <type_traits>
 #include <utility>
 
 namespace rfl {
+
+template <class... Ps>
+struct Processors;
 
 namespace internal {
 
@@ -12,6 +16,30 @@ template <class P>
 inline constexpr bool is_marker_processor_v = requires {
   requires P::is_marker_processor;
 };
+
+template <class P>
+inline constexpr std::size_t processor_added_prefix_v = []() consteval -> std::size_t {
+  if constexpr (requires { P::added_prefix_fields; }) {
+    return P::added_prefix_fields;
+  } else {
+    return 0U;
+  }
+}();
+
+template <class P>
+inline constexpr bool preserves_bindings_processor_v =
+    is_marker_processor_v<P> || requires { requires P::preserves_bindings; };
+
+template <class P>
+struct IsMarkerOrMarkerPack : std::bool_constant<is_marker_processor_v<P>> {};
+
+template <class... Ps>
+struct IsMarkerOrMarkerPack<Processors<Ps...>>
+    : std::bool_constant<(IsMarkerOrMarkerPack<Ps>::value && ...)> {};
+
+template <class... Ps>
+inline constexpr bool all_marker_processors_v =
+    (IsMarkerOrMarkerPack<Ps>::value && ...);
 
 template <class T, class P>
 struct ProcessorStep {};
@@ -100,6 +128,14 @@ using active_processor_list_t =
 /// Processors are applied from left to right, each transforming the output of the previous one.
 template <class... Ps>
 struct Processors {
+  // True when every processor preserves the 1-to-1 positional order of struct
+  // members (markers, renaming-only processors, and prefix-adding AddStructName).
+  static constexpr bool preserves_bindings =
+      (internal::preserves_bindings_processor_v<Ps> && ...);
+
+  static constexpr std::size_t added_prefix_fields =
+      (std::size_t{0} + ... + internal::processor_added_prefix_v<Ps>);
+
   /// Processes a named tuple by applying all non-marker processors in order.
   /// @tparam T The type of the struct being processed
   /// @tparam NamedTupleType The type of the named tuple

@@ -28,6 +28,7 @@ SOFTWARE.
 
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <map>
 #include <sstream>
 #include <string>
@@ -246,6 +247,10 @@ schema::Type type_to_capnproto_schema_type(
 
     } else if constexpr (std::is_same<T, Type::String>()) {
       return schema::Type{.value = schema::Type::Text{}};
+
+    } else if constexpr (std::is_same<T, Type::Null>()) {
+      throw std::runtime_error(
+          "Type::Null is not supported in Cap'n Proto schemas.");
 
     } else if constexpr (std::is_same<T, Type::AnyOf>()) {
       return any_of_to_capnproto_schema_type(_t, _definitions, _parent,

@@ -1,16 +1,15 @@
 #ifndef RFL_PARSING_PARSER_SKIP_HPP_
 #define RFL_PARSING_PARSER_SKIP_HPP_
 
-#include <exception>
-#include <map>
 #include <type_traits>
 
 #include "../Result.hpp"
-#include "../always_false.hpp"
 #include "../internal/Skip.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "read_and_wrap.hpp"
+#include "schemaful/IsSchemafulReader.hpp"
+#include "schemaful/IsSchemafulWriter.hpp"
 
 namespace rfl::parsing {
 
@@ -38,24 +37,31 @@ struct ParserSkip {
    * @return A Result containing the parsed value or an error.
    */
   static Result<internal::Skip<T, _skip_serialization, _skip_deserialization>>
-  read(const R& _r, const InputVarType& _var) noexcept {
+  read(const R& _r, const InputVarType& _var) {
+    static_assert(!schemaful::IsSchemafulReader<R>,
+                  "rfl::Skip is unsupported on schemaful formats.");
     if constexpr (_skip_deserialization) {
-      // The default value can throw, for instance a Validator whose default
-      // value is invalid.
-      try {
-        return internal::Skip<T, _skip_serialization, _skip_deserialization>(
-            std::remove_cvref_t<T>());
-      } catch (std::exception& e) {
-        return error(e.what());
+      if constexpr (std::is_default_constructible_v<std::remove_cvref_t<T>>) {
+        // The default value can throw, for instance a Validator whose default
+        // value is invalid.
+        try {
+          return internal::Skip<T, _skip_serialization, _skip_deserialization>(
+              std::remove_cvref_t<T>());
+        } catch (const std::exception& e) {
+          return error(e.what());
+        } catch (...) {
+          return error("Unknown exception while default-constructing skipped field.");
+        }
+      } else {
+        return error(
+            "Cannot deserialize non-default-constructible SkipDeserialization "
+            "field without a default-constructed record.");
       }
     } else {
-      const auto to_skip = [&](auto&& _t) {
-        return internal::Skip<T, _skip_serialization, _skip_deserialization>(
-            std::move(_t));
-      };
-      return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(_r,
-                                                                        _var)
-          .transform(to_skip);
+      return read_and_wrap<
+          internal::Skip<T, _skip_serialization, _skip_deserialization>,
+          std::remove_cvref_t<T>, R, W, ProcessorsType>(
+          _r, _var, "Unknown exception while moving skipped field.");
     }
   }
 
@@ -72,6 +78,8 @@ struct ParserSkip {
                     const internal::Skip<T, _skip_serialization,
                                          _skip_deserialization>& _skip,
                     const P& _parent) {
+    static_assert(!schemaful::IsSchemafulWriter<W>,
+                  "rfl::Skip is unsupported on schemaful formats.");
     if constexpr (_skip_serialization) {
       ParentType::add_null(_w, _parent);
     } else {
@@ -80,17 +88,6 @@ struct ParserSkip {
     }
   }
 
-  /**
-   * @brief Generates the schema for the value.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::to_schema(
-        _definitions);
-  }
 };
 
 }  // namespace rfl::parsing

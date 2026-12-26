@@ -1,12 +1,10 @@
 #ifndef RFL_PARSING_PARSER_PAIR_HPP_
 #define RFL_PARSING_PARSER_PAIR_HPP_
 
-#include <map>
 #include <utility>
 
 #include "../Result.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -59,17 +57,6 @@ struct ParserPair {
            ProcessorsType>::write(_w, tup, _parent);
   }
 
-  /**
-   * @brief Generates the schema for the pair.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, std::tuple<FirstType, SecondType>,
-                  ProcessorsType>::to_schema(_definitions);
-  }
 };
 
 }  // namespace rfl::parsing

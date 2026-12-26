@@ -1,13 +1,12 @@
 #ifndef RFL_PARSING_PARSER_DEFAULTVAL_HPP_
 #define RFL_PARSING_PARSER_DEFAULTVAL_HPP_
 
-#include <map>
 #include <type_traits>
 
 #include "../DefaultVal.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "read_and_wrap.hpp"
 
 namespace rfl::parsing {
 
@@ -35,12 +34,10 @@ struct ParserDefaultVal {
    * @param _var The input variable to read.
    * @return A Result containing the parsed DefaultVal or an error.
    */
-  static Result<DefaultVal<T>> read(const R& _r,
-                                    const InputVarType& _var) noexcept {
-    return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(_r, _var)
-        .transform([](auto&& _t) {
-          return DefaultVal<T>(std::forward<decltype(_t)>(_t));
-        });
+  static Result<DefaultVal<T>> read(const R& _r, const InputVarType& _var) {
+    return read_and_wrap<DefaultVal<T>, std::remove_cvref_t<T>, R, W,
+                         ProcessorsType>(
+        _r, _var, "Unknown exception while moving DefaultVal.");
   }
 
   /**
@@ -56,19 +53,6 @@ struct ParserDefaultVal {
                                                                 _parent);
   }
 
-  /**
-   * @brief Generates the schema for DefaultVal.
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type for DefaultVal.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    using U = std::remove_cvref_t<T>;
-    return schema::Type{schema::Type::DefaultVal{
-        .type_ = Ref<schema::Type>::make(
-            Parser<R, W, U, ProcessorsType>::to_schema(_definitions)),
-        .default_value_ = std::nullopt}};
-  }
 };
 
 }  // namespace rfl::parsing

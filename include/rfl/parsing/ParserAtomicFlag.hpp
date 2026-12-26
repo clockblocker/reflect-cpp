@@ -2,14 +2,12 @@
 #define RFL_PARSING_PARSER_ATOMIC_FLAG_HPP_
 
 #include <atomic>
-#include <map>
 #include <type_traits>
 
 #include "../DefaultVal.hpp"
 #include "AreReaderAndWriter.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -40,17 +38,6 @@ struct ParserAtomicFlag {
         _w, _a.test(std::memory_order_relaxed), _parent);
   }
 
-  /**
-   * @brief Generates the schema for the atomic_flag.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return schema::Type{
-        Parser<R, W, bool, ProcessorsType>::to_schema(_definitions)};
-  }
 };
 
 }  // namespace rfl::parsing

@@ -278,12 +278,22 @@ struct Reader {
   /// @param _obj The XML object to read from
   /// @return std::nullopt on success, or an Error if reading fails
   template <class ObjectReader>
+  static bool is_stopped(const ObjectReader& _object_reader) noexcept {
+    if constexpr (requires { _object_reader.stopped(); }) {
+      return _object_reader.stopped();
+    } else {
+      return false;
+    }
+  }
+
+  template <class ObjectReader>
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    const InputObjectType& _obj) const noexcept {
     ArrayScanContext ctx;
 
     for (auto child = _obj.node_.first_child(); child;
          child = child.next_sibling()) {
+      if (is_stopped(_object_reader)) return std::nullopt;
       _object_reader.read(std::string_view(child.name()),
                           InputVarType(child, &ctx));
       if (ctx.state != 0) [[unlikely]] {
@@ -296,10 +306,12 @@ struct Reader {
 
     for (auto attr = _obj.node_.first_attribute(); attr;
          attr = attr.next_attribute()) {
+      if (is_stopped(_object_reader)) return std::nullopt;
       _object_reader.read(std::string_view(attr.name()), InputVarType(attr));
     }
 
     if constexpr (parsing::is_view_reader_v<ObjectReader>) {
+      if (is_stopped(_object_reader)) return std::nullopt;
       _object_reader.read(std::string_view("xml_content"),
                           InputVarType(_obj.node_));
     }
@@ -485,10 +497,16 @@ struct Reader {
       const auto& run0 = index.at(0);
       auto node = run0.first.next_sibling();
       for (size_t k = 1; k < run0.count; ++k, node = node.next_sibling()) {
+        if (is_stopped(_object_reader)) {
+          return;
+        }
         _object_reader.read(run0.name, InputVarType(node));
       }
     }
     for (size_t ri = 1; ri < index.size(); ++ri) {
+      if (is_stopped(_object_reader)) {
+        return;
+      }
       const auto& run = index.at(ri);
       if (run.consumed) {
         continue;
@@ -504,6 +522,9 @@ struct Reader {
       if (!_ctx->consumed_as_array && run.count > 1) {
         auto node = run.first.next_sibling();
         for (size_t k = 1; k < run.count; ++k, node = node.next_sibling()) {
+          if (is_stopped(_object_reader)) {
+            return;
+          }
           _object_reader.read(run.name, InputVarType(node));
         }
       }

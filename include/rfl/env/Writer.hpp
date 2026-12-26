@@ -139,13 +139,11 @@ class RFL_API Writer {
   OutputVarType add_null_to_object(const std::string_view& _name,
                                    OutputObjectType* _parent) const;
 
-  /// Finalizes a JSON array after all elements have been added.
-  /// This is a no-op for yyjson as arrays don't need explicit finalization.
+  /// Finalizes an array after all elements have been added (no-op for env).
   /// @param Pointer to the array (unused)
   void end_array(OutputArrayType*) const noexcept;
 
-  /// Finalizes a JSON object after all fields have been added.
-  /// This is a no-op for yyjson as objects don't need explicit finalization.
+  /// Finalizes an object after all fields have been added (no-op for env).
   /// @param Pointer to the object (unused)
   void end_object(OutputObjectType*) const noexcept;
 

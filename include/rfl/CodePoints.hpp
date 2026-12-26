@@ -25,6 +25,7 @@ namespace rfl {
 /// counts every byte that is not a UTF-8 continuation byte (10xxxxxx).
 template <class V>
 struct CodePoints {
+  using Validator = V;
   /// Validates that the number of code points in the string satisfies the
   /// validator V.
   /// @tparam T The type of the string to validate

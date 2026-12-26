@@ -29,7 +29,9 @@ struct Description {
   using ReflectionType = Type;
 
   /// Default constructor.
-  Description() : value_(Type()) {}
+  Description()
+    requires std::is_default_constructible_v<Type>
+      : value_(Type()) {}
 
   /// Constructs from a const reference to the value.
   /// @param _value The value to store
@@ -37,11 +39,13 @@ struct Description {
 
   /// Constructs from an rvalue reference to the value.
   /// @param _value The value to store (will be moved)
-  Description(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Description(Type&& _value) noexcept(
+      std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// Move constructor.
   /// @param _field The Description to move from
-  Description(Description&& _field) noexcept = default;
+  Description(Description&& _field) = default;
 
   /// Copy constructor.
   /// @param _field The Description to copy from
@@ -72,7 +76,8 @@ struct Description {
   /// @param _value The value to convert and store (will be moved)
   template <class U>
     requires std::is_convertible_v<U, Type>
-  Description(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Description(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
   /// Constructs from a Description with compatible type.
   /// @tparam U Type convertible to T
@@ -138,7 +143,8 @@ struct Description {
   /// Assigns a new value (move version).
   /// @param _value The value to assign (will be moved)
   /// @return Reference to this Description
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }

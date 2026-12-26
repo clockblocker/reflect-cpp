@@ -5,6 +5,7 @@
 #include "../always_false.hpp"
 #include "../field_names_t.hpp"
 #include "../make_named_tuple.hpp"
+#include "always_inline.hpp"
 #include "copy_flattened_tuple_to_named_tuple.hpp"
 #include "has_fields.hpp"
 #include "has_flatten_fields.hpp"
@@ -23,7 +24,7 @@ auto flatten_ptr_field_tuple(PtrFieldTuple& _t) {
   const auto get_one = [&]<int _i>(std::integral_constant<int, _i>) {
     using T = tuple_element_t<_i, std::remove_cvref_t<PtrFieldTuple>>;
     if constexpr (internal::is_flatten_field<T>::value) {
-      auto subtuple = to_ptr_field_tuple(*rfl::get<_i>(_t).get());
+      auto subtuple = to_ptr_field_tuple(unwrap_flatten_ref(rfl::get<_i>(_t)));
       return flatten_ptr_field_tuple(subtuple);
     } else {
       return rfl::make_tuple(rfl::get<_i>(_t));
@@ -56,11 +57,26 @@ auto field_tuple_to_named_tuple(PtrFieldTuple& _ptr_field_tuple) {
   }
 }
 
+template <class T>
+using readonly_named_tuple_t = std::remove_cvref_t<
+    decltype(std::declval<const std::remove_cvref_t<T>&>().named_tuple())>;
+
+template <class T>
+concept HasReadonlyNamedTuple =
+    requires(const std::remove_cvref_t<T>& _ro) {
+      sizeof(std::remove_cvref_t<T>);
+      typename std::remove_cvref_t<T>::RflReadonlyTag;
+      _ro.named_tuple();
+    } && is_named_tuple<readonly_named_tuple_t<T>>::value;
+
 /// Generates a named tuple that contains pointers to the original values in
 /// the struct.
 template <class T>
-auto to_ptr_named_tuple(T&& _t) {
-  if constexpr (has_fields<std::remove_cvref_t<T>>()) {
+RFL_ALWAYS_INLINE auto to_ptr_named_tuple(T&& _t) {
+  if constexpr (HasReadonlyNamedTuple<T>) {
+    return nt_to_ptr_named_tuple(_t.named_tuple());
+
+  } else if constexpr (has_fields<std::remove_cvref_t<T>>()) {
     if constexpr (std::is_pointer_v<std::remove_cvref_t<T>>) {
       return to_ptr_named_tuple(*_t);
 

@@ -27,11 +27,12 @@ struct Positional {
 
   /// Constructs from an rvalue reference to the value.
   /// @param _value The value to store (will be moved)
-  Positional(Type&& _value) noexcept : value_(std::move(_value)) {}
+  Positional(Type&& _value) noexcept(std::is_nothrow_move_constructible_v<Type>)
+      : value_(std::move(_value)) {}
 
   /// Move constructor.
   /// @param _field The Positional to move from
-  Positional(Positional<T>&& _field) noexcept = default;
+  Positional(Positional<T>&& _field) = default;
 
   /// Copy constructor.
   /// @param _field The Positional to copy from
@@ -61,7 +62,8 @@ struct Positional {
   /// @param _value The value to convert and store (will be moved)
   template <class U>
     requires std::is_convertible_v<U, Type>
-  Positional(U&& _value) noexcept : value_(std::forward<U>(_value)) {}
+  Positional(U&& _value) noexcept(std::is_nothrow_constructible_v<Type, U&&>)
+      : value_(std::forward<U>(_value)) {}
 
   /// Assigns the underlying object to its default value using the Default sentinel.
   /// @tparam U The type (must be default constructible)
@@ -116,7 +118,8 @@ struct Positional {
   /// Assigns a new value (move version).
   /// @param _value The value to assign (will be moved)
   /// @return Reference to this Positional
-  auto& operator=(Type&& _value) noexcept {
+  auto& operator=(Type&& _value) noexcept(
+      std::is_nothrow_move_assignable_v<Type>) {
     value_ = std::move(_value);
     return *this;
   }

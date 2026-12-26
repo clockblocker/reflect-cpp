@@ -1,7 +1,6 @@
 #ifndef RFL_PARSING_FIELD_VARIANT_PARSER_HPP_
 #define RFL_PARSING_FIELD_VARIANT_PARSER_HPP_
 
-#include <map>
 #include <string>
 #include <type_traits>
 
@@ -9,13 +8,12 @@
 #include "../Result.hpp"
 #include "../Tuple.hpp"
 #include "../Variant.hpp"
+#include "../internal/max_depth.hpp"
 #include "../internal/no_duplicate_field_names.hpp"
 #include "../internal/to_ptr_field.hpp"
-#include "../internal/variants_as_one_of_v.hpp"
 #include "../make_named_tuple.hpp"
 #include "FieldVariantReader.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -45,24 +43,40 @@ struct FieldVariantParser {
         "names.");
 
     const auto to_result = [&](const auto _obj) -> ResultType {
-      auto field_variant = std::optional<Result<FieldVariantType>>();
-      const auto reader =
-          FieldVariantReader<R, W, ProcessorsType, FieldTypes...>(
-              &_r, &field_variant);
-      auto err = _r.read_object(reader, _obj);
-      if (err) {
-        return error(std::move(*err));
+      if constexpr (internal::max_depth_v<ProcessorsType> > 0) {
+        const internal::ParseDepthGuard<internal::max_depth_v<ProcessorsType>>
+            depth_guard;
+        if (depth_guard.exceeded()) {
+          return error(depth_guard.make_error());
+        }
+        return parse_obj(_r, _obj);
+      } else {
+        return parse_obj(_r, _obj);
       }
-      if (!field_variant) {
-        return error(
-            "Could not parse: Expected the object to have "
-            "exactly one field, but found none.");
-      }
-      return std::move(*field_variant);
     };
 
     return _r.to_object(_var).and_then(to_result);
   }
+
+ private:
+  static ResultType parse_obj(const R& _r, const auto& _obj) noexcept {
+    auto field_variant = std::optional<Result<FieldVariantType>>();
+    const auto reader =
+        FieldVariantReader<R, W, ProcessorsType, FieldTypes...>(&_r,
+                                                                &field_variant);
+    auto err = _r.read_object(reader, _obj);
+    if (err) {
+      return error(std::move(*err));
+    }
+    if (!field_variant) {
+      return error(
+          "Could not parse: Expected the object to have "
+          "exactly one field, but found none.");
+    }
+    return std::move(*field_variant);
+  }
+
+ public:
 
   /**
    * @brief Writes a field variant to the output.
@@ -86,29 +100,6 @@ struct FieldVariantParser {
       Parser<R, W, NamedTupleType, ProcessorsType>::write(_w, named_tuple,
                                                           _parent);
     });
-  }
-
-  /**
-   * @brief Generates the schema for the field variant.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return schema::Type{schema::Type::AnyOf{
-        .types_ = std::vector<schema::Type>(
-            {one_field_to_type<FieldTypes>(_definitions)...}),
-        .mutually_exclusive_ = internal::variants_as_one_of_v<ProcessorsType>}};
-  }
-
- private:
-  template <class FieldType>
-  static schema::Type one_field_to_type(
-      std::map<std::string, schema::Type>* _definitions) noexcept {
-    using NamedTupleType = NamedTuple<std::remove_cvref_t<FieldType>>;
-    return Parser<R, W, NamedTupleType, ProcessorsType>::to_schema(
-        _definitions);
   }
 };
 }  // namespace rfl::parsing

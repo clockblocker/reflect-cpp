@@ -24,8 +24,16 @@ auto make_ptr_fields(PtrNamedTupleType& _n) {
           decltype(nt_to_ptr_named_tuple<T>(std::declval<T&>()));
       return SubPtrNamedTupleType(_n).fields();
     } else if constexpr (is_flatten_field<Field>::value) {
-      using SubPtrFieldTupleType = std::remove_cvref_t<ptr_field_tuple_t<T>>;
-      return make_ptr_fields<SubPtrFieldTupleType>(_n);
+      using Inner = unwrap_flatten_t<Field>;
+      if constexpr (is_named_tuple_v<Inner>) {
+        using SubPtrNamedTupleType =
+            decltype(nt_to_ptr_named_tuple<Inner>(std::declval<Inner&>()));
+        return SubPtrNamedTupleType(_n).fields();
+      } else {
+        using SubPtrFieldTupleType =
+            std::remove_cvref_t<ptr_field_tuple_t<Inner>>;
+        return make_ptr_fields<SubPtrFieldTupleType>(_n);
+      }
     } else {
       return _n.template get_field<Field::name_>();
     }
@@ -41,6 +49,20 @@ auto make_ptr_fields(PtrNamedTupleType& _n) {
 }
 
 template <class T, class Pointers>
+auto move_from_ptr_fields(Pointers& _ptrs);
+
+template <class WrapT, class Pointers>
+auto construct_flattened_ptr_fields(Pointers& _ptrs) {
+  using U = std::remove_cvref_t<std::remove_pointer_t<WrapT>>;
+  if constexpr (is_flatten_field<U>::value) {
+    using Next = std::remove_cvref_t<std::remove_pointer_t<typename U::Type>>;
+    return Flatten<Next>(construct_flattened_ptr_fields<Next>(_ptrs));
+  } else {
+    return move_from_ptr_fields<U>(_ptrs);
+  }
+}
+
+template <class T, class Pointers>
 auto move_from_ptr_fields(Pointers& _ptrs) {
   const auto get_one = [&]<int _i>(std::integral_constant<int, _i>) {
     using FieldType = tuple_element_t<_i, std::remove_cvref_t<Pointers>>;
@@ -49,9 +71,9 @@ auto move_from_ptr_fields(Pointers& _ptrs) {
           std::move(*rfl::get<_i>(_ptrs).value()));
     } else {
       using PtrFieldTupleType = std::remove_cvref_t<ptr_field_tuple_t<T>>;
-      using U = std::remove_cvref_t<std::remove_pointer_t<
-          typename tuple_element_t<_i, PtrFieldTupleType>::Type>>;
-      return move_from_ptr_fields<U>(rfl::get<_i>(_ptrs));
+      using MemberT = std::remove_cvref_t<
+          std::remove_pointer_t<tuple_element_t<_i, PtrFieldTupleType>>>;
+      return construct_flattened_ptr_fields<MemberT>(rfl::get<_i>(_ptrs));
     }
   };
 

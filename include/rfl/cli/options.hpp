@@ -10,11 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "../DefaultVal.hpp"
-#include "../Deprecated.hpp"
-#include "../Description.hpp"
 #include "../Positional.hpp"
-#include "../Rename.hpp"
 #include "../Short.hpp"
 #include "../Tuple.hpp"
 #include "../internal/StringLiteral.hpp"
@@ -25,6 +21,7 @@
 #include "../internal/is_positional.hpp"
 #include "../internal/is_short.hpp"
 #include "../internal/processed_t.hpp"
+#include "../internal/unwrap_field.hpp"
 #include "../parsing/is_string_map.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
@@ -124,21 +121,14 @@ template <class T>
 using cli_annotations_t = cli_annotations<std::remove_cvref_t<T>>;
 
 template <class T>
-struct cli_annotations<DefaultVal<T>> : cli_annotations_t<T> {};
-
-template <class T>
 struct cli_annotations<std::optional<T>> : cli_annotations_t<T> {};
 
-template <rfl::internal::StringLiteral _description, class T>
-struct cli_annotations<Description<_description, T>> : cli_annotations_t<T> {};
-
-template <rfl::internal::StringLiteral _deprecation_message,
-          rfl::internal::StringLiteral _description, class T>
-struct cli_annotations<Deprecated<_deprecation_message, _description, T>>
-    : cli_annotations_t<T> {};
-
-template <rfl::internal::StringLiteral _name, class T>
-struct cli_annotations<Rename<_name, T>> : cli_annotations_t<T> {};
+template <class T>
+  requires((rfl::internal::is_value_wrapper_v<T> ||
+            rfl::internal::is_commented_wrapper_v<T>) &&
+           !rfl::internal::is_short_v<T> &&
+           !rfl::internal::is_positional_v<T>)
+struct cli_annotations<T> : cli_annotations_t<typename T::Type> {};
 
 template <class T>
 struct cli_annotations<Positional<T>> : cli_annotations_t<T> {
@@ -212,11 +202,8 @@ auto unwrap_option_type() {
     return unwrap_option_type<
         typename parsing::is_ref<U>::element_type, ProcessorsType>();
   }
-  else if constexpr (rfl::internal::is_short_v<U>
-                     || rfl::internal::is_positional_v<U>
-                     || parsing::is_rename_v<U>
-                     || parsing::is_default_val_v<U>
-                     || parsing::is_skip_v<U>) {
+  else if constexpr (rfl::internal::is_value_wrapper_v<U> ||
+                     rfl::internal::is_commented_wrapper_v<U>) {
     return unwrap_option_type<typename U::Type, ProcessorsType>();
   }
   else if constexpr (rfl::internal::has_read_reflector<U>) {

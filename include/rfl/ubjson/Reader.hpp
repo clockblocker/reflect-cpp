@@ -168,6 +168,9 @@ class Reader {
   std::optional<Error> read_object(const ObjectReader& _object_reader,
                                    const InputObjectType& _obj) const noexcept {
     for (auto& kv : _obj.val_->object_range()) {
+      if constexpr (requires { _object_reader.stopped(); }) {
+        if (_object_reader.stopped()) break;
+      }
       _object_reader.read(kv.key(), InputVarType{&kv.value()});
     }
     return std::nullopt;

@@ -2,13 +2,11 @@
 #define RFL_PARSING_PARSER_REFERENCE_WRAPPER_HPP_
 
 #include <functional>
-#include <map>
 #include <type_traits>
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -57,17 +55,6 @@ struct ParserReferenceWrapper {
                                                                 _p);
   }
 
-  /**
-   * @brief Generates the schema for the reference wrapper.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::to_schema(
-        _definitions);
-  }
 };
 
 }  // namespace rfl::parsing

@@ -1,5 +1,11 @@
 #include "rfl/parsing/schemaful/tuple_to_object.hpp"
 
+#include <stdexcept>
+#include <utility>
+
+#include "rfl/internal/exceptions.hpp"
+#include "rfl/parsing/schemaful/tuple_to_named_tuple.hpp"
+
 namespace rfl::parsing::schemaful {
 
 std::string to_field_name(const size_t _i) {
@@ -9,9 +15,15 @@ std::string to_field_name(const size_t _i) {
 }
 
 schema::Type::Object tuple_to_object(const schema::Type::Tuple& _tup) {
+  if (_tup.types_.size() > kMaxTupleSize) {
+    RFL_THROW_OR_ABORT(std::runtime_error(
+        "The tuple cannot contain more than 1000 elements."));
+  }
   auto obj = schema::Type::Object{};
+  obj.types_.reserve(_tup.types_.size());
   for (size_t i = 0; i < _tup.types_.size(); ++i) {
-    obj.types_[to_field_name(i)] = _tup.types_[i];
+    obj.types_.insert(
+        std::pair<std::string, schema::Type>(to_field_name(i), _tup.types_[i]));
   }
   return obj;
 }

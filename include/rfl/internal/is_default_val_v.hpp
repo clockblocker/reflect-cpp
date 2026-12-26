@@ -2,26 +2,26 @@
 #define RFL_INTERNAL_ISDEFAULTVAL_HPP_
 
 #include <type_traits>
-#include <utility>
 
 #include "../DefaultVal.hpp"
-#include "../Rename.hpp"
-#include "StringLiteral.hpp"
+#include "unwrap_field.hpp"
 
 namespace rfl::internal {
 
 template <class T>
-class is_default_val;
+struct is_direct_default_val : std::false_type {};
 
 template <class T>
-class is_default_val : public std::false_type {};
+struct is_direct_default_val<DefaultVal<T>> : std::true_type {};
 
 template <class T>
-class is_default_val<DefaultVal<T>> : public std::true_type {};
+inline constexpr bool is_direct_default_val_v =
+    is_direct_default_val<std::remove_cvref_t<T>>::value;
 
-template <class T, internal::StringLiteral _new_name>
-class is_default_val<Rename<_new_name, DefaultVal<T>>> : public std::true_type {
-};
+template <class T>
+struct is_default_val
+    : std::bool_constant<
+          UnwrapField<std::remove_cvref_t<T>>::defaulted> {};
 
 template <class T>
 constexpr bool is_default_val_v =
@@ -41,8 +41,8 @@ const auto& get_default_val(const T& _field) noexcept {
 
 /// The DefaultVal type inside a field for which is_default_val_v is true.
 template <class T>
-using default_val_t = std::remove_cvref_t<decltype(get_default_val(
-    std::declval<const std::remove_cvref_t<T>&>()))>;
+using default_val_t = typename UnwrapField<
+    std::remove_cvref_t<std::remove_pointer_t<T>>>::DefaultValType;
 
 }  // namespace rfl::internal
 

@@ -1,7 +1,6 @@
 #ifndef RFL_PARSING_PARSER_BOX_HPP_
 #define RFL_PARSING_PARSER_BOX_HPP_
 
-#include <map>
 #include <type_traits>
 
 #include "../Box.hpp"
@@ -12,7 +11,6 @@
 #include "../internal/default_if_missing_v.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -80,17 +78,6 @@ struct ParserBox {
                                                                 _parent);
   }
 
-  /**
-   * @brief Generates the schema for the Box.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::to_schema(
-        _definitions);
-  }
 };
 
 }  // namespace rfl::parsing

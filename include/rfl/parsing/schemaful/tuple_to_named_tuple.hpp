@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_SCHEMAFUL_TUPLETONAMEDTUPLE_HPP_
 #define RFL_PARSING_SCHEMAFUL_TUPLETONAMEDTUPLE_HPP_
 
+#include <cstddef>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -12,6 +13,8 @@
 
 namespace rfl::parsing::schemaful {
 
+inline constexpr std::size_t kMaxTupleSize = 1000U;
+
 /**
  * @brief Generates a field name for a tuple element.
  *
@@ -20,6 +23,8 @@ namespace rfl::parsing::schemaful {
  */
 template <int _i>
 inline consteval auto to_field_name() {
+  static_assert(_i >= 0 && static_cast<std::size_t>(_i) < kMaxTupleSize,
+                "The tuple cannot contain more than 1000 elements.");
   return internal::StringLiteral<5>('f',
                                     static_cast<char>('0' + ((_i / 100) % 10)),
                                     static_cast<char>('0' + ((_i / 10) % 10)),
@@ -48,11 +53,15 @@ inline auto to_field(const auto& _t) {
  */
 template <class... Ts>
 auto tuple_to_named_tuple(const Tuple<Ts...>& _tup) {
-  static_assert(sizeof...(Ts) <= 1000,
+  static_assert(sizeof...(Ts) <= kMaxTupleSize,
                 "The tuple cannot contain more than 1000 elements.");
-  return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-    return rfl::make_named_tuple(to_field<_is>(rfl::get<_is>(_tup))...);
-  }(std::make_integer_sequence<int, sizeof...(Ts)>());
+  if constexpr (sizeof...(Ts) <= kMaxTupleSize) {
+    return [&]<int... _is>(std::integer_sequence<int, _is...>) {
+      return rfl::make_named_tuple(to_field<_is>(rfl::get<_is>(_tup))...);
+    }(std::make_integer_sequence<int, sizeof...(Ts)>());
+  } else {
+    return NamedTuple<>{};
+  }
 }
 
 /**
@@ -64,11 +73,15 @@ auto tuple_to_named_tuple(const Tuple<Ts...>& _tup) {
  */
 template <class... Ts>
 auto tuple_to_named_tuple(const std::tuple<Ts...>& _tup) {
-  static_assert(sizeof...(Ts) <= 1000,
+  static_assert(sizeof...(Ts) <= kMaxTupleSize,
                 "The tuple cannot contain more than 1000 elements.");
-  return [&]<int... _is>(std::integer_sequence<int, _is...>) {
-    return rfl::make_named_tuple(to_field<_is>(std::get<_is>(_tup))...);
-  }(std::make_integer_sequence<int, sizeof...(Ts)>());
+  if constexpr (sizeof...(Ts) <= kMaxTupleSize) {
+    return [&]<int... _is>(std::integer_sequence<int, _is...>) {
+      return rfl::make_named_tuple(to_field<_is>(std::get<_is>(_tup))...);
+    }(std::make_integer_sequence<int, sizeof...(Ts)>());
+  } else {
+    return NamedTuple<>{};
+  }
 }
 
 }  // namespace rfl::parsing::schemaful

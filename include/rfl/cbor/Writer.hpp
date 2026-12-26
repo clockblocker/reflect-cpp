@@ -16,6 +16,7 @@
 #pragma GCC diagnostic pop
 #endif
 #endif
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <string_view>

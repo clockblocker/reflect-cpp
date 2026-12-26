@@ -1,6 +1,7 @@
 #ifndef RFL_SIZE_HPP_
 #define RFL_SIZE_HPP_
 
+#include <concepts>
 #include <cstddef>
 #include <utility>
 
@@ -14,12 +15,33 @@ namespace rfl {
 /// The validator V is applied to the size() method of the container.
 template <class V>
 struct Size {
+  using Validator = V;
+
+  /// Zero-Result fast predicate when the inner size validator provides
+  /// `is_valid`.
+  template <class T>
+    requires requires(const T& _t) {
+      { V::is_valid(_t.size()) } -> std::convertible_to<bool>;
+    }
+  static constexpr bool is_valid(const T& _t) noexcept(
+      noexcept(_t.size()) &&
+      noexcept(static_cast<bool>(V::is_valid(_t.size())))) {
+    return static_cast<bool>(V::is_valid(_t.size()));
+  }
+
   /// Validates that the size of the container satisfies the validator V.
   /// @tparam T The type of the container to validate
   /// @param _t The container whose size will be validated
   /// @return The container if validation passes, otherwise an error
   template <class T>
   static rfl::Result<T> validate(T _t) {
+    if constexpr (requires(const T& _v) {
+                    { V::is_valid(_v.size()) } -> std::convertible_to<bool>;
+                  }) {
+      if (is_valid(_t)) [[likely]] {
+        return std::move(_t);
+      }
+    }
     auto res = V::validate(_t.size());
     if (!res) {
       return error("Size validation failed: " + res.error().what());

@@ -1,143 +1,202 @@
 #ifndef RFL_INTERNAL_STRINGS_UTF8_CONVERSIONS_HPP_
 #define RFL_INTERNAL_STRINGS_UTF8_CONVERSIONS_HPP_
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <type_traits>
 
 namespace rfl::internal::strings {
 
-// Locale-independent conversion between UTF-8 (std::string) and std::wstring.
+// Locale-independent single-pass conversion between UTF-8 (std::string) and
+// std::wstring.
 //
 // JSON is defined to be UTF-8 (RFC 8259), so the std::string side is always
 // UTF-8. wchar_t is treated as UTF-32 where it is >= 4 bytes (Linux, macOS) and
 // as UTF-16 where it is 2 bytes (Windows). Unlike std::mbsrtowcs / std::wcsrtombs
-// this does not depend on the process's C locale and cannot return an
-// unchecked error sentinel.
+// this does not depend on the process's C locale, allocates no intermediate
+// std::u32string, and cannot return an unchecked error sentinel.
 
 namespace utf8_detail {
 
-/// Decodes UTF-8 bytes into Unicode code points. Returns std::nullopt if the
-/// input is not well-formed UTF-8 (truncated, overlong, bad continuation byte,
-/// surrogate code point, or out of range).
-inline std::optional<std::u32string> decode_utf8(const std::string& _str) {
-  std::u32string out;
-  std::size_t i = 0;
+inline void append_utf8_codepoint(std::string& _out, const char32_t _cp) {
+  if (_cp < 0x80U) {
+    _out.push_back(static_cast<char>(_cp));
+  } else if (_cp < 0x800U) {
+    const char tmp[2] = {
+        static_cast<char>(0xC0U | (_cp >> 6)),
+        static_cast<char>(0x80U | (_cp & 0x3FU)),
+    };
+    _out.append(tmp, 2U);
+  } else if (_cp < 0x10000U) {
+    const char tmp[3] = {
+        static_cast<char>(0xE0U | (_cp >> 12)),
+        static_cast<char>(0x80U | ((_cp >> 6) & 0x3FU)),
+        static_cast<char>(0x80U | (_cp & 0x3FU)),
+    };
+    _out.append(tmp, 3U);
+  } else {
+    const char tmp[4] = {
+        static_cast<char>(0xF0U | (_cp >> 18)),
+        static_cast<char>(0x80U | ((_cp >> 12) & 0x3FU)),
+        static_cast<char>(0x80U | ((_cp >> 6) & 0x3FU)),
+        static_cast<char>(0x80U | (_cp & 0x3FU)),
+    };
+    _out.append(tmp, 4U);
+  }
+}
+
+/// Decodes UTF-8 directly into UTF-32 (`sizeof(WideChar) >= 4`) or UTF-16
+/// (`sizeof(WideChar) == 2`) in a single pass with zero intermediate
+/// `std::u32string`. Returns `std::nullopt` if the input is not well-formed
+/// UTF-8 (truncated, overlong, bad continuation byte, surrogate code point, or
+/// `> 0x10FFFF`).
+template <class WideChar>
+inline std::optional<std::basic_string<WideChar>> utf8_to_wide_impl(
+    const std::string_view _str) {
+  static_assert(sizeof(WideChar) == 2 || sizeof(WideChar) >= 4,
+                "Unsupported wide character width.");
+  std::basic_string<WideChar> out;
   const std::size_t n = _str.size();
+  if (n == 0U) {
+    return out;
+  }
+  // Every valid UTF-8 sequence emits at most as many UTF-16 or UTF-32 code
+  // units as its input byte length (1->1, 2->1, 3->1, 4->1 or 2).
+  out.reserve(n);
+
+  std::size_t i = 0;
   while (i < n) {
     const auto c = static_cast<unsigned char>(_str[i]);
-    char32_t cp = 0;
-    int extra = 0;
-    if (c < 0x80) {
-      cp = c;
-      extra = 0;
-    } else if ((c >> 5) == 0x6) {
-      cp = c & 0x1F;
-      extra = 1;
-    } else if ((c >> 4) == 0xE) {
-      cp = c & 0x0F;
-      extra = 2;
-    } else if ((c >> 3) == 0x1E) {
-      cp = c & 0x07;
-      extra = 3;
+    if (c < 0x80U) {
+      out.push_back(static_cast<WideChar>(c));
+      ++i;
+      continue;
+    }
+
+    if ((c >> 5) == 0x6U) {
+      if (n - i < 2U) {
+        return std::nullopt;  // truncated 2-byte sequence
+      }
+      const auto cc1 = static_cast<unsigned char>(_str[i + 1U]);
+      if ((cc1 & 0xC0U) != 0x80U) {
+        return std::nullopt;  // bad continuation byte
+      }
+      const char32_t cp =
+          (static_cast<char32_t>(c & 0x1FU) << 6) | (cc1 & 0x3FU);
+      if (cp < 0x80U) {
+        return std::nullopt;  // overlong 2-byte encoding
+      }
+      out.push_back(static_cast<WideChar>(cp));
+      i += 2U;
+    } else if ((c >> 4) == 0xEU) {
+      if (n - i < 3U) {
+        return std::nullopt;  // truncated 3-byte sequence
+      }
+      const auto cc1 = static_cast<unsigned char>(_str[i + 1U]);
+      const auto cc2 = static_cast<unsigned char>(_str[i + 2U]);
+      if ((cc1 & 0xC0U) != 0x80U || (cc2 & 0xC0U) != 0x80U) {
+        return std::nullopt;  // bad continuation byte
+      }
+      const char32_t cp = (static_cast<char32_t>(c & 0x0FU) << 12) |
+                          (static_cast<char32_t>(cc1 & 0x3FU) << 6) |
+                          (cc2 & 0x3FU);
+      if (cp < 0x800U) {
+        return std::nullopt;  // overlong 3-byte encoding
+      }
+      if (cp >= 0xD800U && cp <= 0xDFFFU) {
+        return std::nullopt;  // UTF-16 surrogate code point
+      }
+      out.push_back(static_cast<WideChar>(cp));
+      i += 3U;
+    } else if ((c >> 3) == 0x1EU) {
+      if (n - i < 4U) {
+        return std::nullopt;  // truncated 4-byte sequence
+      }
+      const auto cc1 = static_cast<unsigned char>(_str[i + 1U]);
+      const auto cc2 = static_cast<unsigned char>(_str[i + 2U]);
+      const auto cc3 = static_cast<unsigned char>(_str[i + 3U]);
+      if ((cc1 & 0xC0U) != 0x80U || (cc2 & 0xC0U) != 0x80U ||
+          (cc3 & 0xC0U) != 0x80U) {
+        return std::nullopt;  // bad continuation byte
+      }
+      const char32_t cp = (static_cast<char32_t>(c & 0x07U) << 18) |
+                          (static_cast<char32_t>(cc1 & 0x3FU) << 12) |
+                          (static_cast<char32_t>(cc2 & 0x3FU) << 6) |
+                          (cc3 & 0x3FU);
+      if (cp < 0x10000U || cp > 0x10FFFFU) {
+        return std::nullopt;  // overlong 4-byte encoding or out of range
+      }
+      if constexpr (sizeof(WideChar) >= 4) {
+        out.push_back(static_cast<WideChar>(cp));
+      } else {
+        const char32_t v = cp - 0x10000U;
+        out.push_back(static_cast<WideChar>(0xD800U + (v >> 10)));
+        out.push_back(static_cast<WideChar>(0xDC00U + (v & 0x3FFU)));
+      }
+      i += 4U;
     } else {
       return std::nullopt;  // invalid leading byte
     }
-    if (i + static_cast<std::size_t>(extra) >= n) {
-      return std::nullopt;  // truncated multi-byte sequence
-    }
-    for (int k = 1; k <= extra; ++k) {
-      const auto cc =
-          static_cast<unsigned char>(_str[i + static_cast<std::size_t>(k)]);
-      if ((cc >> 6) != 0x2) {
-        return std::nullopt;  // bad continuation byte
-      }
-      cp = (cp << 6) | (cc & 0x3F);
-    }
-    static constexpr char32_t mins[] = {0, 0x80, 0x800, 0x10000};
-    if (cp < mins[extra]) {
-      return std::nullopt;  // overlong encoding
-    }
-    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
-      return std::nullopt;  // out of range or surrogate code point
-    }
-    out.push_back(cp);
-    i += static_cast<std::size_t>(extra) + 1;
   }
   return out;
 }
 
-/// Encodes Unicode code points as UTF-8 bytes.
-inline std::string encode_utf8(const std::u32string& _cps) {
+/// Encodes UTF-32 (`sizeof(WideChar) >= 4`) or UTF-16 (`sizeof(WideChar) == 2`)
+/// directly to UTF-8 in a single pass with zero intermediate `std::u32string`.
+/// Takes `(data, size)` rather than `std::basic_string_view<WideChar>` so it
+/// never depends on `std::char_traits` for arbitrary wide integer types.
+/// Returns `std::nullopt` on negative signed UTF-32 values, surrogates,
+/// unpaired UTF-16 surrogates, or code points `> 0x10FFFF`.
+template <class WideChar>
+inline std::optional<std::string> wide_to_utf8_impl(const WideChar* _data,
+                                                    const std::size_t _n) {
+  static_assert(sizeof(WideChar) == 2 || sizeof(WideChar) >= 4,
+                "Unsupported wide character width.");
   std::string out;
-  for (const char32_t cp : _cps) {
-    if (cp < 0x80) {
-      out.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800) {
-      out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else if (cp < 0x10000) {
-      out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else {
-      out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-      out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    }
+  if (_n == 0U) {
+    return out;
   }
-  return out;
-}
+  out.reserve(_n);
 
-/// Encodes Unicode code points as a std::wstring (UTF-32 or UTF-16 depending on
-/// the width of wchar_t).
-inline std::wstring codepoints_to_wide(const std::u32string& _cps) {
-  std::wstring out;
-  for (const char32_t cp : _cps) {
-    if constexpr (sizeof(wchar_t) >= 4) {
-      out.push_back(static_cast<wchar_t>(cp));
-    } else {  // UTF-16
-      if (cp < 0x10000) {
-        out.push_back(static_cast<wchar_t>(cp));
-      } else {
-        const char32_t v = cp - 0x10000;
-        out.push_back(static_cast<wchar_t>(0xD800 + (v >> 10)));
-        out.push_back(static_cast<wchar_t>(0xDC00 + (v & 0x3FF)));
+  if constexpr (sizeof(WideChar) >= 4) {
+    using UnsignedWide = std::make_unsigned_t<WideChar>;
+    for (std::size_t i = 0; i < _n; ++i) {
+      const WideChar w = _data[i];
+      if constexpr (std::is_signed_v<WideChar>) {
+        if (w < 0) {
+          return std::nullopt;  // negative signed wchar_t
+        }
       }
-    }
-  }
-  return out;
-}
-
-/// Decodes a std::wstring into Unicode code points. Returns std::nullopt if the
-/// input contains unpaired surrogates or out-of-range code units.
-inline std::optional<std::u32string> wide_to_codepoints(const std::wstring& _str) {
-  std::u32string out;
-  if constexpr (sizeof(wchar_t) >= 4) {
-    for (const wchar_t w : _str) {
-      const auto cp = static_cast<char32_t>(w);
-      if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
-        return std::nullopt;
+      const auto u = static_cast<UnsignedWide>(w);
+      if (u > 0x10FFFFU || (u >= 0xD800U && u <= 0xDFFFU)) {
+        return std::nullopt;  // out of range or surrogate code point
       }
-      out.push_back(cp);
+      append_utf8_codepoint(out, static_cast<char32_t>(u));
     }
   } else {  // UTF-16
-    for (std::size_t i = 0; i < _str.size(); ++i) {
-      const auto u = static_cast<char32_t>(static_cast<char16_t>(_str[i]));
-      if (u >= 0xD800 && u <= 0xDBFF) {  // high surrogate
-        if (i + 1 >= _str.size()) {
-          return std::nullopt;  // unpaired high surrogate
+    for (std::size_t i = 0; i < _n; ++i) {
+      const auto u =
+          static_cast<char32_t>(static_cast<std::uint16_t>(_data[i]));
+      if (u >= 0xD800U && u <= 0xDBFFU) {  // high surrogate
+        if (i + 1U >= _n) {
+          return std::nullopt;  // unpaired high surrogate at end
         }
-        const auto lo = static_cast<char32_t>(static_cast<char16_t>(_str[i + 1]));
-        if (lo < 0xDC00 || lo > 0xDFFF) {
+        const auto lo =
+            static_cast<char32_t>(static_cast<std::uint16_t>(_data[i + 1U]));
+        if (lo < 0xDC00U || lo > 0xDFFFU) {
           return std::nullopt;  // high surrogate not followed by low surrogate
         }
-        out.push_back(0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00));
+        const char32_t cp =
+            0x10000U + ((u - 0xD800U) << 10) + (lo - 0xDC00U);
+        append_utf8_codepoint(out, cp);
         ++i;
-      } else if (u >= 0xDC00 && u <= 0xDFFF) {
+      } else if (u >= 0xDC00U && u <= 0xDFFFU) {
         return std::nullopt;  // unpaired low surrogate
       } else {
-        out.push_back(u);
+        append_utf8_codepoint(out, u);
       }
     }
   }
@@ -146,24 +205,18 @@ inline std::optional<std::u32string> wide_to_codepoints(const std::wstring& _str
 
 }  // namespace utf8_detail
 
-/// Converts a UTF-8-encoded std::string to a std::wstring. Returns std::nullopt
+/// Converts a UTF-8-encoded string to a std::wstring. Returns std::nullopt
 /// if the input is not well-formed UTF-8.
-inline std::optional<std::wstring> utf8_to_wstring(const std::string& _str) {
-  const auto cps = utf8_detail::decode_utf8(_str);
-  if (!cps) {
-    return std::nullopt;
-  }
-  return utf8_detail::codepoints_to_wide(*cps);
+inline std::optional<std::wstring> utf8_to_wstring(
+    const std::string_view _str) {
+  return utf8_detail::utf8_to_wide_impl<wchar_t>(_str);
 }
 
 /// Converts a std::wstring to a UTF-8-encoded std::string. Returns std::nullopt
 /// if the input contains unpaired surrogates or otherwise invalid code units.
-inline std::optional<std::string> wstring_to_utf8(const std::wstring& _str) {
-  const auto cps = utf8_detail::wide_to_codepoints(_str);
-  if (!cps) {
-    return std::nullopt;
-  }
-  return utf8_detail::encode_utf8(*cps);
+inline std::optional<std::string> wstring_to_utf8(
+    const std::wstring_view _str) {
+  return utf8_detail::wide_to_utf8_impl(_str.data(), _str.size());
 }
 
 }  // namespace rfl::internal::strings

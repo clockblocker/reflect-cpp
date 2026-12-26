@@ -1,12 +1,8 @@
 #ifndef RFL_PARSING_NAMEDTUPLEPARSER_HPP_
 #define RFL_PARSING_NAMEDTUPLEPARSER_HPP_
 
-#include <array>
 #include <cstddef>
-#include <exception>
 #include <map>
-#include <new>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -15,610 +11,322 @@
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
 #include "../internal/always_inline.hpp"
-#include "../internal/cold.hpp"
-#include "../internal/default_if_missing_v.hpp"
-#include "../internal/has_default_val_v.hpp"
-#include "../internal/has_reflection_method_v.hpp"
-#include "../internal/has_reflection_type_v.hpp"
-#include "../internal/is_attribute.hpp"
-#include "../internal/is_default_val_v.hpp"
-#include "../internal/is_extra_fields.hpp"
-#include "../internal/is_skip.hpp"
-#include "../internal/no_extra_fields_v.hpp"
+#include "../internal/emit_record.hpp"
+#include "../internal/no_field_names_v.hpp"
 #include "../internal/nth_element_t.hpp"
-#include "../internal/ptr_cast.hpp"
-#include "../num_fields.hpp"
-#include "../to_view.hpp"
+#include "../internal/unwrap_field.hpp"
 #include "AreReaderAndWriter.hpp"
-#include "FieldErrors.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
+#include "RecordSlots.hpp"
 #include "ViewReader.hpp"
-#include "ViewReaderWithDefault.hpp"
-#include "ViewReaderWithDefaultAndStrippedFieldNames.hpp"
-#include "ViewReaderWithStrippedFieldNames.hpp"
-#include "call_destructors_where_necessary.hpp"
-#include "cold_errors.hpp"
-#include "is_empty.hpp"
-#include "is_required.hpp"
-#include "schema/Type.hpp"
-#include "to_single_error_message.hpp"
-#include "wrap_error.hpp"
-
-namespace rfl {
-
-/// forward declaration
-template <class... Ps>
-Generic to_generic(const auto& _t);
-
-namespace internal {
-
-/// Satisfied by a type that carries a nested `ReflectionType` and can be
-/// unwrapped by decomposing it, like `rfl::Validator`.
-template <class T>
-concept IsReflectionTypeWrapper =
-    // We use `std::is_aggregate_v` and `num_fields` rather than `requires`
-    // because `requires`, well, requires an expression, but checking this via
-    // syntax would require a statement `const auto& [_] = _t`, which is not
-    // allowed in a `requires` clause.
-    has_reflection_type_v<T> && !has_reflection_method_v<T> &&
-    std::is_aggregate_v<T> && num_fields<T> == 1;
-
-/// Satisfied when the generic writer can serialize `T`, i.e. when a schema
-/// `default` can be produced for it. Every type is writable, except those that
-/// can be constructed from `ReflectionType`, but not converted back to it.
-template <class T>
-concept CanWriteGeneric =
-    !has_reflection_type_v<std::remove_cvref_t<T>> ||
-    has_reflection_method_v<std::remove_cvref_t<T>> ||
-    IsReflectionTypeWrapper<std::remove_cvref_t<T>>;
-
-/// Satisfied when a schema `default` can be emitted for the field type `T`:
-/// it must be a `DefaultVal` that satisfies `CanWriteGeneric`.
-template <class T>
-concept CanEmitDefault =
-    is_default_val_v<T> && CanWriteGeneric<typename T::Type>;
-
-}  // namespace internal
-}  // namespace rfl
+#include "schemaful/IsSchemafulReader.hpp"
+#include "schemaful/IsSchemafulWriter.hpp"
+#include "supports_comments.hpp"
 
 namespace rfl::parsing {
 
-template <class FieldErrorsType>
-RFL_COLD inline void record_missing_required_field(
-    FieldErrorsType* _errors, const std::string_view _name) noexcept {
-  if constexpr (std::is_same_v<FieldErrorsType, FirstFieldError>) {
-    if (_errors->should_stop()) return;
-  }
-  _errors->emplace_back(make_field_not_found_error(_name));
-}
+namespace schema {
+struct Type;
+}  // namespace schema
 
-template <class FieldErrorsType>
-RFL_COLD inline void record_missing_default_ctor_error(
-    FieldErrorsType* _errors, const std::string_view _name,
-    const char* _what) noexcept {
-  if constexpr (std::is_same_v<FieldErrorsType, FirstFieldError>) {
-    if (_errors->should_stop()) return;
+namespace output_detail {
+
+/// Writers that must know the exact number of emitted object entries before
+/// writing the first key (e.g. MessagePack, UBJSON) opt in by setting
+/// `static constexpr bool requires_exact_object_size = true;`.
+template <class W>
+inline constexpr bool requires_exact_object_size_v = []() consteval {
+  if constexpr (requires { W::requires_exact_object_size; }) {
+    return static_cast<bool>(W::requires_exact_object_size);
+  } else {
+    return false;
   }
-  _errors->emplace_back(make_field_default_ctor_error(_name, _what));
-}
+}();
+
+}  // namespace output_detail
 
 template <class R, class W, bool _ignore_empty_containers, bool _all_required,
           bool _no_field_names, class ProcessorsType, class... FieldTypes>
   requires AreReaderAndWriter<R, W, NamedTuple<FieldTypes...>>
-struct NamedTupleParser {
+class NamedTupleParser {
+ public:
+  using InputObjectType = typename R::InputObjectType;
+  using InputArrayType = typename R::InputArrayType;
   using InputVarType = typename R::InputVarType;
 
-  using ParentType = Parent<W>;
+  using OutputObjectType = typename W::OutputObjectType;
+  using OutputArrayType = typename W::OutputArrayType;
+  using OutputVarType = typename W::OutputVarType;
 
-  using NamedTupleType = NamedTuple<FieldTypes...>;
-
-  using ViewReaderType = std::conditional_t<
-      _no_field_names,
-      ViewReaderWithStrippedFieldNames<R, W, NamedTupleType, ProcessorsType>,
-      ViewReader<R, W, NamedTupleType, ProcessorsType>>;
-
-  using ViewReaderWithDefaultType = std::conditional_t<
-      _no_field_names,
-      ViewReaderWithDefaultAndStrippedFieldNames<R, W, NamedTupleType,
-                                                 ProcessorsType>,
-      ViewReaderWithDefault<R, W, NamedTupleType, ProcessorsType>>;
-
-  using InputObjectOrArrayType =
-      std::conditional_t<_no_field_names, typename R::InputArrayType,
-                         typename R::InputObjectType>;
   using OutputObjectOrArrayType =
-      std::conditional_t<_no_field_names, typename W::OutputArrayType,
-                         typename W::OutputObjectType>;
+      std::conditional_t<_no_field_names, OutputArrayType, OutputObjectType>;
 
-  using SchemaType = std::conditional_t<_no_field_names, schema::Type::Tuple,
-                                        schema::Type::Object>;
+  using ParentType = Parent<W>;
+  using NamedTupleType = NamedTuple<FieldTypes...>;
+  static constexpr bool ignore_empty_containers_ = _ignore_empty_containers;
+  static constexpr bool all_required_ = _all_required;
+  static constexpr bool no_field_names_ = _no_field_names;
 
   static constexpr size_t size_ = NamedTupleType::size();
 
-  static_assert(NamedTupleType::pos_extra_fields() == -1 || !_no_field_names,
-                "You cannot use the rfl::NoFieldNames processor if you are "
-                "including rfl::ExtraFields.");
+  /**
+   * @brief Reads a named tuple from the input, evaluating `wire::skip_input`
+   * against `Owner` (allowing structural wrappers to preserve owner-scoped
+   * wire rules).
+   */
+  template <class Owner>
+  static Result<NamedTupleType> read_for_owner(const R& _r,
+                                               const InputVarType& _var) {
+    using Slots =
+        RecordSlots<NamedTupleType, ProcessorsType, NamedTupleType,
+                    _all_required, _ignore_empty_containers, _no_field_names,
+                    Owner>;
+    try {
+      return Slots::template read<R, W>(_r, _var,
+                                        std::make_index_sequence<size_>{});
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown exception while reading named tuple.");
+    }
+  }
 
- public:
   /**
    * @brief Reads a named tuple from the input.
-   *
-   * @param _r The reader to use.
-   * @param _var The input variable to read from.
-   * @return A Result containing the parsed named tuple or an error.
    */
-  static Result<NamedTuple<FieldTypes...>> read(
-      const R& _r, const InputVarType& _var) noexcept {
-    alignas(NamedTuple<FieldTypes...>) unsigned char
-        buf[sizeof(NamedTuple<FieldTypes...>)];
-    auto ptr = internal::ptr_cast<NamedTuple<FieldTypes...>*>(&buf);
-    auto view = rfl::to_view(*ptr);
-    using ViewType = std::remove_cvref_t<decltype(view)>;
-    // A NamedTuple has no in-class initializers, so a missing bare
-    // rfl::DefaultVal field is value-initialized, which is what DefaultVal<T>
-    // means without an initializer.
-    auto [set, err] = Parser<R, W, ViewType, ProcessorsType>::read_view(
-        _r, _var, &view, /*_value_initialize_default_vals=*/true);
-    if (err) [[unlikely]] {
-      call_destructors_where_necessary(set, &view);
-      return error(std::move(*err));
-    }
-    auto res = Result<NamedTuple<FieldTypes...>>(std::move(*ptr));
-    call_destructors_where_necessary(set, &view);
-    return res;
+  static Result<NamedTupleType> read(const R& _r, const InputVarType& _var) {
+    return read_for_owner<NamedTupleType>(_r, _var);
+  }
+
+  template <class Owner = void, bool FromRecord = false>
+  static auto read_view(const R& reader, const InputVarType& input,
+                        NamedTupleType* view) {
+    return read_view_fields<R, W, ProcessorsType, _all_required,
+                            _ignore_empty_containers, _no_field_names,
+                            Storage::raw, Owner, FromRecord>(
+        reader, input, *view, std::make_index_sequence<size_>{});
+  }
+
+  template <class Owner = void>
+  static auto read_view_with_default(const R& reader, const InputVarType& input,
+                                     NamedTupleType* view) {
+    return read_view_fields<R, W, ProcessorsType, _all_required,
+                            _ignore_empty_containers, _no_field_names,
+                            Storage::live, Owner>(
+        reader, input, *view, std::make_index_sequence<size_>{});
   }
 
   /**
-   * @brief Reads the data into a view assuming no default values.
-   *
-   * @param _r The reader to use.
-   * @param _var The input variable to read from.
-   * @param _view The view to read into.
-   * @param _value_initialize_default_vals Whether a missing rfl::DefaultVal
-   *         field is value-initialized. Otherwise it is required, because
-   *         the default value in the struct's in-class initializer is not
-   *         available.
-   * @return A pair containing a boolean array indicating which fields were
-   *         found and an optional error.
+   * @brief Writes a named tuple through the single shared declaration-order D3
+   * emission policy (`internal::emit_record_fields`).
    */
-  static RFL_ALWAYS_INLINE
-      std::pair<std::array<bool, NamedTupleType::size()>, std::optional<Error>>
-      read_view(const R& _r, const InputVarType& _var,
-                NamedTuple<FieldTypes...>* _view,
-                const bool _value_initialize_default_vals = false) noexcept {
+  template <class Owner, bool NonNullOuterPtrs = false, class P>
+  static RFL_ALWAYS_INLINE void write_for_owner(
+      const W& _w, const NamedTuple<FieldTypes...>& _tup, const P& _parent) {
     if constexpr (_no_field_names) {
-      auto arr = _r.to_array(_var);
-      if (!arr) [[unlikely]] {
-        auto set = std::array<bool, NamedTupleType::size()>{};
-        return std::make_pair(set, arr.error());
-      }
-      if constexpr (size_ <= 4) {
-        return read_object_or_array_small(_r, *arr, _view,
-                                          _value_initialize_default_vals);
-      } else {
-        return read_object_or_array(_r, *arr, _view,
-                                    _value_initialize_default_vals);
-      }
-    } else {
-      auto obj = _r.to_object(_var);
-      if (!obj) [[unlikely]] {
-        auto set = std::array<bool, NamedTupleType::size()>{};
-        return std::make_pair(set, obj.error());
-      }
-      if constexpr (size_ <= 4) {
-        return read_object_or_array_small(_r, *obj, _view,
-                                          _value_initialize_default_vals);
-      } else {
-        return read_object_or_array(_r, *obj, _view,
-                                    _value_initialize_default_vals);
-      }
-    }
-  }
-
-  /**
-   * @brief Reads the data into a view assuming default values.
-   *
-   * @param _r The reader to use.
-   * @param _var The input variable to read from.
-   * @param _view The view to read into.
-   * @return An optional error.
-   */
-  static std::optional<Error> read_view_with_default(
-      const R& _r, const InputVarType& _var,
-      NamedTuple<FieldTypes...>* _view) noexcept {
-    if constexpr (_no_field_names) {
-      auto arr = _r.to_array(_var);
-      if (!arr) [[unlikely]] {
-        return arr.error();
-      }
-      return read_object_or_array_with_default(_r, *arr, _view);
-    } else {
-      auto obj = _r.to_object(_var);
-      if (!obj) [[unlikely]] {
-        return obj.error();
-      }
-      return read_object_or_array_with_default(_r, *obj, _view);
-    }
-  }
-
-  /**
-   * @brief Writes a named tuple to the output.
-   *
-   * @tparam P The type of the parent.
-   * @param _w The writer to use.
-   * @param _tup The named tuple to write.
-   * @param _parent The parent object.
-   */
-  template <class P>
-  static void write(const W& _w, const NamedTuple<FieldTypes...>& _tup,
-                    const P& _parent) {
-    if constexpr (_no_field_names) {
-      auto arr = ParentType::add_array(_w, _tup.num_fields(), _parent);
-      build_object(_w, _tup, &arr, std::make_integer_sequence<int, size_>());
+      auto arr = ParentType::add_array(_w, size_, _parent);
+      build_object<Owner, NonNullOuterPtrs>(
+          _w, _tup, &arr, std::make_integer_sequence<int, size_>());
       _w.end_array(&arr);
+    } else if constexpr (output_detail::requires_exact_object_size_v<W>) {
+      write_counted_object<Owner, NonNullOuterPtrs>(
+          _w, _tup, _parent, std::make_integer_sequence<int, size_>());
     } else {
-      auto obj = ParentType::add_object(_w, _tup.num_fields(), _parent);
-      build_object(_w, _tup, &obj, std::make_integer_sequence<int, size_>());
+      auto obj = ParentType::add_object(_w, size_, _parent);
+      build_object<Owner, NonNullOuterPtrs>(
+          _w, _tup, &obj, std::make_integer_sequence<int, size_>());
       _w.end_object(&obj);
     }
   }
 
-  /**
-   * @brief Generates the schema for the named tuple.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  template <typename View = void>
+  template <class P>
+  static void write(const W& _w, const NamedTuple<FieldTypes...>& _tup,
+                    const P& _parent) {
+    write_for_owner<void>(_w, _tup, _parent);
+  }
+
+  /// Defined out-of-line in `rfl/parsing/schema/make.hpp` so non-schema
+  /// read/write translation units do not include schema machinery (SIMP-76).
+  template <typename Owner = void, typename View = void>
   static schema::Type to_schema(
       std::map<std::string, schema::Type>* _definitions,
-      View* _view = nullptr) noexcept {
-    SchemaType schema;
-    constexpr size_t num_schema_fields =
-        (static_cast<size_t>(
-             !internal::is_skip_v<
-                 std::remove_cvref_t<typename FieldTypes::Type>> &&
-             !internal::is_extra_fields_v<
-                 std::remove_cvref_t<typename FieldTypes::Type>>) +
-         ... + size_t{0});
-    if constexpr (num_schema_fields > 0) {
-      schema.types_.reserve(num_schema_fields);
-    }
-    build_schema(_definitions, &schema, _view,
-                 std::make_integer_sequence<int, size_>());
-    return schema::Type{std::move(schema)};
-  }
+      View* _view = nullptr);
 
  private:
-  template <int _i>
-  static void add_field_to_object(const W& _w,
-                                  const NamedTuple<FieldTypes...>& _tup,
-                                  OutputObjectOrArrayType* _ptr) {
-    using FieldType = internal::nth_element_t<_i, FieldTypes...>;
-    using ValueType = std::remove_cvref_t<typename FieldType::Type>;
-    const auto value = rfl::get<_i>(_tup);
-    if constexpr (internal::is_extra_fields_v<ValueType>) {
-      for (const auto& [k, v] : *value) {
-        const auto new_parent = make_parent(k, _ptr);
-        Parser<R, W, std::remove_cvref_t<decltype(v)>, ProcessorsType>::write(
-            _w, v, new_parent);
-      }
-    } else if constexpr (!_all_required && !_no_field_names &&
-                         !is_required<ValueType, _ignore_empty_containers>()) {
-      constexpr auto name = FieldType::name_.string_view();
-      const auto new_parent = make_parent(name, _ptr);
-      if (!is_empty(value)) {
-        if constexpr (internal::is_attribute_v<ValueType>) {
-          Parser<R, W, ValueType, ProcessorsType>::write(
-              _w, value, new_parent.as_attribute());
-        } else {
-          Parser<R, W, ValueType, ProcessorsType>::write(_w, value, new_parent);
-        }
-      }
-    } else {
-      constexpr auto name = FieldType::name_.string_view();
-      const auto new_parent = make_parent(name, _ptr);
-      if constexpr (internal::is_attribute_v<ValueType>) {
-        Parser<R, W, ValueType, ProcessorsType>::write(
-            _w, value, new_parent.as_attribute());
+  struct ParserWriterSink {
+    const W& writer;
+
+    template <class U>
+    static consteval bool is_custom_writer() noexcept {
+      using P = Parser<R, W, U, ProcessorsType>;
+      if constexpr (requires { typename P::DefaultDispatch; }) {
+        return !std::is_same_v<typename P::DefaultDispatch, P>;
       } else {
-        Parser<R, W, ValueType, ProcessorsType>::write(_w, value, new_parent);
+        return true;
       }
     }
-  }
 
-  template <typename View, size_t _i>
-  static void add_field_to_schema(
-      std::map<std::string, schema::Type>* _definitions,
-      SchemaType* _schema,
-      View* _view) noexcept {
-    using F = internal::nth_element_t<_i, FieldTypes...>;
-    using U = std::remove_cvref_t<typename F::Type>;
-    if constexpr (!internal::is_skip_v<U> && !internal::is_extra_fields_v<U>) {
-      // Add default value here
-      auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
-      if constexpr (!std::is_same_v<View, void> && internal::CanEmitDefault<U>) {
-        schema::set_default_value(
-            rfl::to_generic<ProcessorsType>((*rfl::get<_i>(*_view)).get()), &s);
-      }
+    template <internal::StringLiteral Name>
+    static auto make_static_parent(OutputObjectOrArrayType* _ptr) {
       if constexpr (_no_field_names) {
-        _schema->types_.emplace_back(std::move(s));
+        return typename ParentType::Array{_ptr};
+      } else if constexpr (HasPreparedKey<W>) {
+        return ParentType::Object::template from_static<Name>(_ptr);
       } else {
-        _schema->types_.insert(std::string(F::name()), std::move(s));
+        return typename ParentType::Object{Name.string_view(), _ptr};
       }
     }
-  }
 
-  template <int... _is>
-  static void build_object(const W& _w, const NamedTuple<FieldTypes...>& _tup,
-                           OutputObjectOrArrayType* _ptr,
-                           std::integer_sequence<int, _is...>) {
-    (add_field_to_object<_is>(_w, _tup, _ptr), ...);
-  }
-
-  template <typename View,  int... _is>
-  static void build_schema(std::map<std::string, schema::Type>* _definitions,
-                           SchemaType* _schema,
-                           View* _view,
-                           std::integer_sequence<int, _is...>) noexcept {
-    (add_field_to_schema<View, _is>(_definitions, _schema, _view), ...);
-
-    if constexpr (NamedTupleType::pos_extra_fields() != -1) {
-      using F = internal::nth_element_t<NamedTupleType::pos_extra_fields(),
-                                        FieldTypes...>;
-      using ExtraFieldsType = std::remove_cvref_t<typename F::Type>;
-      using U = std::remove_cvref_t<typename ExtraFieldsType::Type>;
-      _schema->additional_properties_ = std::make_shared<schema::Type>(
-          Parser<R, W, U, ProcessorsType>::to_schema(_definitions));
-    } else if constexpr (internal::no_extra_fields_v<ProcessorsType> &&
-                         !_no_field_names) {
-      _schema->additional_properties_ = false;
-    }
-  }
-
-  static RFL_ALWAYS_INLINE bool all_fields_found(
-      const std::array<bool, size_>& _found) noexcept {
-    for (std::size_t i = 0; i < size_; ++i) {
-      if (!_found[i]) {
-        return false;
+    template <class Parent>
+    static auto as_attribute(const Parent& _parent) {
+      if constexpr (_no_field_names) {
+        return _parent;
+      } else {
+        return _parent.as_attribute();
       }
     }
-    return true;
-  }
 
-  /// Generates error messages for when fields are missing.
-  template <int _i>
-  static RFL_ALWAYS_INLINE void handle_one_missing_field(
-      const std::array<bool, size_>& _found, const NamedTupleType& _view,
-      std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors,
-      const bool _value_initialize_default_vals) noexcept {
-    using FieldType = internal::nth_element_t<_i, FieldTypes...>;
-    using ValueType = std::remove_reference_t<
-        std::remove_pointer_t<typename FieldType::Type>>;
-    constexpr bool is_default_val_field =
-        internal::is_default_val_v<ValueType>;
-    constexpr bool is_required_field =
-        !is_default_val_field && !internal::is_extra_fields_v<ValueType> &&
-        (_all_required || is_required<ValueType, _ignore_empty_containers>());
-
-    if constexpr (is_required_field) {
-      if (!std::get<_i>(_found)) [[unlikely]] {
-        record_missing_required_field(
-            _errors, internal::nth_element_t<_i, FieldTypes...>::name());
+    template <class LeafT, class Parent>
+    RFL_ALWAYS_INLINE void write_leaf(const LeafT& leaf, const Parent& parent,
+                                      const std::string* comment) const {
+      using U = std::remove_cvref_t<LeafT>;
+      if constexpr (internal::is_basic_type_v<U> &&
+                    !internal::has_write_reflector<U> &&
+                    !is_custom_writer<U>()) {
+        ParentType::add_value(writer, leaf, parent);
+      } else {
+        Parser<R, W, U, ProcessorsType>::write(writer, leaf, parent);
       }
-      return;
-    }
-
-    if (!std::get<_i>(_found)) {
-      if (should_stop_on_field_error<ProcessorsType>(*_errors)) return;
-
-      // Without _set, the struct was default-constructed before it was read,
-      // so the field already holds its default value. With _set, the fields
-      // are constructed in raw memory. An rfl::NamedTuple has no in-class
-      // initializers, so a missing bare rfl::DefaultVal field is
-      // value-initialized there. Otherwise the field's default value is not
-      // available, so the field is required.
-      const bool defaults_constructed = _set == nullptr;
-
-      if constexpr (is_default_val_field) {
-        if constexpr (can_value_initialize_default_val<ValueType>()) {
-          if (_value_initialize_default_vals && !defaults_constructed) {
-            // The value's constructor can throw, for instance a Validator
-            // whose zero value is invalid.
-            if constexpr (std::is_nothrow_default_constructible_v<ValueType>) {
-              ::new (rfl::get<_i>(_view)) ValueType();
-            } else {
-              try {
-                ::new (rfl::get<_i>(_view)) ValueType();
-              } catch (const std::exception& e) {
-                record_missing_default_ctor_error(
-                    _errors,
-                    internal::nth_element_t<_i, FieldTypes...>::name(),
-                    e.what());
-                return;
-              } catch (...) {
-                record_missing_default_ctor_error(
-                    _errors,
-                    internal::nth_element_t<_i, FieldTypes...>::name(),
-                    "unknown exception.");
-                return;
-              }
-            }
-            std::get<_i>(*_set) = true;
-            return;
-          }
+      if constexpr (supports_comments<W>) {
+        if (comment != nullptr) {
+          ParentType::add_comment(writer, *comment, parent);
         }
-        if (!defaults_constructed) {
-          record_missing_required_field(
-              _errors, internal::nth_element_t<_i, FieldTypes...>::name());
-        }
-        return;
       }
+    }
 
-      if constexpr (!is_required_field && !is_default_val_field) {
-        if (defaults_constructed) {
+    template <class Parent>
+    RFL_ALWAYS_INLINE void write_null(const Parent& parent,
+                                      const std::string* comment) const {
+      ParentType::add_null(writer, parent);
+      if constexpr (supports_comments<W>) {
+        if (comment != nullptr) {
+          ParentType::add_comment(writer, *comment, parent);
+        }
+      }
+    }
+
+    template <class V>
+    void write_extra(const std::string& k, const V& v,
+                     OutputObjectOrArrayType* _ptr) const {
+      const auto parent = make_dynamic_parent(k, _ptr);
+      Parser<R, W, std::remove_cvref_t<V>, ProcessorsType>::write(writer, v,
+                                                                  parent);
+    }
+  };
+
+  template <class V>
+  static consteval bool is_static_skip() noexcept {
+    return internal::is_static_skip_field<
+        V, ProcessorsType, _all_required, _ignore_empty_containers,
+        _no_field_names, schemaful::IsSchemafulWriter<W>, ParserWriterSink>();
+  }
+
+  template <class T>
+  struct RemoveAllPointers {
+    using type = std::remove_cvref_t<T>;
+  };
+  template <class T>
+  struct RemoveAllPointers<T*> {
+    using type = typename RemoveAllPointers<std::remove_cv_t<T>>::type;
+  };
+  template <class T>
+  using remove_all_pointers_t =
+      typename RemoveAllPointers<std::remove_cvref_t<T>>::type;
+
+  template <int _i, class Owner, class V>
+  static std::size_t counted_field_entries(const V& value) {
+    using U = std::remove_cvref_t<V>;
+    if constexpr (is_static_skip<U>()) {
+      return 0U;
+    } else if constexpr (wire::Rules<remove_all_pointers_t<U>, ProcessorsType,
+                                     _all_required,
+                                     _ignore_empty_containers>::omit_omittable &&
+                         !_no_field_names &&
+                         !schemaful::IsSchemafulWriter<W>) {
+      return internal::is_counted_omittable_absent<
+                 U, ProcessorsType, _all_required, _ignore_empty_containers,
+                 _no_field_names, schemaful::IsSchemafulWriter<W>,
+                 ParserWriterSink>(value)
+                 ? 0U
+                 : 1U;
+    } else if constexpr (internal::is_extra_field_slot_v<U>) {
+      const auto* extra_ptr = internal::deref_extra_slot(value);
+      return extra_ptr ? internal::unwrap_field_value(*extra_ptr).size() : 0U;
+    } else {
+      return 1U;
+    }
+  }
+
+  template <int _i, class Owner>
+  static void validate_extra_if_present(const NamedTuple<FieldTypes...>& _tup) {
+    {
+      using FieldType = internal::nth_element_t<_i, FieldTypes...>;
+      using ValueType = std::remove_cvref_t<typename FieldType::Type>;
+      if constexpr (internal::is_extra_field_slot_v<ValueType> &&
+                    !is_static_skip<ValueType>()) {
+        const auto* extra_ptr = internal::deref_extra_slot(rfl::get<_i>(_tup));
+        if (!extra_ptr) {
           return;
         }
-        using NonConstT = std::remove_const_t<ValueType>;
-        const auto ptr = const_cast<NonConstT*>(rfl::get<_i>(_view));
-        if constexpr (std::is_nothrow_default_constructible_v<NonConstT>) {
-          ::new (ptr) NonConstT();
-        } else {
-          // The default value can throw, for instance a Validator whose
-          // default value is invalid.
-          try {
-            ::new (ptr) NonConstT();
-          } catch (const std::exception& e) {
-            record_missing_default_ctor_error(
-                _errors, internal::nth_element_t<_i, FieldTypes...>::name(),
-                e.what());
-            return;
-          } catch (...) {
-            record_missing_default_ctor_error(
-                _errors, internal::nth_element_t<_i, FieldTypes...>::name(),
-                "unknown exception.");
-            return;
-          }
-        }
-        std::get<_i>(*_set) = true;
+        internal::check_extra_collisions<NamedTupleType>(
+            internal::unwrap_field_value(*extra_ptr));
       }
     }
   }
 
-  /// Whether a missing rfl::DefaultVal field can be value-initialized. Only
-  /// an rfl::NamedTuple does this at runtime, and it cannot have const fields,
-  /// so const fields of structs need no instantiation.
-  template <class ValueType>
-  static constexpr bool can_value_initialize_default_val() {
-    using T = typename internal::default_val_t<ValueType>::Type;
-    return !std::is_const_v<ValueType> && std::is_default_constructible_v<T> &&
-           std::is_default_constructible_v<ValueType>;
+  template <class Owner, bool NonNullOuterPtrs = false, class P, int... _is>
+  static void write_counted_object(const W& _w,
+                                   const NamedTuple<FieldTypes...>& _tup,
+                                   const P& _parent,
+                                   std::integer_sequence<int, _is...>) {
+    static_assert(
+        _all_required,
+        "Counted writers (`requires_exact_object_size`) currently require "
+        "`_all_required = true` (e.g. MessagePack, UBJSON) so exact map "
+        "counts are known without buffering or repeating conversions.");
+    // Check ExtraFields collisions BEFORE emitting the object header so a
+    // colliding key never produces a truncated binary stream.
+    (validate_extra_if_present<_is, Owner>(_tup), ...);
+    const std::size_t exact_count =
+        (counted_field_entries<_is, Owner>(rfl::get<_is>(_tup)) + ... +
+         std::size_t{0});
+    auto obj = ParentType::add_object(_w, exact_count, _parent);
+    build_object<Owner, NonNullOuterPtrs>(
+        _w, _tup, &obj, std::integer_sequence<int, _is...>{},
+        /*skip_extra_check=*/true);
+    _w.end_object(&obj);
   }
 
-  /// Generates error messages for when fields are missing.
-  template <int... _is>
-  static RFL_ALWAYS_INLINE void handle_missing_fields_small(
-      const std::array<bool, size_>& _found, const NamedTupleType& _view,
-      std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors,
-      const bool _value_initialize_default_vals,
-      std::integer_sequence<int, _is...>) noexcept {
-    (handle_one_missing_field<_is>(_found, _view, _set, _errors,
-                                   _value_initialize_default_vals),
-     ...);
+  template <class Owner, bool NonNullOuterPtrs = false, int... _is>
+  static RFL_ALWAYS_INLINE void build_object(
+      const W& _w, const NamedTuple<FieldTypes...>& _tup,
+      OutputObjectOrArrayType* _ptr, std::integer_sequence<int, _is...> _seq,
+      const bool skip_extra_check = false) {
+    ParserWriterSink sink{_w};
+    internal::emit_record_fields<NamedTupleType, ProcessorsType, _all_required,
+                                 _ignore_empty_containers, _no_field_names,
+                                 schemaful::IsSchemafulWriter<W>, Owner,
+                                 NonNullOuterPtrs>(sink, _tup, _ptr,
+                                                   skip_extra_check, _seq);
   }
 
-  template <int... _is>
-  static void handle_missing_fields(
-      const std::array<bool, size_>& _found, const NamedTupleType& _view,
-      std::array<bool, size_>* _set, FieldErrors<ProcessorsType>* _errors,
-      const bool _value_initialize_default_vals,
-      std::integer_sequence<int, _is...>) noexcept {
-    (handle_one_missing_field<_is>(_found, _view, _set, _errors,
-                                   _value_initialize_default_vals),
-     ...);
-  }
-
-  static auto make_parent(const std::string_view& _name,
-                          OutputObjectOrArrayType* _ptr) {
+  static auto make_dynamic_parent(const std::string_view& _name,
+                                  OutputObjectOrArrayType* _ptr) {
     if constexpr (_no_field_names) {
       return typename ParentType::Array{_ptr};
     } else {
       return typename ParentType::Object{_name, _ptr};
-    }
-  }
-
-  static RFL_ALWAYS_INLINE
-      std::pair<std::array<bool, NamedTupleType::size()>, std::optional<Error>>
-      read_object_or_array_small(
-          const R& _r, const InputObjectOrArrayType& _obj_or_arr,
-          NamedTupleType* _view,
-          const bool _value_initialize_default_vals) noexcept {
-    auto found = std::array<bool, NamedTupleType::size()>();
-    found.fill(false);
-    auto set = std::array<bool, NamedTupleType::size()>();
-    set.fill(false);
-    FieldErrors<ProcessorsType> errors;
-    const auto reader = ViewReaderType(&_r, _view, &found, &set, &errors);
-    if constexpr (_no_field_names) {
-      auto err = _r.read_array(reader, _obj_or_arr);
-      if (err) [[unlikely]] {
-        return std::make_pair(set, std::move(err));
-      }
-    } else {
-      auto err = _r.read_object(reader, _obj_or_arr);
-      if (err) [[unlikely]] {
-        return std::make_pair(set, std::move(err));
-      }
-    }
-    if (!should_stop_on_field_error<ProcessorsType>(errors)) {
-      if constexpr (size_ <= 4) {
-        handle_missing_fields_small(found, *_view, &set, &errors,
-                                    _value_initialize_default_vals,
-                                    std::make_integer_sequence<int, size_>());
-      } else if (!all_fields_found(found)) {
-        handle_missing_fields(found, *_view, &set, &errors,
-                              _value_initialize_default_vals,
-                              std::make_integer_sequence<int, size_>());
-      }
-    }
-    if constexpr (internal::fail_fast_v<ProcessorsType>) {
-      return std::make_pair(set, std::move(errors).error());
-    } else {
-      if (errors.size() != 0) [[unlikely]] {
-        return std::make_pair(set, to_single_error(std::move(errors)));
-      }
-      return std::make_pair(set, std::optional<Error>());
-    }
-  }
-
-  static std::pair<std::array<bool, NamedTupleType::size()>,
-                   std::optional<Error>>
-  read_object_or_array(const R& _r, const InputObjectOrArrayType& _obj_or_arr,
-                       NamedTupleType* _view,
-                       const bool _value_initialize_default_vals) noexcept {
-    return read_object_or_array_small(_r, _obj_or_arr, _view,
-                                      _value_initialize_default_vals);
-  }
-
-  static std::optional<Error> read_object_or_array_with_default(
-      const R& _r, const InputObjectOrArrayType& _obj_or_arr,
-      NamedTupleType* _view) noexcept {
-    FieldErrors<ProcessorsType> errors;
-    const auto reader = ViewReaderWithDefaultType(&_r, _view, &errors);
-    if constexpr (_no_field_names) {
-      auto err = _r.read_array(reader, _obj_or_arr);
-      if (err) [[unlikely]] {
-        return err;
-      }
-    } else {
-      auto err = _r.read_object(reader, _obj_or_arr);
-      if (err) [[unlikely]] {
-        return err;
-      }
-    }
-    if constexpr (internal::has_default_val_v<NamedTupleType> &&
-                  !internal::default_if_missing_v<ProcessorsType>) {
-      if (!should_stop_on_field_error<ProcessorsType>(errors)) {
-        if constexpr (size_ <= 4) {
-          handle_missing_fields_small(
-              reader.found(), *_view, nullptr, &errors,
-              /*_value_initialize_default_vals=*/false,
-              std::make_integer_sequence<int, size_>());
-        } else if (!all_fields_found(reader.found())) {
-          handle_missing_fields(reader.found(), *_view, nullptr, &errors,
-                                /*_value_initialize_default_vals=*/false,
-                                std::make_integer_sequence<int, size_>());
-        }
-      }
-    }
-    if constexpr (internal::fail_fast_v<ProcessorsType>) {
-      return std::move(errors).error();
-    } else {
-      if (errors.size() != 0) [[unlikely]] {
-        return to_single_error(std::move(errors));
-      }
-      return std::nullopt;
     }
   }
 };

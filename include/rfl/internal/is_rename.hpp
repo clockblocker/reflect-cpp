@@ -3,24 +3,20 @@
 
 #include <type_traits>
 
-#include "../Rename.hpp"
-#include "StringLiteral.hpp"
+#include "unwrap_field.hpp"
 
 namespace rfl {
 namespace internal {
 
 template <class T>
-class is_rename;
+using rename_name_t = typename UnwrapField<
+    std::remove_pointer_t<std::remove_cvref_t<T>>>::RenameName;
 
 template <class T>
-class is_rename : public std::false_type {};
-
-template <StringLiteral _name, class Type>
-class is_rename<Rename<_name, Type>> : public std::true_type {};
+struct is_rename : std::bool_constant<!std::is_void_v<rename_name_t<T>>> {};
 
 template <class T>
-constexpr bool is_rename_v =
-    is_rename<std::remove_cvref_t<std::remove_pointer_t<T>>>::value;
+constexpr bool is_rename_v = is_rename<T>::value;
 
 }  // namespace internal
 }  // namespace rfl

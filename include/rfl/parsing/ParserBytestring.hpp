@@ -1,7 +1,6 @@
 #ifndef RFL_PARSING_PARSER_BYTESTRING_HPP_
 #define RFL_PARSING_PARSER_BYTESTRING_HPP_
 
-#include <map>
 #include <type_traits>
 
 #include "../Bytestring.hpp"
@@ -9,7 +8,6 @@
 #include "AreReaderAndWriter.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
 
 namespace rfl::parsing {
 
@@ -52,15 +50,6 @@ struct ParserBytestring {
     ParentType::add_value(_w, _b, _parent);
   }
 
-  /**
-   * @brief Generates the schema for the Bytestring.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(std::map<std::string, schema::Type>*) {
-    return schema::Type{schema::Type::Bytestring{}};
-  }
 };
 
 }  // namespace rfl::parsing

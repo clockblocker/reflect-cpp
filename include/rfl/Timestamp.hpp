@@ -1,6 +1,7 @@
 #ifndef RFL_TIMESTAMP_HPP_
 #define RFL_TIMESTAMP_HPP_
 
+#include <cstddef>
 #include <cstring>
 #include <ctime>
 #if defined(_MSC_VER) || defined(__MINGW32__)
@@ -9,10 +10,12 @@
 #endif
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "Literal.hpp"
 #include "Result.hpp"
 #include "internal/StringLiteral.hpp"
+#include "internal/exceptions.hpp"
 
 namespace rfl {
 
@@ -37,18 +40,19 @@ class Timestamp {
   /// @param _str The string to parse
   /// @throws std::runtime_error if the string doesn't match the format
   Timestamp(const char* _str) : tm_(std::tm{}) {
-    const auto r = strptime(_str, _format.str().c_str(), &tm_);
-    if (r == NULL || *r != '\0') {
-      throw std::runtime_error("String '" + std::string(_str) +
-                               "' did not match format '" + Format().str() +
-                               "'.");
+    if (!parse_tm(_str, tm_)) {
+      RFL_THROW_OR_ABORT(std::runtime_error(make_parse_error_message(_str)));
     }
   }
 
   /// Constructs a timestamp from a std::string matching the format.
   /// @param _str The string to parse
   /// @throws std::runtime_error if the string doesn't match the format
-  Timestamp(const std::string& _str) : Timestamp(_str.c_str()) {}
+  Timestamp(const std::string& _str) : tm_(std::tm{}) {
+    if (!parse_tm(_str.c_str(), _str.size(), tm_)) {
+      RFL_THROW_OR_ABORT(std::runtime_error(make_parse_error_message(_str)));
+    }
+  }
 
   /// Constructs a timestamp from a std::tm structure.
   /// @param _tm The time structure to wrap
@@ -72,29 +76,38 @@ class Timestamp {
   /// This is an alternative to the throwing constructor for error handling without exceptions.
   /// @param _str The string to parse in the format specified by the template parameter
   /// @return Result containing the Timestamp if parsing succeeded, or an error otherwise
-  static Result<Timestamp> from_string(const char* _str) noexcept {
-    try {
-      return Timestamp(_str);
-    } catch (const std::exception& e) {
-      return error(e.what());
-    } catch (...) {
-      return error("Unknown exception while parsing timestamp.");
+  static Result<Timestamp> from_string(const char* _str) {
+    std::tm tm{};
+    if (parse_tm(_str, tm)) [[likely]] {
+      return Timestamp(tm);
     }
+    return error(make_parse_error_message(_str));
   }
 
   /// Returns a result containing the timestamp when successful or an Error otherwise.
   /// This is an alternative to the throwing constructor for error handling without exceptions.
   /// @param _str The string to parse in the format specified by the template parameter
   /// @return Result containing the Timestamp if parsing succeeded, or an error otherwise
-  static Result<Timestamp> from_string(const std::string& _str) noexcept {
-    return from_string(_str.c_str());
+  static Result<Timestamp> from_string(const std::string& _str) {
+    std::tm tm{};
+    if (parse_tm(_str.c_str(), _str.size(), tm)) [[likely]] {
+      return Timestamp(tm);
+    }
+    return error(make_parse_error_message(_str));
+  }
+
+  /// Non-throwing reflection hook used during deserialization so malformed
+  /// timestamps return `rfl::Error` directly without throwing/catching
+  /// `std::runtime_error`.
+  static Result<Timestamp> from_reflection(const std::string& _str) {
+    return from_string(_str);
   }
 
   /// Generic factory method for creating a Timestamp from a string.
   /// Returns a result containing the timestamp when successful or an Error otherwise.
   /// @param _str The string to parse (can be const char* or std::string)
   /// @return Result containing the Timestamp if parsing succeeded, or an error otherwise
-  static Result<Timestamp> make(const auto& _str) noexcept {
+  static Result<Timestamp> make(const auto& _str) {
     return from_string(_str);
   }
 
@@ -136,8 +149,9 @@ class Timestamp {
   /// @return The formatted timestamp string
   ReflectionType reflection() const {
     char outstr[200];
-    strftime(outstr, 200, format_.str().c_str(), &tm_);
-    return std::string(outstr);
+    const std::size_t len =
+        std::strftime(outstr, sizeof(outstr), format_.arr_.data(), &tm_);
+    return std::string(outstr, len);
   }
 
   /// Expresses the underlying timestamp as a formatted string.
@@ -165,21 +179,64 @@ class Timestamp {
   }
 
  private:
+  static bool parse_tm(const char* _str, std::tm& _tm) noexcept {
+    if (_str == nullptr) [[unlikely]] {
+      return false;
+    }
+    const char* const r = strptime(_str, format_.arr_.data(), &_tm);
+    return r != nullptr && *r == '\0';
+  }
+
+  static bool parse_tm(const char* _str, const std::size_t _len,
+                       std::tm& _tm) noexcept {
+    if (_str == nullptr) [[unlikely]] {
+      return false;
+    }
+    const char* const r = strptime(_str, format_.arr_.data(), &_tm);
+    return r != nullptr && *r == '\0' &&
+           static_cast<std::size_t>(r - _str) == _len;
+  }
+
+  static std::string make_parse_error_message(const char* _str) {
+    return make_parse_error_message(_str != nullptr ? std::string_view(_str)
+                                                    : std::string_view{});
+  }
+
+  static std::string make_parse_error_message(const std::string_view _str) {
+    std::string msg;
+    msg.reserve(_str.size() + format_.length + 34U);
+    msg += "String '";
+    msg.append(_str.data(), _str.size());
+    msg += "' did not match format '";
+    msg.append(format_.arr_.data(), format_.length);
+    msg += "'.";
+    return msg;
+  }
+
 #if defined(_MSC_VER) || defined(__MINGW32__)
   // This workaround is necessary, because strptime is not available on Windows.
-  char* strptime(const char* _s, const char* _f, std::tm* _tm) {
-    std::istringstream input(_s);
-    input.imbue(std::locale(setlocale(LC_ALL, nullptr)));
-    input >> std::get_time(_tm, _f);
-    if (input.fail()) {
-      return NULL;
+  static char* strptime(const char* _s, const char* _f,
+                        std::tm* _tm) noexcept {
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      std::istringstream input(_s);
+      input.imbue(std::locale(setlocale(LC_ALL, nullptr)));
+      input >> std::get_time(_tm, _f);
+      if (input.fail()) {
+        return nullptr;
+      }
+      const auto pos = input.tellg();
+      if (pos == std::streampos(-1)) {
+        // The stream reached EOF, so all of the input was consumed.
+        return const_cast<char*>(_s + std::strlen(_s));
+      }
+      return const_cast<char*>(_s + static_cast<std::ptrdiff_t>(pos));
+#if RFL_HAS_EXCEPTIONS
+    } catch (...) {
+      return nullptr;
     }
-    const auto pos = input.tellg();
-    if (pos == std::streampos(-1)) {
-      // The stream reached EOF, so all of the input was consumed.
-      return (char*)(_s + std::strlen(_s));
-    }
-    return (char*)(_s + static_cast<std::ptrdiff_t>(pos));
+#endif
   }
 #endif
 

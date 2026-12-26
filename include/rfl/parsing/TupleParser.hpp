@@ -3,18 +3,19 @@
 
 #include <cstddef>
 #include <map>
+#include <string>
 #include <type_traits>
 #include <utility>
 
 #include "../Result.hpp"
 #include "../Tuple.hpp"
 #include "../always_false.hpp"
+#include "../internal/max_depth.hpp"
 #include "../internal/nth_element_t.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "Parent.hpp"
 #include "TupleReader.hpp"
 #include "call_destructors_on_tuple_where_necessary.hpp"
-#include "schema/Type.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "schemaful/tuple_to_named_tuple.hpp"
@@ -22,11 +23,19 @@
 
 namespace rfl::parsing {
 
+namespace schema {
+struct Type;
+}  // namespace schema
+
 template <class R, class W, bool _ignore_empty_containers, bool _all_required,
           class ProcessorsType, class TupleType>
   requires AreReaderAndWriter<R, W, TupleType>
 struct TupleParser {
  public:
+  using DefaultDispatch = Parser<R, W, TupleType, ProcessorsType>;
+  struct DefaultToSchemaTag {};
+  using DefaultSchemaTarget = TupleType;
+  static DefaultToSchemaTag to_schema(DefaultToSchemaTag);
   using InputArrayType = typename R::InputArrayType;
   using InputVarType = typename R::InputVarType;
 
@@ -53,31 +62,53 @@ struct TupleParser {
 
     } else {
       const auto parse = [&](const InputArrayType& _arr) -> Result<TupleType> {
-        alignas(TupleType) unsigned char buf[sizeof(TupleType)]{};
-        auto ptr = internal::ptr_cast<TupleType*>(&buf);
-        const auto tuple_reader =
-            TupleReader<R, W, TupleType, _ignore_empty_containers,
-                        _all_required, ProcessorsType>(&_r, ptr);
-        auto err = _r.read_array(tuple_reader, _arr);
-        if (err) {
-          call_destructors_on_tuple_where_necessary(tuple_reader.num_set(),
-                                                    ptr);
-          return error(std::move(*err));
+        if constexpr (internal::max_depth_v<ProcessorsType> > 0) {
+          const internal::ParseDepthGuard<internal::max_depth_v<ProcessorsType>>
+              depth_guard;
+          if (depth_guard.exceeded()) {
+            return error(depth_guard.make_error());
+          }
+          return parse_array(_r, _arr);
+        } else {
+          return parse_array(_r, _arr);
         }
-        err = tuple_reader.handle_missing_fields();
-        if (err) {
-          call_destructors_on_tuple_where_necessary(tuple_reader.num_set(),
-                                                    ptr);
-          return error(std::move(*err));
-        }
-        auto res = Result<TupleType>(std::move(*ptr));
-        call_destructors_on_tuple_where_necessary(tuple_reader.num_set(), ptr);
-        return res;
       };
 
       return _r.to_array(_var).and_then(parse);
     }
   }
+
+ private:
+  static Result<TupleType> parse_array(const R& _r,
+                                       const InputArrayType& _arr) noexcept {
+    alignas(TupleType) unsigned char buf[sizeof(TupleType)]{};
+    auto ptr = internal::ptr_cast<TupleType*>(&buf);
+    const auto tuple_reader =
+        TupleReader<R, W, TupleType, _ignore_empty_containers, _all_required,
+                    ProcessorsType>(&_r, ptr);
+    struct TupleGuard {
+      const decltype(tuple_reader)& reader;
+      TupleType* ptr;
+      ~TupleGuard() {
+        call_destructors_on_tuple_where_necessary(reader.num_set(), ptr);
+      }
+    } guard{tuple_reader, ptr};
+    try {
+      if (auto err = _r.read_array(tuple_reader, _arr)) {
+        return error(std::move(*err));
+      }
+      if (auto err = tuple_reader.handle_missing_fields()) {
+        return error(std::move(*err));
+      }
+      return Result<TupleType>(std::move(*ptr));
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown exception while parsing tuple.");
+    }
+  }
+
+ public:
 
   /**
    * @brief Writes a tuple to the output.
@@ -103,51 +134,11 @@ struct TupleParser {
     }
   }
 
-  /**
-   * @brief Generates the schema for the tuple.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
+  /// Defined out-of-line in `rfl/parsing/schema/make.hpp` (SIMP-80 / CP43-3).
   static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    std::vector<schema::Type> types;
-    build_schema(
-        _definitions, &types,
-        std::make_integer_sequence<int, rfl::tuple_size_v<TupleType>>());
-    return schema::Type{schema::Type::Tuple{.types_ = std::move(types)}};
-  }
+      std::map<std::string, schema::Type>* _definitions);
 
  private:
-  /**
-   * @brief Adds an element of the tuple to the schema.
-   *
-   * @tparam _i The index of the element.
-   * @param _definitions The map of definitions to add to.
-   * @param _types The vector of types to add the generated schema to.
-   */
-  template <size_t _i>
-  static void add_to_schema(std::map<std::string, schema::Type>* _definitions,
-                            std::vector<schema::Type>* _types) noexcept {
-    using U = std::remove_cvref_t<rfl::tuple_element_t<_i, TupleType>>;
-    _types->push_back(Parser<R, W, U, ProcessorsType>::to_schema(_definitions));
-  }
-
-  /**
-   * @brief Builds the schema for the tuple.
-   *
-   * @tparam _is The indices of the elements.
-   * @param _definitions The map of definitions to add to.
-   * @param _types The vector of types to add the generated schemas to.
-   * @param seq The integer sequence of indices.
-   */
-  template <int... _is>
-  static void build_schema(std::map<std::string, schema::Type>* _definitions,
-                           std::vector<schema::Type>* _types,
-                           std::integer_sequence<int, _is...>) noexcept {
-    (add_to_schema<_is>(_definitions, _types), ...);
-  }
-
   /**
    * @brief Adds an element of the tuple to the array.
    *

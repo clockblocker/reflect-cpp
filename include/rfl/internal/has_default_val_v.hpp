@@ -46,8 +46,7 @@ constexpr bool has_default_val_field() {
   if constexpr (is_field<U>::value) {
     return is_default_val<std::remove_cvref_t<typename U::Type>>::value;
   } else if constexpr (is_flatten_field<U>::value) {
-    return HasDefaultVal<
-        std::remove_cvref_t<std::remove_pointer_t<typename U::Type>>>::value;
+    return HasDefaultVal<unwrap_flatten_t<U>>::value;
   } else {
     return is_default_val<U>::value;
   }

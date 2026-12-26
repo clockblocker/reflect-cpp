@@ -1,7 +1,6 @@
 #ifndef RFL_PARSING_PARSER_PTR_HPP_
 #define RFL_PARSING_PARSER_PTR_HPP_
 
-#include <map>
 #include <type_traits>
 
 #include "../Result.hpp"
@@ -9,7 +8,7 @@
 #include "../internal/allow_raw_ptrs_v.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "ReadOwnership.hpp"
 
 namespace rfl::parsing {
 
@@ -46,7 +45,9 @@ struct ParserPtr {
         return nullptr;
       }
       return Parser<R, W, T, ProcessorsType>::read(_r, _var).transform(
-          [](T&& _t) { return new T(std::move(_t)); });
+          [&_r](T&& _t) {
+            return provisional(_r, std::make_unique<T>(std::move(_t)));
+          });
     }
   }
 
@@ -68,17 +69,6 @@ struct ParserPtr {
                                                                 _parent);
   }
 
-  /**
-   * @brief Generates the schema for the pointer.
-   *
-   * @param _definitions The map of definitions to add to.
-   * @return The schema type.
-   */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::to_schema(
-        _definitions);
-  }
 };
 
 }  // namespace rfl::parsing
