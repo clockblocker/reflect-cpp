@@ -15,6 +15,16 @@ else()
 	set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -Wall -Werror -ggdb -ftemplate-backtrace-limit=0")
 endif()
 
+# Codec-free schema isolation test builds unconditionally, including under
+# -DREFLECTCPP_JSON=OFF (SIMP-71 / R-01).
+add_executable(
+    reflect-cpp-schema-isolation-tests
+    generic/test_codec_free_schema_isolation.cpp
+)
+target_link_libraries(reflect-cpp-schema-isolation-tests PRIVATE reflectcpp_tests_crt)
+find_package(GTest)
+gtest_discover_tests(reflect-cpp-schema-isolation-tests)
+
 if (REFLECTCPP_JSON)
     add_subdirectory(generic)
     add_subdirectory(json)
@@ -82,3 +92,8 @@ endif()
 if (REFLECTCPP_BOOST_SERIALIZATION)
     add_subdirectory(boost_serialization)
 endif()
+
+# No format library or user converter definitions are required for discovery.
+add_executable(reflectcpp-wire-discovery wire/discovery.cpp)
+target_link_libraries(reflectcpp-wire-discovery PRIVATE reflectcpp::headers)
+add_test(NAME wire.discovery COMMAND reflectcpp-wire-discovery)

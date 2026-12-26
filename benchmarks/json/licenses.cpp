@@ -1,6 +1,9 @@
 #include <benchmark/benchmark.h>
 #include <rapidjson/document.h>
 #include <simdjson.h>
+#if defined(REFLECTCPP_BENCHMARK_HAS_YYJSON)
+#include <yyjson.h>
+#endif
 
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -331,7 +334,8 @@ static rfl::Result<Licenses> read_using_simdjson(
 }
 
 // ----------------------------------------------------------------------------
-// yyjson
+// yyjson (optional comparator when external yyjson is installed)
+#if defined(REFLECTCPP_BENCHMARK_HAS_YYJSON)
 
 Identifier yyjson_to_identifier(yyjson_val *_val);
 
@@ -435,6 +439,7 @@ static rfl::Result<Licenses> read_using_yyjson(
   yyjson_doc_free(doc);
   return licenses;
 }
+#endif  // REFLECTCPP_BENCHMARK_HAS_YYJSON
 
 // ----------------------------------------------------------------------------
 
@@ -471,6 +476,7 @@ static void BM_licenses_simdjson(benchmark::State &state) {
 }
 BENCHMARK(BM_licenses_simdjson);
 
+#if defined(REFLECTCPP_BENCHMARK_HAS_YYJSON)
 static void BM_licenses_yyjson(benchmark::State &state) {
   const auto json_string = load_data();
   for (auto _ : state) {
@@ -481,6 +487,7 @@ static void BM_licenses_yyjson(benchmark::State &state) {
   }
 }
 BENCHMARK(BM_licenses_yyjson);
+#endif
 
 static void BM_licenses_reflect_cpp(benchmark::State &state) {
   const auto json_string = load_data();

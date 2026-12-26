@@ -12,6 +12,7 @@
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
 #include "../internal/StringLiteral.hpp"
+#include "../internal/exceptions.hpp"
 #include "Parser_base.hpp"
 #include "schema/Type.hpp"
 
@@ -57,9 +58,19 @@ struct ParserResult {
       return std::visit(handle, std::forward<VariantType>(_v));
     };
 
-    return Result<Result<T>>(
-        Parser<R, W, VariantType, ProcessorsType>::read(_r, _var).transform(
-            to_res));
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      return Result<Result<T>>(
+          Parser<R, W, VariantType, ProcessorsType>::read(_r, _var).transform(
+              to_res));
+#if RFL_HAS_EXCEPTIONS
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown exception while parsing Result.");
+    }
+#endif
   }
 
   /**

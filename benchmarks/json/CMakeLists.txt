@@ -15,3 +15,14 @@ target_link_libraries(
     PRIVATE 
     reflectcpp
 )
+
+# yyjson is strictly an optional comparator for JSON benchmarks; native JSON
+# support in reflect-cpp has zero external dependencies.
+find_package(yyjson CONFIG QUIET)
+if (TARGET yyjson::yyjson)
+    target_link_libraries(reflect-cpp-json-benchmarks PRIVATE yyjson::yyjson)
+    target_compile_definitions(reflect-cpp-json-benchmarks PRIVATE REFLECTCPP_BENCHMARK_HAS_YYJSON=1)
+elseif (TARGET yyjson)
+    target_link_libraries(reflect-cpp-json-benchmarks PRIVATE yyjson)
+    target_compile_definitions(reflect-cpp-json-benchmarks PRIVATE REFLECTCPP_BENCHMARK_HAS_YYJSON=1)
+endif ()

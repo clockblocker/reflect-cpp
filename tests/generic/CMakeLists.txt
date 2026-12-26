@@ -2,6 +2,7 @@ project(reflect-cpp-generic-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
 list(FILTER SOURCES EXCLUDE REGEX ".*/compile_fail/.*")
+list(FILTER SOURCES EXCLUDE REGEX ".*/test_codec_free_schema_isolation\\.cpp$")
 
 add_executable(
     reflect-cpp-generic-tests 

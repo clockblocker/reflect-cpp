@@ -1,6 +1,9 @@
 #include <benchmark/benchmark.h>
 #include <rapidjson/document.h>
 #include <simdjson.h>
+#if defined(REFLECTCPP_BENCHMARK_HAS_YYJSON)
+#include <yyjson.h>
+#endif
 
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -266,7 +269,8 @@ static rfl::Result<FeatureCollection> read_using_simdjson(
 }
 
 // ----------------------------------------------------------------------------
-// yyjson
+// yyjson (optional comparator when external yyjson is installed)
+#if defined(REFLECTCPP_BENCHMARK_HAS_YYJSON)
 
 std::vector<std::vector<std::tuple<double, double>>> yyjson_to_coordinates(
     yyjson_val *_val);
@@ -358,6 +362,7 @@ static rfl::Result<FeatureCollection> read_using_yyjson(
     return rfl::error(e.what());
   }
 }
+#endif  // REFLECTCPP_BENCHMARK_HAS_YYJSON
 
 // ----------------------------------------------------------------------------
 
@@ -399,6 +404,7 @@ BENCHMARK(BM_canada_simdjson);
 
 #endif
 
+#if defined(REFLECTCPP_BENCHMARK_HAS_YYJSON)
 static void BM_canada_yyjson(benchmark::State &state) {
   const auto json_string = load_data();
   for (auto _ : state) {
@@ -409,6 +415,7 @@ static void BM_canada_yyjson(benchmark::State &state) {
   }
 }
 BENCHMARK(BM_canada_yyjson);
+#endif
 
 static void BM_canada_reflect_cpp(benchmark::State &state) {
   const auto json_string = load_data();

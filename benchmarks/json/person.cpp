@@ -1,6 +1,9 @@
 #include <benchmark/benchmark.h>
 #include <rapidjson/document.h>
 #include <simdjson.h>
+#if defined(REFLECTCPP_BENCHMARK_HAS_YYJSON)
+#include <yyjson.h>
+#endif
 
 #include <array>
 #include <iostream>
@@ -143,7 +146,8 @@ static rfl::Result<Person> read_using_simdjson() {
 }
 
 // ----------------------------------------------------------------------------
-// yyjson
+// yyjson (optional comparator when external yyjson is installed)
+#if defined(REFLECTCPP_BENCHMARK_HAS_YYJSON)
 
 rfl::Result<std::vector<Person>> yyjson_to_children(yyjson_val *_val);
 
@@ -236,6 +240,7 @@ static rfl::Result<Person> read_using_yyjson() {
   yyjson_doc_free(doc);
   return person;
 }
+#endif  // REFLECTCPP_BENCHMARK_HAS_YYJSON
 
 // ----------------------------------------------------------------------------
 
@@ -269,6 +274,7 @@ static void BM_person_read_simdjson(benchmark::State &state) {
 }
 BENCHMARK(BM_person_read_simdjson);
 
+#if defined(REFLECTCPP_BENCHMARK_HAS_YYJSON)
 static void BM_person_read_yyjson(benchmark::State &state) {
   for (auto _ : state) {
     const auto res = read_using_yyjson();
@@ -278,6 +284,7 @@ static void BM_person_read_yyjson(benchmark::State &state) {
   }
 }
 BENCHMARK(BM_person_read_yyjson);
+#endif
 
 static void BM_person_read_reflect_cpp(benchmark::State &state) {
   for (auto _ : state) {

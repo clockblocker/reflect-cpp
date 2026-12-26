@@ -16,6 +16,7 @@
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
 #include "../Variant.hpp"
+#include "../internal/exceptions.hpp"
 #include "Parser_base.hpp"
 #include "schema/Type.hpp"
 #endif
@@ -75,10 +76,20 @@ struct ParserExpected {
         return T(std::forward<ValueType>(_alternative));
       }
     };
-    return Parser<R, W, VariantType, ProcessorsType>::read(_r, _var).transform(
-        [&](auto&& _variant) -> T {
-          return std::forward<VariantType>(_variant).visit(to_expected);
-        });
+#if RFL_HAS_EXCEPTIONS
+    try {
+#endif
+      return Parser<R, W, VariantType, ProcessorsType>::read(_r, _var).transform(
+          [&](auto&& _variant) -> T {
+            return std::forward<VariantType>(_variant).visit(to_expected);
+          });
+#if RFL_HAS_EXCEPTIONS
+    } catch (const std::exception& e) {
+      return error(e.what());
+    } catch (...) {
+      return error("Unknown exception while parsing std::expected.");
+    }
+#endif
   }
 
   /**

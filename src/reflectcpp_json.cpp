@@ -24,10 +24,11 @@ SOFTWARE.
 
 */
 
-// This file include all other source files, so that the user of the library
-// don't need to add multiple source files into their build.
-// Also, this speeds up compile time, compared to multiple separate .cpp files
-// compilation.
+// This file includes all JSON source files so consumers only need to compile
+// one translation unit for native JSON support (zero external dependencies).
 
+#include "rfl/json/DirectJsonUtf8.cpp"
+#include "rfl/json/numconv.cpp"
+#include "rfl/json/Scanner.cpp"
 #include "rfl/json/Writer.cpp"
 #include "rfl/json/to_schema.cpp"

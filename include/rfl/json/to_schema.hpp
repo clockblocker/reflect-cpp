@@ -1,17 +1,11 @@
 #ifndef RFL_JSON_TOSCHEMA_HPP_
 #define RFL_JSON_TOSCHEMA_HPP_
 
-#if __has_include(<yyjson.h>)
-#include <yyjson.h>
-#else
-#include "../thirdparty/yyjson.h"
-#endif
-
 #include <string>
 
-#include "../Processors.hpp"
-#include "../internal/default_if_missing_v.hpp"
 #include "../parsing/schema/make.hpp"
+#include "Flags.hpp"
+#include "Parser.hpp"
 #include "Reader.hpp"
 #include "Writer.hpp"
 #include "internal/to_schema_impl.hpp"
@@ -19,13 +13,21 @@
 namespace rfl::json {
 
 /// Returns the JSON schema for a class.
+///
+/// Delegates into the single authoritative `rfl::schema::detail::SchemaBuilder`
+/// via `LegacyParserHook<Reader, Writer>` so existing custom
+/// `Parser<R, W, Custom, P>` specializations (both aggregate and non-aggregate)
+/// continue to work without silent schema regressions (F-04).
+///
+/// For codec-free schema discovery with zero parser/Reader/Writer headers, use
+/// `rfl::schema::make<T, Ps...>()` (with `rfl::SchemaOverride<T>` for custom
+/// types) and `rfl::json::to_schema_internal_schema(...)`.
 template <class T, class... Ps>
-std::string to_schema(const yyjson_write_flag _flag = 0,
+std::string to_schema(const WriteFlags _flag = write_default,
                       const std::string& comment = "") {
-  using P = Processors<Ps...>;
-  const auto internal_schema = parsing::schema::make<Reader, Writer, T, P>();
-  return to_schema_internal_schema(internal_schema, _flag,
-                                   internal::default_if_missing_v<P>, comment);
+  const auto internal_schema =
+      parsing::schema::make<Reader, Writer, T, Ps...>();
+  return to_schema_internal_schema(internal_schema, _flag, comment);
 }
 
 }  // namespace rfl::json
