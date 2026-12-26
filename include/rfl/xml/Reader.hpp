@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cstddef>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <pugixml.hpp>
@@ -19,6 +20,7 @@
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../internal/cold.hpp"
+#include "../internal/parse_float_c_locale.hpp"
 #include "../parsing/is_view_reader.hpp"
 
 namespace rfl::xml {
@@ -148,22 +150,40 @@ struct Reader {
       }
 
     } else if constexpr (std::is_floating_point<std::remove_cvref_t<T>>()) {
-      const std::string str(std::visit(get_cstr, _var.node_or_attribute_));
-      try {
-        return static_cast<T>(std::stod(str));
-      } catch (std::exception&) {
-        return error("Could not cast '" + str + "' to floating point value.");
-      }
-
-    } else if constexpr (std::is_integral<std::remove_cvref_t<T>>()) {
       const std::string_view str(std::visit(get_cstr, _var.node_or_attribute_));
-      T value;
-      const auto [ptr, ec] =
-          std::from_chars(str.data(), str.data() + str.size(), value);
-      if (ec != std::errc() || ptr != str.data() + str.size()) {
-        return error("Could not cast '" + std::string(str) + "' to integer.");
+      std::remove_cvref_t<T> value{};
+      if (!internal::parse_float_c_locale(str, value)) {
+        return error("Could not cast '" + std::string(str) +
+                     "' to floating point value.");
       }
       return value;
+
+    } else if constexpr (std::is_integral<std::remove_cvref_t<T>>()) {
+      using U = std::remove_cvref_t<T>;
+      const std::string_view str(std::visit(get_cstr, _var.node_or_attribute_));
+      if constexpr (std::is_same_v<U, wchar_t> || std::is_same_v<U, char8_t> ||
+                    std::is_same_v<U, char16_t> ||
+                    std::is_same_v<U, char32_t>) {
+        using WideInt = std::conditional_t<std::is_signed_v<U>, long long,
+                                           unsigned long long>;
+        WideInt tmp{};
+        const auto [ptr, ec] =
+            std::from_chars(str.data(), str.data() + str.size(), tmp);
+        if (ec != std::errc() || ptr != str.data() + str.size() ||
+            tmp < static_cast<WideInt>((std::numeric_limits<U>::min)()) ||
+            tmp > static_cast<WideInt>((std::numeric_limits<U>::max)())) {
+          return error("Could not cast '" + std::string(str) + "' to integer.");
+        }
+        return static_cast<U>(tmp);
+      } else {
+        U value{};
+        const auto [ptr, ec] =
+            std::from_chars(str.data(), str.data() + str.size(), value);
+        if (ec != std::errc() || ptr != str.data() + str.size()) {
+          return error("Could not cast '" + std::string(str) + "' to integer.");
+        }
+        return value;
+      }
 
     } else {
       static_assert(rfl::always_false_v<T>, "Unsupported type.");

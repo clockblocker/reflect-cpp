@@ -11,11 +11,24 @@ static_assert(parsing::schemaful::IsSchemafulWriter<Writer>,
 
 inline unsigned int SafeSizeToUInt(size_t sizeValue) {
   if (sizeValue >
-      static_cast<size_t>(std::numeric_limits<unsigned int>::max())) {
+      static_cast<size_t>((std::numeric_limits<unsigned int>::max)())) {
     throw std::overflow_error(
         "size_t value is too big to fit into an unsigned int.");
   }
   return static_cast<unsigned int>(sizeValue);
+}
+
+inline Writer::OutputMapType make_output_map(
+    capnp::DynamicStruct::Builder _map_struct, const size_t _size) {
+  auto entries = _map_struct.init("entries", SafeSizeToUInt(_size))
+                     .as<capnp::DynamicList>();
+  const auto entry_schema = entries.getSchema().getStructElementType();
+  return Writer::OutputMapType{
+      .val_ = _map_struct,
+      .entries_ = entries,
+      .key_field_ = entry_schema.getFieldByName("key"),
+      .value_field_ = entry_schema.getFieldByName("value"),
+      .ix_ = 0};
 }
 
 Writer::Writer(capnp::DynamicStruct::Builder* _root) : root_(_root){};
@@ -36,12 +49,10 @@ Writer::OutputArrayType Writer::add_array_to_array(
 Writer::OutputArrayType Writer::add_array_to_map(const std::string_view& _name,
                                                  const size_t _size,
                                                  OutputMapType* _parent) const {
-  auto entries = OutputArrayType{
-      .val_ = _parent->val_.get("entries").as<capnp::DynamicList>(),
-      .ix_ = _parent->ix_++};
-  auto new_entry = add_object_to_array(2, &entries);
-  add_value_to_object("key", std::string(_name), &new_entry);
-  return add_array_to_object("value", _size, &new_entry);
+  auto entry = next_map_entry(_name, _parent);
+  return OutputArrayType{
+      entry.init(_parent->value_field_, SafeSizeToUInt(_size))
+          .as<capnp::DynamicList>()};
 }
 
 Writer::OutputArrayType Writer::add_array_to_object(
@@ -63,32 +74,29 @@ Writer::OutputArrayType Writer::add_array_to_union(
 Writer::OutputMapType Writer::add_map_to_array(const size_t _size,
                                                OutputArrayType* _parent) const {
   auto new_map = add_object_to_array(1, _parent);
-  add_array_to_object("entries", _size, &new_map);
-  return OutputMapType{new_map.val_};
+  return make_output_map(new_map.val_, _size);
 }
 
 Writer::OutputMapType Writer::add_map_to_map(const std::string_view& _name,
                                              const size_t _size,
                                              OutputMapType* _parent) const {
-  auto new_map = add_object_to_map(_name, 1, _parent);
-  add_array_to_object("entries", _size, &new_map);
-  return OutputMapType{new_map.val_};
+  auto entry = next_map_entry(_name, _parent);
+  return make_output_map(
+      entry.get(_parent->value_field_).as<capnp::DynamicStruct>(), _size);
 }
 
 Writer::OutputMapType Writer::add_map_to_object(
     const std::string_view& _name, const size_t _size,
     OutputObjectType* _parent) const {
   auto new_map = add_object_to_object(_name, 1, _parent);
-  add_array_to_object("entries", _size, &new_map);
-  return OutputMapType{new_map.val_};
+  return make_output_map(new_map.val_, _size);
 }
 
 Writer::OutputMapType Writer::add_map_to_union(const size_t _index,
                                                const size_t _size,
                                                OutputUnionType* _parent) const {
   auto new_map = add_object_to_union(_index, 1, _parent);
-  add_array_to_object("entries", _size, &new_map);
-  return OutputMapType{new_map.val_};
+  return make_output_map(new_map.val_, _size);
 }
 
 Writer::OutputObjectType Writer::add_object_to_array(
@@ -98,14 +106,11 @@ Writer::OutputObjectType Writer::add_object_to_array(
 }
 
 Writer::OutputObjectType Writer::add_object_to_map(
-    const std::string_view& _name, const size_t _size,
+    const std::string_view& _name, const size_t /*_size*/,
     OutputMapType* _parent) const {
-  auto entries = OutputArrayType{
-      .val_ = _parent->val_.get("entries").as<capnp::DynamicList>(),
-      .ix_ = _parent->ix_++};
-  auto new_entry = add_object_to_array(2, &entries);
-  add_value_to_object("key", std::string(_name), &new_entry);
-  return add_object_to_object("value", _size, &new_entry);
+  auto entry = next_map_entry(_name, _parent);
+  return OutputObjectType{
+      entry.get(_parent->value_field_).as<capnp::DynamicStruct>()};
 }
 
 Writer::OutputObjectType Writer::add_object_to_object(
@@ -132,12 +137,9 @@ Writer::OutputUnionType Writer::add_union_to_array(
 
 Writer::OutputUnionType Writer::add_union_to_map(const std::string_view& _name,
                                                  OutputMapType* _parent) const {
-  auto entries = OutputArrayType{
-      .val_ = _parent->val_.get("entries").as<capnp::DynamicList>(),
-      .ix_ = _parent->ix_++};
-  auto new_entry = add_object_to_array(2, &entries);
-  add_value_to_object("key", std::string(_name), &new_entry);
-  return add_union_to_object("value", &new_entry);
+  auto entry = next_map_entry(_name, _parent);
+  return OutputUnionType{
+      entry.get(_parent->value_field_).as<capnp::DynamicStruct>()};
 }
 
 Writer::OutputUnionType Writer::add_union_to_object(
@@ -162,12 +164,9 @@ Writer::OutputVarType Writer::add_null_to_array(
 
 Writer::OutputVarType Writer::add_null_to_map(const std::string_view& _name,
                                               OutputMapType* _parent) const {
-  auto entries = OutputArrayType{
-      .val_ = _parent->val_.get("entries").as<capnp::DynamicList>(),
-      .ix_ = _parent->ix_++};
-  auto new_entry = add_object_to_array(2, &entries);
-  add_value_to_object("key", std::string(_name), &new_entry);
-  return add_null_to_object("value", &new_entry);
+  auto entry = next_map_entry(_name, _parent);
+  entry.set(_parent->value_field_, capnp::VOID);
+  return OutputVarType{};
 }
 
 Writer::OutputVarType Writer::add_null_to_object(

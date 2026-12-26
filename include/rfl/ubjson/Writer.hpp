@@ -34,7 +34,7 @@
 namespace rfl::ubjson {
 
 class RFL_API Writer {
-  using Encoder = jsoncons::ubjson::ubjson_bytes_encoder;
+  using Visitor = jsoncons::json_visitor;
 
  public:
   static constexpr bool requires_exact_object_size = true;
@@ -49,7 +49,7 @@ class RFL_API Writer {
   using OutputObjectType = UBJSONOutputObject;
   using OutputVarType = UBJSONOutputVar;
 
-  Writer(Encoder* _encoder);
+  Writer(Visitor* _encoder);
 
   ~Writer();
 
@@ -80,14 +80,14 @@ class RFL_API Writer {
 
   template <class T>
   OutputVarType add_value_to_array(const T& _var,
-                                   OutputArrayType* _parent) const {
+                                   OutputArrayType* /*_parent*/) const {
     return new_value(_var);
   }
 
   template <class T>
   OutputVarType add_value_to_object(const std::string_view& _name,
                                     const T& _var,
-                                    OutputObjectType* _parent) const {
+                                    OutputObjectType* /*_parent*/) const {
     encoder_->key(_name);
     return new_value(_var);
   }
@@ -133,8 +133,8 @@ class RFL_API Writer {
   }
 
  private:
-  /// The underlying TinyUBJSON encoder.
-  Encoder* const encoder_;
+  /// The underlying jsoncons UBJSON visitor/encoder.
+  Visitor* const encoder_;
 };
 }  // namespace rfl::ubjson
 

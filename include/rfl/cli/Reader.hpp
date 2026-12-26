@@ -3,7 +3,6 @@
 
 #include <charconv>
 #include <concepts>
-#include <clocale>
 #include <cstdlib>
 #include <map>
 #include <optional>
@@ -12,12 +11,9 @@
 #include <type_traits>
 #include <vector>
 
-#if defined(__APPLE__)
-#include <xlocale.h>
-#endif
-
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/parse_float_c_locale.hpp"
 
 namespace rfl::cli {
 
@@ -91,29 +87,18 @@ rfl::Result<T> parse_value(
 /// @param _str The string to parse
 /// @param _path The CLI argument path (for error messages)
 /// @return A Result containing the parsed number or an error
-// std::from_chars for float/double is unavailable in Apple libc++.
-// std::strtod depends on the C locale (LC_NUMERIC), so "3.14" can fail
-// under locales that use comma as decimal separator.
-// Use strtod_l with an explicit "C" locale on all platforms for consistency.
+// Delegates to internal::parse_float_c_locale (std::from_chars where available,
+// falling back to cached C-locale strto*_l) for LC_NUMERIC independence.
 template <class T> requires (std::is_floating_point_v<T>)
 rfl::Result<T> parse_value(
     const std::string& _str, const std::string& _path
 ) noexcept {
-  char* end = nullptr;
-#ifdef _WIN32
-  const auto c_locale = _create_locale(LC_NUMERIC, "C");
-  const double value = _strtod_l(_str.c_str(), &end, c_locale);
-  _free_locale(c_locale);
-#else
-  const auto c_locale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
-  const double value = strtod_l(_str.c_str(), &end, c_locale);
-  freelocale(c_locale);
-#endif
-  if (end != _str.c_str() + _str.size()) {
+  std::remove_cvref_t<T> value{};
+  if (!internal::parse_float_c_locale(std::string_view(_str), value)) {
     return error(
         "Could not cast '" + _str + "' to floating point for key '" + _path + "'.");
   }
-  return static_cast<T>(value);
+  return value;
 }
 
 /// Parses a string value to an integral type (excluding bool).
@@ -236,6 +221,11 @@ struct Reader {
         ? _obj.args->begin()
         : _obj.args->lower_bound(_obj.prefix);
     while (it != _obj.args->end()) {
+      if constexpr (requires { _object_reader.stopped(); }) {
+        if (_object_reader.stopped()) {
+          break;
+        }
+      }
       if (!_obj.prefix.empty() && !it->first.starts_with(_obj.prefix)) {
         break;
       }

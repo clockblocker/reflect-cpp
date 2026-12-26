@@ -272,7 +272,14 @@ struct Reader {
     const auto doc = _obj.val_->value.v_doc;
     if (bson_init_static(&b, doc.data, doc.data_len)) {
       if (bson_iter_init(&iter, &b)) {
-        while (bson_iter_next(&iter)) {
+        const auto is_stopped = [&]() noexcept -> bool {
+          if constexpr (requires { _object_reader.stopped(); }) {
+            return _object_reader.stopped();
+          } else {
+            return false;
+          }
+        };
+        while (!is_stopped() && bson_iter_next(&iter)) {
           const std::string_view key(bson_iter_key(&iter),
                                      bson_iter_key_len(&iter));
           auto var = to_input_var(&iter);

@@ -17,6 +17,11 @@
 #endif
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -29,6 +34,7 @@
 #include "../../get.hpp"
 #include "../../internal/add_tags_to_variants_v.hpp"
 #include "../../internal/default_if_missing_v.hpp"
+#include "../../internal/exceptions.hpp"
 #include "../../internal/no_extra_fields_v.hpp"
 #include "../../internal/no_field_names_v.hpp"
 #include "../../internal/no_optionals_v.hpp"
@@ -56,6 +62,9 @@ class ArrowReader {
                 "can rfl::ExtraFields).");
   static_assert(!internal::no_field_names_v<Processors<Ps...>>,
                 "rfl::NoFieldNames cannot be used for tabular data.");
+  static_assert(Processors<Ps...>::added_prefix_fields == 0U,
+                "Prefix-adding processors such as rfl::AddStructName cannot "
+                "be used when reading tabular Arrow/Parquet data.");
 
  public:
   using ValueType = typename std::remove_cvref_t<typename VecType::value_type>;
@@ -83,15 +92,41 @@ class ArrowReader {
     return make_chunked_array_iterators<named_tuple_t<ValueType, Ps...>, _s>(
                table_)
         .and_then([&](auto chunked_array_iterators) -> Result<VecType> {
-          VecType result;
-          while (!end(chunked_array_iterators)) {
-            auto value = new_value(&chunked_array_iterators);
-            if (!value) {
-              return error(value.error().what());
+#if RFL_HAS_EXCEPTIONS
+          try {
+#endif
+            VecType result;
+            if constexpr (requires(VecType& _v, size_t _n) { _v.reserve(_n); }) {
+              const auto n_rows = table_->num_rows();
+              if (n_rows > 0 &&
+                  static_cast<uint64_t>(n_rows) <=
+                      static_cast<uint64_t>(
+                          (std::numeric_limits<size_t>::max)())) {
+                const auto n_res = static_cast<size_t>(n_rows);
+                bool within_max = true;
+                if constexpr (requires(const VecType& _v) { _v.max_size(); }) {
+                  within_max = (n_res <= result.max_size());
+                }
+                if (within_max) {
+                  result.reserve(n_res);
+                }
+              }
             }
-            result.emplace_back(std::move(*value));
+            while (!end(chunked_array_iterators)) {
+              auto value = new_value(&chunked_array_iterators);
+              if (!value) {
+                return error(value.error().what());
+              }
+              result.emplace_back(std::move(*value));
+            }
+            return result;
+#if RFL_HAS_EXCEPTIONS
+          } catch (const std::exception& _e) {
+            return error(_e.what());
+          } catch (...) {
+            return error("Unknown exception while reading Arrow table.");
           }
-          return result;
+#endif
         });
   }
 
@@ -120,56 +155,70 @@ class ArrowReader {
    * @return The new value or an error.
    */
   Result<ValueType> new_value(auto* _chunked_array_iterators) const noexcept {
-    alignas(ValueType) unsigned char buf[sizeof(ValueType)]{};
+    alignas(ValueType) unsigned char buf[sizeof(ValueType)];
     auto ptr = internal::ptr_cast<ValueType*>(&buf);
 
     auto view = to_view(*ptr);
 
     using ViewType = std::remove_cvref_t<decltype(view)>;
 
+    std::array<bool, ViewType::size()> set{};
+    bool all_constructed = false;
+
+    struct DestroyGuard {
+      ValueType* ptr_;
+      ViewType* view_;
+      const std::array<bool, ViewType::size()>& set_;
+      const bool& all_constructed_;
+      ~DestroyGuard() noexcept {
+        if (all_constructed_) {
+          ptr_->~ValueType();
+        } else {
+          call_destructors_where_necessary(set_, view_);
+        }
+      }
+    } guard{ptr, &view, set, all_constructed};
+
+    std::optional<Error> err;
+#if RFL_HAS_EXCEPTIONS
     try {
-      const auto set_one = [&]<size_t _i>(std::integral_constant<size_t, _i>) {
+#endif
+      const auto set_one =
+          [&]<size_t _i>(std::integral_constant<size_t, _i>) -> bool {
         using FieldType = tuple_element_t<_i, typename ViewType::Fields>;
         using T = std::remove_cvref_t<
             std::remove_pointer_t<typename FieldType::Type>>;
         auto res = *_chunked_array_iterators->template get<_i>();
         if (!res) {
-          destroy_value<_i>(&view);
-          throw std::runtime_error(
-              std::string("Field '") + typename FieldType::Name().str() +
-              std::string("' could not be set: ") + res.error().what());
+          err = Error(std::string("Field '") +
+                      typename FieldType::Name().str() +
+                      std::string("' could not be set: ") + res.error().what());
+          return false;
         }
         ::new (view.template get<_i>()) T(std::move(*res));
+        set[_i] = true;
         ++_chunked_array_iterators->template get<_i>();
+        return true;
       };
 
-      [&]<size_t... _is>(std::integer_sequence<size_t, _is...>) {
-        (set_one(std::integral_constant<size_t, _is>{}), ...);
-      }(std::make_integer_sequence<size_t, view.size()>());
+      const bool ok =
+          [&]<size_t... _is>(std::integer_sequence<size_t, _is...>) {
+            return (set_one(std::integral_constant<size_t, _is>{}) && ...);
+          }(std::make_integer_sequence<size_t, view.size()>());
+
+      if (!ok) {
+        return error(std::move(*err));
+      }
+
+      all_constructed = true;
+      return Result<ValueType>(std::move(*ptr));
+#if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       return error(e.what());
+    } catch (...) {
+      return error("Unknown exception while reading Arrow row.");
     }
-
-    return std::move(*ptr);
-  }
-
-  /**
-   * @brief Destroys the values that have been set in the view so far.
-   * @tparam _i The number of values that have been set.
-   * @tparam ViewType The type of the view.
-   * @param _view The view to destroy.
-   */
-  template <size_t _i, class ViewType>
-  void destroy_value(ViewType* _view) const {
-    static_assert(_i < ViewType::size(), "_i out of bounds.");
-    auto set = std::array<bool, ViewType::size()>();
-    for (size_t i = 0; i < _i; ++i) {
-      set[i] = true;
-    }
-    for (size_t i = _i; i < ViewType::size(); ++i) {
-      set[i] = false;
-    }
-    call_destructors_where_necessary(set, _view);
+#endif
   }
 
  private:

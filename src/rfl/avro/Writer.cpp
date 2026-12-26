@@ -53,8 +53,7 @@ Writer::OutputArrayType Writer::add_array_to_map(const std::string_view& _name,
                                                  const size_t /*_size*/,
                                                  OutputMapType* _parent) const {
   avro_value_t new_array;
-  int result = avro_value_add(&_parent->val_, _name.data(), &new_array, nullptr,
-                              nullptr);
+  int result = add_map_entry(_parent, _name, &new_array);
   if (result != 0) {
     throw std::runtime_error(std::string(__FUNCTION__) + " error(" +
                              std::to_string(result) + "): " + avro_strerror());
@@ -66,8 +65,7 @@ Writer::OutputArrayType Writer::add_array_to_object(
     const std::string_view& _name, const size_t /*_size*/,
     OutputObjectType* _parent) const {
   avro_value_t new_array;
-  int result =
-      avro_value_get_by_name(&_parent->val_, _name.data(), &new_array, nullptr);
+  int result = get_object_field(_parent, _name, &new_array);
   if (result != 0) {
     throw std::runtime_error(std::string(__FUNCTION__) + " error(" +
                              std::to_string(result) + "): " + avro_strerror());
@@ -106,8 +104,7 @@ Writer::OutputMapType Writer::add_map_to_map(const std::string_view& _name,
                                              const size_t /*_size*/,
                                              OutputMapType* _parent) const {
   avro_value_t new_map;
-  int result =
-      avro_value_add(&_parent->val_, _name.data(), &new_map, nullptr, nullptr);
+  int result = add_map_entry(_parent, _name, &new_map);
   if (result != 0) {
     throw std::runtime_error(std::string(__FUNCTION__) + " error(" +
                              std::to_string(result) + "): " + avro_strerror());
@@ -119,8 +116,7 @@ Writer::OutputMapType Writer::add_map_to_object(
     const std::string_view& _name, const size_t /*_size*/,
     OutputObjectType* _parent) const {
   avro_value_t new_map;
-  int result =
-      avro_value_get_by_name(&_parent->val_, _name.data(), &new_map, nullptr);
+  int result = get_object_field(_parent, _name, &new_map);
   if (result != 0) {
     throw std::runtime_error(std::string(__FUNCTION__) + " error(" +
                              std::to_string(result) + "): " + avro_strerror());
@@ -159,8 +155,7 @@ Writer::OutputObjectType Writer::add_object_to_map(
     const std::string_view& _name, const size_t /*_size*/,
     OutputMapType* _parent) const {
   avro_value_t new_object;
-  int result = avro_value_add(&_parent->val_, _name.data(), &new_object,
-                              nullptr, nullptr);
+  int result = add_map_entry(_parent, _name, &new_object);
   if (result != 0) {
     throw std::runtime_error(std::string(__FUNCTION__) + " error(" +
                              std::to_string(result) + "): " + avro_strerror());
@@ -172,8 +167,7 @@ Writer::OutputObjectType Writer::add_object_to_object(
     const std::string_view& _name, const size_t /*_size*/,
     OutputObjectType* _parent) const {
   avro_value_t new_object;
-  int result = avro_value_get_by_name(&_parent->val_, _name.data(), &new_object,
-                                      nullptr);
+  int result = get_object_field(_parent, _name, &new_object);
   if (result != 0) {
     throw std::runtime_error(std::string(__FUNCTION__) + " error(" +
                              std::to_string(result) + "): " + avro_strerror());
@@ -211,8 +205,7 @@ Writer::OutputUnionType Writer::add_union_to_array(
 Writer::OutputUnionType Writer::add_union_to_map(const std::string_view& _name,
                                                  OutputMapType* _parent) const {
   avro_value_t new_union;
-  int result = avro_value_add(&_parent->val_, _name.data(), &new_union, nullptr,
-                              nullptr);
+  int result = add_map_entry(_parent, _name, &new_union);
   if (result != 0) {
     throw std::runtime_error(std::string(__FUNCTION__) + " error(" +
                              std::to_string(result) + "): " + avro_strerror());
@@ -223,8 +216,7 @@ Writer::OutputUnionType Writer::add_union_to_map(const std::string_view& _name,
 Writer::OutputUnionType Writer::add_union_to_object(
     const std::string_view& _name, OutputObjectType* _parent) const {
   avro_value_t new_union;
-  int result =
-      avro_value_get_by_name(&_parent->val_, _name.data(), &new_union, nullptr);
+  int result = get_object_field(_parent, _name, &new_union);
   if (result != 0) {
     throw std::runtime_error(std::string(__FUNCTION__) + " error(" +
                              std::to_string(result) + "): " + avro_strerror());
@@ -266,8 +258,7 @@ Writer::OutputVarType Writer::add_null_to_array(
 Writer::OutputVarType Writer::add_null_to_map(const std::string_view& _name,
                                               OutputMapType* _parent) const {
   avro_value_t new_null;
-  int result =
-      avro_value_add(&_parent->val_, _name.data(), &new_null, nullptr, nullptr);
+  int result = add_map_entry(_parent, _name, &new_null);
   if (result != 0) {
     throw std::runtime_error(std::string(__FUNCTION__) + " error(" +
                              std::to_string(result) + "): " + avro_strerror());
@@ -283,8 +274,7 @@ Writer::OutputVarType Writer::add_null_to_map(const std::string_view& _name,
 Writer::OutputVarType Writer::add_null_to_object(
     const std::string_view& _name, OutputObjectType* _parent) const {
   avro_value_t new_null;
-  int result =
-      avro_value_get_by_name(&_parent->val_, _name.data(), &new_null, nullptr);
+  int result = get_object_field(_parent, _name, &new_null);
   if (result != 0) {
     throw std::runtime_error(std::string(__FUNCTION__) + " error(" +
                              std::to_string(result) + "): " + avro_strerror());

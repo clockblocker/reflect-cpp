@@ -2,7 +2,7 @@
 
 namespace rfl::cbor {
 
-Writer::Writer(Encoder* _encoder) : encoder_(_encoder) {}
+Writer::Writer(Visitor* _encoder) : encoder_(_encoder) {}
 
 Writer::~Writer() = default;
 

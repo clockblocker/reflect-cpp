@@ -35,7 +35,7 @@ namespace rfl::cbor {
 /// objects into compact binary CBOR data. CBOR is a binary data serialization
 /// format designed to be smaller and faster than JSON.
 class RFL_API Writer {
-  using Encoder = jsoncons::cbor::cbor_bytes_encoder;
+  using Visitor = jsoncons::json_visitor;
 
  public:
   /// Represents a CBOR array being constructed during serialization.
@@ -57,10 +57,10 @@ class RFL_API Writer {
   using OutputObjectType = CBOROutputObject;
   using OutputVarType = CBOROutputVar;
 
-  /// Constructs a CBOR Writer with the specified encoder.
-  /// @param _encoder Pointer to the CBOR encoder that will write the binary
+  /// Constructs a CBOR Writer with any jsoncons visitor/encoder sink.
+  /// @param _encoder Pointer to the CBOR visitor that will write the binary
   /// output
-  Writer(Encoder* _encoder);
+  Writer(Visitor* _encoder);
 
   ~Writer();
 
@@ -211,8 +211,8 @@ class RFL_API Writer {
   }
 
  private:
-  /// The underlying TinyCBOR encoder.
-  Encoder* const encoder_;
+  /// The underlying jsoncons CBOR visitor/encoder.
+  Visitor* const encoder_;
 };
 }  // namespace rfl::cbor
 

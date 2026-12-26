@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <exception>
 #include <istream>
-#include <iterator>
 #include <type_traits>
 #include <vector>
 
@@ -19,6 +18,7 @@
 #include "../concepts.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
+#include "../io/read_stream.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
 #include "Schema.hpp"
@@ -113,17 +113,19 @@ auto read(const concepts::ContiguousByteContainer auto& _bytes) {
 /// Parses an object from a stream.
 template <class T, class... Ps>
 auto read(std::istream& _stream) {
-  std::istreambuf_iterator<char> begin(_stream), end;
-  auto bytes = std::vector<char>(begin, end);
-  return read<T, Ps...>(bytes.data(), bytes.size());
+  return io::internal::read_stream<std::vector<char>>(_stream).and_then(
+      [](const auto& _bytes) {
+        return read<T, Ps...>(_bytes.data(), _bytes.size());
+      });
 }
 
 template <class T, class... Ps>
 auto read(std::istream& _stream,
           const internal::capnproto::CompatibleSchema<T> auto& _schema) {
-  std::istreambuf_iterator<char> begin(_stream), end;
-  auto bytes = std::vector<char>(begin, end);
-  return read<T, Ps...>(bytes.data(), bytes.size(), _schema);
+  return io::internal::read_stream<std::vector<char>>(_stream).and_then(
+      [&_schema](const auto& _bytes) {
+        return read<T, Ps...>(_bytes.data(), _bytes.size(), _schema);
+      });
 }
 
 }  // namespace rfl::capnproto

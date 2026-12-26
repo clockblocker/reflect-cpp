@@ -43,7 +43,7 @@ struct Reader {
     const auto keys = _obj.Keys();
     const auto values = _obj.Values();
     size_t lo = 0;
-    size_t hi = std::min(keys.size(), values.size());
+    size_t hi = (std::min)(keys.size(), values.size());
     while (lo < hi) {
       const size_t mid = lo + (hi - lo) / 2;
       const char* const key = keys[mid].AsKey();
@@ -72,7 +72,8 @@ struct Reader {
       if (!_var.IsString()) {
         return error("Could not cast to a string.");
       }
-      return std::string(_var.AsString().c_str());
+      const auto s = _var.AsString();
+      return std::string(s.c_str(), s.size());
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>,
                                       rfl::Bytestring>() ||
@@ -137,11 +138,16 @@ struct Reader {
                                    const InputObjectType& _obj) const noexcept {
     const auto keys = _obj.Keys();
     const auto values = _obj.Values();
-    const auto num_values = std::min(keys.size(), values.size());
+    const auto num_values = (std::min)(keys.size(), values.size());
 
     for (size_t i = 0; i < num_values; ++i) {
-      _object_reader.read(std::string_view(keys[i].AsString().c_str()),
-                          values[i]);
+      if constexpr (requires { _object_reader.stopped(); }) {
+        if (_object_reader.stopped()) {
+          break;
+        }
+      }
+      const auto k = keys[i].AsString();
+      _object_reader.read(std::string_view(k.c_str(), k.size()), values[i]);
     }
 
     return std::nullopt;

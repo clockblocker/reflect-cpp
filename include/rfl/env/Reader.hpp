@@ -1,10 +1,7 @@
 #ifndef RFL_ENV_READER_HPP_
 #define RFL_ENV_READER_HPP_
 
-#include <locale.h>
-
 #include <charconv>
-#include <clocale>
 #include <concepts>
 #include <cstddef>
 #include <cstdlib>
@@ -12,8 +9,10 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "../Result.hpp"
+#include "../internal/parse_float_c_locale.hpp"
 
 #if defined(__APPLE__)
 #include <crt_externs.h>
@@ -87,29 +86,18 @@ rfl::Result<T> parse_value(const std::string& _str,
 /// @param _str The string to parse
 /// @param _path The ENV argument path (for error messages)
 /// @return A Result containing the parsed number or an error
-// std::from_chars for float/double is unavailable in Apple libc++.
-// std::strtod depends on the C locale (LC_NUMERIC), so "3.14" can fail
-// under locales that use comma as decimal separator.
-// Use strtod_l with an explicit "C" locale on all platforms for consistency.
+// Delegates to internal::parse_float_c_locale (std::from_chars where available,
+// falling back to cached C-locale strto*_l) for LC_NUMERIC independence.
 template <class T>
   requires(std::is_floating_point_v<T>)
 rfl::Result<T> parse_value(const std::string& _str,
                            const std::string& _path) noexcept {
-  char* end = nullptr;
-#ifdef _WIN32
-  const auto c_locale = _create_locale(LC_NUMERIC, "C");
-  const double value = _strtod_l(_str.c_str(), &end, c_locale);
-  _free_locale(c_locale);
-#else
-  const auto c_locale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
-  const double value = strtod_l(_str.c_str(), &end, c_locale);
-  freelocale(c_locale);
-#endif
-  if (end != _str.c_str() + _str.size()) {
+  std::remove_cvref_t<T> value{};
+  if (!internal::parse_float_c_locale(std::string_view(_str), value)) {
     return error("Could not cast '" + _str + "' to floating point for key '" +
                  _path + "'.");
   }
-  return static_cast<T>(value);
+  return value;
 }
 
 /// Parses a string value to an integral type (excluding bool).
@@ -177,14 +165,16 @@ struct Reader {
     if (has_env_var(_var.path.c_str())) {
       return false;
     }
-    const auto prefix = _var.path + "_";
-    for (char** env = get_environ(); *env != nullptr; ++env) {
-      const std::string env_entry(*env);
-      if (env_entry.size() <= prefix.size()) {
-        continue;
-      }
-      if (env_entry.compare(0, prefix.size(), prefix) == 0) {
-        return false;
+    const std::size_t path_len = _var.path.size();
+    if (char** env = get_environ(); env != nullptr) {
+      for (; *env != nullptr; ++env) {
+        const std::string_view env_entry(*env);
+        if (env_entry.size() <= path_len + 1U) {
+          continue;
+        }
+        if (env_entry[path_len] == '_' && env_entry.starts_with(_var.path)) {
+          return false;
+        }
       }
     }
     return true;
@@ -233,29 +223,36 @@ struct Reader {
           if (_object_reader.stopped()) return std::nullopt;
         }
         if (field.extra) continue;
-        const std::string name(field.name);
-        const auto child_path = _obj.prefix.empty() ? name : _obj.prefix + name;
-        const auto var = InputVarType{.path = child_path};
+        std::string child_path;
+        child_path.reserve(_obj.prefix.size() + field.name.size());
+        child_path.append(_obj.prefix);
+        child_path.append(field.name);
+        const auto var = InputVarType{.path = std::move(child_path)};
         if (!is_empty(var)) {
           _object_reader.read(field.name, var);
         }
       }
 
     } else {
-      for (char** env = get_environ(); *env != nullptr; ++env) {
-        const std::string env_entry(*env);
-        if (env_entry.size() <= _obj.prefix.size()) {
-          continue;
-        }
-        if (env_entry.compare(0, _obj.prefix.size(), _obj.prefix) == 0) {
+      if (char** env = get_environ(); env != nullptr) {
+        for (; *env != nullptr; ++env) {
+          if constexpr (requires { _object_reader.stopped(); }) {
+            if (_object_reader.stopped()) return std::nullopt;
+          }
+          const std::string_view env_entry(*env);
+          if (env_entry.size() <= _obj.prefix.size() ||
+              !env_entry.starts_with(_obj.prefix)) {
+            continue;
+          }
           const auto pos_eq = env_entry.find('=');
-          if (pos_eq == std::string::npos) {
+          if (pos_eq == std::string_view::npos || pos_eq < _obj.prefix.size()) {
             continue;
           }
           const auto name =
               env_entry.substr(_obj.prefix.size(), pos_eq - _obj.prefix.size());
-          const auto var = InputVarType{.path = env_entry.substr(0, pos_eq)};
-          _object_reader.read(std::string_view(name), var);
+          const auto var =
+              InputVarType{.path = std::string(env_entry.substr(0, pos_eq))};
+          _object_reader.read(name, var);
         }
       }
     }

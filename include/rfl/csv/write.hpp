@@ -70,7 +70,7 @@ Ref<arrow::Buffer> to_buffer(const auto& _arr, const Settings& _settings) {
   const auto buffer = output_buffer.ValueOrDie()->Finish();
 
   if (!buffer.ok()) {
-    throw std::runtime_error(output_buffer.status().message());
+    throw std::runtime_error(buffer.status().message());
   }
 
   return Ref<arrow::Buffer>::make(buffer.ValueOrDie()).value();

@@ -63,7 +63,8 @@ class RFL_API Reader {
       if (type != capnp::DynamicValue::TEXT) {
         return error("Could not cast to string.");
       }
-      return std::string(_var.val_.as<capnp::Text>().cStr());
+      const auto text = _var.val_.as<capnp::Text>();
+      return std::string(text.cStr(), text.size());
 
     } else if constexpr (std::is_same<std::remove_cvref_t<T>,
                                       rfl::Bytestring>() ||
@@ -179,6 +180,11 @@ class RFL_API Reader {
     try {
       const auto entries = _map.val_.get("entries").as<capnp::DynamicList>();
       for (auto entry : entries) {
+        if constexpr (requires { _map_reader.stopped(); }) {
+          if (_map_reader.stopped()) {
+            break;
+          }
+        }
         auto s = entry.template as<capnp::DynamicStruct>();
         const auto key = s.get("key").as<capnp::Text>();
         _map_reader.read(std::string_view(key.cStr(), key.size()),
@@ -203,16 +209,29 @@ class RFL_API Reader {
                       std::make_integer_sequence<int, ObjectReader::size()>{};
                     }) {
         if (fields.size() == ObjectReader::size()) {
+          const auto read_field =
+              [&]<int I>(std::integral_constant<int, I> index) -> bool {
+            if constexpr (requires { _object_reader.stopped(); }) {
+              if (_object_reader.stopped()) {
+                return false;
+              }
+            }
+            _object_reader.read(index, InputVarType{_obj.val_.get(fields[I])});
+            return true;
+          };
           [&]<int... Is>(std::integer_sequence<int, Is...>) {
-            (_object_reader.read(std::integral_constant<int, Is>{},
-                                 InputVarType{_obj.val_.get(fields[Is])}),
-             ...);
+            (void)(read_field(std::integral_constant<int, Is>{}) && ...);
           }(std::make_integer_sequence<int, ObjectReader::size()>{});
           return std::nullopt;
         }
       }
       int i = 0;
       for (auto field : fields) {
+        if constexpr (requires { _object_reader.stopped(); }) {
+          if (_object_reader.stopped()) {
+            break;
+          }
+        }
         _object_reader.read(i++, InputVarType{_obj.val_.get(field)});
       }
       return std::nullopt;

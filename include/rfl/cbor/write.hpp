@@ -17,8 +17,9 @@
 #endif
 #endif
 #include <ostream>
+#include <type_traits>
+#include <vector>
 
-#include "../internal/ptr_cast.hpp"
 #include "../parsing/Parent.hpp"
 #include "Parser.hpp"
 
@@ -35,14 +36,14 @@ template <class... Ps>
 std::vector<char> write(const auto& _obj) {
   using T = std::remove_cvref_t<decltype(_obj)>;
   using ParentType = parsing::Parent<Writer>;
-  std::vector<uint8_t> buffer;
-  jsoncons::cbor::cbor_bytes_encoder encoder(buffer);
+  std::vector<char> buffer;
+  jsoncons::cbor::basic_cbor_encoder<jsoncons::bytes_sink<std::vector<char>>>
+      encoder(buffer);
   const auto writer = Writer(&encoder);
   Parser<T, Processors<Ps...>>::write(writer, _obj,
                                       typename ParentType::Root{});
-  return std::vector<char>(
-      internal::ptr_cast<char*>(buffer.data()),
-      internal::ptr_cast<char*>(buffer.data() + buffer.size()));
+  encoder.flush();
+  return buffer;
 }
 
 /// Writes a CBOR representation into an ostream.
@@ -54,9 +55,9 @@ std::vector<char> write(const auto& _obj) {
 /// @return The output stream (for chaining)
 template <class... Ps>
 std::ostream& write(const auto& _obj, std::ostream& _stream) {
-  auto buffer = write<Ps...>(_obj);
-  _stream.write(buffer.data(), buffer.size());
-  return _stream;
+  const auto buffer = write<Ps...>(_obj);
+  return _stream.write(buffer.empty() ? "" : buffer.data(),
+                       static_cast<std::streamsize>(buffer.size()));
 }
 
 }  // namespace rfl::cbor

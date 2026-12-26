@@ -32,7 +32,9 @@ struct Parser<capnproto::Reader, capnproto::Writer, NamedTuple<FieldTypes...>,
           /*_ignore_empty_containers=*/false,
           /*_all_required=*/true,
           /*_no_field_names=*/internal::no_field_names_v<ProcessorsType>,
-          ProcessorsType, FieldTypes...> {};
+          ProcessorsType, FieldTypes...> {
+  using DefaultNamedTupleDispatch = Parser;
+};
 
 template <class ProcessorsType, class... Ts>
   requires AreReaderAndWriter<capnproto::Reader, capnproto::Writer,
@@ -69,35 +71,6 @@ struct Parser<capnproto::Reader, capnproto::Writer, Generic, ProcessorsType> {
                     const P&) noexcept {
     static_assert(always_false_v<P>,
                   "Generics are unsupported in Cap'n Proto.");
-  }
-};
-
-template <class T, bool _skip_serialization, bool _skip_deserialization,
-          class ProcessorsType>
-  requires AreReaderAndWriter<
-      capnproto::Reader, capnproto::Writer,
-      internal::Skip<T, _skip_serialization, _skip_deserialization>>
-struct Parser<capnproto::Reader, capnproto::Writer,
-              internal::Skip<T, _skip_serialization, _skip_deserialization>,
-              ProcessorsType> {
-  using R = capnproto::Reader;
-  using W = capnproto::Writer;
-
-  template <class U>
-  static Result<internal::Skip<T, _skip_serialization, _skip_deserialization>>
-  read(const R&, const U&) noexcept {
-    static_assert(always_false_v<T>,
-                  "rfl::Skip is unsupported in Cap'n Proto.");
-    return error("Unsupported");
-  }
-
-  template <class P>
-  static void write(const W& /*_w*/,
-                    const internal::Skip<T, _skip_serialization,
-                                         _skip_deserialization>& /*_skip*/,
-                    const P& /*_parent*/) noexcept {
-    static_assert(always_false_v<P>,
-                  "rfl::Skip is unsupported in Cap'n Proto.");
   }
 };
 

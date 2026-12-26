@@ -20,7 +20,9 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "../../Box.hpp"
 #include "../../Bytestring.hpp"
@@ -729,7 +731,7 @@ struct ArrowTypes<T, _s> {
    * @return The enum value.
    */
   static Result<T> get_value(const Ref<ArrayType>& _chunk, const int64_t _ix) {
-    return string_to_enum<T>(std::string(_chunk->Value(_ix)));
+    return string_to_enum<T>(_chunk->Value(_ix));
   }
 
   /**
@@ -816,8 +818,24 @@ struct ArrowTypes<T, _s> {
     }
 
     auto builder = arrow::BinaryBuilder();
+    const int64_t len = _arr->length();
+    if (len > 0) {
+      const auto reserve_status = builder.Reserve(len);
+      if (!reserve_status.ok()) {
+        return error(reserve_status.message());
+      }
+      const int64_t data_bytes =
+          static_cast<int64_t>(_arr->value_offset(len)) -
+          static_cast<int64_t>(_arr->value_offset(0));
+      if (data_bytes > 0) {
+        const auto data_status = builder.ReserveData(data_bytes);
+        if (!data_status.ok()) {
+          return error(data_status.message());
+        }
+      }
+    }
 
-    for (int64_t i = 0; i < _arr->length(); ++i) {
+    for (int64_t i = 0; i < len; ++i) {
       if (_arr->IsNull(i)) {
         const auto status = builder.AppendNull();
         if (!status.ok()) {
@@ -835,6 +853,9 @@ struct ArrowTypes<T, _s> {
 
     std::shared_ptr<arrow::Array> res;
     const auto status = builder.Finish(&res);
+    if (!status.ok()) {
+      return error(status.message());
+    }
     return Ref<arrow::BinaryArray>::make(
         std::static_pointer_cast<arrow::BinaryArray>(res));
   }
@@ -977,8 +998,15 @@ struct ArrowTypes<Timestamp<_format>, _s> {
 
     auto builder =
         arrow::TimestampBuilder(data_type(), arrow::default_memory_pool());
+    const int64_t len = _arr->length();
+    if (len > 0) {
+      const auto reserve_status = builder.Reserve(len);
+      if (!reserve_status.ok()) {
+        return error(reserve_status.message());
+      }
+    }
 
-    for (int64_t i = 0; i < _arr->length(); ++i) {
+    for (int64_t i = 0; i < len; ++i) {
       if (_arr->IsNull(i)) {
         const auto status = builder.AppendNull();
         if (!status.ok()) {
@@ -1033,6 +1061,9 @@ struct ArrowTypes<Timestamp<_format>, _s> {
 
     std::shared_ptr<arrow::Array> res;
     const auto status = builder.Finish(&res);
+    if (!status.ok()) {
+      return error(status.message());
+    }
     return Ref<arrow::TimestampArray>::make(
         std::static_pointer_cast<arrow::TimestampArray>(res));
   }
@@ -1137,9 +1168,9 @@ struct ArrowTypes<T, _s> {
   static Result<T> get_value(const Ref<ArrayType>& _chunk, const int64_t _ix) {
     return ArrowTypes<std::remove_cvref_t<typename T::ReflectionType>,
                       _s>::get_value(_chunk, _ix)
-        .and_then([](const auto& _v) -> Result<T> {
+        .and_then([](auto&& _v) -> Result<T> {
           try {
-            return T(_v);
+            return T(std::forward<decltype(_v)>(_v));
           } catch (const std::exception& e) {
             return error(e.what());
           }
@@ -1201,7 +1232,9 @@ struct ArrowTypes<std::optional<T>, _s> {
    */
   static auto get_value(const Ref<ArrayType>& _chunk, const int64_t _ix) {
     return ArrowTypes<std::remove_cvref_t<T>, _s>::get_value(_chunk, _ix)
-        .transform([](const auto& _v) { return std::make_optional<T>(_v); });
+        .transform([](auto&& _v) {
+          return std::make_optional<T>(std::forward<decltype(_v)>(_v));
+        });
   }
 
   /**
@@ -1257,7 +1290,9 @@ struct ArrowTypes<std::shared_ptr<T>, _s> {
    */
   static auto get_value(const Ref<ArrayType>& _chunk, const int64_t _ix) {
     return ArrowTypes<std::remove_cvref_t<T>, _s>::get_value(_chunk, _ix)
-        .transform([](const auto& _v) { return std::make_shared<T>(_v); });
+        .transform([](auto&& _v) {
+          return std::make_shared<T>(std::forward<decltype(_v)>(_v));
+        });
   }
 
   /**
@@ -1313,7 +1348,9 @@ struct ArrowTypes<std::unique_ptr<T>, _s> {
    */
   static auto get_value(const Ref<ArrayType>& _chunk, const int64_t _ix) {
     return ArrowTypes<std::remove_cvref_t<T>, _s>::get_value(_chunk, _ix)
-        .transform([](const auto& _v) { return std::make_unique<T>(_v); });
+        .transform([](auto&& _v) {
+          return std::make_unique<T>(std::forward<decltype(_v)>(_v));
+        });
   }
 
   /**
@@ -1362,7 +1399,9 @@ struct ArrowTypes<Box<T>, _s> {
    */
   static auto get_value(const Ref<ArrayType>& _chunk, const int64_t _ix) {
     return ArrowTypes<std::remove_cvref_t<T>, _s>::get_value(_chunk, _ix)
-        .transform([](const auto& _v) { return Box<T>::make(_v); });
+        .transform([](auto&& _v) {
+          return Box<T>::make(std::forward<decltype(_v)>(_v));
+        });
   }
 
   /**
@@ -1411,7 +1450,9 @@ struct ArrowTypes<Ref<T>, _s> {
    */
   static auto get_value(const Ref<ArrayType>& _chunk, const int64_t _ix) {
     return ArrowTypes<std::remove_cvref_t<T>, _s>::get_value(_chunk, _ix)
-        .transform([](const auto& _v) { return Ref<T>::make(_v); });
+        .transform([](auto&& _v) {
+          return Ref<T>::make(std::forward<decltype(_v)>(_v));
+        });
   }
 
   /**
@@ -1460,7 +1501,9 @@ struct ArrowTypes<Rename<_name, T>, _s> {
    */
   static auto get_value(const Ref<ArrayType>& _chunk, const int64_t _ix) {
     return ArrowTypes<std::remove_cvref_t<T>, _s>::get_value(_chunk, _ix)
-        .transform([](const auto& _v) { return Rename<_name, T>(_v); });
+        .transform([](auto&& _v) {
+          return Rename<_name, T>(std::forward<decltype(_v)>(_v));
+        });
   }
 
   /**
@@ -1489,8 +1532,15 @@ transform_numerical_array_impl(
   }
 
   auto builder = ArrowTypes<T, _s>::make_builder();
+  const int64_t len = _arr->length();
+  if (len > 0) {
+    const auto reserve_status = builder.Reserve(len);
+    if (!reserve_status.ok()) {
+      return error(reserve_status.message());
+    }
+  }
 
-  for (int64_t i = 0; i < _arr->length(); ++i) {
+  for (int64_t i = 0; i < len; ++i) {
     if (_arr->IsNull(i)) {
       const auto status = builder.AppendNull();
       if (!status.ok()) {
@@ -1508,6 +1558,9 @@ transform_numerical_array_impl(
 
   std::shared_ptr<arrow::Array> res;
   const auto status = builder.Finish(&res);
+  if (!status.ok()) {
+    return error(status.message());
+  }
   return Ref<TargetArrayType>::make(
       std::static_pointer_cast<TargetArrayType>(res));
 }

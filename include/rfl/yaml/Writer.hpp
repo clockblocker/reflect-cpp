@@ -136,7 +136,7 @@ class RFL_API Writer {
   /// @return OutputVarType representing the added value.
   template <class T>
   OutputVarType add_value_to_array(const T& _var,
-                                   OutputArrayType* _parent) const {
+                                   OutputArrayType* /*_parent*/) const {
     return insert_value(_var);
   }
 
@@ -149,7 +149,7 @@ class RFL_API Writer {
   template <class T>
   OutputVarType add_value_to_object(const std::string_view& _name,
                                     const T& _var,
-                                    OutputObjectType* _parent) const {
+                                    OutputObjectType* /*_parent*/) const {
     return insert_value(_name, _var);
   }
 

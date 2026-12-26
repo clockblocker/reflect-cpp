@@ -1,9 +1,11 @@
 #ifndef RFL_XML_WRITER_HPP_
 #define RFL_XML_WRITER_HPP_
 
+#include <charconv>
 #include <pugixml.hpp>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 
 #include "../Ref.hpp"
@@ -19,27 +21,33 @@ namespace rfl::xml {
 struct RFL_API Writer {
   /// Represents an XML array being constructed during serialization.
   /// In XML, arrays are represented as multiple sibling elements with the same name.
-  /// Stores the element name and parent node where array elements will be added.
+  /// Stores the element name and parent node handle where array elements will be added.
   struct XMLOutputArray {
     XMLOutputArray(const std::string_view& _name,
-                   const Ref<pugi::xml_node>& _node)
+                   const pugi::xml_node _node) noexcept
         : name_(_name), node_(_node) {}
+    XMLOutputArray(const std::string_view& _name,
+                   const Ref<pugi::xml_node>& _node) noexcept
+        : name_(_name), node_(*_node) {}
     std::string_view name_;
-    Ref<pugi::xml_node> node_;
+    pugi::xml_node node_;
   };
 
   /// Represents an XML object being constructed during serialization.
-  /// Wraps a reference to the pugixml node that will contain child elements and attributes.
+  /// Wraps the non-owning pugixml node handle that will contain child elements and attributes.
   struct XMLOutputObject {
-    XMLOutputObject(const Ref<pugi::xml_node>& _node) : node_(_node) {}
-    Ref<pugi::xml_node> node_;
+    XMLOutputObject(const pugi::xml_node _node) noexcept : node_(_node) {}
+    XMLOutputObject(const Ref<pugi::xml_node>& _node) noexcept
+        : node_(*_node) {}
+    pugi::xml_node node_;
   };
 
   /// Represents an XML value being constructed during serialization.
-  /// Wraps a reference to the pugixml node representing the value.
+  /// Wraps the non-owning pugixml node handle representing the value.
   struct XMLOutputVar {
-    XMLOutputVar(const Ref<pugi::xml_node>& _node) : node_(_node) {}
-    Ref<pugi::xml_node> node_;
+    XMLOutputVar(const pugi::xml_node _node) noexcept : node_(_node) {}
+    XMLOutputVar(const Ref<pugi::xml_node>& _node) noexcept : node_(*_node) {}
+    pugi::xml_node node_;
   };
 
   using OutputArrayType = XMLOutputArray;
@@ -74,8 +82,9 @@ struct RFL_API Writer {
   /// @return An output variable representing the serialized value
   template <class T>
   OutputVarType value_as_root(const T& _var) const {
-    const auto& str = to_string(_var);
-    return value_as_root_impl(str);
+    return format_and_emit(_var, [this](const std::string_view _sv) {
+      return value_as_root_impl(_sv);
+    });
   }
 
   /// Adds a nested array to a parent array.
@@ -134,8 +143,9 @@ struct RFL_API Writer {
   template <class T>
   OutputVarType add_value_to_array(const T& _var,
                                    OutputArrayType* _parent) const {
-    const auto& str = to_string(_var);
-    return add_value_to_array_impl(str, _parent);
+    return format_and_emit(_var, [this, _parent](const std::string_view _sv) {
+      return add_value_to_array_impl(_sv, _parent);
+    });
   }
 
   /// Adds a value to a parent object with the specified field name.
@@ -151,8 +161,10 @@ struct RFL_API Writer {
   OutputVarType add_value_to_object(const std::string_view& _name,
                                     const T& _var, OutputObjectType* _parent,
                                     const bool _is_attribute = false) const {
-    const auto& str = to_string(_var);
-    return add_value_to_object_impl(_name, str, _parent, _is_attribute);
+    return format_and_emit(
+        _var, [this, _name, _parent, _is_attribute](const std::string_view _sv) {
+          return add_value_to_object_impl(_name, _sv, _parent, _is_attribute);
+        });
   }
 
   /// Adds a null value to a parent array.
@@ -181,29 +193,74 @@ struct RFL_API Writer {
   void end_object(OutputObjectType* _obj) const;
 
  private:
-  template <class T>
-  decltype(auto) to_string(const T& _val) const {
-    if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>()) {
-      return _val;  // Return reference to avoid expensive string copy.
-    } else if constexpr (std::is_same<std::remove_cvref_t<T>, bool>()) {
-      static const std::string kTrue("true");
-      static const std::string kFalse("false");
-      return _val ? kTrue : kFalse;
-    } else if constexpr (std::is_floating_point<std::remove_cvref_t<T>>() ||
-                         std::is_integral<std::remove_cvref_t<T>>()) {
-      return std::to_string(_val);
+  template <class T, class Fn>
+  OutputVarType format_and_emit(const T& _val, Fn&& _fn) const {
+    using U = std::remove_cvref_t<T>;
+    if constexpr (std::is_same_v<U, std::string>) {
+      return _fn(std::string_view(_val));
+    } else if constexpr (std::is_same_v<U, bool>) {
+      return _fn(_val ? std::string_view("true") : std::string_view("false"));
+    } else if constexpr (std::is_integral_v<U>) {
+      if constexpr (sizeof(U) <= sizeof(unsigned long long)) {
+        using Target = std::conditional_t<
+            std::is_same_v<U, wchar_t> || std::is_same_v<U, char8_t> ||
+                std::is_same_v<U, char16_t> || std::is_same_v<U, char32_t>,
+            std::conditional_t<std::is_signed_v<U>, long long,
+                               unsigned long long>,
+            U>;
+        char buf[32];
+        const auto val = static_cast<Target>(_val);
+        const auto res = std::to_chars(buf, buf + sizeof(buf), val);
+        if (res.ec == std::errc{}) [[likely]] {
+          return _fn(
+              std::string_view(buf, static_cast<size_t>(res.ptr - buf)));
+        }
+        const auto str = std::to_string(val);
+        return _fn(std::string_view(str));
+      } else {
+        // Wider extended integrals (e.g. GNU __int128): format in base 10
+        // without relying on std::to_chars extensions or undersized buffers.
+        char buf[64];
+        char* p = buf + sizeof(buf);
+        bool negative = false;
+        using UnsignedU = std::make_unsigned_t<U>;
+        UnsignedU mag = 0;
+        if constexpr (std::is_signed_v<U>) {
+          if (_val < 0) {
+            negative = true;
+            // Negate in unsigned arithmetic to avoid signed overflow on MIN.
+            mag = static_cast<UnsignedU>(0) - static_cast<UnsignedU>(_val);
+          } else {
+            mag = static_cast<UnsignedU>(_val);
+          }
+        } else {
+          mag = _val;
+        }
+        do {
+          *--p = static_cast<char>('0' + static_cast<int>(mag % 10));
+          mag /= 10;
+        } while (mag != 0 && p > buf);
+        if (negative && p > buf) {
+          *--p = '-';
+        }
+        return _fn(
+            std::string_view(p, static_cast<size_t>((buf + sizeof(buf)) - p)));
+      }
+    } else if constexpr (std::is_floating_point_v<U>) {
+      const auto str = std::to_string(_val);
+      return _fn(std::string_view(str));
     } else {
       static_assert(always_false_v<T>, "Unsupported type");
     }
   }
 
-  OutputVarType value_as_root_impl(const std::string& _str) const;
+  OutputVarType value_as_root_impl(const std::string_view _str) const;
 
-  OutputVarType add_value_to_array_impl(const std::string& _str,
+  OutputVarType add_value_to_array_impl(const std::string_view _str,
                                         OutputArrayType* _parent) const;
 
   OutputVarType add_value_to_object_impl(
-      const std::string_view& _name, const std::string& _str,
+      const std::string_view& _name, const std::string_view _str,
       OutputObjectType* _parent, const bool _is_attribute = false) const;
 
  public:

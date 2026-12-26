@@ -10,6 +10,7 @@
 #include "../internal/get_type_name.hpp"
 #include "../internal/no_field_names_v.hpp"
 #include "../internal/remove_namespaces.hpp"
+#include "../io/read_stream.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
 
@@ -59,9 +60,8 @@ Result<T> read(const std::string_view _xml_str) {
 /// @return Result containing either the parsed object of type T or an error message
 template <class T, class... Ps>
 auto read(std::istream& _stream) {
-  const auto xml_str = std::string(std::istreambuf_iterator<char>(_stream),
-                                   std::istreambuf_iterator<char>());
-  return read<T, Ps...>(xml_str);
+  return io::internal::read_stream<std::string>(_stream).and_then(
+      [](const auto& _xml_str) { return read<T, Ps...>(_xml_str); });
 }
 
 }  // namespace rfl::xml

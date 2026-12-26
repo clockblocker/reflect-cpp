@@ -21,6 +21,8 @@
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../common.hpp"
+#include "../parsing/to_single_error_message.hpp"
+#include "../parsing/wrap_error.hpp"
 
 namespace rfl {
 namespace yaml {
@@ -51,10 +53,7 @@ struct Reader {
   using InputObjectType = YAMLInputObject;
   using InputVarType = YAMLInputVar;
 
-  /// @brief Trait to check if a type T has a from_json_obj method.
-  /// @tparam T The type to check.
-  template <class T, class = void>
-  struct has_from_json_obj : std::false_type {};
+  static constexpr bool supports_no_duplicate_keys = true;
 
   /// @brief Compile-time check for custom constructor from YAML object.
   /// @tparam T The type to check.
@@ -99,6 +98,44 @@ struct Reader {
     return !_var.node_ || _var.node_.IsNull();
   }
 
+  /// @brief Returns a TokMask-compatible bitmask describing which untagged
+  /// variant alternatives could possibly match this YAML node.
+  ///
+  /// Bit layout matches `rfl::parsing::detail::TokMask`:
+  ///   kNull=1<<0, kBool=1<<1, kInt=1<<2, kFloat=1<<3,
+  ///   kString=1<<4, kArray=1<<5, kObject=1<<6, kAny=0x7F.
+  ///
+  /// Plain YAML scalars are untyped at the YAML::Node level (any scalar could
+  /// decode as bool, int, float, or string under YAML 1.1/1.2 rules), and
+  /// YAML::NodeType::Null decodes to `"null"` for `std::string` targets as well
+  /// as empty for optional/pointer targets, so neither valid match is pruned.
+  std::uint8_t token_kind_mask(const InputVarType& _var) const noexcept {
+    constexpr std::uint8_t kNull = 1U << 0;
+    constexpr std::uint8_t kBool = 1U << 1;
+    constexpr std::uint8_t kInt = 1U << 2;
+    constexpr std::uint8_t kFloat = 1U << 3;
+    constexpr std::uint8_t kString = 1U << 4;
+    constexpr std::uint8_t kArray = 1U << 5;
+    constexpr std::uint8_t kObject = 1U << 6;
+    constexpr std::uint8_t kAny = 0x7FU;
+    if (!_var.node_.IsDefined()) {
+      return kNull;
+    }
+    switch (_var.node_.Type()) {
+      case YAML::NodeType::Null:
+        return static_cast<std::uint8_t>(kNull | kString);
+      case YAML::NodeType::Scalar:
+        return static_cast<std::uint8_t>(kBool | kInt | kFloat | kString);
+      case YAML::NodeType::Sequence:
+        return kArray;
+      case YAML::NodeType::Map:
+        return kObject;
+      case YAML::NodeType::Undefined:
+        return kNull;
+    }
+    return kAny;
+  }
+
   /// @brief Converts a YAMLInputVar to a basic C++ type (string, bool, float,
   /// or int).
   /// @tparam T The target type.
@@ -108,33 +145,59 @@ struct Reader {
   template <class T>
   rfl::Result<T> to_basic_type(const InputVarType& _var) const noexcept {
     try {
+      if (!_var.node_.IsDefined()) {
+        return error("Could not cast undefined YAML node.");
+      }
+      const auto node_type = _var.node_.Type();
       using Target = std::remove_cvref_t<T>;
-      if constexpr (std::is_same<Target, std::string>() ||
-                    std::is_same<Target, bool>() ||
-                    std::is_floating_point<Target>()) {
-        auto result = _var.node_.as<Target>();
-        if constexpr (std::is_same<Target, std::string>()) {
-          // In case of multi-line YAML literal strings, yaml-cpp may parse an
-          // extra new line which is not there intentionally. This may break
-          // multiple re-serialization checks, for this reason we trim trailing
-          // new-lines here.
-          //
-          // This is only done for literal blocks which doesn't have tags or
-          // anchors
-          const auto pos = _var.node_.Mark().pos;
-          if (_var.node_.Tag() == "!" && pos >= 0 &&
-              static_cast<size_t>(pos) < yaml_str_.size() &&
-              yaml_str_[static_cast<size_t>(pos)] == '|') {
-            auto last_non_new_line = result.find_last_not_of("\r\n");
-            if (last_non_new_line != std::string::npos) {
-              result = result.substr(0, last_non_new_line + 1);
-            }
+      if constexpr (std::is_same_v<Target, std::string>) {
+        if (node_type == YAML::NodeType::Null) {
+          return std::string("null");
+        }
+        if (node_type != YAML::NodeType::Scalar) {
+          return error("Could not cast to string.");
+        }
+        auto result = _var.node_.Scalar();
+        // In case of multi-line YAML literal strings, yaml-cpp may parse an
+        // extra new line which is not there intentionally. This may break
+        // multiple re-serialization checks, for this reason we trim trailing
+        // new-lines here.
+        //
+        // This is only done for literal blocks which doesn't have tags or
+        // anchors
+        const auto pos = _var.node_.Mark().pos;
+        if (_var.node_.Tag() == "!" && pos >= 0 &&
+            static_cast<size_t>(pos) < yaml_str_.size() &&
+            yaml_str_[static_cast<size_t>(pos)] == '|') {
+          auto last_non_new_line = result.find_last_not_of("\r\n");
+          if (last_non_new_line != std::string::npos) {
+            result = result.substr(0, last_non_new_line + 1);
           }
         }
         return result;
 
-      } else if constexpr (std::is_unsigned<Target>()) {
-        if (!_var.node_.IsScalar()) {
+      } else if constexpr (std::is_same_v<Target, bool>) {
+        if (node_type != YAML::NodeType::Scalar) {
+          return error("Could not cast to bool.");
+        }
+        bool value = false;
+        if (!YAML::convert<bool>::decode(_var.node_, value)) {
+          return error("Could not cast to bool.");
+        }
+        return value;
+
+      } else if constexpr (std::is_floating_point_v<Target>) {
+        if (node_type != YAML::NodeType::Scalar) {
+          return error("Could not cast to floating-point value.");
+        }
+        Target value{};
+        if (!YAML::convert<Target>::decode(_var.node_, value)) {
+          return error("Could not cast to floating-point value.");
+        }
+        return value;
+
+      } else if constexpr (std::is_unsigned_v<Target>) {
+        if (node_type != YAML::NodeType::Scalar) {
           return error("Could not cast to uint.");
         }
         const auto& scalar = _var.node_.Scalar();
@@ -142,30 +205,36 @@ struct Reader {
         if (first != std::string::npos && scalar[first] == '-') {
           return error("Could not cast to uint.");
         }
-        const auto value = _var.node_.as<uint64_t>();
+        uint64_t value = 0;
+        if (!YAML::convert<uint64_t>::decode(_var.node_, value)) {
+          return error("Could not cast to uint.");
+        }
         if constexpr (static_cast<uint64_t>(
-                          std::numeric_limits<Target>::max()) <
-                      std::numeric_limits<uint64_t>::max()) {
+                          (std::numeric_limits<Target>::max)()) <
+                      (std::numeric_limits<uint64_t>::max)()) {
           if (value >
-              static_cast<uint64_t>(std::numeric_limits<Target>::max())) {
+              static_cast<uint64_t>((std::numeric_limits<Target>::max)())) {
             return error("Integer is out of range for the target type.");
           }
         }
         return static_cast<Target>(value);
 
-      } else if constexpr (std::is_integral<Target>()) {
-        if (!_var.node_.IsScalar()) {
+      } else if constexpr (std::is_integral_v<Target>) {
+        if (node_type != YAML::NodeType::Scalar) {
           return error("Could not cast to int.");
         }
-        const auto value = _var.node_.as<int64_t>();
-        if constexpr (std::numeric_limits<Target>::min() >
-                          std::numeric_limits<int64_t>::min() ||
-                      std::numeric_limits<Target>::max() <
-                          std::numeric_limits<int64_t>::max()) {
+        int64_t value = 0;
+        if (!YAML::convert<int64_t>::decode(_var.node_, value)) {
+          return error("Could not cast to int.");
+        }
+        if constexpr ((std::numeric_limits<Target>::min)() >
+                          (std::numeric_limits<int64_t>::min)() ||
+                      (std::numeric_limits<Target>::max)() <
+                          (std::numeric_limits<int64_t>::max)()) {
           if (value <
-                  static_cast<int64_t>(std::numeric_limits<Target>::min()) ||
+                  static_cast<int64_t>((std::numeric_limits<Target>::min)()) ||
               value >
-                  static_cast<int64_t>(std::numeric_limits<Target>::max())) {
+                  static_cast<int64_t>((std::numeric_limits<Target>::max)())) {
             return error("Integer is out of range for the target type.");
           }
         }
@@ -186,7 +255,7 @@ struct Reader {
   /// sequence.
   rfl::Result<InputArrayType> to_array(
       const InputVarType& _var) const noexcept {
-    if (!_var.node_.IsSequence()) {
+    if (!_var.node_.IsDefined() || !_var.node_.IsSequence()) {
       return error("Could not cast to sequence!");
     }
     return InputArrayType(_var.node_);
@@ -226,32 +295,94 @@ struct Reader {
   /// @return Optional error if any field fails to be read, otherwise nullopt.
   template <class ObjectReader>
   std::optional<Error> read_object(const ObjectReader& _object_reader,
-                                   const InputObjectType& _obj) const noexcept {
+                                   const InputObjectType& _obj) const {
     const ActiveNodeGuard guard(_obj.node_);
     if (guard.is_cycle()) {
       return Error("Recursive YAML alias detected.");
     }
-    for (const auto& p : _obj.node_) {
-      std::string_view key;
-      try {
-        if (p.first.IsScalar()) {
-          key = p.first.Scalar();
-        } else if (p.first.IsNull()) {
-          key = "null";
-        } else {
-          return Error("YAML mapping key must be a scalar.");
-        }
-      } catch (const std::exception& e) {
-        return Error(e.what());
+    constexpr bool check_dups = []() constexpr {
+      if constexpr (requires { ObjectReader::no_duplicate_keys; }) {
+        return static_cast<bool>(ObjectReader::no_duplicate_keys);
+      } else {
+        return false;
       }
-      _object_reader.read(key, InputVarType(p.second));
-      if constexpr (requires { _object_reader.stopped(); }) {
-        if (_object_reader.stopped()) {
-          break;
+    }();
+    constexpr bool reader_handles_dups = []() constexpr {
+      if constexpr (requires { ObjectReader::handles_duplicate_keys; }) {
+        return static_cast<bool>(ObjectReader::handles_duplicate_keys);
+      } else {
+        return false;
+      }
+    }();
+    if constexpr (check_dups && !reader_handles_dups) {
+      std::unordered_map<std::string, bool> seen_keys;
+      seen_keys.reserve(_obj.node_.size());
+      std::vector<Error> duplicate_errors;
+      for (const auto& p : _obj.node_) {
+        std::string_view key;
+        try {
+          if (p.first.IsScalar()) {
+            key = p.first.Scalar();
+          } else if (p.first.IsNull()) {
+            key = "null";
+          } else {
+            return Error("YAML mapping key must be a scalar.");
+          }
+        } catch (const std::exception& e) {
+          return Error(e.what());
+        }
+        const std::string k(key);
+        if (!seen_keys.emplace(k, true).second) {
+          auto dup_err =
+              parsing::make_nested_error(k, "Duplicate key '" + k + "'.");
+          if constexpr (requires {
+                          _object_reader.add_error(std::move(dup_err));
+                        }) {
+            _object_reader.add_error(std::move(dup_err));
+          } else {
+            duplicate_errors.emplace_back(std::move(dup_err));
+          }
+          if constexpr (requires { _object_reader.stopped(); }) {
+            if (_object_reader.stopped()) {
+              break;
+            }
+          }
+          continue;
+        }
+        _object_reader.read(key, InputVarType(p.second));
+        if constexpr (requires { _object_reader.stopped(); }) {
+          if (_object_reader.stopped()) {
+            break;
+          }
         }
       }
+      if (!duplicate_errors.empty()) {
+        return parsing::to_single_error(std::move(duplicate_errors));
+      }
+      return std::nullopt;
+    } else {
+      for (const auto& p : _obj.node_) {
+        std::string_view key;
+        try {
+          if (p.first.IsScalar()) {
+            key = p.first.Scalar();
+          } else if (p.first.IsNull()) {
+            key = "null";
+          } else {
+            return Error("YAML mapping key must be a scalar.");
+          }
+        } catch (const std::exception& e) {
+          return Error(e.what());
+        }
+        _object_reader.read(key, InputVarType(p.second));
+        if constexpr (requires { _object_reader.stopped(); }) {
+          if (_object_reader.stopped()) {
+            break;
+          }
+        }
+      }
+      return std::nullopt;
     }
-    return std::nullopt;
   }
 
   /// @brief Converts a YAMLInputVar to a YAMLInputObject if it is a mapping.
@@ -260,7 +391,7 @@ struct Reader {
   /// mapping.
   rfl::Result<InputObjectType> to_object(
       const InputVarType& _var) const noexcept {
-    if (!_var.node_.IsMap()) {
+    if (!_var.node_.IsDefined() || !_var.node_.IsMap()) {
       return error("Could not cast to map!");
     }
     return InputObjectType(_var.node_);

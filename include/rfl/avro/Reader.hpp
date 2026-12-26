@@ -257,6 +257,11 @@ struct Reader {
                    "): " + avro_strerror());
     }
     for (size_t ix = 0; ix < size; ++ix) {
+      if constexpr (requires { _map_reader.stopped(); }) {
+        if (_map_reader.stopped()) {
+          break;
+        }
+      }
       avro_value_t element;
       const char* key = nullptr;
       res = avro_value_get_by_index(_map.val_, ix, &element, &key);
@@ -290,27 +295,38 @@ struct Reader {
       if (size == ObjectReader::size()) {
         std::optional<Error> err;
         const auto read_field =
-            [&]<int i>(std::integral_constant<int, i> index) {
-              if (err) {
-                return;
-              }
-              avro_value_t element;
-              const int result =
-                  avro_value_get_by_index(_obj.val_, i, &element, nullptr);
-              if (result != 0) {
-                err = Error(std::string("read_object error(") +
-                            std::to_string(result) + "): " + avro_strerror());
-                return;
-              }
-              _object_reader.read(index, InputVarType{&element});
-            };
+            [&]<int i>(std::integral_constant<int, i> index) -> bool {
+          if (err) {
+            return false;
+          }
+          if constexpr (requires { _object_reader.stopped(); }) {
+            if (_object_reader.stopped()) {
+              return false;
+            }
+          }
+          avro_value_t element;
+          const int result =
+              avro_value_get_by_index(_obj.val_, i, &element, nullptr);
+          if (result != 0) {
+            err = Error(std::string("read_object error(") +
+                        std::to_string(result) + "): " + avro_strerror());
+            return false;
+          }
+          _object_reader.read(index, InputVarType{&element});
+          return true;
+        };
         [&]<int... Is>(std::integer_sequence<int, Is...>) {
-          (read_field(std::integral_constant<int, Is>{}), ...);
+          (void)(read_field(std::integral_constant<int, Is>{}) && ...);
         }(std::make_integer_sequence<int, ObjectReader::size()>{});
         return err;
       }
     }
     for (size_t ix = 0; ix < size; ++ix) {
+      if constexpr (requires { _object_reader.stopped(); }) {
+        if (_object_reader.stopped()) {
+          break;
+        }
+      }
       avro_value_t element;
       res = avro_value_get_by_index(_obj.val_, ix, &element, nullptr);
       if (res != 0) {

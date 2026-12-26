@@ -19,10 +19,12 @@
 
 #include <istream>
 #include <string>
+#include <vector>
 
 #include "../Result.hpp"
 #include "../concepts.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
+#include "../io/read_stream.hpp"
 #include "../parsing/tabular/ArrowReader.hpp"
 
 namespace rfl::parquet {
@@ -82,9 +84,10 @@ auto read(const concepts::ContiguousByteContainer auto& _bytes) {
 /// @return Result containing the parsed object or an error message.
 template <class T, class... Ps>
 auto read(std::istream& _stream) {
-  std::istreambuf_iterator<char> begin(_stream), end;
-  auto bytes = std::vector<char>(begin, end);
-  return read<T, Ps...>(bytes.data(), bytes.size());
+  return io::internal::read_stream<std::vector<char>>(_stream).and_then(
+      [](const auto& _bytes) {
+        return read<T, Ps...>(_bytes.data(), _bytes.size());
+      });
 }
 
 }  // namespace rfl::parquet

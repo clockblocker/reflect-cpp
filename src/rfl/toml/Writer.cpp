@@ -13,31 +13,36 @@ Writer::OutputObjectType Writer::object_as_root(const size_t /*_size*/) const {
 Writer::OutputVarType Writer::null_as_root() const { return OutputVarType{}; }
 
 Writer::OutputArrayType Writer::add_array_to_array(
-    const size_t /*_size*/, OutputArrayType* _parent) const {
-  const auto i = _parent->val_->size();
-  _parent->val_->push_back(::toml::array());
-  return OutputArrayType{_parent->val_->at(i).as_array()};
+    const size_t _size, OutputArrayType* _parent) const {
+  auto& arr = _parent->val_->emplace_back<::toml::array>();
+  if (_size > 0) {
+    arr.reserve(_size);
+  }
+  return OutputArrayType{&arr};
 }
 
 Writer::OutputArrayType Writer::add_array_to_object(
-    const std::string_view& _name, const size_t /*_size*/,
+    const std::string_view& _name, const size_t _size,
     OutputObjectType* _parent) const {
-  _parent->val_->emplace(_name, ::toml::array());
-  return OutputArrayType{(*_parent->val_)[_name].as_array()};
+  const auto it = _parent->val_->emplace(_name, ::toml::array()).first;
+  auto* const arr = it->second.as_array();
+  if (arr != nullptr && _size > 0) {
+    arr->reserve(_size);
+  }
+  return OutputArrayType{arr};
 }
 
 Writer::OutputObjectType Writer::add_object_to_array(
     const size_t /*_size*/, OutputArrayType* _parent) const {
-  const auto i = _parent->val_->size();
-  _parent->val_->push_back(::toml::table());
-  return OutputObjectType{_parent->val_->at(i).as_table()};
+  auto& tbl = _parent->val_->emplace_back<::toml::table>();
+  return OutputObjectType{&tbl};
 }
 
 Writer::OutputObjectType Writer::add_object_to_object(
     const std::string_view& _name, const size_t /*_size*/,
     OutputObjectType* _parent) const {
-  _parent->val_->emplace(_name, ::toml::table());
-  return OutputObjectType{(*_parent->val_)[_name].as_table()};
+  const auto it = _parent->val_->emplace(_name, ::toml::table()).first;
+  return OutputObjectType{it->second.as_table()};
 }
 
 Writer::OutputVarType Writer::add_null_to_array(

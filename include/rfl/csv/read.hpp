@@ -20,11 +20,13 @@
 #include <istream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 //#include "../Processors.hpp"
 #include "../Result.hpp"
 //#include "../concepts.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
+#include "../io/read_stream.hpp"
 #include "../parsing/tabular/ArrowReader.hpp"
 #include "../parsing/tabular/make_arrow_schema.hpp"
 #include "Settings.hpp"
@@ -125,9 +127,10 @@ auto read(const std::string_view _str, const Settings& _settings = Settings{}) {
 /// @return Result containing either an array of parsed objects or an error message
 template <class T, class... Ps>
 auto read(std::istream& _stream, const Settings& _settings = Settings{}) {
-  std::istreambuf_iterator<char> begin(_stream), end;
-  auto bytes = std::vector<char>(begin, end);
-  return read<T, Ps...>(bytes.data(), bytes.size(), _settings);
+  return io::internal::read_stream<std::vector<char>>(_stream).and_then(
+      [&_settings](const auto& _bytes) {
+        return read<T, Ps...>(_bytes.data(), _bytes.size(), _settings);
+      });
 }
 
 }  // namespace rfl::csv

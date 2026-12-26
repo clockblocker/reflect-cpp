@@ -10,6 +10,7 @@
 //#include "../Result.hpp"
 #include "../concepts.hpp"
 //#include "../internal/ptr_cast.hpp"
+#include "../io/read_stream.hpp"
 #include "Parser.hpp"
 
 namespace rfl {
@@ -63,9 +64,10 @@ auto read(const concepts::ContiguousByteContainer auto& _bytes) {
 /// @return The parsed object of type T
 template <class T, class... Ps>
 auto read(std::istream& _stream) {
-  std::istreambuf_iterator<char> begin(_stream), end;
-  const auto bytes = std::vector<char>(begin, end);
-  return read<T, Ps...>(bytes.data(), bytes.size());
+  return io::internal::read_stream<std::vector<char>>(_stream).and_then(
+      [](const auto& _bytes) {
+        return read<T, Ps...>(_bytes.data(), _bytes.size());
+      });
 }
 
 }  // namespace flexbuf

@@ -9,6 +9,7 @@
 #include "../Processors.hpp"
 #include "../internal/no_field_names_v.hpp"
 #include "../internal/wrap_in_rfl_array_t.hpp"
+#include "../io/read_stream.hpp"
 #include "Parser.hpp"
 #include "Reader.hpp"
 
@@ -65,9 +66,8 @@ Result<internal::wrap_in_rfl_array_t<T>> read(
 /// @return Result containing either the parsed object (or array of objects) or an error message
 template <class T, class... Ps>
 auto read(std::istream& _stream) {
-  const auto toml_str = std::string(std::istreambuf_iterator<char>(_stream),
-                                    std::istreambuf_iterator<char>());
-  return read<T, Ps...>(toml_str);
+  return io::internal::read_stream<std::string>(_stream).and_then(
+      [](const auto& _toml_str) { return read<T, Ps...>(_toml_str); });
 }
 
 }  // namespace rfl::toml

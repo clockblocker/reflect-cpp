@@ -162,6 +162,11 @@ struct Reader {
       return Error("Could not read from a null TOML table.");
     }
     for (auto& [k, v] : *_obj) {
+      if constexpr (requires { _object_reader.stopped(); }) {
+        if (_object_reader.stopped()) {
+          break;
+        }
+      }
       _object_reader.read(std::string_view(k), &v);
     }
     return std::nullopt;

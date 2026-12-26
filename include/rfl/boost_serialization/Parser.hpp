@@ -13,10 +13,8 @@
 #include <type_traits>
 #include <vector>
 
-#include "../Generic.hpp"
 #include "../NamedTuple.hpp"
 #include "../Tuple.hpp"
-#include "../always_false.hpp"
 #include "../internal/no_field_names_v.hpp"
 #include "../parsing/Parser.hpp"
 #include "Reader.hpp"
@@ -133,7 +131,9 @@ struct Parser<boost_serialization::Reader<IArchive>,
           /*_ignore_empty_containers=*/false,
           /*_all_required=*/true,
           /*_no_field_names=*/internal::no_field_names_v<ProcessorsType>,
-          ProcessorsType, FieldTypes...> {};
+          ProcessorsType, FieldTypes...> {
+  using DefaultNamedTupleDispatch = Parser;
+};
 
 template <class IArchive, class OArchive, class ProcessorsType, class... Ts>
   requires AreReaderAndWriter<boost_serialization::Reader<IArchive>,
@@ -160,44 +160,6 @@ struct Parser<boost_serialization::Reader<IArchive>,
                          /*_ignore_empty_containers=*/false,
                          /*_all_required=*/true, ProcessorsType,
                          std::tuple<Ts...>> {};
-
-template <class IArchive, class OArchive, class T, bool _skip_serialization,
-          bool _skip_deserialization, class ProcessorsType>
-  requires AreReaderAndWriter<
-      boost_serialization::Reader<IArchive>,
-      boost_serialization::Writer<OArchive>,
-      internal::Skip<T, _skip_serialization, _skip_deserialization>>
-struct Parser<boost_serialization::Reader<IArchive>,
-              boost_serialization::Writer<OArchive>,
-              internal::Skip<T, _skip_serialization, _skip_deserialization>,
-              ProcessorsType> {
-  using R = boost_serialization::Reader<IArchive>;
-  using W = boost_serialization::Writer<OArchive>;
-
-  template <class U>
-  static Result<internal::Skip<T, _skip_serialization, _skip_deserialization>>
-  read(const R&, const U&) noexcept {
-    static_assert(always_false_v<T>,
-                  "rfl::Skip is unsupported in Boost.Serialization.");
-    return error("Unsupported");
-  }
-
-  template <class P>
-  static void write(const W& /*_w*/,
-                    const internal::Skip<T, _skip_serialization,
-                                         _skip_deserialization>& /*_skip*/,
-                    const P& /*_parent*/) noexcept {
-    static_assert(always_false_v<P>,
-                  "rfl::Skip is unsupported in Boost.Serialization.");
-  }
-
-  template <class U>
-  static schema::Type to_schema(U* /*_definitions*/) {
-    static_assert(always_false_v<U>,
-                  "rfl::Skip is unsupported in Boost.Serialization.");
-    return schema::Type{};
-  }
-};
 
 }  // namespace parsing
 }  // namespace rfl

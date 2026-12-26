@@ -32,7 +32,9 @@ struct Parser<avro::Reader, avro::Writer, NamedTuple<FieldTypes...>,
           /*_ignore_empty_containers=*/false,
           /*_all_required=*/true,
           /*_no_field_names=*/internal::no_field_names_v<ProcessorsType>,
-          ProcessorsType, FieldTypes...> {};
+          ProcessorsType, FieldTypes...> {
+  using DefaultNamedTupleDispatch = Parser;
+};
 
 template <class ProcessorsType, class... Ts>
   requires AreReaderAndWriter<avro::Reader, avro::Writer, rfl::Tuple<Ts...>>
@@ -62,33 +64,6 @@ struct Parser<avro::Reader, avro::Writer, Generic, ProcessorsType> {
   template <class P>
   static void write(const avro::Writer&, const Generic&, const P&) {
     static_assert(always_false_v<P>, "Generics are unsupported in Avro.");
-  }
-};
-
-template <class T, bool _skip_serialization, bool _skip_deserialization,
-          class ProcessorsType>
-  requires AreReaderAndWriter<
-      avro::Reader, avro::Writer,
-      internal::Skip<T, _skip_serialization, _skip_deserialization>>
-struct Parser<avro::Reader, avro::Writer,
-              internal::Skip<T, _skip_serialization, _skip_deserialization>,
-              ProcessorsType> {
-  using R = avro::Reader;
-  using W = avro::Writer;
-
-  template <class U>
-  static Result<internal::Skip<T, _skip_serialization, _skip_deserialization>>
-  read(const R&, const U&) {
-    static_assert(always_false_v<T>, "rfl::Skip is unsupported in Avro.");
-    return Error("Unsupported");
-  }
-
-  template <class P>
-  static void write(const W& /*_w*/,
-                    const internal::Skip<T, _skip_serialization,
-                                         _skip_deserialization>& /*_skip*/,
-                    const P& /*_parent*/) {
-    static_assert(always_false_v<P>, "rfl::Skip is unsupported in Avro.");
   }
 };
 
