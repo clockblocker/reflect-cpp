@@ -13,6 +13,7 @@
 #include "../../internal/no_field_names_v.hpp"
 #include "../AreReaderAndWriter.hpp"
 #include "../Parser_base.hpp"
+#include "../RecordPolicy.hpp"
 #include "../schemaful/IsSchemafulReader.hpp"
 #include "../schemaful/IsSchemafulWriter.hpp"
 #include "Policy.hpp"
@@ -69,8 +70,18 @@ consteval Policy policy_from_named_tuple_parser(const void*) noexcept {
 
 template <class R, class W, class ProcessorsType>
 consteval Policy policy_for_codec() noexcept {
-  Policy pol = policy_from_named_tuple_parser<R, W>(
-      static_cast<const Parser<R, W, NamedTuple<>, ProcessorsType>*>(nullptr));
+  Policy pol = []() consteval {
+    if constexpr (AreReaderAndWriter<R, W,
+                                     rfl::parsing::detail::RecordPolicyProbeNT>) {
+      return policy_from_named_tuple_parser<R, W>(
+          static_cast<const Parser<R, W,
+                                   rfl::parsing::detail::RecordPolicyProbeNT,
+                                   ProcessorsType>*>(nullptr));
+    } else {
+      return policy_from_named_tuple_parser<R, W>(
+          static_cast<const void*>(nullptr));
+    }
+  }();
   if constexpr (requires {
                   typename Parser<R, W, std::bitset<1>,
                                   ProcessorsType>::BitsetRepresentation;
