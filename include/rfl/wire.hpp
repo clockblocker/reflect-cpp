@@ -51,6 +51,15 @@ inline constexpr bool any_skip_input_v<OwnerList<Owners...>, Name> =
 template <class Member>
 consteval std::size_t wire_member_leaf_count() noexcept;
 
+template <class Members>
+struct WireMemberListLeafCount;
+
+template <class... Ms>
+struct WireMemberListLeafCount<internal::MemberTypeList<Ms...>> {
+  static constexpr std::size_t value =
+      (std::size_t{0} + ... + wire_member_leaf_count<Ms>());
+};
+
 template <class Target>
 consteval std::size_t wire_owner_leaf_count() noexcept {
   using U = std::remove_cvref_t<Target>;
@@ -58,10 +67,7 @@ consteval std::size_t wire_owner_leaf_count() noexcept {
     return U::size();
   } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U> &&
                        !internal::is_field_v<U>) {
-    using Members = internal::member_type_list_t<U>;
-    return []<class... Ms>(internal::MemberTypeList<Ms...>) consteval {
-      return (std::size_t{0} + ... + wire_member_leaf_count<Ms>());
-    }(Members{});
+    return WireMemberListLeafCount<internal::member_type_list_t<U>>::value;
   } else {
     return 1U;
   }
@@ -77,16 +83,22 @@ consteval std::size_t wire_member_leaf_count() noexcept {
   }
 }
 
+template <class Members>
+struct WireMemberListHasFlatten;
+
+template <class... Ms>
+struct WireMemberListHasFlatten<internal::MemberTypeList<Ms...>> {
+  static constexpr bool value =
+      (false || ... ||
+       internal::is_flatten_field<std::remove_cvref_t<Ms>>::value);
+};
+
 template <class Target>
 consteval bool wire_owner_has_flatten() noexcept {
   using U = std::remove_cvref_t<Target>;
   if constexpr (std::is_class_v<U> && std::is_aggregate_v<U> &&
                 !internal::is_named_tuple_v<U> && !internal::is_field_v<U>) {
-    using Members = internal::member_type_list_t<U>;
-    return []<class... Ms>(internal::MemberTypeList<Ms...>) consteval {
-      return (false || ... ||
-              internal::is_flatten_field<std::remove_cvref_t<Ms>>::value);
-    }(Members{});
+    return WireMemberListHasFlatten<internal::member_type_list_t<U>>::value;
   } else {
     return false;
   }
@@ -96,6 +108,18 @@ template <internal::StringLiteral S>
 struct NameTag {
   static constexpr auto value = S;
 };
+
+template <class NamesLiteral>
+struct LiteralSize;
+
+template <internal::StringLiteral... Ns>
+struct LiteralSize<Literal<Ns...>> {
+  static constexpr std::size_t value = sizeof...(Ns);
+};
+
+template <class NamesLiteral>
+inline constexpr std::size_t literal_size_v =
+    LiteralSize<NamesLiteral>::value;
 
 template <class NamesLiteral>
 struct LiteralNameTags;
@@ -110,15 +134,22 @@ struct LiteralNameTags<Literal<Ns...>> {
 template <class Member>
 consteval bool wire_member_has_flatten_pointer() noexcept;
 
+template <class Members>
+struct WireMemberListHasFlattenPointer;
+
+template <class... Ms>
+struct WireMemberListHasFlattenPointer<internal::MemberTypeList<Ms...>> {
+  static constexpr bool value =
+      (false || ... || wire_member_has_flatten_pointer<Ms>());
+};
+
 template <class Target>
 consteval bool wire_owner_has_flatten_pointer() noexcept {
   using U = std::remove_cvref_t<Target>;
   if constexpr (std::is_class_v<U> && std::is_aggregate_v<U> &&
                 !internal::is_named_tuple_v<U> && !internal::is_field_v<U>) {
-    using Members = internal::member_type_list_t<U>;
-    return []<class... Ms>(internal::MemberTypeList<Ms...>) consteval {
-      return (false || ... || wire_member_has_flatten_pointer<Ms>());
-    }(Members{});
+    return WireMemberListHasFlattenPointer<
+        internal::member_type_list_t<U>>::value;
   } else {
     return false;
   }
@@ -218,14 +249,6 @@ consteval void fill_skip_input_flags(std::array<bool, N>& out) noexcept {
   }
 }
 
-template <class U, class NamesLiteral, std::size_t Count, std::size_t N>
-consteval void fill_owner_only_flags(std::array<bool, N>& out) noexcept {
-  [&]<std::size_t... I>(std::index_sequence<I...>) consteval {
-    ((out[I] = skip_input<U, LiteralNameTags<NamesLiteral>::template at<I>>),
-     ...);
-  }(std::make_index_sequence<Count>{});
-}
-
 /// Extracts `Literal<Field::name_...>` directly from `NamedTuple<Field...>`
 /// without instantiating `NamedTuple<Field...>`'s class body.
 template <class NamedTupleType>
@@ -242,52 +265,82 @@ template <class NamedTupleType>
 using named_tuple_names_t =
     typename NamedTupleNames<std::remove_cvref_t<NamedTupleType>>::type;
 
-template <class Owner, class NamesLiteral, bool PreservesBindings,
+// Direct pack expansion for non-flattened structs, empty Literals, and void
+// owners: zero generic lambdas, zero index_sequence, zero LiteralNameTags /
+// NameTag / nth_element_t, and no rfl::Literal<Ns...> class completion.
+template <class U, class NamesLiteral>
+struct OwnerOnlySkipFlags;
+
+template <class U, internal::StringLiteral... Ns>
+struct OwnerOnlySkipFlags<U, Literal<Ns...>> {
+  static constexpr std::array<bool, sizeof...(Ns)> value{
+      skip_input<U, Ns>...};
+};
+
+template <internal::StringLiteral... Ns>
+struct OwnerOnlySkipFlags<void, Literal<Ns...>> {
+  static constexpr std::array<bool, sizeof...(Ns)> value{};
+};
+
+template <class U, class NamesLiteral, bool PreservesBindings,
+          std::size_t Prefix, bool HasFlatten>
+struct SkipInputFlagsCalc : OwnerOnlySkipFlags<U, NamesLiteral> {};
+
+template <class U, internal::StringLiteral... Ns, bool PreservesBindings,
           std::size_t Prefix>
-inline constexpr std::array<bool, LiteralNameTags<NamesLiteral>::size>
-    kSkipInputFlags = []() consteval {
-      constexpr std::size_t kN = LiteralNameTags<NamesLiteral>::size;
-      std::array<bool, kN> out{};
-      using U = std::remove_cvref_t<Owner>;
-      if constexpr (kN == 0U || std::is_void_v<U>) {
-        return out;
-      } else if constexpr (!wire_owner_has_flatten<U>()) {
-        fill_owner_only_flags<U, NamesLiteral, kN>(out);
-        return out;
-      } else {
-        constexpr std::size_t kLeaves = wire_owner_leaf_count<U>();
-        if constexpr (PreservesBindings && kN == kLeaves + Prefix) {
-          if constexpr (Prefix > 0U) {
-            fill_owner_only_flags<U, NamesLiteral, Prefix>(out);
-          }
-          fill_skip_input_flags<NamesLiteral, kN, OwnerList<U>, U, Prefix>(out);
-        } else {
-          // Non-binding-preserving processor (reorder / append / filter):
-          // compute exact per-leaf ancestry on U's raw leaf names and map
-          // each surviving/reordered output field by exact name match.
-          fill_owner_only_flags<U, NamesLiteral, kN>(out);
-          if constexpr (kLeaves > 0U) {
-            using RawNames = named_tuple_names_t<named_tuple_t<U>>;
-            if constexpr (LiteralNameTags<RawNames>::size == kLeaves) {
-              std::array<bool, kLeaves> raw_flags{};
-              fill_skip_input_flags<RawNames, kLeaves, OwnerList<U>, U, 0U>(
-                  raw_flags);
-              constexpr auto out_names = NamesLiteral::kNames;
-              constexpr auto raw_names = RawNames::kNames;
-              for (std::size_t i = 0; i < kN; ++i) {
-                for (std::size_t j = 0; j < kLeaves; ++j) {
-                  if (out_names[i] == raw_names[j]) {
-                    out[i] = out[i] || raw_flags[j];
-                    break;
-                  }
-                }
+struct SkipInputFlagsCalc<U, Literal<Ns...>, PreservesBindings, Prefix, true> {
+  using NamesLiteral = Literal<Ns...>;
+  static constexpr std::size_t kN = sizeof...(Ns);
+
+  static consteval std::array<bool, kN> compute() noexcept {
+    std::array<bool, kN> out{};
+    constexpr std::size_t kLeaves = wire_owner_leaf_count<U>();
+    if constexpr (PreservesBindings && kN == kLeaves + Prefix) {
+      if constexpr (Prefix > 0U) {
+        constexpr std::array<bool, kN> owner_flags{skip_input<U, Ns>...};
+        for (std::size_t i = 0; i < Prefix; ++i) {
+          out[i] = owner_flags[i];
+        }
+      }
+      fill_skip_input_flags<NamesLiteral, kN, OwnerList<U>, U, Prefix>(out);
+    } else {
+      // Non-binding-preserving processor (reorder / append / filter):
+      // compute exact per-leaf ancestry on U's raw leaf names and map
+      // each surviving/reordered output field by exact name match.
+      out = std::array<bool, kN>{skip_input<U, Ns>...};
+      if constexpr (kLeaves > 0U) {
+        using RawNames = named_tuple_names_t<named_tuple_t<U>>;
+        if constexpr (literal_size_v<RawNames> == kLeaves) {
+          std::array<bool, kLeaves> raw_flags{};
+          fill_skip_input_flags<RawNames, kLeaves, OwnerList<U>, U, 0U>(
+              raw_flags);
+          constexpr auto out_names = NamesLiteral::kNames;
+          constexpr auto raw_names = RawNames::kNames;
+          for (std::size_t i = 0; i < kN; ++i) {
+            for (std::size_t j = 0; j < kLeaves; ++j) {
+              if (out_names[i] == raw_names[j]) {
+                out[i] = out[i] || raw_flags[j];
+                break;
               }
             }
           }
         }
-        return out;
       }
-    }();
+    }
+    return out;
+  }
+
+  static constexpr std::array<bool, kN> value = compute();
+};
+
+template <class Owner, class NamesLiteral, bool PreservesBindings,
+          std::size_t Prefix>
+inline constexpr std::array<bool, literal_size_v<NamesLiteral>>
+    kSkipInputFlags = SkipInputFlagsCalc<
+        std::remove_cvref_t<Owner>, NamesLiteral, PreservesBindings, Prefix,
+        (!std::is_void_v<std::remove_cvref_t<Owner>> &&
+         (literal_size_v<NamesLiteral> > 0U) &&
+         wire_owner_has_flatten<std::remove_cvref_t<Owner>>())>::value;
 
 }  // namespace detail
 

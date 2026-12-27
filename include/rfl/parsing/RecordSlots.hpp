@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -521,6 +522,15 @@ RFL_ALWAYS_INLINE void fill_seeded_slot_one(
   }
 }
 
+template <std::size_t L>
+consteval void append_name_chars(char* dst, std::size_t& cur,
+                                 const internal::StringLiteral<L> s) noexcept {
+  for (std::size_t j = 0U; j < L - 1U; ++j) {
+    dst[cur++] = s.arr_[j];
+  }
+  dst[cur++] = '\0';
+}
+
 template <class NT>
 struct RecordNtTraits;
 
@@ -531,6 +541,33 @@ struct RecordNtTraits<NamedTuple<F...>> {
   static constexpr std::size_t size = sizeof...(F);
   static constexpr bool any_extra_fields =
       (... || internal::is_extra_fields_v<typename F::Type>);
+  static constexpr std::size_t kNameBlobSize =
+      (std::size_t{0} + ... +
+       (std::remove_cvref_t<decltype(F::name_)>::length + std::size_t{1}));
+
+  static consteval std::array<std::size_t, size> make_name_offsets() noexcept {
+    std::array<std::size_t, size> offs{};
+    if constexpr (size > 0U) {
+      constexpr std::array<std::size_t, size> lens{
+          std::remove_cvref_t<decltype(F::name_)>::length...};
+      std::size_t cur = 0U;
+      for (std::size_t i = 0U; i < size; ++i) {
+        offs[i] = cur;
+        cur += lens[i] + 1U;
+      }
+    }
+    return offs;
+  }
+
+  static consteval std::array<char, (kNameBlobSize > 0U ? kNameBlobSize : 1U)>
+  make_name_blob() noexcept {
+    std::array<char, (kNameBlobSize > 0U ? kNameBlobSize : 1U)> blob{};
+    if constexpr (size > 0U) {
+      std::size_t cur = 0U;
+      (append_name_chars(blob.data(), cur, F::name_), ...);
+    }
+    return blob;
+  }
 
   template <class R, class W, class P>
   using RawStorage = RawSlotTuple<peel_transparent_read_t<
@@ -720,6 +757,17 @@ struct RecordCore {
     }
   }
 
+  // Contiguous null-terminated `.rodata` blob storing all N effective wire
+  // names under ONE short-mangled `RecordCore` symbol, eliminating per-field
+  // `rfl::Field<StringLiteral<...>, T>::name_` weak COMDAT objects and
+  // improving L1 dcache locality during key matching. Explicit array types keep
+  // initializer instantiation lazy until `describe()` is invoked.
+  static constexpr std::array<
+      char, (Traits::kNameBlobSize > 0U ? Traits::kNameBlobSize : 1U)>
+      kNameBlob = Traits::make_name_blob();
+  static constexpr std::array<std::size_t, n> kNameOffsets =
+      Traits::make_name_offsets();
+
   template <class R, class W, std::size_t Idx, class Field, Storage Mode,
             bool ResetLive = false>
   static consteval auto describe() {
@@ -730,19 +778,27 @@ struct RecordCore {
         wire::skip_input_at<Owner, NamedTupleType, Idx, P>();
     constexpr bool seed =
         defaults || global || (!internal::is_named_tuple_v<T> && skip_wire);
+    constexpr std::string_view packed_name(
+        kNameBlob.data() + kNameOffsets[Idx],
+        std::remove_cvref_t<decltype(Field::name_)>::length);
     return Slot::template describe<all_required, ignore_empty, seed, skip_wire,
-                                   ResetLive>(Field::name());
+                                   ResetLive>(packed_name);
+  }
+
+  template <class R, class W, Storage Mode, bool ResetLive, class... F,
+            std::size_t... I>
+  static consteval std::array<typename RecordReader<R, P>::Field, n>
+  make_fields_impl(slot_detail::TypePack<F...>,
+                   std::index_sequence<I...>) {
+    return std::array<typename RecordReader<R, P>::Field, n>{
+        RecordCore::template describe<R, W, I, F, Mode, ResetLive>()...};
   }
 
   template <class R, class W, Storage Mode, bool ResetLive>
   static consteval std::array<typename RecordReader<R, P>::Field, n>
   make_fields() {
-    return []<class... F, std::size_t... I>(
-               slot_detail::TypePack<F...>,
-               std::index_sequence<I...>) consteval {
-      return std::array<typename RecordReader<R, P>::Field, n>{
-          RecordCore::template describe<R, W, I, F, Mode, ResetLive>()...};
-    }(typename Traits::FieldPack{}, std::make_index_sequence<n>{});
+    return make_fields_impl<R, W, Mode, ResetLive>(
+        typename Traits::FieldPack{}, std::make_index_sequence<n>{});
   }
 
   static constexpr DefaultConstructReason default_reason() noexcept {

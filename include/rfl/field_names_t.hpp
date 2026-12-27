@@ -13,7 +13,7 @@ namespace rfl {
 /// @tparam T The struct type to extract field names from
 template <class T>
 using field_names_t =
-    decltype(internal::get_field_names<std::remove_cvref_t<T>>());
+    internal::field_names_literal_t<std::remove_cvref_t<T>>;
 
 }  // namespace rfl
 
