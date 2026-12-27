@@ -25,7 +25,6 @@
 #include "../internal/is_literal.hpp"
 #include "../internal/is_validator.hpp"
 #include "../internal/no_duplicate_keys_v.hpp"
-#include "../internal/processed_t.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "../internal/ptr_named_tuple_t.hpp"
 #include "../internal/to_ptr_named_tuple.hpp"
@@ -424,12 +423,10 @@ struct Parser {
         return Result<T>(error("Unsupported type."));
 
       } else {
-        using NamedTupleType = internal::processed_t<T, ProcessorsType>;
         using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
-        using Slots = RecordSlots<T, ProcessorsType, NamedTupleType,
-                                  Policy::all_required,
-                                  Policy::ignore_empty_containers,
-                                  Policy::no_field_names>;
+        using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
+                                     Policy::ignore_empty_containers,
+                                     Policy::no_field_names>;
         if constexpr (!schemaful::IsSchemafulReader<R> &&
                       std::is_aggregate_v<T> && Slots::supported) {
           return read_slots(_r, _var);
@@ -663,12 +660,10 @@ struct Parser {
     if constexpr (!is_plain_aggregate_record()) {
       return false;
     } else {
-      using NamedTupleType = internal::processed_t<T, ProcessorsType>;
       using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
-      using Slots = RecordSlots<T, ProcessorsType, NamedTupleType,
-                                Policy::all_required,
-                                Policy::ignore_empty_containers,
-                                Policy::no_field_names>;
+      using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
+                                   Policy::ignore_empty_containers,
+                                   Policy::no_field_names>;
       return Slots::supported && Slots::template can_read_live<R, W>();
     }
   }
@@ -677,17 +672,14 @@ struct Parser {
   /// staging buffer or post-read move.
   static bool read_into(const R& _r, const InputVarType& _var, T& _out,
                         std::optional<Error>& _err_out) {
-    using NamedTupleType = internal::processed_t<T, ProcessorsType>;
     using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
-    using Slots = RecordSlots<T, ProcessorsType, NamedTupleType,
-                              Policy::all_required,
-                              Policy::ignore_empty_containers,
-                              Policy::no_field_names>;
+    using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
+                                 Policy::ignore_empty_containers,
+                                 Policy::no_field_names>;
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
 #endif
-      return Slots::template read_live_into<R, W>(
-          _r, _var, _out, _err_out, std::make_index_sequence<Slots::n>{});
+      return Slots::template read_live_into<R, W>(_r, _var, _out, _err_out);
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (const std::exception& e) {
       _err_out.emplace(e.what());
@@ -705,19 +697,16 @@ struct Parser {
   static bool read_into_lazy(const R& _r, const InputVarType& _var,
                              MakeTarget&& _make_target, Rollback&& _rollback,
                              std::optional<Error>& _err_out) {
-    using NamedTupleType = internal::processed_t<T, ProcessorsType>;
     using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
-    using Slots = RecordSlots<T, ProcessorsType, NamedTupleType,
-                              Policy::all_required,
-                              Policy::ignore_empty_containers,
-                              Policy::no_field_names>;
+    using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
+                                 Policy::ignore_empty_containers,
+                                 Policy::no_field_names>;
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
 #endif
       return Slots::template read_live_into_lazy<R, W>(
           _r, _var, std::forward<MakeTarget>(_make_target),
-          std::forward<Rollback>(_rollback), _err_out,
-          std::make_index_sequence<Slots::n>{});
+          std::forward<Rollback>(_rollback), _err_out);
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (const std::exception& e) {
       _err_out.emplace(e.what());
@@ -771,17 +760,14 @@ struct Parser {
 #endif
 
   static Result<T> read_slots(const R& reader, const InputVarType& value) {
-    using NamedTupleType = internal::processed_t<T, ProcessorsType>;
     using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
-    using Slots = RecordSlots<T, ProcessorsType, NamedTupleType,
-                              Policy::all_required,
-                              Policy::ignore_empty_containers,
-                              Policy::no_field_names>;
+    using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
+                                 Policy::ignore_empty_containers,
+                                 Policy::no_field_names>;
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
 #endif
-      return Slots::template read<R, W>(reader, value,
-                                        std::make_index_sequence<Slots::n>{});
+      return Slots::template read<R, W>(reader, value);
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (const std::exception& e) {
       return read_slots_catch_error(e.what());

@@ -26,6 +26,7 @@
 #include "../internal/max_depth.hpp"
 #include "../internal/no_duplicate_keys_v.hpp"
 #include "../internal/nth_element_t.hpp"
+#include "../internal/processed_t.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "../internal/tuple/calculate_positions.hpp"
 #include "../to_view.hpp"
@@ -217,10 +218,37 @@ struct RawSlotTuple {
     return static_cast<void*>(data_ + kPositions[K]);
   }
 
+  RFL_ALWAYS_INLINE std::array<void*, kSize> addrs() noexcept {
+    std::array<void*, kSize> out{};
+    for (std::size_t k = 0U; k < kSize; ++k) {
+      out[k] = static_cast<void*>(data_ + kPositions[k]);
+    }
+    return out;
+  }
+
   template <std::size_t K>
   RFL_ALWAYS_INLINE auto& get() noexcept {
     using U = internal::nth_element_t<K, Us...>;
     return *std::launder(internal::ptr_cast<U*>(data_ + kPositions[K]));
+  }
+
+  template <std::size_t Idx, class U, std::size_t Words>
+  RFL_ALWAYS_INLINE void destroy_one_if_written(
+      const std::array<std::uint64_t, Words>& written) noexcept {
+    if constexpr (!std::is_trivially_destructible_v<U>) {
+      if ((written[Idx >> 6U] & (std::uint64_t{1} << (Idx & 63U))) != 0U) {
+        std::destroy_at(
+            std::launder(internal::ptr_cast<U*>(data_ + kPositions[Idx])));
+      }
+    }
+  }
+
+  template <std::size_t Words>
+  RFL_ALWAYS_INLINE void destroy_written_inline(
+      const std::array<std::uint64_t, Words>& written) noexcept {
+    [this, &written]<std::size_t... K>(std::index_sequence<K...>) noexcept {
+      (this->template destroy_one_if_written<K, Us>(written), ...);
+    }(std::make_index_sequence<kSize>{});
   }
 };
 
@@ -229,6 +257,10 @@ struct RawSlotTuple<> {
   static constexpr std::size_t kSize = 0U;
   RawSlotTuple() noexcept = default;
   ~RawSlotTuple() noexcept = default;
+  RFL_ALWAYS_INLINE std::array<void*, 0U> addrs() noexcept { return {}; }
+  template <std::size_t Words>
+  RFL_ALWAYS_INLINE void destroy_written_inline(
+      const std::array<std::uint64_t, Words>&) noexcept {}
 };
 
 template <class U>
@@ -409,22 +441,187 @@ consteval bool can_construct_flattened_aggregate() noexcept {
   }
 }
 
+inline constexpr std::uint8_t kRecordFlagAllRequired = 1U << 0;
+inline constexpr std::uint8_t kRecordFlagIgnoreEmpty = 1U << 1;
+inline constexpr std::uint8_t kRecordFlagPositional = 1U << 2;
+
+consteval std::uint8_t pack_record_flags(const bool all_required,
+                                         const bool ignore_empty,
+                                         const bool positional) noexcept {
+  return static_cast<std::uint8_t>(
+      (all_required ? kRecordFlagAllRequired : 0U) |
+      (ignore_empty ? kRecordFlagIgnoreEmpty : 0U) |
+      (positional ? kRecordFlagPositional : 0U));
+}
+
+template <class... Ts>
+struct TypePack {};
+
+template <class T, class P, bool IsNt = internal::is_named_tuple_v<T>>
+struct CanonicalRecordNt {
+  using type = internal::processed_t<T, P>;
+};
+
+template <class T, class P>
+struct CanonicalRecordNt<T, P, true> {
+  using type = T;
+};
+
+template <class T, class P>
+using canonical_record_nt_t = typename CanonicalRecordNt<T, P>::type;
+
+template <class R, class W, class P, class Members, class Fields>
+struct AllSafeLiveFields : std::false_type {};
+
+template <class R, class W, class P, class... Ms, class... F>
+  requires(sizeof...(Ms) == sizeof...(F))
+struct AllSafeLiveFields<R, W, P, internal::MemberTypeList<Ms...>,
+                         TypePack<F...>>
+    : std::bool_constant<
+          (true && ... &&
+           (std::is_same_v<std::remove_cvref_t<Ms>,
+                           std::remove_cvref_t<typename F::Type>> &&
+            is_safe_live_type<R, W, P, Ms>()))> {};
+
+template <class R, class W, class P, bool HasActiveExtra, std::size_t Idx,
+          class OrigT, class StorageT, class MemberT, std::size_t Words>
+RFL_ALWAYS_INLINE void fill_seeded_slot_one(
+    StorageT& storage, MemberT&& member,
+    std::array<std::uint64_t, Words>& written_storage) {
+  using SlotT = peel_transparent_read_t<R, W, P, OrigT>;
+  auto* dst = internal::ptr_cast<SlotT*>(storage.template addr<Idx>());
+  const bool present =
+      (written_storage[Idx >> 6U] & (std::uint64_t{1} << (Idx & 63U))) != 0U;
+  if constexpr (std::is_pointer_v<std::remove_cvref_t<MemberT>>) {
+    if (!present) {
+      if constexpr (internal::is_extra_fields_v<SlotT> && HasActiveExtra) {
+        std::construct_at(dst);
+        written_storage[Idx >> 6U] |= (std::uint64_t{1} << (Idx & 63U));
+        merge_extra_fields_presets(internal::unwrap_field_value(*member),
+                                   internal::unwrap_field_value(*dst));
+      } else {
+        auto&& src_val = unwrap_transparent_value<R, W, P>(*member);
+        std::construct_at(dst, std::move(src_val));
+        written_storage[Idx >> 6U] |= (std::uint64_t{1} << (Idx & 63U));
+      }
+    } else if constexpr (internal::is_extra_fields_v<SlotT>) {
+      merge_extra_fields_presets(internal::unwrap_field_value(*member),
+                                 internal::unwrap_field_value(*dst));
+    }
+  } else {
+    if (!present) {
+      if constexpr (std::is_same_v<std::remove_cvref_t<MemberT>, SlotT>) {
+        std::construct_at(dst, std::forward<MemberT>(member));
+      } else {
+        auto&& src_val = unwrap_transparent_value<R, W, P>(member);
+        std::construct_at(dst, std::move(src_val));
+      }
+      written_storage[Idx >> 6U] |= (std::uint64_t{1} << (Idx & 63U));
+    }
+  }
+}
+
+template <class NT>
+struct RecordNtTraits;
+
+template <class... F>
+struct RecordNtTraits<NamedTuple<F...>> {
+  using FieldPack = TypePack<F...>;
+  using OrigTypes = Tuple<std::remove_const_t<typename F::Type>...>;
+  static constexpr std::size_t size = sizeof...(F);
+  static constexpr bool any_extra_fields =
+      (... || internal::is_extra_fields_v<typename F::Type>);
+
+  template <class R, class W, class P>
+  using RawStorage = RawSlotTuple<peel_transparent_read_t<
+      R, W, P, std::remove_const_t<typename F::Type>>...>;
+
+  template <class R, class W, class P>
+  static constexpr bool all_trivial_dtor =
+      (true && ... &&
+       std::is_trivially_destructible_v<peel_transparent_read_t<
+           R, W, P, std::remove_const_t<typename F::Type>>>);
+
+  template <class R, class W, class P>
+  static constexpr std::size_t nontrivial_count =
+      (std::size_t{0} + ... +
+       (std::is_trivially_destructible_v<peel_transparent_read_t<
+            R, W, P, std::remove_const_t<typename F::Type>>>
+            ? std::size_t{0}
+            : std::size_t{1}));
+
+  template <class R, class W, class P>
+  static consteval std::array<void (*)(void*) noexcept, size>
+  make_dtors() noexcept {
+    return std::array<void (*)(void*) noexcept, size>{
+        (std::is_trivially_destructible_v<peel_transparent_read_t<
+             R, W, P, std::remove_const_t<typename F::Type>>>
+             ? nullptr
+             : &destroy_raw_slot<peel_transparent_read_t<
+                   R, W, P, std::remove_const_t<typename F::Type>>>)...};
+  }
+
+  template <class R, class W, class P, std::size_t Words>
+  static consteval std::array<std::uint64_t, Words>
+  make_nontrivial_mask() noexcept {
+    std::array<std::uint64_t, Words> m{};
+    constexpr std::array<bool, size> nt{
+        (!std::is_trivially_destructible_v<peel_transparent_read_t<
+            R, W, P, std::remove_const_t<typename F::Type>>>)...};
+    for (std::size_t k = 0U; k < size; ++k) {
+      if (nt[k]) m[k >> 6U] |= (std::uint64_t{1} << (k & 63U));
+    }
+    return m;
+  }
+
+  template <class T, class StorageT>
+  static RFL_ALWAYS_INLINE T construct_named_tuple(StorageT& storage) {
+    return [&]<std::size_t... K>(std::index_sequence<K...>) {
+      return T(wrap_slot_value<std::remove_const_t<typename F::Type>>(
+          std::move(storage.template get<K>()))...);
+    }(std::make_index_sequence<size>{});
+  }
+
+  template <class T, class StorageT>
+  static RFL_ALWAYS_INLINE T construct_plain(StorageT& storage) {
+    return [&]<std::size_t... K>(std::index_sequence<K...>) {
+      return T{wrap_slot_value<std::remove_const_t<typename F::Type>>(
+          std::move(storage.template get<K>()))...};
+    }(std::make_index_sequence<size>{});
+  }
+
+  template <class R, class W, class P, bool HasActiveExtra, class StorageT,
+            class ViewT, std::size_t Words>
+  static RFL_ALWAYS_INLINE void fill_seeded_slots(
+      StorageT& storage, ViewT& view,
+      std::array<std::uint64_t, Words>& written_storage) {
+    [&]<std::size_t... K>(std::index_sequence<K...>) {
+      (fill_seeded_slot_one<R, W, P, HasActiveExtra, K,
+                            std::remove_const_t<typename F::Type>>(
+           storage, rfl::get<K>(view), written_storage),
+       ...);
+    }(std::make_index_sequence<size>{});
+  }
+};
+
 }  // namespace slot_detail
 
-template <class T, class P, class NT = internal::processed_t<T, P>,
-          bool AllRequired = internal::no_optionals_v<P>,
-          bool IgnoreEmpty = false,
-          bool Positional = internal::no_field_names_v<P>,
-          class Owner = T>
-struct RecordSlots;
-
-template <class T, class P, bool AllRequired, bool IgnoreEmpty, bool Positional,
-          class Owner, class... F>
-struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
-                   Positional, Owner> {
-  using NamedTupleType = NamedTuple<F...>;
-  using OrigTypes = Tuple<std::remove_const_t<typename F::Type>...>;
-  static constexpr size_t n = sizeof...(F);
+/// Short-mangled record deserialization engine keyed only on `(T, P, Flags,
+/// Owner)` — never on `NamedTuple<Field<StringLiteral<...>, ...>...>` or
+/// `std::size_t... I` — eliminating per-field name/index bloat from `.strtab`,
+/// descriptors, `record_index_view`, and out-of-line read functions.
+template <class T, class P, std::uint8_t Flags, class Owner = T>
+struct RecordCore {
+  using NamedTupleType = slot_detail::canonical_record_nt_t<T, P>;
+  using Traits = slot_detail::RecordNtTraits<NamedTupleType>;
+  using OrigTypes = typename Traits::OrigTypes;
+  static constexpr bool all_required =
+      (Flags & slot_detail::kRecordFlagAllRequired) != 0U;
+  static constexpr bool ignore_empty =
+      (Flags & slot_detail::kRecordFlagIgnoreEmpty) != 0U;
+  static constexpr bool positional =
+      (Flags & slot_detail::kRecordFlagPositional) != 0U;
+  static constexpr std::size_t n = Traits::size;
   static constexpr std::size_t kPrefix = P::added_prefix_fields;
   static constexpr bool defaults =
       internal::has_default_val_v<T> && !internal::is_named_tuple_v<T>;
@@ -441,7 +638,6 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
   }();
   static constexpr bool can_seed =
       std::is_default_constructible_v<T> && !internal::is_named_tuple_v<T>;
-  static constexpr bool positional = Positional;
   static constexpr bool needs_seed =
       defaults || global || (!internal::is_named_tuple_v<T> && external);
 
@@ -452,27 +648,42 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
       if constexpr (kPrefix != 0U || T::size() != n) {
         return false;
       } else {
-        return []<std::size_t... K>(std::index_sequence<K...>) consteval {
+        return []<class... F>(slot_detail::TypePack<F...>) consteval {
           return (true && ... &&
                   std::is_constructible_v<
-                      typename tuple_element_t<K, typename T::Fields>::Type,
-                      tuple_element_t<K, OrigTypes>&&>) &&
+                      typename F::Type,
+                      std::remove_const_t<typename F::Type>&&>) &&
                  requires {
-                   T(std::declval<tuple_element_t<K, OrigTypes>>()...);
+                   T(std::declval<
+                       std::remove_const_t<typename F::Type>>()...);
                  };
-        }(std::make_index_sequence<n>{});
+        }(typename Traits::FieldPack{});
       }
     } else if constexpr (!std::is_aggregate_v<T> || n < kPrefix) {
       return false;
     } else if constexpr (!wire::detail::wire_owner_has_flatten<T>()) {
-      constexpr std::size_t kBody = n - kPrefix;
-      return []<std::size_t... K>(std::index_sequence<K...>) consteval {
-        return (true && ... &&
-                !internal::is_array_v<tuple_element_t<kPrefix + K, OrigTypes>>) &&
-               requires {
-                 T{std::declval<tuple_element_t<kPrefix + K, OrigTypes>>()...};
-               };
-      }(std::make_index_sequence<kBody>{});
+      if constexpr (kPrefix == 0U) {
+        return []<class... F>(slot_detail::TypePack<F...>) consteval {
+          return (true && ... &&
+                  !internal::is_array_v<
+                      std::remove_const_t<typename F::Type>>) &&
+                 requires {
+                   T{std::declval<
+                       std::remove_const_t<typename F::Type>>()...};
+                 };
+        }(typename Traits::FieldPack{});
+      } else {
+        constexpr std::size_t kBody = n - kPrefix;
+        return []<std::size_t... K>(std::index_sequence<K...>) consteval {
+          return (true && ... &&
+                  !internal::is_array_v<
+                      tuple_element_t<kPrefix + K, OrigTypes>>) &&
+                 requires {
+                   T{std::declval<
+                       tuple_element_t<kPrefix + K, OrigTypes>>()...};
+                 };
+        }(std::make_index_sequence<kBody>{});
+      }
     } else if constexpr (wire::detail::wire_owner_leaf_count<T>() !=
                          n - kPrefix) {
       return false;
@@ -483,8 +694,7 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
   }
 
   static constexpr bool supported = can_construct();
-  static_assert(!(positional &&
-                  (... || internal::is_extra_fields_v<typename F::Type>)),
+  static_assert(!(positional && Traits::any_extra_fields),
                 "Positional records cannot expand extra fields.");
 
   static constexpr std::size_t extra_index =
@@ -504,17 +714,9 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
                   !std::is_nothrow_default_constructible_v<T>) {
       return false;
     } else {
-      using Members = internal::member_type_list_t<T>;
-      return []<class... Ms>(internal::MemberTypeList<Ms...>) consteval {
-        if constexpr (sizeof...(Ms) != n) {
-          return false;
-        } else {
-          return (true && ... &&
-                  (std::is_same_v<std::remove_cvref_t<Ms>,
-                                  std::remove_cvref_t<typename F::Type>> &&
-                   slot_detail::is_safe_live_type<R, W, P, Ms>()));
-        }
-      }(Members{});
+      return slot_detail::AllSafeLiveFields<
+          R, W, P, internal::member_type_list_t<T>,
+          typename Traits::FieldPack>::value;
     }
   }
 
@@ -528,8 +730,19 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
         wire::skip_input_at<Owner, NamedTupleType, Idx, P>();
     constexpr bool seed =
         defaults || global || (!internal::is_named_tuple_v<T> && skip_wire);
-    return Slot::template describe<AllRequired, IgnoreEmpty, seed, skip_wire,
+    return Slot::template describe<all_required, ignore_empty, seed, skip_wire,
                                    ResetLive>(Field::name());
+  }
+
+  template <class R, class W, Storage Mode, bool ResetLive>
+  static consteval std::array<typename RecordReader<R, P>::Field, n>
+  make_fields() {
+    return []<class... F, std::size_t... I>(
+               slot_detail::TypePack<F...>,
+               std::index_sequence<I...>) consteval {
+      return std::array<typename RecordReader<R, P>::Field, n>{
+          RecordCore::template describe<R, W, I, F, Mode, ResetLive>()...};
+    }(typename Traits::FieldPack{}, std::make_index_sequence<n>{});
   }
 
   static constexpr DefaultConstructReason default_reason() noexcept {
@@ -572,17 +785,18 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
     if constexpr (n == 0U) {
       return T{};
     } else if constexpr (internal::is_named_tuple_v<T>) {
-      return [&]<std::size_t... K>(std::index_sequence<K...>) {
-        return T(slot_detail::wrap_slot_value<tuple_element_t<K, OrigTypes>>(
-            std::move(storage.template get<K>()))...);
-      }(std::make_index_sequence<n>{});
+      return Traits::template construct_named_tuple<T>(storage);
     } else if constexpr (!wire::detail::wire_owner_has_flatten<T>()) {
-      constexpr std::size_t kBody = n - kPrefix;
-      return [&]<std::size_t... K>(std::index_sequence<K...>) {
-        return T{
-            slot_detail::wrap_slot_value<tuple_element_t<kPrefix + K, OrigTypes>>(
-                std::move(storage.template get<kPrefix + K>()))...};
-      }(std::make_index_sequence<kBody>{});
+      if constexpr (kPrefix == 0U) {
+        return Traits::template construct_plain<T>(storage);
+      } else {
+        constexpr std::size_t kBody = n - kPrefix;
+        return [&]<std::size_t... K>(std::index_sequence<K...>) {
+          return T{slot_detail::wrap_slot_value<
+              tuple_element_t<kPrefix + K, OrigTypes>>(
+              std::move(storage.template get<kPrefix + K>()))...};
+        }(std::make_index_sequence<kBody>{});
+      }
     } else {
       return slot_detail::construct_flattened_aggregate<T, kPrefix, OrigTypes>(
           storage);
@@ -592,33 +806,36 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
   /// Single canonical live-mode descriptor + `NameIndex` table shared by both
   /// `read_live_into_container` (root/container path) and `read_live_into`
   /// (direct/nested path) so each `(T, P, R, W)` emits only one `.rodata` copy.
-  template <class R, class W, size_t... I>
-  struct LiveDescriptor {
+  template <class R, class W>
+  struct LiveDesc {
     using Executor = RecordReader<R, P>;
-    static constexpr std::array<typename Executor::Field, n> fields{
-        describe<R, W, I, F, Storage::live, /*ResetLive=*/true>()...};
+    static constexpr std::array<typename Executor::Field, n> fields =
+        RecordCore::template make_fields<R, W, Storage::live,
+                                         /*ResetLive=*/true>();
     static constexpr auto masks = make_record_masks(fields);
     static const internal::StaticIndexView* index_view() noexcept {
       return record_index_view<positional, extra_index, fields>();
     }
   };
 
-  template <class R, class W, size_t... I>
-  static std::array<void*, n> bind_live_targets(T& out,
-                                                std::index_sequence<I...>) {
-    auto ptrs = internal::bind_to_tuple(out);
-    (void)ptrs;
-    return std::array<void*, n>{static_cast<void*>(
-        std::addressof(slot_detail::unwrap_transparent_value<R, W, P>(
-            *rfl::get<I>(ptrs))))...};
+  template <class R, class W>
+  static RFL_ALWAYS_INLINE std::array<void*, n> bind_live_targets(T& out) {
+    if constexpr (n == 0U) {
+      (void)out;
+      return {};
+    } else {
+      return internal::apply_to_fields(out, [](auto&... m) {
+        return std::array<void*, n>{static_cast<void*>(std::addressof(
+            slot_detail::unwrap_transparent_value<R, W, P>(m)))...};
+      });
+    }
   }
 
-  template <class R, class W, class Container, size_t... I>
+  template <class R, class W, class Container>
   static bool read_live_into_container(const R& reader, Container&& container,
-                                       T& out, std::optional<Error>& err_out,
-                                       std::index_sequence<I...> seq) {
-    using Desc = LiveDescriptor<R, W, I...>;
-    std::array<void*, n> targets = bind_live_targets<R, W>(out, seq);
+                                       T& out, std::optional<Error>& err_out) {
+    using Desc = LiveDesc<R, W>;
+    std::array<void*, n> targets = bind_live_targets<R, W>(out);
     std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
 
     if (auto err = read_record_container<positional, R, P>(
@@ -633,13 +850,12 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
 
   /// Direct in-place read into an already-default-constructed live `T& out`
   /// (zero staging tuple, zero post-read moves, zero `CleanupGuard`).
-  template <class R, class W, size_t... I>
+  template <class R, class W>
   static bool read_live_into(const R& reader,
                              const typename R::InputVarType& input, T& out,
-                             std::optional<Error>& err_out,
-                             std::index_sequence<I...> seq) {
-    using Desc = LiveDescriptor<R, W, I...>;
-    std::array<void*, n> targets = bind_live_targets<R, W>(out, seq);
+                             std::optional<Error>& err_out) {
+    using Desc = LiveDesc<R, W>;
+    std::array<void*, n> targets = bind_live_targets<R, W>(out);
     std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
 
     if (auto err = read_record<positional, R, P>(
@@ -656,13 +872,12 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
   /// construct `T` in place, rolling back via `rollback()` if reading fails or
   /// throws (SIMP-142: prevents duplicate `to_object`/`to_array` calls and
   /// premature NSDMI execution on wrong-kind inputs at root and nested levels).
-  template <class R, class W, class MakeTarget, class Rollback, size_t... I>
+  template <class R, class W, class MakeTarget, class Rollback>
   static bool read_live_into_lazy(const R& reader,
                                   const typename R::InputVarType& input,
                                   MakeTarget&& make_target,
                                   Rollback&& rollback,
-                                  std::optional<Error>& err_out,
-                                  std::index_sequence<I...> seq) {
+                                  std::optional<Error>& err_out) {
     struct RollbackGuard {
       Rollback& fn;
       bool armed = true;
@@ -699,8 +914,7 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
       }
       T& out = make_target();
       RollbackGuard guard{rollback};
-      if (!read_live_into<R, W>(reader, input, out, err_out, seq))
-          [[unlikely]] {
+      if (!read_live_into<R, W>(reader, input, out, err_out)) [[unlikely]] {
         return false;
       }
       guard.armed = false;
@@ -720,7 +934,7 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
       T& out = make_target();
       RollbackGuard guard{rollback};
       if (!read_live_into_container<R, W>(reader, std::move(*container), out,
-                                          err_out, seq)) [[unlikely]] {
+                                          err_out)) [[unlikely]] {
         return false;
       }
       guard.armed = false;
@@ -728,9 +942,9 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
     }
   }
 
-  template <class R, class W, size_t... I>
-  static Result<T> read(const R& reader, const typename R::InputVarType& input,
-                        std::index_sequence<I...> seq) {
+  template <class R, class W>
+  static Result<T> read(const R& reader,
+                        const typename R::InputVarType& input) {
     if constexpr (can_read_live<R, W>()) {
       constexpr bool kHasDirectValue = []() consteval {
         if constexpr (positional) {
@@ -760,7 +974,7 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
         }
         T out{};
         std::optional<Error> err;
-        if (!read_live_into<R, W>(reader, input, out, err, seq)) [[unlikely]] {
+        if (!read_live_into<R, W>(reader, input, out, err)) [[unlikely]] {
           return error(std::move(*err));
         }
         return out;
@@ -778,57 +992,47 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
         T out{};
         std::optional<Error> err;
         if (!read_live_into_container<R, W>(reader, std::move(*container), out,
-                                            err, seq)) [[unlikely]] {
+                                            err)) [[unlikely]] {
           return error(std::move(*err));
         }
         return out;
       }
     } else {
-      return read_raw_impl<R, W>(reader, input, seq);
+      return read_raw_impl<R, W>(reader, input);
     }
   }
 
  private:
   /// Single canonical raw-mode descriptor + `NameIndex` table for `(T, P, R, W)`.
-  template <class R, class W, size_t... I>
-  struct RawDescriptor {
+  template <class R, class W>
+  struct RawDesc {
     using Executor = RecordReader<R, P>;
-    static constexpr std::array<typename Executor::Field, n> fields{
-        describe<R, W, I, F, Storage::raw>()...};
+    static constexpr std::array<typename Executor::Field, n> fields =
+        RecordCore::template make_fields<R, W, Storage::raw,
+                                         /*ResetLive=*/false>();
     static constexpr auto masks = make_record_masks(fields);
     static const internal::StaticIndexView* index_view() noexcept {
       return record_index_view<positional, extra_index, fields>();
     }
   };
 
-  template <class R, class W, size_t... I>
+  template <class R, class W>
   static Result<T> read_raw_impl(const R& reader,
-                                 const typename R::InputVarType& input,
-                                 std::index_sequence<I...>) {
-    using Desc = RawDescriptor<R, W, I...>;
-    using RawStorage = slot_detail::RawSlotTuple<
-        slot_detail::peel_transparent_read_t<
-            R, W, P, std::remove_const_t<typename F::Type>>...>;
+                                 const typename R::InputVarType& input) {
+    using Desc = RawDesc<R, W>;
+    using RawStorage = typename Traits::template RawStorage<R, W, P>;
 
     static constexpr bool has_active_extra =
         has_extra && Desc::fields[extra_index].extra;
     static constexpr bool all_trivial_dtor =
-        (true && ... &&
-         std::is_trivially_destructible_v<
-             slot_detail::peel_transparent_read_t<
-                 R, W, P, std::remove_const_t<typename F::Type>>>);
+        Traits::template all_trivial_dtor<R, W, P>;
     static constexpr std::size_t nontrivial_count =
-        (std::size_t{0} + ... +
-         (std::is_trivially_destructible_v<
-              slot_detail::peel_transparent_read_t<
-                  R, W, P, std::remove_const_t<typename F::Type>>>
-              ? std::size_t{0}
-              : std::size_t{1}));
+        Traits::template nontrivial_count<R, W, P>;
     static constexpr bool track_written =
         !all_trivial_dtor || has_active_extra || needs_seed;
 
     RawStorage storage;
-    std::array<void*, n> targets{storage.template addr<I>()...};
+    std::array<void*, n> targets = storage.addrs();
     std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
 
     std::conditional_t<track_written,
@@ -847,40 +1051,13 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
       ~CleanupGuard() noexcept {
         if constexpr (!all_trivial_dtor) {
           if constexpr (nontrivial_count <= 4U) {
-            auto destroy_one = [&]<std::size_t K>() noexcept {
-              using SlotT = slot_detail::peel_transparent_read_t<
-                  R, W, P, tuple_element_t<K, OrigTypes>>;
-              if constexpr (!std::is_trivially_destructible_v<SlotT>) {
-                if ((written_ref[K >> 6U] &
-                     (std::uint64_t{1} << (K & 63U))) != 0U) {
-                  std::destroy_at(
-                      std::addressof(storage_ref.template get<K>()));
-                }
-              }
-            };
-            (destroy_one.template operator()<I>(), ...);
+            storage_ref.destroy_written_inline(written_ref);
           } else {
-            static constexpr std::array<void (*)(void*) noexcept, n> dtors{
-                (std::is_trivially_destructible_v<
-                     slot_detail::peel_transparent_read_t<
-                         R, W, P, std::remove_const_t<typename F::Type>>>
-                     ? nullptr
-                     : &slot_detail::destroy_raw_slot<
-                           slot_detail::peel_transparent_read_t<
-                               R, W, P,
-                               std::remove_const_t<typename F::Type>>>)...};
-            static constexpr auto nontrivial_mask = []() consteval {
-              std::array<std::uint64_t, kRecordMaskWords<n>> m{};
-              constexpr std::array<bool, n> nt{
-                  (!std::is_trivially_destructible_v<
-                      slot_detail::peel_transparent_read_t<
-                          R, W, P,
-                          std::remove_const_t<typename F::Type>>>)...};
-              for (std::size_t k = 0U; k < n; ++k) {
-                if (nt[k]) m[k >> 6U] |= (std::uint64_t{1} << (k & 63U));
-              }
-              return m;
-            }();
+            static constexpr std::array<void (*)(void*) noexcept, n> dtors =
+                Traits::template make_dtors<R, W, P>();
+            static constexpr auto nontrivial_mask =
+                Traits::template make_nontrivial_mask<R, W, P,
+                                                      kRecordMaskWords<n>>();
             slot_detail::destroy_written_slots(targets_ref, dtors, written_ref,
                                                nontrivial_mask);
           }
@@ -914,62 +1091,53 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
       return error(std::move(*err));
     }
     if constexpr (needs_seed && n > 0U) {
-      const auto is_slot_written = [&](const std::size_t idx) noexcept {
-        return (written_storage[idx >> 6U] &
-                (std::uint64_t{1} << (idx & 63U))) != 0U;
-      };
-      const bool missing_any = (false || ... || !is_slot_written(I));
+      bool missing_any = false;
+      for (std::size_t w = 0U; w < kRecordMaskWords<n>; ++w) {
+        const std::size_t rem = n - (w << 6U);
+        const std::uint64_t full =
+            rem >= 64U ? ~std::uint64_t{0} : ((std::uint64_t{1} << rem) - 1U);
+        if ((written_storage[w] & full) != full) {
+          missing_any = true;
+          break;
+        }
+      }
       if (missing_any || has_active_extra) {
         if (!initial) {
           if (auto err = emplace_seed(initial)) [[unlikely]]
             return error(std::move(*err));
         }
         auto view = P::template process<T>(to_view(*initial));
-        auto fill = [&]<std::size_t K>(auto&& member) {
-          using OrigT = tuple_element_t<K, OrigTypes>;
-          using SlotT = slot_detail::peel_transparent_read_t<R, W, P, OrigT>;
-          auto* dst = internal::ptr_cast<SlotT*>(storage.template addr<K>());
-          const bool present = is_slot_written(K);
-          if constexpr (std::is_pointer_v<
-                            std::remove_cvref_t<decltype(member)>>) {
-            if (!present) {
-              if constexpr (internal::is_extra_fields_v<SlotT> &&
-                            has_active_extra) {
-                std::construct_at(dst);
-                written_storage[K >> 6U] |= (std::uint64_t{1} << (K & 63U));
-                merge_extra_fields_presets(
-                    internal::unwrap_field_value(*member),
-                    internal::unwrap_field_value(*dst));
-              } else {
-                auto&& src_val =
-                    slot_detail::unwrap_transparent_value<R, W, P>(*member);
-                std::construct_at(dst, std::move(src_val));
-                written_storage[K >> 6U] |= (std::uint64_t{1} << (K & 63U));
-              }
-            } else if constexpr (internal::is_extra_fields_v<SlotT>) {
-              merge_extra_fields_presets(internal::unwrap_field_value(*member),
-                                         internal::unwrap_field_value(*dst));
-            }
-          } else {
-            if (!present) {
-              if constexpr (std::is_same_v<
-                                std::remove_cvref_t<decltype(member)>, SlotT>) {
-                std::construct_at(dst, std::forward<decltype(member)>(member));
-              } else {
-                auto&& src_val =
-                    slot_detail::unwrap_transparent_value<R, W, P>(member);
-                std::construct_at(dst, std::move(src_val));
-              }
-              written_storage[K >> 6U] |= (std::uint64_t{1} << (K & 63U));
-            }
-          }
-        };
-        (fill.template operator()<I>(rfl::get<I>(view)), ...);
+        Traits::template fill_seeded_slots<R, W, P, has_active_extra>(
+            storage, view, written_storage);
       }
     }
     return slot_detail::make_result_from<T>(
         [&]() -> T { return construct(storage); });
   }
+};
+
+template <class T, class P, bool AllRequired = internal::no_optionals_v<P>,
+          bool IgnoreEmpty = false,
+          bool Positional = internal::no_field_names_v<P>, class Owner = T>
+using RecordSlotsFor =
+    RecordCore<T, P,
+               slot_detail::pack_record_flags(AllRequired, IgnoreEmpty,
+                                              Positional),
+               Owner>;
+
+/// Backward-compatible public `RecordSlots` facade inheriting from short-named
+/// `RecordCore` so existing callers and tests passing `NT` keep compiling while
+/// all emitted descriptors and read functions mangle without `NamedTuple`.
+template <class T, class P,
+          class NT = slot_detail::canonical_record_nt_t<T, P>,
+          bool AllRequired = internal::no_optionals_v<P>,
+          bool IgnoreEmpty = false,
+          bool Positional = internal::no_field_names_v<P>, class Owner = T>
+struct RecordSlots
+    : RecordSlotsFor<T, P, AllRequired, IgnoreEmpty, Positional, Owner> {
+  static_assert(
+      std::is_same_v<NT, slot_detail::canonical_record_nt_t<T, P>>,
+      "RecordSlots NT must match the canonical processed NamedTuple type.");
 };
 }  // namespace rfl::parsing
 #endif

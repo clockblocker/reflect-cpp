@@ -79,12 +79,10 @@ class NamedTupleParser {
   static Result<NamedTupleType> read_for_owner(const R& _r,
                                                const InputVarType& _var) {
     using Slots =
-        RecordSlots<NamedTupleType, ProcessorsType, NamedTupleType,
-                    _all_required, _ignore_empty_containers, _no_field_names,
-                    Owner>;
+        RecordSlotsFor<NamedTupleType, ProcessorsType, _all_required,
+                       _ignore_empty_containers, _no_field_names, Owner>;
     try {
-      return Slots::template read<R, W>(_r, _var,
-                                        std::make_index_sequence<size_>{});
+      return Slots::template read<R, W>(_r, _var);
     } catch (const std::exception& e) {
       return error(e.what());
     } catch (...) {
