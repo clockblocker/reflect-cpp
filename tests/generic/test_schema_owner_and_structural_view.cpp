@@ -1,12 +1,16 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <map>
 #include <memory>
+#include <optional>
 #include <rfl.hpp>
 #include <rfl/json.hpp>
 #include <rfl/schema/make.hpp>
 #include <rfl/wire.hpp>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <version>
 
 #if defined(__cpp_lib_expected) && __cpp_lib_expected >= 202202L && \
@@ -205,6 +209,131 @@ struct NestedStructuralHolder {
   rfl::DefaultVal<ReflTypeView> rtype_field{};
 };
 
+// SIMP-250(1)-(5): Additional structural-view fixtures covering volatile
+// return rejection, const-only overload dispatch, by-value named_tuple(),
+// aggregate RflReadonlyTag guard, snake-case owner skip, nested ordinary
+// aggregate inside a structural view, NoFieldNames/NoOptionals, move-only
+// fields, empty NamedTuple<>, and Flatten<PtrReturningView>.
+class MinimalSnakeViewOwnerSkip {
+ public:
+  struct RflReadonlyTag {};
+  using NamedTupleType =
+      rfl::NamedTuple<rfl::Field<"my_value", int>,
+                      rfl::Field<"my_hidden", std::string>>;
+
+  explicit MinimalSnakeViewOwnerSkip(NamedTupleType _nt)
+      : values_(std::move(_nt)) {}
+  const NamedTupleType& named_tuple() const noexcept { return values_; }
+
+ private:
+  NamedTupleType values_;
+};
+static_assert(!std::is_aggregate_v<MinimalSnakeViewOwnerSkip>);
+
+struct InnerSnakeAgg {
+  int sub_count = 9;
+};
+
+class OuterViewWithNestedAgg {
+ public:
+  struct RflReadonlyTag {};
+  using ImplNT = rfl::NamedTuple<rfl::Field<"outer_key", InnerSnakeAgg>>;
+
+  OuterViewWithNestedAgg()
+      : values_(rfl::make_field<"outer_key">(InnerSnakeAgg{})) {}
+  const ImplNT& named_tuple() const noexcept { return values_; }
+
+ private:
+  ImplNT values_;
+};
+
+class OptionalFieldView {
+ public:
+  struct RflReadonlyTag {};
+  using ImplNT =
+      rfl::NamedTuple<rfl::Field<"req_id", int>,
+                      rfl::Field<"opt_tag", std::optional<std::string>>>;
+
+  OptionalFieldView()
+      : values_(rfl::make_field<"req_id">(7),
+                rfl::make_field<"opt_tag">(std::nullopt)) {}
+  const ImplNT& named_tuple() const noexcept { return values_; }
+
+ private:
+  ImplNT values_;
+};
+
+struct VolatileReturningView {
+  struct RflReadonlyTag {};
+  int raw_val = 5;
+  using NT = rfl::NamedTuple<rfl::Field<"x", int>>;
+  NT nt_{rfl::make_field<"x">(1)};
+  const volatile NT& named_tuple() const noexcept { return nt_; }
+};
+
+struct NonConstOnlyView {
+  struct RflReadonlyTag {};
+  using NT = rfl::NamedTuple<rfl::Field<"x", int>>;
+  NT nt_{rfl::make_field<"x">(1)};
+  const NT& named_tuple() noexcept { return nt_; }
+};
+
+struct TagOnlyView {
+  struct RflReadonlyTag {};
+  int v = 1;
+};
+
+struct ByValueView {
+  struct RflReadonlyTag {};
+  int x = 42;
+  rfl::NamedTuple<rfl::Field<"x", int>> named_tuple() const {
+    return rfl::make_named_tuple(rfl::make_field<"x">(x));
+  }
+};
+
+struct ConstOnlyOverloadView {
+  struct RflReadonlyTag {};
+  using NT = rfl::NamedTuple<rfl::Field<"x", int>>;
+  NT nt_{rfl::make_field<"x">(11)};
+  const NT& named_tuple() const noexcept { return nt_; }
+  void named_tuple() = delete;
+};
+
+struct AggReadonlyView {
+  struct RflReadonlyTag {};
+  using NT = rfl::NamedTuple<rfl::Field<"a", int>>;
+  NT nt_{rfl::make_field<"a">(3)};
+  const NT& named_tuple() const noexcept { return nt_; }
+};
+static_assert(std::is_aggregate_v<AggReadonlyView>);
+
+class EmptyNamedTupleView {
+ public:
+  struct RflReadonlyTag {};
+  using NT = rfl::NamedTuple<>;
+  const NT& named_tuple() const noexcept { return nt_; }
+
+ private:
+  NT nt_{};
+};
+
+class MoveOnlyFieldView {
+ public:
+  struct RflReadonlyTag {};
+  using NT = rfl::NamedTuple<rfl::Field<"ptr", std::unique_ptr<int>>>;
+  MoveOnlyFieldView()
+      : nt_(rfl::make_field<"ptr">(std::make_unique<int>(99))) {}
+  const NT& named_tuple() const noexcept { return nt_; }
+
+ private:
+  NT nt_;
+};
+
+struct FlattenPtrReturningHolder {
+  rfl::Flatten<PtrReturningView> sub{};
+  int extra = 7;
+};
+
 // ---------------------------------------------------------------------------
 // 3. P4-P2-1: Local PresenceMode::present wrapper around SkipDeserialization
 //    to verify DirectionMode::output uses !Rules::presence_optional.
@@ -237,6 +366,11 @@ template <>
 inline constexpr bool rfl::wire::skip_input<
     test_schema_owner_and_structural_view::MinimalViewOwnerSkip, "hidden"> =
     true;
+
+template <>
+inline constexpr bool rfl::wire::skip_input<
+    test_schema_owner_and_structural_view::MinimalSnakeViewOwnerSkip,
+    "my_hidden"> = true;
 
 template <>
 struct rfl::Reflector<test_schema_owner_and_structural_view::ReflectedView> {
@@ -687,6 +821,198 @@ TEST(generic, simp247_simp248_concept_bounds_and_wire_schema_default_parity) {
   ASSERT_NE(skip_camel_obj, nullptr);
   EXPECT_TRUE(skip_camel_obj->types_.get("x").has_value());
   EXPECT_FALSE(skip_camel_obj->types_.get("hidden").has_value());
+}
+
+TEST(generic, simp250_concept_guards_dispatch_and_processor_parity) {
+  // SIMP-250(3): Concept bounds reject void, pointers, volatile returns,
+  // non-const-only accessors, and tag-only structs while accepting cv/ref
+  // qualifiers, by-value, empty, move-only, and const-only-overload views.
+  static_assert(!rfl::internal::HasReadonlyNamedTuple<void>);
+  static_assert(!rfl::internal::HasReadonlyNamedTuple<const void>);
+  static_assert(!rfl::internal::HasReadonlyNamedTuple<AliasFreeView*>);
+  static_assert(!rfl::internal::HasReadonlyNamedTuple<VolatileReturningView>);
+  static_assert(!rfl::internal::HasReadonlyNamedTuple<NonConstOnlyView>);
+  static_assert(!rfl::internal::HasReadonlyNamedTuple<TagOnlyView>);
+  static_assert(rfl::internal::HasReadonlyNamedTuple<const AliasFreeView&>);
+  static_assert(rfl::internal::HasReadonlyNamedTuple<AliasFreeView&&>);
+  static_assert(rfl::internal::HasReadonlyNamedTuple<ByValueView>);
+  static_assert(rfl::internal::HasReadonlyNamedTuple<ConstOnlyOverloadView>);
+  static_assert(rfl::internal::HasReadonlyNamedTuple<AggReadonlyView>);
+  static_assert(rfl::internal::HasReadonlyNamedTuple<EmptyNamedTupleView>);
+  static_assert(rfl::internal::HasReadonlyNamedTuple<MoveOnlyFieldView>);
+
+  // SIMP-250(1): Aggregate carrying RflReadonlyTag is excluded from
+  // is_plain_aggregate_record() (supports_read_into == false, kAny mask).
+  using AggViewParser =
+      rfl::parsing::Parser<rfl::json::Reader, rfl::json::Writer,
+                           AggReadonlyView, rfl::Processors<>>;
+  static_assert(!AggViewParser::supports_read_into());
+  static_assert(AggViewParser::expected_tok_mask() ==
+                rfl::parsing::detail::TokMask::kAny);
+  EXPECT_EQ(rfl::json::write(AggReadonlyView{}), R"({"a":3})");
+
+  // SIMP-250(2): Const-only overload works via std::as_const in to_view /
+  // ptr_named_tuple_t / named_tuple_t; by-value named_tuple() works on write,
+  // schema, and to_named_tuple.
+  ConstOnlyOverloadView cv{};
+  const auto cv_view = rfl::to_view(cv);
+  static_assert(
+      std::is_same_v<std::remove_cvref_t<decltype(rfl::get<"x">(cv_view))>,
+                     const int*>);
+  EXPECT_EQ(*rfl::get<"x">(cv_view), 11);
+  static_assert(std::is_same_v<rfl::named_tuple_t<ConstOnlyOverloadView>,
+                               ConstOnlyOverloadView::NT>);
+  EXPECT_EQ(rfl::get<"x">(rfl::to_named_tuple(cv)), 11);
+  EXPECT_EQ(rfl::json::write(cv), R"({"x":11})");
+
+  EXPECT_EQ(rfl::json::write(ByValueView{}), R"({"x":42})");
+  EXPECT_EQ(rfl::get<"x">(rfl::to_named_tuple(ByValueView{})), 42);
+  const auto bv_made = rfl::schema::make<ByValueView>();
+  const auto* bv_obj = resolve_ref_object(bv_made);
+  ASSERT_NE(bv_obj, nullptr);
+  EXPECT_EQ(bv_obj->types_.size(), 1U);
+  EXPECT_TRUE(bv_obj->types_.get("x").has_value());
+
+  EXPECT_EQ(rfl::json::write(EmptyNamedTupleView{}), "{}");
+  EXPECT_EQ(rfl::json::write(MoveOnlyFieldView{}), R"({"ptr":99})");
+
+  // SIMP-250(4): to_named_tuple & processed_t gate on HasReadonlyNamedTuple
+  // so PtrReturningView / VoidReturningView fall through as ordinary structs.
+  const PtrReturningView ptr_agg{};
+  const auto nt_from_ptr = rfl::to_named_tuple(PtrReturningView{});
+  static_assert(std::is_same_v<std::remove_cvref_t<decltype(nt_from_ptr)>,
+                               rfl::NamedTuple<rfl::Field<"raw_val", int>>>);
+  EXPECT_EQ(rfl::get<"raw_val">(nt_from_ptr), 42);
+  EXPECT_EQ(
+      rfl::get<"raw_val">(rfl::to_named_tuple<rfl::Processors<>>(ptr_agg)), 42);
+  EXPECT_EQ(rfl::to_named_tuple(VoidReturningView{}).size(), 0U);
+
+  static_assert(
+      std::is_same_v<rfl::named_tuple_t<FlattenPtrReturningHolder>,
+                     rfl::NamedTuple<rfl::Field<"raw_val", int>,
+                                     rfl::Field<"extra", int>>>);
+  EXPECT_EQ(rfl::json::write(FlattenPtrReturningHolder{}),
+            R"({"raw_val":42,"extra":7})");
+
+  // SIMP-250(5a): Direct codec-free property checks on AliasFreeView under
+  // SnakeCaseToCamelCase and AddStructName<"type"> (independent of JSON
+  // default-value substrings).
+  const auto af_camel =
+      rfl::schema::make<AliasFreeView, rfl::SnakeCaseToCamelCase>();
+  const auto* af_camel_obj = resolve_ref_object(af_camel);
+  ASSERT_NE(af_camel_obj, nullptr);
+  EXPECT_EQ(af_camel_obj->types_.size(), 2U);
+  EXPECT_TRUE(af_camel_obj->types_.get("first_name").has_value());
+  EXPECT_TRUE(af_camel_obj->types_.get("item_count").has_value());
+  EXPECT_FALSE(af_camel_obj->types_.get("firstName").has_value());
+
+  const auto af_pref =
+      rfl::schema::make<AliasFreeView, rfl::AddStructName<"type">>();
+  const auto* af_pref_obj = resolve_ref_object(af_pref);
+  ASSERT_NE(af_pref_obj, nullptr);
+  EXPECT_EQ(af_pref_obj->types_.size(), 2U);
+  EXPECT_TRUE(af_pref_obj->types_.get("first_name").has_value());
+  EXPECT_TRUE(af_pref_obj->types_.get("item_count").has_value());
+  EXPECT_FALSE(af_pref_obj->types_.get("type").has_value());
+
+  // SIMP-250(5b): NoFieldNames and NoOptionals processor parity on views.
+  EXPECT_EQ(rfl::json::write<rfl::NoFieldNames>(AliasFreeView{}),
+            R"(["alice",3])");
+  const auto af_pos = rfl::schema::make<AliasFreeView, rfl::NoFieldNames>();
+  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Reference>(
+      af_pos.root_.variant_));
+  const auto& af_pos_ref =
+      rfl::get<rfl::parsing::schema::Type::Reference>(af_pos.root_.variant_);
+  const auto af_pos_it = af_pos.definitions_.find(af_pos_ref.name_);
+  ASSERT_NE(af_pos_it, af_pos.definitions_.end());
+  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Tuple>(
+      af_pos_it->second.variant_));
+  EXPECT_EQ(
+      rfl::get<rfl::parsing::schema::Type::Tuple>(af_pos_it->second.variant_)
+          .types_.size(),
+      2U);
+
+  const OptionalFieldView opt_view{};
+  EXPECT_EQ(rfl::json::write(opt_view), R"({"req_id":7})");
+  EXPECT_EQ(rfl::json::write<rfl::NoOptionals>(opt_view),
+            R"({"req_id":7,"opt_tag":null})");
+  const auto opt_default_def = rfl::schema::make<OptionalFieldView>();
+  const auto* opt_default_obj = resolve_ref_object(opt_default_def);
+  ASSERT_NE(opt_default_obj, nullptr);
+  EXPECT_EQ(opt_default_obj->required_.size(), 1U);
+  const auto opt_noopt_def =
+      rfl::schema::make<OptionalFieldView, rfl::NoOptionals>();
+  const auto* opt_noopt_obj = resolve_ref_object(opt_noopt_def);
+  ASSERT_NE(opt_noopt_obj, nullptr);
+  EXPECT_EQ(opt_noopt_obj->required_.size(), 2U);
+
+  // SIMP-250(5c): Nested ordinary aggregate inside a structural view keeps the
+  // view's own key raw while propagating transforming processors into child
+  // aggregates across write, codec-free schema::make, and json::to_schema.
+  const OuterViewWithNestedAgg nested_agg_v{};
+  EXPECT_EQ(rfl::json::write<rfl::SnakeCaseToCamelCase>(nested_agg_v),
+            R"({"outer_key":{"subCount":9}})");
+  EXPECT_EQ(rfl::json::write<rfl::AddStructName<"type">>(nested_agg_v),
+            R"({"outer_key":{"type":"InnerSnakeAgg","sub_count":9}})");
+
+  const auto na_camel =
+      rfl::schema::make<OuterViewWithNestedAgg, rfl::SnakeCaseToCamelCase>();
+  const auto* na_camel_obj = resolve_ref_object(na_camel);
+  ASSERT_NE(na_camel_obj, nullptr);
+  EXPECT_EQ(na_camel_obj->types_.size(), 1U);
+  const auto na_child_prop = na_camel_obj->types_.get("outer_key");
+  ASSERT_TRUE(na_child_prop.has_value());
+  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Reference>(
+      na_child_prop->variant_));
+  const auto& na_child_ref = rfl::get<rfl::parsing::schema::Type::Reference>(
+      na_child_prop->variant_);
+  const auto na_child_it = na_camel.definitions_.find(na_child_ref.name_);
+  ASSERT_NE(na_child_it, na_camel.definitions_.end());
+  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Object>(
+      na_child_it->second.variant_));
+  const auto& na_child_obj =
+      rfl::get<rfl::parsing::schema::Type::Object>(na_child_it->second.variant_);
+  EXPECT_TRUE(na_child_obj.types_.get("subCount").has_value());
+  EXPECT_FALSE(na_child_obj.types_.get("sub_count").has_value());
+
+  const auto na_pref =
+      rfl::schema::make<OuterViewWithNestedAgg, rfl::AddStructName<"type">>();
+  const auto* na_pref_obj = resolve_ref_object(na_pref);
+  ASSERT_NE(na_pref_obj, nullptr);
+  EXPECT_EQ(na_pref_obj->types_.size(), 1U);
+  EXPECT_FALSE(na_pref_obj->types_.get("type").has_value());
+  const auto na_pref_child = na_pref_obj->types_.get("outer_key");
+  ASSERT_TRUE(na_pref_child.has_value());
+  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Reference>(
+      na_pref_child->variant_));
+  const auto& na_pref_ref = rfl::get<rfl::parsing::schema::Type::Reference>(
+      na_pref_child->variant_);
+  const auto na_pref_it = na_pref.definitions_.find(na_pref_ref.name_);
+  ASSERT_NE(na_pref_it, na_pref.definitions_.end());
+  const auto& na_pref_child_obj =
+      rfl::get<rfl::parsing::schema::Type::Object>(na_pref_it->second.variant_);
+  EXPECT_TRUE(na_pref_child_obj.types_.get("type").has_value());
+  EXPECT_TRUE(na_pref_child_obj.types_.get("sub_count").has_value());
+
+  // SIMP-250(5d): Snake-case MinimalSnakeViewOwnerSkip under default,
+  // SnakeCaseToCamelCase, and AddStructName<"type"> proves owner-scoped
+  // skip_input works on underscore keys without camelCase corruption.
+  for (const auto& def : {
+           rfl::schema::make<MinimalSnakeViewOwnerSkip>(),
+           rfl::schema::make<MinimalSnakeViewOwnerSkip,
+                             rfl::SnakeCaseToCamelCase>(),
+           rfl::schema::make<MinimalSnakeViewOwnerSkip,
+                             rfl::AddStructName<"type">>(),
+       }) {
+    const auto* obj = resolve_ref_object(def);
+    ASSERT_NE(obj, nullptr);
+    EXPECT_EQ(obj->types_.size(), 1U);
+    EXPECT_TRUE(obj->types_.get("my_value").has_value());
+    EXPECT_FALSE(obj->types_.get("my_hidden").has_value());
+    EXPECT_FALSE(obj->types_.get("myValue").has_value());
+    EXPECT_FALSE(obj->types_.get("myHidden").has_value());
+    EXPECT_FALSE(obj->types_.get("type").has_value());
+  }
 }
 
 TEST(generic, p4_p2_1_output_direction_present_skip_read_is_required) {
