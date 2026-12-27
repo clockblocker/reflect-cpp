@@ -10,6 +10,7 @@
 #include "../Field.hpp"
 #include "../Flatten.hpp"
 #include "../NamedTuple.hpp"
+#include "../Processors.hpp"
 #include "../Tuple.hpp"
 #include "../default.hpp"
 #include "../from_named_tuple.hpp"
@@ -82,8 +83,11 @@ auto dto_to_view(T& _t) {
                                     const typename CleanT::Type,
                                     typename CleanT::Type>;
     return NamedTuple<Field<CleanT::name_, ValT*>>(&_t.value_);
-  } else {
+  } else if constexpr (is_named_tuple<CleanT>::value ||
+                       HasReadonlyNamedTuple<CleanT>) {
     return rfl::to_view(_t);
+  } else {
+    return Processors<>::template process<CleanT>(rfl::to_view(_t));
   }
 }
 

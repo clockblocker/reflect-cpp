@@ -65,15 +65,16 @@ struct ParserEnum {
                          }) {
       std::string_view sv;
       if (_var.try_clean_string_view(sv)) [[likely]] {
-        return rfl::string_to_enum<T,
-                                   internal::enum_names_only_v<ProcessorsType>>(
-            sv);
+        return rfl::string_to_enum<T, internal::enum_names_only_v<ProcessorsType>,
+                                   ProcessorsType>(sv);
       }
       return _r.template to_basic_type<std::string>(_var).and_then(
-          rfl::string_to_enum<T, internal::enum_names_only_v<ProcessorsType>>);
+          rfl::string_to_enum<T, internal::enum_names_only_v<ProcessorsType>,
+                              ProcessorsType>);
     } else {
       return _r.template to_basic_type<std::string>(_var).and_then(
-          rfl::string_to_enum<T, internal::enum_names_only_v<ProcessorsType>>);
+          rfl::string_to_enum<T, internal::enum_names_only_v<ProcessorsType>,
+                              ProcessorsType>);
     }
   }
 
@@ -98,30 +99,48 @@ struct ParserEnum {
                          !internal::enums::is_flag_enum<
                              std::remove_cvref_t<T>>) {
       using CleanE = std::remove_cvref_t<T>;
+      constexpr auto kTransform =
+          internal::enum_name_transform_v<ProcessorsType>;
       std::string_view sv;
-      if (internal::try_enum_to_single_wire_view<T>(_var, sv)) [[likely]] {
+      if (internal::try_enum_to_single_wire_view<T, kTransform>(_var, sv))
+          [[likely]] {
         constexpr bool kEntriesCleanAscii = []() consteval {
-          using Entries = internal::enums::EnumEntries<CleanE>;
-          for (std::size_t i = 0U; i < Entries::kEntryCount; ++i) {
-            if (!internal::is_clean_ascii_json_sv(Entries::name_at(i))) {
-              return false;
+          if constexpr (internal::has_custom_enum_names_for_transform_v<
+                            CleanE, kTransform>) {
+            return false;
+          } else {
+            using Entries = internal::enums::EnumEntries<CleanE>;
+            for (std::size_t i = 0U; i < Entries::kEntryCount; ++i) {
+              if (!internal::is_clean_ascii_json_sv(Entries::name_at(i))) {
+                return false;
+              }
             }
+            return true;
           }
-          return true;
         }();
         if constexpr (kEntriesCleanAscii &&
                       requires { requires W::kDirectCleanAsciiWrite; }) {
           ParentType::add_value(_w, internal::CleanAsciiStringView{sv},
                                 _parent);
+        } else if constexpr (internal::has_custom_enum_names_for_transform_v<
+                                 CleanE, kTransform> &&
+                             requires { requires W::kDirectCleanAsciiWrite; }) {
+          if (internal::get_cached_enum_wire_cache<CleanE, kTransform>()
+                  .all_clean_ascii) [[likely]] {
+            ParentType::add_value(_w, internal::CleanAsciiStringView{sv},
+                                  _parent);
+          } else {
+            ParentType::add_value(_w, sv, _parent);
+          }
         } else {
           ParentType::add_value(_w, sv, _parent);
         }
       } else {
-        const auto str = rfl::enum_to_string<T>(_var);
+        const auto str = rfl::enum_to_string<T, ProcessorsType>(_var);
         ParentType::add_value(_w, str, _parent);
       }
     } else {
-      const auto str = rfl::enum_to_string<T>(_var);
+      const auto str = rfl::enum_to_string<T, ProcessorsType>(_var);
       ParentType::add_value(_w, str, _parent);
     }
   }

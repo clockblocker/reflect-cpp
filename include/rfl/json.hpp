@@ -5,6 +5,7 @@
 #include "json/Flags.hpp"
 #include "json/Parser.hpp"
 #include "json/Reader.hpp"
+#include "json/SchemaOptions.hpp"
 #include "json/Writer.hpp"
 #include "json/load.hpp"
 #include "json/read.hpp"

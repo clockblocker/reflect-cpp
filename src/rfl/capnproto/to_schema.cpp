@@ -36,6 +36,7 @@ SOFTWARE.
 #include "rfl/capnproto/is_named_type.hpp"
 #include "rfl/capnproto/schema/CapnProtoTypes.hpp"
 #include "rfl/capnproto/schema/Type.hpp"
+#include "rfl/internal/exceptions.hpp"
 // #include "rfl/internal/strings/strings.hpp"
 // #include "rfl/json.hpp"
 #include "rfl/parsing/schemaful/tuple_to_object.hpp"
@@ -205,7 +206,11 @@ schema::Type type_to_capnproto_schema_type(
   auto handle_variant = [&](const auto& _t) -> schema::Type {
     using T = std::remove_cvref_t<decltype(_t)>;
     using Type = parsing::schema::Type;
-    if constexpr (std::is_same<T, Type::Boolean>()) {
+    if constexpr (std::is_same<T, Type::Any>()) {
+      RFL_THROW_OR_ABORT(std::runtime_error(
+          "Untyped JSON / Type::Any is not supported in Cap'n Proto schemas."));
+
+    } else if constexpr (std::is_same<T, Type::Boolean>()) {
       return schema::Type{.value = schema::Type::Bool{}};
 
     } else if constexpr (std::is_same<T, Type::Bytestring>() ||
@@ -249,8 +254,8 @@ schema::Type type_to_capnproto_schema_type(
       return schema::Type{.value = schema::Type::Text{}};
 
     } else if constexpr (std::is_same<T, Type::Null>()) {
-      throw std::runtime_error(
-          "Type::Null is not supported in Cap'n Proto schemas.");
+      RFL_THROW_OR_ABORT(std::runtime_error(
+          "Type::Null is not supported in Cap'n Proto schemas."));
 
     } else if constexpr (std::is_same<T, Type::AnyOf>()) {
       return any_of_to_capnproto_schema_type(_t, _definitions, _parent,

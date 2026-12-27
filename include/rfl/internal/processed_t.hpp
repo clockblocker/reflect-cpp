@@ -13,6 +13,7 @@
 #include "has_reflection_type_v.hpp"
 #include "has_reflector.hpp"
 #include "is_named_tuple.hpp"
+#include "metadata_fwd.hpp"
 #include "ptr_named_tuple_t.hpp"
 #include "remove_ptrs_nt.hpp"
 #include "wrap_in_rfl_array_t.hpp"
@@ -91,7 +92,8 @@ struct DirectFlattenOneMember<M, _depth> {
       !std::is_pointer_v<Sub> && !std::is_reference_v<Sub> &&
       !is_named_tuple_v<Sub> && !HasReadonlyNamedTuple<Sub> &&
       !std::is_empty_v<Sub> && !has_reflection_type_v<Sub> &&
-      !has_read_reflector<Sub> && !has_write_reflector<Sub>;
+      !has_read_reflector<Sub> && !has_write_reflector<Sub> &&
+      !metadata_needs_wire_processing_v<metadata_target_t<Sub>>;
   using Expanded = DirectFlattenExpandSub<Sub, _depth, kCanFlattenSub>;
   static constexpr bool ok = Expanded::ok;
   using type = typename Expanded::type;
@@ -170,7 +172,8 @@ struct Processed<StructType, Processors<Ps...>> {
 template <class T, class... Ps>
   requires(all_marker_processors_v<Ps...> && std::is_class_v<T> &&
            std::is_aggregate_v<T> && !is_named_tuple_v<T> &&
-           !HasReadonlyNamedTuple<T>)
+           !HasReadonlyNamedTuple<T> &&
+           !metadata_needs_wire_processing_v<metadata_target_t<T>>)
 struct Processed<T, Processors<Ps...>>
     : DirectNamedTupleFromMembers<T, member_type_list_t<T>> {};
 

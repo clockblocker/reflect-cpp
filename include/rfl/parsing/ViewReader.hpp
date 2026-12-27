@@ -6,6 +6,7 @@
 #include <utility>
 #include <variant>
 
+#include "../internal/default_tag.hpp"
 #include "FieldStorage.hpp"
 #include "call_destructors_where_necessary.hpp"
 
@@ -29,8 +30,16 @@ auto read_view_fields(const R& reader, const typename R::InputVarType& input,
     using M = typename F::Type;
     using Binding = FieldStorage<R, W, P, std::remove_pointer_t<M>,
                                  std::is_pointer_v<M> ? Mode : Storage::live>;
-    constexpr bool skip = wire::skip_input_at<Owner, View, Idx, P>();
-    return Binding::template describe<All, IgnoreEmpty, FromRecord, skip>(
+    constexpr bool skip = wire::skip_input_at<Owner, View, Idx, P>() ||
+                          wire::meta_skip_read_at<Owner, View, Idx, P>();
+    constexpr bool meta_def =
+        wire::meta_default_at<Owner, View, Idx, P>();
+    constexpr bool has_def_tag =
+        internal::is_defaulted_tag_field_v<P, Owner, F::name_>;
+    constexpr auto def_tag_val =
+        internal::defaulted_tag_value_v<P, Owner, F::name_>;
+    return Binding::template describe<All, IgnoreEmpty, FromRecord, skip,
+                                      meta_def, has_def_tag, def_tag_val>(
         F::name());
   };
   static constexpr std::array<typename Executor::Field, n> fields{

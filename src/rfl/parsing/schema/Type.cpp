@@ -39,6 +39,7 @@ Type::Type(const VariantType& _variant) : variant_(_variant) {}
 
 Type::Type(VariantType&& _variant) noexcept : variant_(std::move(_variant)) {}
 
+Type::Type(Any _v) noexcept : variant_(_v) {}
 Type::Type(Boolean _v) noexcept : variant_(_v) {}
 Type::Type(Bytestring _v) noexcept : variant_(_v) {}
 Type::Type(Vectorstring _v) noexcept : variant_(_v) {}
@@ -99,11 +100,34 @@ Type wrap_description(Type _inner, std::string _description) {
 }
 
 Type wrap_deprecated(Type _inner, std::string _deprecation_message,
-                     std::string _description) {
+                     std::optional<std::string> _description) {
   return Type{Type::Deprecated{
       .deprecation_message_ = std::move(_deprecation_message),
       .description_ = std::move(_description),
       .type_ = Ref<Type>::make(std::move(_inner))}};
+}
+
+Type wrap_deprecated(Type _inner, std::string _deprecation_message,
+                     std::string _description) {
+  return wrap_deprecated(std::move(_inner), std::move(_deprecation_message),
+                         std::optional<std::string>(std::move(_description)));
+}
+
+Type wrap_default_val(Type _inner, std::optional<Generic> _default_value) {
+  return Type{Type::DefaultVal{.type_ = Ref<Type>::make(std::move(_inner)),
+                               .default_value_ = std::move(_default_value)}};
+}
+
+void apply_field_doc(Type* _schema, std::string_view _description,
+                     std::string_view _deprecation_message) {
+  if (!_deprecation_message.empty()) {
+    *_schema = wrap_deprecated(
+        std::move(*_schema), std::string(_deprecation_message),
+        _description.empty() ? std::nullopt
+                             : std::optional<std::string>(_description));
+  } else if (!_description.empty()) {
+    *_schema = wrap_description(std::move(*_schema), std::string(_description));
+  }
 }
 
 }  // namespace rfl::parsing::schema

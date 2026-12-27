@@ -46,13 +46,9 @@ struct StringMapKey {
         return error(e.what());
       }
     } else if constexpr (std::is_enum_v<Key>) {
-      try {
-        return rfl::string_to_enum<Key,
-                                   internal::enum_names_only_v<ProcessorsType>>(
-            _name);
-      } catch (const std::exception& e) {
-        return error(e.what());
-      }
+      return rfl::string_to_enum<Key,
+                                 internal::enum_names_only_v<ProcessorsType>,
+                                 ProcessorsType>(_name);
     } else {
       static_assert(
           always_false_v<Key>,
@@ -64,7 +60,7 @@ struct StringMapKey {
     if constexpr (internal::has_write_reflector<Key>) {
       return Reflector<Key>::from(_key);
     } else if constexpr (std::is_enum_v<Key>) {
-      return rfl::enum_to_string<Key>(_key);
+      return rfl::enum_to_string<Key, ProcessorsType>(_key);
     } else {
       static_assert(
           always_false_v<Key>,

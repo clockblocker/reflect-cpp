@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "../internal/default_tag.hpp"
 #include "../internal/has_reflector.hpp"
 #include "../internal/is_array.hpp"
 #include "../internal/is_basic_type.hpp"
@@ -302,6 +303,28 @@ struct FieldStorage {
     ::new (p) T();
   }
 
+  template <internal::StringLiteral TagValue>
+  static consteval bool can_construct_defaulted_tag() noexcept {
+    using Inner = typename internal::UnwrapField<T>::Inner;
+    if constexpr (internal::is_literal<Inner>::value) {
+      return Inner::template contains<TagValue>() &&
+             std::is_constructible_v<T, Inner>;
+    }
+    return false;
+  }
+
+  template <internal::StringLiteral TagValue>
+  static void initialize_defaulted_tag(void* address) {
+    auto* p = static_cast<Target*>(address);
+    using Inner = typename internal::UnwrapField<T>::Inner;
+    if constexpr (Mode == Storage::raw) {
+      ::new (p) T(Inner::template from_name<TagValue>());
+    } else if constexpr (!std::is_const_v<Member> &&
+                         std::is_assignable_v<Target&, T>) {
+      *p = T(Inner::template from_name<TagValue>());
+    }
+  }
+
   static void reset_live(void* address) {
     auto* p = static_cast<Target*>(address);
     if constexpr (Mode == Storage::live) {
@@ -480,7 +503,10 @@ struct FieldStorage {
 
   static bool convert(const R& reader, const Input& value, void* address,
                       std::string_view name, std::optional<Error>& err_out) {
-    using ChildP = P;
+    // Strip top-level DefaultedTagField markers on field descent so
+    // self-recursive union alternatives keep child discriminators required
+    // (SIMP-110).
+    using ChildP = internal::strip_defaulted_tag_fields_t<P>;
     auto* p = static_cast<Target*>(address);
     if constexpr (internal::is_extra_fields_v<T>) {
       using ExtraLeaf = typename internal::UnwrapField<T>::Inner;
@@ -595,24 +621,28 @@ struct FieldStorage {
   }
 
   template <bool All, bool IgnoreEmpty, bool FromRecord = false,
-            bool Skip = false, bool ResetLive = false>
+            bool Skip = false, bool MetaDefault = false,
+            bool HasDefaultTag = false,
+            internal::StringLiteral DefaultTagVal = "", bool ResetLive = false>
   static consteval auto describe(std::string_view name) {
     using Rules = wire::Rules<T, P, All, IgnoreEmpty>;
     using Field = typename RecordReader<R, P>::Field;
     constexpr bool effective_required =
         Rules::required &&
         !(Rules::omit_omittable && !schemaful::IsSchemafulReader<R>);
-    Field field{name, nullptr, nullptr, effective_required && !Skip,
+    Field field{name, nullptr, nullptr,
+                effective_required && !Skip && !MetaDefault && !HasDefaultTag,
                 Rules::extra && !Rules::skip_read && !Skip};
     static_assert(
         !(schemaful::IsSchemafulReader<R> && (Skip || Rules::skip_read)),
-        "rfl::Skip / wire::skip_input is unsupported on schemaful formats.");
+        "rfl::Skip / WireMetadata skip_read / wire::skip_input is unsupported "
+        "on schemaful formats.");
     field.clean_key = is_clean_quoted_key(field.name);
     field.pure_init = is_provably_pure_default_init_v<T>;
     if constexpr (!Skip && !(Rules::skip_read &&
                              (FromRecord || Mode == Storage::live ||
                               Rules::extra || !can_initialize()))) {
-      using ChildP = P;
+      using ChildP = internal::strip_defaulted_tag_fields_t<P>;
       struct FastLeafSpec {
         FastLeafKind kind = FastLeafKind::none;
         FastLeafWrap wrap = FastLeafWrap::bare;
@@ -692,22 +722,30 @@ struct FieldStorage {
       }
       field.convert = convert;
     }
-    if constexpr (Mode == Storage::raw && Rules::extra && !Skip &&
-                  !(Rules::skip_read && FromRecord)) {
+    constexpr bool can_construct_tag =
+        HasDefaultTag && can_construct_defaulted_tag<DefaultTagVal>();
+    if constexpr (can_construct_tag &&
+                  (Mode != Storage::live ||
+                   (!std::is_const_v<Member> &&
+                    std::is_assignable_v<Target&, T>))) {
+      field.initialize = &initialize_defaulted_tag<DefaultTagVal>;
+    } else if constexpr (Mode == Storage::raw && Rules::extra && !Skip &&
+                         !(Rules::skip_read && FromRecord)) {
       // Raw storage must always placement-construct ExtraFields before the
       // first dynamic insertion, even when FromRecord = true (SIMP-32),
       // unless deserialization is skipped and seeded from the record.
       if constexpr (can_initialize()) field.initialize = initialize;
     } else if constexpr ((Mode != Storage::live || ResetLive) && !FromRecord &&
-                         (!effective_required || Skip)) {
+                         (!effective_required || MetaDefault || Skip ||
+                          HasDefaultTag)) {
       if constexpr (can_initialize()) {
         field.initialize = (Mode == Storage::live) ? reset_live : initialize;
       } else if constexpr (Skip) {
         static_assert(
             can_initialize(),
-            "wire::skip_input requires a default-constructible field or a "
-            "default-constructible owner struct so the skipped member can be "
-            "safely initialized.");
+            "WireMetadata skip_read / skip_input requires a "
+            "default-constructible field or a default-constructible owner "
+            "struct so the skipped member can be safely initialized.");
       } else {
         field.required = true;
       }

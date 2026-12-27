@@ -19,6 +19,7 @@
 
 #include "../internal/always_inline.hpp"
 #include "../internal/bind_to_tuple.hpp"
+#include "../internal/default_tag.hpp"
 #include "../internal/exceptions.hpp"
 #include "../internal/has_default_val_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
@@ -756,8 +757,12 @@ struct RecordCore {
   }();
   static constexpr bool can_seed =
       std::is_default_constructible_v<T> && !internal::is_named_tuple_v<T>;
+  static constexpr bool meta_needs_seed =
+      can_seed &&
+      wire::meta_any_default_or_skip_read_v<Owner, NamedTupleType, P>;
   static constexpr bool needs_seed =
-      defaults || global || (!internal::is_named_tuple_v<T> && external);
+      defaults || global || (!internal::is_named_tuple_v<T> && external) ||
+      meta_needs_seed;
 
   static consteval bool can_construct() noexcept {
     if constexpr (!P::preserves_bindings) {
@@ -826,6 +831,9 @@ struct RecordCore {
     if constexpr (!supported || internal::is_named_tuple_v<T> ||
                   !std::is_aggregate_v<T> || !P::preserves_bindings ||
                   kPrefix != 0U || has_extra || needs_seed ||
+                  wire::meta_any_default_or_skip_read_v<Owner, NamedTupleType,
+                                                        P> ||
+                  internal::has_any_defaulted_tag_field_v<P> ||
                   internal::no_duplicate_keys_v<P> ||
                   (internal::max_depth_v<P> > 0U) ||
                   wire::detail::wire_owner_has_flatten<T>() ||
@@ -862,12 +870,24 @@ struct RecordCore {
     using Slot = FieldStorage<R, W, P, SlotT, Mode>;
     constexpr bool skip_wire =
         wire::skip_input_at<Owner, NamedTupleType, Idx, P>();
+    constexpr bool meta_skip =
+        wire::meta_skip_read_at<Owner, NamedTupleType, Idx, P>();
+    constexpr bool meta_def =
+        wire::meta_default_at<Owner, NamedTupleType, Idx, P>();
+    constexpr bool has_def_tag =
+        internal::is_defaulted_tag_field_v<P, Owner, Field::name_>;
+    constexpr auto def_tag_val =
+        internal::defaulted_tag_value_v<P, Owner, Field::name_>;
+    constexpr bool skip = skip_wire || meta_skip;
     constexpr bool seed =
-        defaults || global || (!internal::is_named_tuple_v<T> && skip_wire);
+        defaults || global ||
+        (!internal::is_named_tuple_v<T> && skip_wire) ||
+        (can_seed && (meta_skip || meta_def));
     constexpr std::string_view packed_name(
         kNameBlob.data() + kNameOffsets[Idx],
         std::remove_cvref_t<decltype(Field::name_)>::length);
-    return Slot::template describe<all_required, ignore_empty, seed, skip_wire,
+    return Slot::template describe<all_required, ignore_empty, seed, skip,
+                                   meta_def, has_def_tag, def_tag_val,
                                    ResetLive>(packed_name);
   }
 
@@ -890,7 +910,7 @@ struct RecordCore {
   static constexpr DefaultConstructReason default_reason() noexcept {
     if constexpr (defaults) {
       return DefaultConstructReason::default_val;
-    } else if constexpr (global) {
+    } else if constexpr (global || meta_needs_seed) {
       return DefaultConstructReason::default_if_missing;
     } else {
       return DefaultConstructReason::skip_input;
@@ -1260,6 +1280,12 @@ struct RecordCore {
   template <class R, class W>
   static Result<T> read_ordinary(const R& reader,
                                  const typename R::InputVarType& input) {
+    if constexpr (n == 0U && !std::is_void_v<Owner>) {
+      using EffectiveMeta = internal::effective_meta_target_t<Owner>;
+      if constexpr (internal::metadata_needs_wire_processing_v<EffectiveMeta>) {
+        (void)wire::meta_any_default_or_skip_read_v<Owner, NamedTupleType, P>;
+      }
+    }
     if constexpr (can_read_live<R, W>() &&
                   can_speculatively_default_construct_v<R, T>) {
       constexpr bool kHasDirectValue = []() consteval {

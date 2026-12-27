@@ -308,10 +308,25 @@ RFL_ALWAYS_INLINE void emit_record_field_at(Sink& sink,
                                             const NamedTupleType& tup,
                                             ObjPtr* obj,
                                             const bool skip_extra_check) {
+  constexpr bool meta_skip =
+      !std::is_void_v<Owner> &&
+      wire::meta_skip_write_at<Owner, NamedTupleType,
+                               static_cast<std::size_t>(I), ProcessorsType>();
   using FieldType = tuple_element_t<static_cast<std::size_t>(I),
                                     typename NamedTupleType::Fields>;
   using ValueType = std::remove_cvref_t<typename FieldType::Type>;
-  {
+  if constexpr (meta_skip) {
+    static_assert(
+        !IsSchemaful,
+        "WireMetadata skip_write is unsupported on schemaful formats.");
+    if constexpr (NoFieldNames) {
+      // Preserve positional slot without serializing the skipped value (A-P0-2).
+      const auto parent =
+          sink.template make_static_parent<FieldType::name_>(obj);
+      sink.write_null(parent, nullptr);
+    }
+    return;
+  } else {
     const auto& value = rfl::get<I>(tup);
     if constexpr (is_extra_field_slot_v<ValueType>) {
       if constexpr (is_static_skip_field<ValueType, ProcessorsType, AllRequired,
@@ -332,7 +347,7 @@ RFL_ALWAYS_INLINE void emit_record_field_at(Sink& sink,
         }
       }
     } else {
-      constexpr int kPrior = static_prior_state<
+      constexpr int kPrior = metadata_owner_needs_meta_flags_v<Owner> ? -1 : static_prior_state<
           I, NamedTupleType, ProcessorsType, AllRequired, IgnoreEmpty,
           NoFieldNames, IsSchemaful, Sink>();
       const auto parent = [&]() {

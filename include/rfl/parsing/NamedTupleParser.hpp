@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "../internal/metadata_fwd.hpp"
 #include "../NamedTuple.hpp"
 #include "../Result.hpp"
 #include "../internal/always_inline.hpp"
@@ -71,9 +72,9 @@ class NamedTupleParser {
   static constexpr size_t size_ = NamedTupleType::size();
 
   /**
-   * @brief Reads a named tuple from the input, evaluating `wire::skip_input`
-   * against `Owner` (allowing structural wrappers to preserve owner-scoped
-   * wire rules).
+   * @brief Reads a named tuple from the input, evaluating wire metadata,
+   * `wire::skip_input`, and `DefaultedTagField` against `Owner` (allowing
+   * wrappers such as `rfl::Readonly<NT>` to preserve owner-scoped wire rules).
    */
   template <class Owner>
   static Result<NamedTupleType> read_for_owner(const R& _r,
@@ -117,12 +118,19 @@ class NamedTupleParser {
 
   /**
    * @brief Writes a named tuple through the single shared declaration-order D3
-   * emission policy (`internal::emit_record_fields`).
+   * emission policy (`internal::emit_record_fields`), consulting single-owner
+   * `wire::meta_skip_write_at<Owner, ...>` when an enclosing `Owner` declares
+   * out-of-band `skip_write` fields.
    */
   template <class Owner, bool NonNullOuterPtrs = false, class P>
   static RFL_ALWAYS_INLINE void write_for_owner(
       const W& _w, const NamedTuple<FieldTypes...>& _tup, const P& _parent) {
+    if constexpr (!std::is_void_v<Owner> && size_ == 0U &&
+                  internal::metadata_owner_needs_meta_flags_v<Owner>) {
+      (void)wire::meta_any_skip_write_v<Owner, NamedTupleType, ProcessorsType>;
+    }
     if constexpr (_no_field_names) {
+      // Positional arrays preserve every slot (meta_skip_write emits null).
       auto arr = ParentType::add_array(_w, size_, _parent);
       build_object<Owner, NonNullOuterPtrs>(
           _w, _tup, &arr, std::make_integer_sequence<int, size_>());
@@ -131,7 +139,8 @@ class NamedTupleParser {
       write_counted_object<Owner, NonNullOuterPtrs>(
           _w, _tup, _parent, std::make_integer_sequence<int, size_>());
     } else {
-      auto obj = ParentType::add_object(_w, size_, _parent);
+      constexpr std::size_t emitted = count_non_meta_skipped<Owner>();
+      auto obj = ParentType::add_object(_w, emitted, _parent);
       build_object<Owner, NonNullOuterPtrs>(
           _w, _tup, &obj, std::make_integer_sequence<int, size_>());
       _w.end_object(&obj);
@@ -141,7 +150,15 @@ class NamedTupleParser {
   template <class P>
   static void write(const W& _w, const NamedTuple<FieldTypes...>& _tup,
                     const P& _parent) {
-    write_for_owner<void>(_w, _tup, _parent);
+    if constexpr (internal::metadata_needs_wire_processing_v<NamedTupleType>) {
+      (void)wire::meta_any_skip_write_v<NamedTupleType, NamedTupleType,
+                                        ProcessorsType>;
+    }
+    if constexpr (internal::metadata_has_field_skip_write_v<NamedTupleType>) {
+      write_for_owner<NamedTupleType>(_w, _tup, _parent);
+    } else {
+      write_for_owner<void>(_w, _tup, _parent);
+    }
   }
 
   /// Defined out-of-line in `rfl/parsing/schema/make.hpp` so non-schema
@@ -152,6 +169,21 @@ class NamedTupleParser {
       View* _view = nullptr);
 
  private:
+  template <class Owner>
+  static consteval std::size_t count_non_meta_skipped() noexcept {
+    if constexpr (std::is_void_v<Owner>) {
+      return size_;
+    } else {
+      return []<std::size_t... Is>(std::index_sequence<Is...>) consteval {
+        return (std::size_t{0} + ... +
+                (wire::meta_skip_write_at<Owner, NamedTupleType, Is,
+                                          ProcessorsType>()
+                     ? std::size_t{0}
+                     : std::size_t{1}));
+      }(std::make_index_sequence<size_>{});
+    }
+  }
+
   struct ParserWriterSink {
     const W& writer;
 

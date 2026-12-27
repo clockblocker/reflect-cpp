@@ -417,6 +417,7 @@ struct OrderedRecordReader<::rfl::json::Reader, W, Elem, ProcessorsType> {
       return false;
     } else {
       return aggregate_has_no_own_user_ctor_or_dtor<Elem>() &&
+             !internal::metadata_owner_needs_meta_flags_v<Elem> &&
              !wire::detail::wire_owner_has_flatten<Elem>();
     }
 #endif

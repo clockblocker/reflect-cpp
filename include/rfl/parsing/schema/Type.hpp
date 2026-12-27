@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../../Generic.hpp"
@@ -18,6 +19,8 @@
 namespace rfl::parsing::schema {
 
 struct RFL_API Type {
+  struct Any {};
+
   struct Boolean {};
 
   struct Bytestring {};
@@ -58,7 +61,10 @@ struct RFL_API Type {
 
   struct Deprecated {
     std::string deprecation_message_;
-    std::string description_;
+    /// Empty optional means no description was provided (e.g. out-of-band
+    /// `rfl::FieldMeta` with only `deprecation_message`), whereas an engaged
+    /// empty string preserves existing `rfl::Deprecated<"msg", "", T>` output.
+    std::optional<std::string> description_;
     Ref<Type> type_;
   };
 
@@ -130,7 +136,7 @@ struct RFL_API Type {
   };
 
   using VariantType =
-      rfl::Variant<Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
+      rfl::Variant<Any, Boolean, Bytestring, Vectorstring, Int32, Int64, UInt32,
                    UInt64, Integer, BoundedInteger, Float, Double, String, Null,
                    AnyOf, DefaultVal, Deprecated, Description, DescribedLiteral,
                    FixedSizeTypedArray, Literal, Object, Optional, Reference,
@@ -156,8 +162,9 @@ struct RFL_API Type {
   Type(VariantType&& _variant) noexcept;
 
   /// Out-of-line per-alternative constructors so callers constructing
-  /// `Type{Type::Foo{...}}` do not instantiate `VariantType` constructors or
-  /// `~VariantType()` inline in every `to_schema` translation unit.
+  /// `Type{Type::Foo{...}}` do not instantiate `Variant<25>` constructors or
+  /// `~Variant<25>()` inline in every `to_schema` translation unit.
+  Type(Any _v) noexcept;
   Type(Boolean _v) noexcept;
   Type(Bytestring _v) noexcept;
   Type(Vectorstring _v) noexcept;
@@ -223,7 +230,19 @@ RFL_API Type wrap_description(Type _inner, std::string _description);
 
 /// Wraps `_inner` in a `Type::Deprecated` node.
 RFL_API Type wrap_deprecated(Type _inner, std::string _deprecation_message,
+                             std::optional<std::string> _description);
+
+/// Wraps `_inner` in a `Type::Deprecated` node with an explicit description.
+RFL_API Type wrap_deprecated(Type _inner, std::string _deprecation_message,
                              std::string _description);
+
+/// Wraps `_inner` in a `Type::DefaultVal` node with an optional default value.
+RFL_API Type wrap_default_val(Type _inner,
+                              std::optional<Generic> _default_value);
+
+/// Applies out-of-band description / deprecation prose to a field schema node.
+RFL_API void apply_field_doc(Type* _schema, std::string_view _description,
+                             std::string_view _deprecation_message);
 
 }  // namespace rfl::parsing::schema
 

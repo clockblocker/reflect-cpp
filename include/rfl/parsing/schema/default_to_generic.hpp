@@ -617,7 +617,7 @@ struct GenericEmitter {
                     internal::underlying_enums_v<ProcessorsType>) {
         return convert(static_cast<std::underlying_type_t<U>>(_val));
       } else {
-        return Generic(rfl::enum_to_string<U>(_val));
+        return Generic(rfl::enum_to_string<U, ProcessorsType>(_val));
       }
 
     } else if constexpr (is_wstring_v<U>) {

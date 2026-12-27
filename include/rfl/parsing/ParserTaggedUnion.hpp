@@ -13,6 +13,7 @@
 #include "../Result.hpp"
 #include "../TaggedUnion.hpp"
 #include "../always_false.hpp"
+#include "../internal/default_tag.hpp"
 #include "../internal/exceptions.hpp"
 #include "../internal/no_field_names_v.hpp"
 #include "../internal/to_ptr_named_tuple.hpp"
@@ -116,6 +117,7 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
  private:
   struct DiscriminatorView {
     std::string_view value;
+    bool defaulted = false;
   };
 
   static constexpr bool kSupportsCursorScan =
@@ -137,7 +139,7 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
                   }) {
       std::string_view sv;
       if (_field.try_clean_string_view(sv)) [[likely]] {
-        return std::forward<Fn>(_fn)(DiscriminatorView{sv});
+        return std::forward<Fn>(_fn)(DiscriminatorView{sv, false});
       }
     }
     auto s = _r.template to_basic_type<std::string>(_field);
@@ -145,13 +147,14 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       return error(make_tagged_union_missing_discriminator_error(
           _discriminator.string_view(), no_field_names_));
     }
-    return std::forward<Fn>(_fn)(DiscriminatorView{*s});
+    return std::forward<Fn>(_fn)(DiscriminatorView{*s, false});
   }
 
   static ResultType read_from_array(const R& _r,
                                     const typename R::InputArrayType& _arr,
                                     const InputVarType& _var) {
-
+    static_assert(!internal::has_default_tag_v<ProcessorsType, _discriminator>,
+                  "rfl::DefaultTag cannot be used with rfl::NoFieldNames.");
     constexpr int disc_idx = []() consteval -> int {
       if constexpr (sizeof...(AlternativeTypes) > 0) {
         using FirstAlt =
@@ -177,10 +180,23 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
         });
   }
 
-  static ResultType handle_missing_discriminator(const R& /*_r*/,
-                                                 const InputVarType& /*_var*/) {
-    return error(make_tagged_union_missing_discriminator_error(
-        _discriminator.string_view(), false));
+  static ResultType handle_missing_discriminator(const R& _r,
+                                                 const InputVarType& _var) {
+    if constexpr (internal::has_default_tag_v<ProcessorsType, _discriminator>) {
+      static_assert(
+          internal::default_tag_count_v<ProcessorsType, _discriminator> <= 1,
+          "Multiple rfl::DefaultTag processors for the same discriminator "
+          "are not allowed.");
+      const DiscriminatorView disc{
+          .value = internal::default_tag_literal_v<ProcessorsType,
+                                                   _discriminator>
+                       .string_view(),
+          .defaulted = true};
+      return find_matching_alternative(_r, disc, _var);
+    } else {
+      return error(make_tagged_union_missing_discriminator_error(
+          _discriminator.string_view(), false));
+    }
   }
 
   static ResultType read_from_object(const R& _r, InputObjectType& _obj,
@@ -232,7 +248,19 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
     using PossibleTags = possible_tags_t<UnionType>;
     static_assert(!PossibleTags::has_duplicates(),
                   "Duplicate tags are not allowed inside tagged unions.");
-
+    if constexpr (internal::has_default_tag_v<ProcessorsType, _discriminator>) {
+      static_assert(!no_field_names_,
+                    "rfl::DefaultTag cannot be used with rfl::NoFieldNames.");
+      static_assert(
+          internal::default_tag_count_v<ProcessorsType, _discriminator> <= 1,
+          "Multiple rfl::DefaultTag processors for the same discriminator are "
+          "not allowed.");
+      static_assert(
+          PossibleTags::template contains<internal::default_tag_literal_v<
+              ProcessorsType, _discriminator>>(),
+          "rfl::DefaultTag default value must match one of the TaggedUnion "
+          "alternatives' tags.");
+    }
     if constexpr (sizeof...(AlternativeTypes) > 0) {
       const std::size_t alt_idx = TagInfo::find_alternative(_disc.value);
       if (alt_idx < sizeof...(AlternativeTypes)) [[likely]] {
@@ -265,8 +293,25 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
     using T = tagged_union_wrapper_no_ptr_t<decltype(
         wrap_if_necessary<AlternativeType>(std::declval<AlternativeType>()))>;
 
-    auto parsed =
-        guarded_parser_read<Parser<R, W, T, ProcessorsType>>(_r, _var);
+    auto parsed = [&]() -> Result<T> {
+      if constexpr (!no_field_names_ &&
+                    internal::has_default_tag_v<ProcessorsType,
+                                                _discriminator>) {
+        constexpr auto kDefTag =
+            internal::default_tag_literal_v<ProcessorsType, _discriminator>;
+        using AltTag =
+            std::remove_cvref_t<internal::tag_t<_discriminator, AlternativeType>>;
+        if constexpr (AltTag::template contains<kDefTag>()) {
+          if (_disc.defaulted) {
+            using DefaultedProcs =
+                internal::add_defaulted_tag_field_t<ProcessorsType, T,
+                                                    _discriminator, kDefTag>;
+            return guarded_parser_read<Parser<R, W, T, DefaultedProcs>>(_r, _var);
+          }
+        }
+      }
+      return guarded_parser_read<Parser<R, W, T, ProcessorsType>>(_r, _var);
+    }();
     if (!parsed) {
       return error(embellish_error(std::move(parsed).error()));
     }
@@ -345,8 +390,17 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
       auto processed = ProcessorsType::template process<TargetWrapper>(
           internal::to_ptr_named_tuple(wrapped));
       using ProcessedType = std::remove_cvref_t<decltype(processed)>;
-      Parser<R, W, ProcessedType, ProcessorsType>::write(_w, processed,
-                                                         _parent);
+      using NTP = Parser<R, W, ProcessedType, ProcessorsType>;
+      if constexpr (internal::metadata_has_field_skip_write_v<
+                        internal::effective_meta_target_t<TargetWrapper>> &&
+                    requires {
+                      NTP::template write_for_owner<TargetWrapper>(
+                          _w, processed, _parent);
+                    }) {
+        NTP::template write_for_owner<TargetWrapper>(_w, processed, _parent);
+      } else {
+        NTP::write(_w, processed, _parent);
+      }
     }
   }
 

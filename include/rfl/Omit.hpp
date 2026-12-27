@@ -19,7 +19,7 @@ namespace rfl {
 /// - Fails with a clear `static_assert` if any name in `_names...` does not
 ///   exist on `T`.
 /// - Fails with a clear `static_assert` if `_names...` contains duplicates.
-/// - Honors `rfl::Rename` wire renames.
+/// - Honors `rfl::Rename` and `rfl::Metadata<T>` wire renames.
 template <class T, internal::StringLiteral... _names>
 using Omit =
     typename internal::dto_omit_impl<internal::dto_named_tuple_t<T>,

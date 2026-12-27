@@ -218,13 +218,16 @@ Result<T> cmp_validate(T& _value, const char* _prefix) noexcept {
 }
 
 template <class T, auto _threshold>
-rfl::Variant<double, int> to_schema_bound_value() noexcept {
+parsing::schema::ValidationType::BoundValue to_schema_bound_value() noexcept {
+  using BoundValue = parsing::schema::ValidationType::BoundValue;
   using ThresholdT = std::remove_cvref_t<decltype(_threshold)>;
   if constexpr (std::is_floating_point_v<T> ||
                 std::is_floating_point_v<ThresholdT>) {
-    return rfl::Variant<double, int>(static_cast<double>(_threshold));
+    return BoundValue(static_cast<double>(_threshold));
+  } else if constexpr (std::is_unsigned_v<ThresholdT>) {
+    return BoundValue(static_cast<std::uint64_t>(_threshold));
   } else {
-    return rfl::Variant<double, int>(static_cast<int>(_threshold));
+    return BoundValue(static_cast<std::int64_t>(_threshold));
   }
 }
 

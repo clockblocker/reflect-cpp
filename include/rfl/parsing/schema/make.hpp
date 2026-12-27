@@ -30,6 +30,54 @@ schema::Type Parser<R, W, T, ProcessorsType>::to_schema(
       template build<T>(_definitions);
 }
 
+template <class R, class W, class... FieldTypes, class ProcessorsType>
+  requires AreReaderAndWriter<R, W, NamedTuple<FieldTypes...>>
+schema::Type Parser<R, W, internal::ReadonlyNamedTuple<FieldTypes...>,
+                    ProcessorsType>::to_schema(
+    std::map<std::string, schema::Type>* _definitions) {
+  constexpr schema::Policy pol =
+      schema::detail::policy_for_codec<R, W, ProcessorsType>();
+  if constexpr (schema::detail::LegacyParserHook<R, W>::template is_custom<
+                    NT, ProcessorsType>()) {
+    if constexpr (internal::has_schema_name_v<RoType>) {
+      const auto name = internal::get_schema_name<RoType>();
+      if (!name.empty()) {
+        const auto& key = definition_key<RoType, ProcessorsType>(name);
+        if (_definitions->find(key) == _definitions->end()) {
+          (*_definitions)[key] = schema::Type{schema::Type::Integer{}};
+          (*_definitions)[key] = InnerParser::to_schema(_definitions);
+        }
+        return schema::Type{schema::Type::Reference{name}};
+      }
+    }
+    if constexpr (internal::has_schema_name_v<NT>) {
+      const auto name = internal::get_schema_name<NT>();
+      if (!name.empty()) {
+        const auto& key = definition_key<NT, ProcessorsType>(name);
+        if (_definitions->find(key) == _definitions->end()) {
+          (*_definitions)[key] = schema::Type{schema::Type::Integer{}};
+          (*_definitions)[key] = InnerParser::to_schema(_definitions);
+        }
+        return schema::Type{schema::Type::Reference{name}};
+      }
+    }
+    return InnerParser::to_schema(_definitions);
+  } else {
+    return rfl::schema::detail::SchemaBuilder<
+        pol, ProcessorsType, schema::detail::LegacyParserHook<R, W>>::
+        template build<RoType>(_definitions);
+  }
+}
+
+template <class R, class W, class... FieldTypes, class ProcessorsType>
+  requires AreReaderAndWriter<R, W,
+                              const internal::ReadonlyNamedTuple<FieldTypes...>>
+schema::Type Parser<R, W, const internal::ReadonlyNamedTuple<FieldTypes...>,
+                    ProcessorsType>::to_schema(
+    std::map<std::string, schema::Type>* _definitions) {
+  return Base::to_schema(_definitions);
+}
+
 template <class R, class W, bool _ignore_empty_containers, bool _all_required,
           bool _no_field_names, class ProcessorsType, class... FieldTypes>
   requires AreReaderAndWriter<R, W, NamedTuple<FieldTypes...>>
@@ -148,6 +196,7 @@ Definition make() {
       rfl::schema::detail::SchemaBuilder<pol, ProcessorsType,
                                          detail::LegacyParserHook<R, W>>::
           template build<T>(&definitions);
+  finalize_definition_names(definitions);
   return Definition{.root_ = std::move(root),
                     .definitions_ = std::move(definitions)};
 }

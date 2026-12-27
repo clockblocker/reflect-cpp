@@ -24,6 +24,7 @@
 #include "../internal/is_basic_type.hpp"
 #include "../internal/is_literal.hpp"
 #include "../internal/is_validator.hpp"
+#include "../internal/metadata_fwd.hpp"
 #include "../internal/no_duplicate_keys_v.hpp"
 #include "../internal/ptr_cast.hpp"
 #include "../internal/ptr_named_tuple_t.hpp"
@@ -648,8 +649,21 @@ struct Parser {
                     "rfl::Reflector<std::byte>.");
 
     } else if constexpr (internal::HasReadonlyNamedTuple<T>) {
-      Parser<R, W, internal::readonly_named_tuple_t<T>, ProcessorsType>::write(
-          _w, _var.named_tuple(), _parent);
+      using NT = internal::readonly_named_tuple_t<T>;
+      using NTP = Parser<R, W, NT, ProcessorsType>;
+      using EffMeta = internal::effective_meta_target_t<T>;
+      if constexpr (internal::metadata_needs_wire_processing_v<EffMeta>) {
+        (void)wire::meta_any_skip_write_v<T, NT, ProcessorsType>;
+      }
+      if constexpr (internal::metadata_has_field_skip_write_v<EffMeta> &&
+                    requires {
+                      NTP::template write_for_owner<T>(_w, _var.named_tuple(),
+                                                       _parent);
+                    }) {
+        NTP::template write_for_owner<T>(_w, _var.named_tuple(), _parent);
+      } else {
+        NTP::write(_w, _var.named_tuple(), _parent);
+      }
 
     } else {
       const auto ptr_named_tuple = ProcessorsType::template process<T>(
@@ -670,9 +684,25 @@ struct Parser {
       constexpr bool kNonNullOuterPtrs =
           is_builtin_nt && ProcessorsType::preserves_bindings &&
           ProcessorsType::added_prefix_fields == 0U;
-      if constexpr (kNonNullOuterPtrs &&
-                    requires {
-                      NTP::template write_for_owner<void, true>(
+      if constexpr (internal::metadata_has_field_skip_write_v<
+                        internal::effective_meta_target_t<T>>) {
+        if constexpr (kNonNullOuterPtrs &&
+                      requires {
+                        NTP::template write_for_owner<T, true>(
+                            _w, ptr_named_tuple, _parent);
+                      }) {
+          NTP::template write_for_owner<T, true>(_w, ptr_named_tuple, _parent);
+        } else if constexpr (requires {
+                               NTP::template write_for_owner<T>(
+                                   _w, ptr_named_tuple, _parent);
+                             }) {
+          NTP::template write_for_owner<T>(_w, ptr_named_tuple, _parent);
+        } else {
+          NTP::write(_w, ptr_named_tuple, _parent);
+        }
+      } else if constexpr (kNonNullOuterPtrs &&
+                           requires {
+                             NTP::template write_for_owner<void, true>(
                                  _w, ptr_named_tuple, _parent);
                            }) {
         NTP::template write_for_owner<void, true>(_w, ptr_named_tuple, _parent);
@@ -977,7 +1007,9 @@ struct Parser {
                   if constexpr (internal::is_extra_fields_v<Elem> &&
                                 !wire::Rules<Elem, ProcessorsType>::skip_read &&
                                 !wire::skip_input_at<T, ViewType, K,
-                                                     ProcessorsType>()) {
+                                                     ProcessorsType>() &&
+                                !wire::meta_skip_read_at<T, ViewType, K,
+                                                         ProcessorsType>()) {
                     FieldStorage<R, W, ProcessorsType, Elem,
                                  Storage::raw>::initialize(dst_mut);
                     set[K] = true;
@@ -1075,10 +1107,13 @@ struct Parser {
   /// own, the exception reads as if the input was wrong, so we name the struct
   /// and explain why it was default-constructed.
   static Error default_construction_error(const char* _what) {
+    using MetaTarget = internal::effective_meta_target_t<T>;
     constexpr auto reason =
         internal::has_default_val_v<T>
             ? DefaultConstructReason::default_val
-            : (internal::default_if_missing_v<ProcessorsType>
+            : ((internal::default_if_missing_v<ProcessorsType> ||
+                internal::effective_struct_default_if_missing_v<T> ||
+                internal::metadata_has_field_defaults_v<MetaTarget>)
                    ? DefaultConstructReason::default_if_missing
                    : DefaultConstructReason::skip_input);
     return make_default_construction_error(type_name_t<T>::name_view(), reason,

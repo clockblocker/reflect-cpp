@@ -1,6 +1,7 @@
 #ifndef RFL_SCHEMA_MAKE_HPP_
 #define RFL_SCHEMA_MAKE_HPP_
 
+#include <array>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
@@ -8,23 +9,30 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "../Generic.hpp"
+#include "../Metadata.hpp"
 #include "../NamedTuple.hpp"
 #include "../Processors.hpp"
 #include "../Ref.hpp"
+#include "../SchemaName.hpp"
 #include "../SchemaOverride.hpp"
 #include "../TaggedUnion.hpp"
 #include "../Variant.hpp"
 #include "../always_false.hpp"
 #include "../config.hpp"
+#include "../enums.hpp"
 #include "../internal/add_tags_to_variants_v.hpp"
 #include "../internal/all_fields.hpp"
+#include "../internal/default_tag.hpp"
+#include "../internal/doc_hooks_fwd.hpp"
 #include "../internal/durations_as_count_v.hpp"
 #include "../internal/enums/is_scoped_enum.hpp"
 #include "../internal/has_default_val_v.hpp"
@@ -45,6 +53,7 @@
 #include "../internal/no_field_names_v.hpp"
 #include "../internal/no_optionals_v.hpp"
 #include "../internal/nth_element_t.hpp"
+#include "../internal/ptr_named_tuple_t.hpp"
 #include "../internal/tag_t.hpp"
 #include "../internal/to_ptr_named_tuple.hpp"
 #include "../internal/to_std_array.hpp"
@@ -63,6 +72,7 @@
 #include "../parsing/schema/Policy.hpp"
 #include "../parsing/schema/Type.hpp"
 #include "../parsing/schema/ValidationType.hpp"
+#include "../parsing/schema/ValidatorSchemaType.hpp"
 #include "../parsing/schema/default_to_generic.hpp"
 #include "../parsing/ParserExpected.hpp"
 #include "../parsing/ParserResult.hpp"
@@ -73,6 +83,153 @@
 namespace rfl::schema {
 
 namespace detail {
+
+/// Scoped schema-only marker processor injected by `build_tagged_union` on
+/// non-selected alternatives when `rfl::DefaultTag` is active and the
+/// alternative's discriminator would otherwise become optional (e.g. under
+/// `rfl::DefaultIfMissing` or `WireMetadata` defaulting, SIMP-269). Stripped
+/// on field descent so nested/standalone occurrences retain normal rules.
+template <class TargetOwner, internal::StringLiteral _field_name>
+struct RequiredTagField {
+  static constexpr bool is_marker_processor = true;
+  static constexpr bool preserves_bindings = true;
+  template <class, class NT>
+  static auto process(NT&& _nt) {
+    return std::forward<NT>(_nt);
+  }
+};
+
+template <class T, class Owner, internal::StringLiteral _field_name>
+struct required_tag_field_lookup : std::false_type {};
+
+template <class TargetOwner, internal::StringLiteral _field_name>
+struct required_tag_field_lookup<RequiredTagField<TargetOwner, _field_name>,
+                                 TargetOwner, _field_name> : std::true_type {};
+
+template <class Head, class... Tail, class Owner,
+          internal::StringLiteral _field_name>
+struct required_tag_field_lookup<Processors<Head, Tail...>, Owner, _field_name>
+    : std::bool_constant<
+          required_tag_field_lookup<std::remove_cvref_t<Head>, Owner,
+                                    _field_name>::value ||
+          required_tag_field_lookup<Processors<Tail...>, Owner,
+                                    _field_name>::value> {};
+
+template <class ProcessorsType, class Owner,
+          internal::StringLiteral _field_name>
+inline constexpr bool is_required_tag_field_v =
+    required_tag_field_lookup<std::remove_cvref_t<ProcessorsType>,
+                              std::remove_cvref_t<Owner>, _field_name>::value;
+
+template <class T, class Owner>
+struct required_tag_disc_lookup {
+  static constexpr bool found = false;
+  static constexpr std::string_view value{};
+};
+
+template <class TargetOwner, internal::StringLiteral _field_name>
+struct required_tag_disc_lookup<RequiredTagField<TargetOwner, _field_name>,
+                                TargetOwner> {
+  static constexpr bool found = true;
+  static constexpr std::string_view value = _field_name.string_view();
+};
+
+template <class Head, class... Tail, class Owner>
+struct required_tag_disc_lookup<Processors<Head, Tail...>, Owner> {
+  using HeadL = required_tag_disc_lookup<std::remove_cvref_t<Head>, Owner>;
+  using TailL = required_tag_disc_lookup<Processors<Tail...>, Owner>;
+  static constexpr bool found = HeadL::found || TailL::found;
+  static constexpr std::string_view value =
+      HeadL::found ? HeadL::value : TailL::value;
+};
+
+template <class ProcessorsType, class Owner>
+inline constexpr bool has_required_tag_for_owner_v =
+    required_tag_disc_lookup<std::remove_cvref_t<ProcessorsType>,
+                             std::remove_cvref_t<Owner>>::found;
+
+template <class ProcessorsType, class Owner>
+inline constexpr std::string_view required_tag_discriminator_v =
+    required_tag_disc_lookup<std::remove_cvref_t<ProcessorsType>,
+                             std::remove_cvref_t<Owner>>::value;
+
+template <class T>
+struct has_any_required_tag_field : std::false_type {};
+
+template <class TargetOwner, internal::StringLiteral _field_name>
+struct has_any_required_tag_field<RequiredTagField<TargetOwner, _field_name>>
+    : std::true_type {};
+
+template <class... Ps>
+struct has_any_required_tag_field<Processors<Ps...>>
+    : std::bool_constant<
+          (has_any_required_tag_field<std::remove_cvref_t<Ps>>::value || ...)> {
+};
+
+template <class T>
+inline constexpr bool has_any_required_tag_field_v =
+    has_any_required_tag_field<std::remove_cvref_t<T>>::value;
+
+template <class ProcessorsType, class TargetOwner,
+          internal::StringLiteral _field_name>
+struct add_required_tag_field {
+  using type =
+      Processors<ProcessorsType,
+                 RequiredTagField<std::remove_cvref_t<TargetOwner>,
+                                  _field_name>>;
+};
+
+template <class... Ps, class TargetOwner, internal::StringLiteral _field_name>
+struct add_required_tag_field<Processors<Ps...>, TargetOwner, _field_name> {
+  using type =
+      Processors<Ps...,
+                 RequiredTagField<std::remove_cvref_t<TargetOwner>,
+                                  _field_name>>;
+};
+
+template <class ProcessorsType, class TargetOwner,
+          internal::StringLiteral _field_name>
+using add_required_tag_field_t = typename add_required_tag_field<
+    std::remove_cvref_t<ProcessorsType>, std::remove_cvref_t<TargetOwner>,
+    _field_name>::type;
+
+template <class ProcessorsType,
+          bool HasAny = has_any_required_tag_field_v<ProcessorsType>>
+struct strip_required_tag_fields {
+  using type = std::remove_cvref_t<ProcessorsType>;
+};
+
+template <class Acc, class... Remaining>
+struct strip_required_tag_fields_impl {
+  using type = Acc;
+};
+
+template <class... Kept, class Head, class... Tail>
+struct strip_required_tag_fields_impl<Processors<Kept...>, Head, Tail...> {
+  using CleanHead = std::remove_cvref_t<Head>;
+  using next = std::conditional_t<
+      has_any_required_tag_field_v<CleanHead>,
+      std::conditional_t<
+          requires {
+            typename strip_required_tag_fields<CleanHead>::nested_tag;
+          },
+          Processors<Kept...,
+                     typename strip_required_tag_fields<CleanHead>::type>,
+          Processors<Kept...>>,
+      Processors<Kept..., Head>>;
+  using type = typename strip_required_tag_fields_impl<next, Tail...>::type;
+};
+
+template <class... Ps>
+struct strip_required_tag_fields<Processors<Ps...>, true> {
+  using nested_tag = void;
+  using type =
+      typename strip_required_tag_fields_impl<Processors<>, Ps...>::type;
+};
+
+template <class ProcessorsType>
+using strip_schema_tag_fields_t = typename strip_required_tag_fields<
+    internal::strip_defaulted_tag_fields_t<ProcessorsType>>::type;
 
 struct NoLegacyHook {
   template <class U, class ProcessorsType>
@@ -162,6 +319,8 @@ template <parsing::schema::Policy Pol, class ProcessorsType,
 struct SchemaBuilder {
   using Type = parsing::schema::Type;
   using ValidationType = parsing::schema::ValidationType;
+  using DocHooks = internal::DocSchemaHooks<
+      internal::explicit_doc_policy_t<ProcessorsType>>;
 
   template <class T>
   static Type build(std::map<std::string, Type>* _definitions) {
@@ -178,7 +337,7 @@ struct SchemaBuilder {
       return Hook::template to_schema<U, ProcessorsType>(_definitions);
 
     } else if constexpr (internal::is_named_tuple<U>::value) {
-      return build_named_tuple<U, void, U>(_definitions, nullptr);
+      return build_standalone_named_tuple<U>(_definitions);
 
     } else if constexpr (internal::is_bitset_v<U>) {
       return build_bitset<U>(_definitions);
@@ -332,6 +491,24 @@ struct SchemaBuilder {
                     internal::has_write_reflector<U>) {
         return make_reference<U>(_definitions);
       } else {
+        if constexpr (internal::has_schema_name_v<U>) {
+          const auto name = internal::get_schema_name<U>();
+          if (!name.empty()) {
+            const auto& key = parsing::definition_key<U, ProcessorsType>(name);
+            if (_definitions->find(key) == _definitions->end()) {
+              auto s = build_enum<U>();
+              if constexpr (DocHooks::template kHasStructDoc<U>) {
+                auto desc = DocHooks::template struct_doc<U>();
+                if (!desc.empty()) {
+                  s = parsing::schema::wrap_description(std::move(s),
+                                                        std::move(desc));
+                }
+              }
+              (*_definitions)[key] = std::move(s);
+            }
+            return Type{Type::Reference{name}};
+          }
+        }
         return build_enum<U>();
       }
 
@@ -367,7 +544,8 @@ struct SchemaBuilder {
                          !internal::has_write_reflector<U>) {
       return parsing::schema::wrap_deprecated(
           build<typename U::Type>(_definitions),
-          typename U::DeprecationMessage().str(), typename U::Content().str());
+          typename U::DeprecationMessage().str(),
+          std::optional<std::string>(typename U::Content().str()));
 
     } else if constexpr (internal::is_value_wrapper_v<U> &&
                          !internal::has_read_reflector<U> &&
@@ -387,11 +565,7 @@ struct SchemaBuilder {
       return Type{Type::Literal{.values_ = std::move(values)}};
 
     } else if constexpr (internal::is_validator<U>::value) {
-      using ReflectionType = std::remove_cvref_t<typename U::ReflectionType>;
-      using ValType = std::remove_cvref_t<typename U::ValidationType>;
-      return Type{Type::Validated{
-          .type_ = Ref<Type>::make(build<ReflectionType>(_definitions)),
-          .validation_ = ValType::template to_schema<ReflectionType>()}};
+      return build_validated<U>(_definitions);
 
     } else if constexpr (std::is_same_v<U, Generic>) {
       static_assert(Pol.allow_generic,
@@ -426,6 +600,312 @@ struct SchemaBuilder {
   }
 
  private:
+  template <class U>
+  static Type build_validated(std::map<std::string, Type>* _definitions) {
+    using ReflectionType = std::remove_cvref_t<typename U::ReflectionType>;
+    using ValType = std::remove_cvref_t<typename U::ValidationType>;
+    using HookTraits =
+        parsing::schema::detail::ValidatorSchemaTypeTraits<ValType,
+                                                           ReflectionType>;
+    static_assert(
+        HookTraits::count <= 1,
+        "At most one validator in rfl::AllOf / rfl::Validator may define "
+        "to_schema_type().");
+    auto base_type = [&]() -> Type {
+      if constexpr (HookTraits::count == 1) {
+        return HookTraits::invoke(_definitions);
+      } else {
+        return build<ReflectionType>(_definitions);
+      }
+    }();
+    return Type{Type::Validated{
+        .type_ = Ref<Type>::make(std::move(base_type)),
+        .validation_ = ValType::template to_schema<ReflectionType>()}};
+  }
+
+  struct FieldSchemaDecision {
+    bool has_any_skip = false;
+    bool emit_field = false;
+    bool emit_extra = false;
+    bool positional_null = false;
+    bool emit_meta_default = false;
+    bool is_required = false;
+
+    constexpr bool same_emitted_schema(
+        const FieldSchemaDecision& o) const noexcept {
+      return emit_field == o.emit_field && emit_extra == o.emit_extra &&
+             positional_null == o.positional_null &&
+             emit_meta_default == o.emit_meta_default &&
+             is_required == o.is_required;
+    }
+  };
+
+  template <class Owner, bool HasView, class NamedTupleType, std::size_t I,
+            class TagOwner, class... FieldTypes>
+  static consteval FieldSchemaDecision resolve_field_schema_decision() noexcept {
+    constexpr bool no_field_names =
+        !Pol.force_field_names && internal::no_field_names_v<ProcessorsType>;
+    constexpr bool all_required =
+        Pol.all_required || internal::no_optionals_v<ProcessorsType>;
+    using F = internal::nth_element_t<I, FieldTypes...>;
+    using U = std::remove_cvref_t<typename F::Type>;
+    using Rules = wire::Rules<U, ProcessorsType, all_required,
+                              Pol.ignore_empty_containers>;
+    constexpr bool meta_default =
+        !std::is_void_v<Owner> &&
+        wire::meta_default_at<Owner, NamedTupleType, I, ProcessorsType>();
+    constexpr bool meta_skip_read =
+        !std::is_void_v<Owner> &&
+        wire::meta_skip_read_at<Owner, NamedTupleType, I, ProcessorsType>();
+    constexpr bool meta_skip_write =
+        !std::is_void_v<Owner> &&
+        wire::meta_skip_write_at<Owner, NamedTupleType, I, ProcessorsType>();
+    constexpr bool defaulted_tag =
+        !std::is_void_v<TagOwner> &&
+        internal::is_defaulted_tag_field_v<ProcessorsType, TagOwner, F::name_>;
+    constexpr bool required_tag =
+        !std::is_void_v<TagOwner> &&
+        is_required_tag_field_v<ProcessorsType, TagOwner, F::name_>;
+    constexpr bool eff_skip_read =
+        Rules::skip_read || meta_skip_read ||
+        (!std::is_void_v<Owner> &&
+         wire::skip_input_at<Owner, NamedTupleType, I, ProcessorsType>());
+    constexpr bool eff_skip_write = Rules::skip_write || meta_skip_write;
+    constexpr bool omit =
+        should_omit_field<Pol, eff_skip_read, eff_skip_write>();
+    constexpr bool emit_field = !Rules::extra && (!omit || no_field_names);
+    constexpr bool emit_extra = Rules::extra && !no_field_names && !omit;
+    constexpr bool positional_null =
+        emit_field && no_field_names &&
+        Pol.direction == parsing::schema::DirectionMode::output &&
+        eff_skip_write;
+    using ChildProcs = strip_schema_tag_fields_t<ProcessorsType>;
+    bool emit_meta_default = false;
+    if constexpr (emit_field && !positional_null && Pol.emit_defaults &&
+                  (meta_default || meta_skip_read) && !required_tag &&
+                  !internal::is_default_val_v<U>) {
+      if constexpr (HasView) {
+        emit_meta_default = parsing::schema::detail::can_emit_default_node<
+            U, ChildProcs, Hook>();
+      } else if constexpr (std::is_default_constructible_v<U> &&
+                           parsing::is_required<U, false>()) {
+        emit_meta_default = parsing::schema::detail::can_emit_default_node<
+            U, ChildProcs, Hook>();
+      }
+    }
+    constexpr bool is_required =
+        emit_field && !no_field_names &&
+        (Pol.direction == parsing::schema::DirectionMode::output
+             ? (!eff_skip_write && (all_required || !Rules::presence_optional))
+             : (required_tag
+                    ? !eff_skip_read
+                    : (Rules::required && !eff_skip_read && !meta_default &&
+                       !defaulted_tag)));
+    return FieldSchemaDecision{
+        .has_any_skip = eff_skip_read || eff_skip_write,
+        .emit_field = emit_field,
+        .emit_extra = emit_extra,
+        .positional_null = positional_null,
+        .emit_meta_default = emit_meta_default,
+        .is_required = is_required,
+    };
+  }
+
+  template <class Owner>
+  static std::string append_tag_suffix(std::string _name) {
+    if constexpr (internal::has_defaulted_tag_for_owner_v<ProcessorsType,
+                                                          Owner>) {
+      _name += "__default_tag_";
+      parsing::append_encoded_discriminator(
+          _name,
+          internal::defaulted_tag_discriminator_v<ProcessorsType, Owner>);
+    } else if constexpr (has_required_tag_for_owner_v<ProcessorsType, Owner>) {
+      _name += "__required_tag_";
+      parsing::append_encoded_discriminator(
+          _name, required_tag_discriminator_v<ProcessorsType, Owner>);
+    }
+    return _name;
+  }
+
+  template <class Owner, class NT, internal::StringLiteral Disc>
+  static consteval bool nt_has_optional_tag_field() noexcept {
+    return []<class... FieldTypes>(
+               std::type_identity<NamedTuple<FieldTypes...>>) consteval {
+      return []<std::size_t... Is>(std::index_sequence<Is...>) consteval {
+        auto check_one = []<std::size_t I>() consteval -> bool {
+          using F = internal::nth_element_t<I, FieldTypes...>;
+          if constexpr (F::name_ == Disc) {
+            constexpr auto dec = resolve_field_schema_decision<
+                Owner, false, NT, I, Owner, FieldTypes...>();
+            return dec.emit_field && !dec.is_required;
+          } else {
+            return false;
+          }
+        };
+        return (false || ... || check_one.template operator()<Is>());
+      }(std::make_index_sequence<sizeof...(FieldTypes)>{});
+    }(std::type_identity<NT>{});
+  }
+
+  template <class Wrapped, internal::StringLiteral Disc>
+  static consteval bool tag_field_needs_required_override() noexcept {
+    if constexpr (SchemaOverride<Wrapped>::enabled) {
+      return false;
+    } else if constexpr (internal::is_named_tuple<Wrapped>::value) {
+      return nt_has_optional_tag_field<Wrapped, Wrapped, Disc>();
+    } else if constexpr (internal::HasReadonlyNamedTuple<Wrapped> &&
+                         !internal::has_read_reflector<Wrapped> &&
+                         !internal::has_write_reflector<Wrapped> &&
+                         !internal::has_reflection_type_v<Wrapped>) {
+      using NT = internal::readonly_named_tuple_t<Wrapped>;
+      return nt_has_optional_tag_field<Wrapped, NT, Disc>();
+    } else if constexpr (std::is_class_v<Wrapped> &&
+                         std::is_aggregate_v<Wrapped> &&
+                         !internal::has_read_reflector<Wrapped> &&
+                         !internal::has_write_reflector<Wrapped> &&
+                         !internal::has_reflection_type_v<Wrapped>) {
+      using Rec = wire_record_t<Wrapped, ProcessorsType>;
+      return nt_has_optional_tag_field<Wrapped, typename Rec::NamedTupleType,
+                                       Disc>();
+    } else {
+      return internal::default_if_missing_v<ProcessorsType>;
+    }
+  }
+
+  template <class NT>
+  static Type build_standalone_named_tuple(
+      std::map<std::string, Type>* _definitions) {
+    const auto build_inline = [&]() {
+      DocHooks::template assert_valid_docs<NT>();
+      const auto doc_lookup = DocHooks::template make_lookup<NT>();
+      // Pass Owner = NT to match NamedTupleParser::read/write, wire::Record<NT>,
+      // and for_each_field<NT> (SIMP-138).
+      auto s = build_named_tuple<NT, void, void, 0, NT>(
+          _definitions, nullptr, doc_lookup, {});
+      if constexpr (DocHooks::template kHasStructDoc<NT>) {
+        auto desc = DocHooks::template struct_doc<NT>();
+        if (!desc.empty()) {
+          s = parsing::schema::wrap_description(std::move(s), std::move(desc));
+        }
+      }
+      return s;
+    };
+    if constexpr (internal::has_schema_name_v<NT>) {
+      const auto base_name = internal::get_schema_name<NT>();
+      if (!base_name.empty()) {
+        const auto name = append_tag_suffix<NT>(base_name);
+        const auto& key = parsing::definition_key<NT, ProcessorsType>(name);
+        if (_definitions->find(key) == _definitions->end()) {
+          (*_definitions)[key] = Type{Type::Integer{}};
+          (*_definitions)[key] = build_inline();
+        }
+        return Type{Type::Reference{name}};
+      }
+    }
+    return build_inline();
+  }
+
+  template <class RoType, class NT>
+  static consteval bool readonly_diverges_from_bare_nt() noexcept {
+    // Evaluate both bare NT and RoType in the CURRENT SchemaBuilder under
+    // TagOwner = RoType so shared suffixed definitions (TaggedUnion<NT> +
+    // TaggedUnion<Readonly<NT>>) compare actual emitted decisions without
+    // losing active DefaultedTagField markers (SIMP-150).
+    return []<class... FieldTypes>(
+               std::type_identity<NamedTuple<FieldTypes...>>) consteval {
+      return []<std::size_t... Is>(std::index_sequence<Is...>) consteval {
+        return (false || ... ||
+                !resolve_field_schema_decision<NT, false, NT, Is, RoType,
+                                               FieldTypes...>()
+                     .same_emitted_schema(
+                         resolve_field_schema_decision<RoType, false, NT, Is,
+                                                       RoType,
+                                                       FieldTypes...>()));
+      }(std::make_index_sequence<sizeof...(FieldTypes)>{});
+    }(std::type_identity<NT>{});
+  }
+
+  template <class RoType>
+  static Type build_readonly_named_tuple(
+      std::map<std::string, Type>* _definitions) {
+    using NT = internal::readonly_named_tuple_t<RoType>;
+    constexpr bool kRoHasDirectDocs =
+        DocHooks::template kHasReadonlyDirectDocs<RoType>;
+    using DocOwner = std::conditional_t<kRoHasDirectDocs, RoType, NT>;
+    const auto build_inline = [&]() {
+      // Keep Owner = RoType regardless of DocPolicy so WireMetadata<Readonly>
+      // and wire::skip_input<View> traits remain invariant under NoDocs
+      // (SIMP-117(5) / SIMP-243).
+      DocHooks::template assert_valid_docs<DocOwner>();
+      const auto doc_lookup = DocHooks::template make_lookup<DocOwner>();
+      auto s = build_named_tuple<RoType, void, void, 0, NT>(
+          _definitions, nullptr, doc_lookup, {});
+      if constexpr (DocHooks::template kHasStructDoc<DocOwner>) {
+        auto desc = DocHooks::template struct_doc<DocOwner>();
+        if (!desc.empty()) {
+          s = parsing::schema::wrap_description(std::move(s), std::move(desc));
+        }
+      }
+      return s;
+    };
+    if constexpr (internal::has_schema_name_v<RoType>) {
+      const auto base_name = internal::get_schema_name<RoType>();
+      if (!base_name.empty()) {
+        const auto name = append_tag_suffix<RoType>(base_name);
+        const auto& key = parsing::definition_key<RoType, ProcessorsType>(name);
+        if (_definitions->find(key) == _definitions->end()) {
+          (*_definitions)[key] = Type{Type::Integer{}};
+          (*_definitions)[key] = build_inline();
+        }
+        return Type{Type::Reference{name}};
+      }
+    }
+    if constexpr (internal::is_schema_readonly_v<RoType> &&
+                  internal::has_schema_name_v<NT>) {
+      const auto base_name = internal::get_schema_name<NT>();
+      if (!base_name.empty()) {
+        const auto name = append_tag_suffix<RoType>(base_name);
+        // SIMP-127 / SIMP-135(5) / SIMP-136 / SIMP-140 / SIMP-150: Share NT's
+        // private definition key when bare NT and Readonly<NT> emit the exact
+        // same schema under the active Policy, Processors, and DocHooks. Split
+        // onto an explicit private key for RoType whenever direct Readonly
+        // docs, WireMetadata, or wire::skip_input<RoType> causes a
+        // policy-visible divergence.
+        constexpr bool kDiverges =
+            kRoHasDirectDocs || readonly_diverges_from_bare_nt<RoType, NT>();
+        std::string key;
+        if constexpr (!kDiverges) {
+          key = parsing::definition_key<NT, ProcessorsType>(name);
+        } else {
+          key = parsing::make_private_definition_key<RoType>(name);
+        }
+        if (_definitions->find(key) == _definitions->end()) {
+          (*_definitions)[key] = Type{Type::Integer{}};
+          (*_definitions)[key] = build_inline();
+        }
+        return Type{Type::Reference{name}};
+      }
+    }
+    if constexpr (internal::is_schema_readonly_v<RoType>) {
+      // Unnamed library `rfl::Readonly<T>` (`ReadonlyNamedTuple<...>`) stays
+      // inline like `rfl::NamedTuple`, matching `resolved_schema_name` == ""
+      // (SIMP-266 / Research P1-2).
+      return build_inline();
+    } else {
+      // SIMP-243: Unnamed custom structural views (including alias-free and
+      // self-recursive views) register a cycle-breaking placeholder in
+      // _definitions and emit a named $ref.
+      const auto base_name = parsing::make_type_name<RoType, ProcessorsType>();
+      const std::string name = append_tag_suffix<RoType>(base_name);
+      const auto& key = parsing::definition_key<RoType, ProcessorsType>(name);
+      if (_definitions->find(key) == _definitions->end()) {
+        (*_definitions)[key] = Type{Type::Integer{}};
+        (*_definitions)[key] = build_inline();
+      }
+      return Type{Type::Reference{name}};
+    }
+  }
+
   template <class U>
   static Type build_basic_type() {
     if constexpr (std::is_same_v<U, bool>) {
@@ -497,16 +977,37 @@ struct SchemaBuilder {
       return Type{Type::String{}};
     } else if constexpr (config::enum_descriptions<U>::has_descriptions) {
       auto described = Type::DescribedLiteral{};
-      described.values_.reserve(EnumInfo::size);
-      for (std::size_t i = 0; i < EnumInfo::size; ++i) {
-        const auto desc =
-            config::enum_descriptions<U>::get(EnumInfo::values[i]);
-        described.values_.push_back(
-            Type::DescribedLiteral::ValueWithDescription{
-                .value_ = std::string(EnumInfo::names[i]),
-                .description_ = std::string(desc)});
+      if constexpr (internal::has_custom_enum_names_v<U, ProcessorsType>) {
+        for (const auto& [wire_name, value] :
+             internal::get_cached_unique_enum_wire_names_with_transform<
+                 U, internal::enum_name_transform_v<ProcessorsType>>()) {
+          const auto desc = config::enum_descriptions<U>::get(value);
+          described.values_.push_back(
+              Type::DescribedLiteral::ValueWithDescription{
+                  .value_ = wire_name, .description_ = std::string(desc)});
+        }
+      } else {
+        described.values_.reserve(EnumInfo::size);
+        for (std::size_t i = 0; i < EnumInfo::size; ++i) {
+          const auto desc =
+              config::enum_descriptions<U>::get(EnumInfo::values[i]);
+          described.values_.push_back(
+              Type::DescribedLiteral::ValueWithDescription{
+                  .value_ = std::string(EnumInfo::names[i]),
+                  .description_ = std::string(desc)});
+        }
       }
       return Type{std::move(described)};
+    } else if constexpr (internal::has_custom_enum_names_v<U, ProcessorsType>) {
+      const auto& unique =
+          internal::get_cached_unique_enum_wire_names_with_transform<
+              U, internal::enum_name_transform_v<ProcessorsType>>();
+      std::vector<std::string> values;
+      values.reserve(unique.size());
+      for (const auto& [wire_name, _] : unique) {
+        values.push_back(wire_name);
+      }
+      return Type{Type::Literal{.values_ = std::move(values)}};
     } else {
       std::vector<std::string> values;
       values.reserve(EnumInfo::size);
@@ -536,9 +1037,9 @@ struct SchemaBuilder {
       std::vector<Type> types;
       types.reserve(sizeof...(AlternativeTypes));
       (types.emplace_back(
-           build_named_tuple<void, void,
+           build_named_tuple<void, void, void, 0,
                              NamedTuple<std::remove_cvref_t<AlternativeTypes>>>(
-               _definitions, nullptr)),
+               _definitions, nullptr, {}, {})),
        ...);
       return Type{Type::AnyOf{
           .types_ = std::move(types),
@@ -582,15 +1083,66 @@ struct SchemaBuilder {
     return [&]<internal::StringLiteral Disc, class... Alts>(
                std::type_identity<TaggedUnion<Disc, Alts...>>) -> Type {
       using TagInfo = wire::TaggedUnionInfo<TaggedUnion<Disc, Alts...>>;
+      static_assert(
+          internal::default_tag_count_v<ProcessorsType, Disc> <= 1,
+          "Duplicate rfl::DefaultTag processors for the same discriminator "
+          "are not allowed.");
+      if constexpr (internal::has_default_tag_v<ProcessorsType, Disc>) {
+        static_assert(
+            !internal::no_field_names_v<ProcessorsType>,
+            "rfl::DefaultTag cannot be combined with rfl::NoFieldNames.");
+        constexpr auto kDefTag =
+            internal::default_tag_literal_v<ProcessorsType, Disc>;
+        constexpr bool kDefTagMatches = [&]() consteval {
+          for (const auto& e : TagInfo::entries) {
+            if (e.name == kDefTag.string_view()) {
+              return true;
+            }
+          }
+          return false;
+        }();
+        static_assert(
+            kDefTagMatches,
+            "rfl::DefaultTag value does not match any alternative tag in "
+            "rfl::TaggedUnion.");
+      }
       if constexpr (Pol.schemaful) {
         return build_variant_alts<Alts...>(_definitions);
       } else {
         std::vector<Type> types;
         types.reserve(TagInfo::num_alternatives);
-        (types.emplace_back(
-             build<parsing::tagged_union_wrapper_no_ptr_t<
-                 wrap_tagged_union_alt_t<Disc, Alts>>>(_definitions)),
-         ...);
+        const auto build_alt = [&]<class Alt>() {
+          using Wrapped =
+              parsing::tagged_union_wrapper_no_ptr_t<
+                  wrap_tagged_union_alt_t<Disc, Alt>>;
+          if constexpr (internal::has_default_tag_v<ProcessorsType, Disc> &&
+                        Pol.direction !=
+                            parsing::schema::DirectionMode::output) {
+            constexpr auto kDefTag =
+                internal::default_tag_literal_v<ProcessorsType, Disc>;
+            using AltTag = std::remove_cvref_t<internal::tag_t<Disc, Alt>>;
+            if constexpr (AltTag::template contains<kDefTag>()) {
+              using AugP = internal::add_defaulted_tag_field_t<
+                  ProcessorsType, Wrapped, Disc, kDefTag>;
+              types.emplace_back(
+                  SchemaBuilder<Pol, AugP, Hook>::template build<Wrapped>(
+                      _definitions));
+              return;
+            } else if constexpr (tag_field_needs_required_override<Wrapped,
+                                                                   Disc>()) {
+              // SIMP-269: Keep discriminator required on every non-selected
+              // alternative so `{}` matches only the defaulted branch in oneOf.
+              using ReqP =
+                  add_required_tag_field_t<ProcessorsType, Wrapped, Disc>;
+              types.emplace_back(
+                  SchemaBuilder<Pol, ReqP, Hook>::template build<Wrapped>(
+                      _definitions));
+              return;
+            }
+          }
+          types.emplace_back(build<Wrapped>(_definitions));
+        };
+        (build_alt.template operator()<Alts>(), ...);
         return Type{Type::AnyOf{.types_ = std::move(types),
                                 .mutually_exclusive_ = true}};
       }
@@ -599,119 +1151,261 @@ struct SchemaBuilder {
 
   template <class U>
   static Type make_reference(std::map<std::string, Type>* _definitions) {
-    const auto name = parsing::make_type_name<U>();
+    // SIMP-243: Reflector / ReflectionType retain higher precedence than
+    // HasReadonlyNamedTuple structural views.
+    if constexpr (!internal::has_read_reflector<U> &&
+                  !internal::has_write_reflector<U> &&
+                  !internal::has_reflection_type_v<U> &&
+                  internal::HasReadonlyNamedTuple<U>) {
+      return build_readonly_named_tuple<U>(_definitions);
+    } else {
+      const auto base_name = parsing::make_type_name<U, ProcessorsType>();
+      const std::string name = append_tag_suffix<U>(base_name);
+      const auto& key = parsing::definition_key<U, ProcessorsType>(name);
 
-    if (_definitions->find(name) == _definitions->end()) {
-      // Placeholder breaks cycles in self- or mutually-recursive schemas.
-      (*_definitions)[name] = Type{Type::Integer{}};
+      if (_definitions->find(key) == _definitions->end()) {
+        // Placeholder breaks cycles in self- or mutually-recursive schemas.
+        (*_definitions)[key] = Type{Type::Integer{}};
 
-      if constexpr (Pol.direction == parsing::schema::DirectionMode::output &&
-                    internal::has_write_reflector<U>) {
-        using Output = std::remove_cvref_t<typename Reflector<U>::ReflType>;
-        (*_definitions)[name] = build<Output>(_definitions);
-      } else if constexpr (internal::has_read_reflector<U>) {
-        using Input = std::remove_cvref_t<typename Reflector<U>::ReflType>;
-        (*_definitions)[name] = build<Input>(_definitions);
-      } else if constexpr (internal::has_write_reflector<U>) {
-        using Output = std::remove_cvref_t<typename Reflector<U>::ReflType>;
-        (*_definitions)[name] = build<Output>(_definitions);
-      } else if constexpr (internal::has_reflection_type_v<U>) {
-        using Input = std::remove_cvref_t<typename U::ReflectionType>;
-        (*_definitions)[name] = build<Input>(_definitions);
-      } else if constexpr (internal::HasReadonlyNamedTuple<U>) {
-        using NamedTupleType = internal::readonly_named_tuple_t<U>;
-        (*_definitions)[name] =
-            build_named_tuple<U, void, NamedTupleType>(_definitions, nullptr);
-      } else {
-        using Rec = wire_record_t<U, ProcessorsType>;
-        using NamedTupleType = typename Rec::NamedTupleType;
-        using DefaultsType = parsing::tagged_union_wrapper_no_ptr_t<U>;
-        if constexpr (Pol.emit_defaults && internal::has_default_val_v<U>) {
-          static_assert(
-              requires { DefaultsType{}; },
-              "A struct with rfl::DefaultVal fields must be "
-              "default-constructible, because the default values "
-              "come from a default-constructed instance.");
-          auto defaults = DefaultsType{};
-          auto view =
-              ProcessorsType::template process<DefaultsType>(to_view(defaults));
-          (*_definitions)[name] =
-              build_named_tuple<U, decltype(view), NamedTupleType>(_definitions,
-                                                                   &view);
+        using MetaType = internal::metadata_target_t<U>;
+
+        if constexpr (Pol.direction == parsing::schema::DirectionMode::output &&
+                      internal::has_write_reflector<U>) {
+          using Output = std::remove_cvref_t<typename Reflector<U>::ReflType>;
+          (*_definitions)[key] = build<Output>(_definitions);
+        } else if constexpr (internal::has_read_reflector<U>) {
+          using Input = std::remove_cvref_t<typename Reflector<U>::ReflType>;
+          (*_definitions)[key] = build<Input>(_definitions);
+        } else if constexpr (internal::has_write_reflector<U>) {
+          using Output = std::remove_cvref_t<typename Reflector<U>::ReflType>;
+          (*_definitions)[key] = build<Output>(_definitions);
+        } else if constexpr (internal::has_reflection_type_v<U>) {
+          using Input = std::remove_cvref_t<typename U::ReflectionType>;
+          (*_definitions)[key] = build<Input>(_definitions);
         } else {
-          (*_definitions)[name] =
-              build_named_tuple<U, void, NamedTupleType>(_definitions, nullptr);
+          using Rec = wire_record_t<U, ProcessorsType>;
+          using NamedTupleType = typename Rec::NamedTupleType;
+          using DefaultsType = parsing::tagged_union_wrapper_no_ptr_t<U>;
+
+          constexpr bool kHasDirectDocs =
+              DocHooks::template kHasDirectDocs<MetaType>;
+          constexpr bool kHasFlattenDocs =
+              DocHooks::template kHasFlattenDocs<MetaType>;
+          using FlattenOwner =
+              std::conditional_t<kHasFlattenDocs, MetaType, void>;
+
+          using Bindings =
+              wire::BindingProjection<U, NamedTupleType, ProcessorsType>;
+          internal::FieldDocLookup doc_lookup;
+          std::span<const std::string_view> raw_names_span;
+          if constexpr (kHasDirectDocs) {
+            DocHooks::template assert_valid_docs<MetaType>();
+            doc_lookup = DocHooks::template make_lookup<MetaType>();
+          }
+          if constexpr (kHasDirectDocs || kHasFlattenDocs) {
+            if constexpr (!internal::all_marker_processors_v<ProcessorsType> ||
+                          internal::metadata_has_field_renames_v<MetaType>) {
+              if constexpr (Bindings::size > 0U) {
+                raw_names_span = Bindings::raw_names;
+              }
+            }
+          }
+          constexpr std::size_t kFieldOffset = Bindings::field_offset;
+
+          using EffectiveMeta = internal::effective_meta_target_t<U>;
+          constexpr bool kNeedSchemaDefaults =
+              Pol.emit_defaults &&
+              (internal::has_default_val_v<U> ||
+               ((internal::effective_struct_default_if_missing_v<U> ||
+                 internal::metadata_has_field_defaults_v<EffectiveMeta> ||
+                 internal::metadata_has_field_skip_read_v<EffectiveMeta>) &&
+                std::is_default_constructible_v<DefaultsType>));
+          if constexpr (kNeedSchemaDefaults) {
+            static_assert(
+                requires { DefaultsType{}; },
+                "A struct with rfl::DefaultVal fields must be "
+                "default-constructible, because the default values "
+                "come from a default-constructed instance.");
+            auto defaults = DefaultsType{};
+            auto view = ProcessorsType::template process<DefaultsType>(
+                to_view(defaults));
+            (*_definitions)[key] =
+                build_named_tuple<U, decltype(view), FlattenOwner, kFieldOffset,
+                                  NamedTupleType>(_definitions, &view,
+                                                  doc_lookup, raw_names_span);
+          } else {
+            (*_definitions)[key] =
+                build_named_tuple<U, void, FlattenOwner, kFieldOffset,
+                                  NamedTupleType>(_definitions, nullptr,
+                                                  doc_lookup, raw_names_span);
+          }
+        }
+
+        if constexpr (DocHooks::template kHasStructDoc<MetaType>) {
+          auto desc = DocHooks::template struct_doc<MetaType>();
+          if (!desc.empty()) {
+            (*_definitions)[key] = parsing::schema::wrap_description(
+                std::move((*_definitions)[key]), std::move(desc));
+          }
+        }
+      }
+      return Type{Type::Reference{name}};
+    }
+  }
+
+  // SIMP-162/166: Private helper invoked only inside default-emission branches
+  // so `emit_defaults=false` never instantiates default conversion machinery,
+  // and non-Literal inner types short-circuit via `internal::is_literal<Inner>`.
+  template <class Owner, class F>
+  static std::optional<Generic> make_defaulted_tag_generic() {
+    if constexpr (!std::is_void_v<Owner> &&
+                  Pol.direction != parsing::schema::DirectionMode::output &&
+                  internal::is_defaulted_tag_field_v<ProcessorsType, Owner,
+                                                     F::name_>) {
+      using U = std::remove_cvref_t<typename F::Type>;
+      using Inner = typename internal::UnwrapField<U>::Inner;
+      if constexpr (internal::is_literal<Inner>::value) {
+        using ChildProcs = strip_schema_tag_fields_t<ProcessorsType>;
+        constexpr auto tag_val =
+            internal::defaulted_tag_value_v<ProcessorsType, Owner, F::name_>;
+        if constexpr (Inner::template contains<tag_val>() &&
+                      std::is_constructible_v<U, Inner>) {
+          return parsing::schema::default_to_generic<ChildProcs, Pol>(
+              Inner::template from_name<tag_val>());
         }
       }
     }
-    return Type{Type::Reference{name}};
+    return std::nullopt;
   }
 
-  template <class Owner, class View, std::size_t I, class SchemaType,
-            class... FieldTypes>
-  static void add_named_tuple_field(std::map<std::string, Type>* _definitions,
-                                    SchemaType* _schema, View* _view) {
+  template <class Owner, class View, class FlattenOwner,
+            std::size_t _flatten_offset, class NamedTupleType, std::size_t I,
+            class SchemaType, class... FieldTypes>
+  static void add_named_tuple_field(
+      std::map<std::string, Type>* _definitions, SchemaType* _schema,
+      View* _view, const internal::FieldDocLookup& _doc_lookup,
+      const std::span<const std::string_view> _raw_names) {
     constexpr bool no_field_names =
         !Pol.force_field_names && internal::no_field_names_v<ProcessorsType>;
-    constexpr bool all_required =
-        Pol.all_required || internal::no_optionals_v<ProcessorsType>;
     using F = internal::nth_element_t<I, FieldTypes...>;
     using U = std::remove_cvref_t<typename F::Type>;
-    using Rules = wire::Rules<U, ProcessorsType, all_required,
-                              Pol.ignore_empty_containers>;
-    constexpr bool skip_read =
-        Rules::skip_read ||
-        (!std::is_same_v<Owner, void> &&
-         wire::skip_input_at<Owner, NamedTuple<FieldTypes...>, I,
-                             ProcessorsType>());
-    constexpr bool skip_write = Rules::skip_write;
+    constexpr auto dec = resolve_field_schema_decision<
+        Owner, !std::is_same_v<View, void>, NamedTupleType, I, Owner,
+        FieldTypes...>();
     static_assert(
-        Pol.allow_skip || !(skip_read || skip_write),
-        "rfl::Skip is unsupported by this schema policy.");
-    constexpr bool omit_field =
-        should_omit_field<Pol, skip_read, skip_write>();
+        Pol.allow_skip || !dec.has_any_skip,
+        "rfl::Skip / WireMetadata skip_read / skip_write / wire::skip_input "
+        "is unsupported by this schema policy.");
 
-    if constexpr (!Rules::extra && (!omit_field || no_field_names)) {
+    if constexpr (dec.emit_field) {
+      // Strip top-level DefaultedTagField / RequiredTagField markers on field
+      // descent so self-recursive alternatives keep child rules scoped
+      // (SIMP-110 / SIMP-117(2) / SIMP-269).
+      using ChildProcs = strip_schema_tag_fields_t<ProcessorsType>;
       auto s = [&]() {
-        if constexpr (no_field_names &&
-                      Pol.direction == parsing::schema::DirectionMode::output &&
-                      skip_write) {
+        if constexpr (dec.positional_null) {
           return Type{Type::Null{}};
         } else {
-          return build<U>(_definitions);
+          return SchemaBuilder<Pol, ChildProcs, Hook>::template build<U>(
+              _definitions);
         }
       }();
-      if constexpr (Pol.emit_defaults && !std::is_same_v<View, void> &&
+      if constexpr (Pol.emit_defaults && !dec.positional_null &&
+                    !std::is_same_v<View, void> &&
                     parsing::schema::detail::can_emit_default<
-                        U, ProcessorsType, Hook>()) {
-        parsing::schema::set_default_value(
-            parsing::schema::default_to_generic<ProcessorsType, Pol>(
-                internal::get_default_val(*rfl::get<I>(*_view)).get()),
-            &s);
+                        U, ChildProcs, Hook>()) {
+        if (auto tag_def = make_defaulted_tag_generic<Owner, F>();
+            tag_def.has_value()) {
+          parsing::schema::set_default_value(std::move(*tag_def), &s);
+        } else if (_view != nullptr) {
+          parsing::schema::set_default_value(
+              parsing::schema::default_to_generic<ChildProcs, Pol>(
+                  internal::get_default_val(*rfl::get<I>(*_view)).get()),
+              &s);
+        }
+      } else if constexpr (dec.emit_meta_default) {
+        std::optional<Generic> def_val =
+            make_defaulted_tag_generic<Owner, F>();
+        if (!def_val.has_value()) {
+          if constexpr (!std::is_same_v<View, void>) {
+            using SlotT = std::remove_cvref_t<decltype(rfl::get<I>(*_view))>;
+            if constexpr (std::is_pointer_v<SlotT>) {
+              if (_view != nullptr && rfl::get<I>(*_view) != nullptr) {
+                const auto& val = *rfl::get<I>(*_view);
+                if constexpr (parsing::is_required<U, false>()) {
+                  def_val =
+                      parsing::schema::default_to_generic<ChildProcs, Pol>(val);
+                } else {
+                  def_val = parsing::schema::default_to_generic_if_non_empty<
+                      ChildProcs, Pol>(val);
+                }
+              }
+            }
+          } else {
+            def_val = parsing::schema::default_to_generic<ChildProcs, Pol>(U{});
+          }
+        }
+        if (def_val.has_value()) {
+          s = parsing::schema::wrap_default_val(std::move(s),
+                                                std::move(def_val));
+        }
       }
+
+      constexpr bool kHasFlattenFallback =
+          ProcessorsType::preserves_bindings &&
+          !std::is_void_v<FlattenOwner> && I >= _flatten_offset;
+      if (_doc_lookup.has_any_docs() || kHasFlattenFallback) {
+        const auto raw_name =
+            I < _raw_names.size() ? _raw_names[I] : std::string_view{};
+        auto doc =
+            DocHooks::resolve_from_lookup(_doc_lookup, F::name(), raw_name);
+        if constexpr (!std::is_void_v<Owner>) {
+          if (!doc.has_value() || doc->description.empty() ||
+              doc->deprecation_message.empty()) {
+            const auto alias = DocHooks::template field_raw_alias_for<
+                internal::metadata_target_t<Owner>>(
+                I, _flatten_offset, ProcessorsType::preserves_bindings,
+                F::name(), raw_name, _doc_lookup.wire_meta,
+                _doc_lookup.legacy_meta);
+            if (!alias.empty()) {
+              const auto alias_doc =
+                  DocHooks::resolve_from_lookup(_doc_lookup, F::name(), alias);
+              doc = DocHooks::merge_fallback(doc, alias_doc);
+            }
+          }
+        }
+        if constexpr (kHasFlattenFallback) {
+          if (!doc.has_value() || doc->description.empty() ||
+              doc->deprecation_message.empty()) {
+            const auto sub_doc = DocHooks::template resolve_flattened_doc<
+                FlattenOwner, I - _flatten_offset>(F::name(), raw_name);
+            doc = DocHooks::merge_fallback(doc, sub_doc);
+          }
+        }
+        if (doc.has_value() &&
+            (!doc->description.empty() || !doc->deprecation_message.empty())) {
+          parsing::schema::apply_field_doc(&s, doc->description,
+                                           doc->deprecation_message);
+        }
+      }
+
       if constexpr (no_field_names) {
         _schema->types_.emplace_back(std::move(s));
       } else {
         _schema->types_.insert(std::string(F::name()), std::move(s));
-        constexpr bool is_req = []() consteval {
-          if constexpr (Pol.direction ==
-                        parsing::schema::DirectionMode::output) {
-            return !Rules::extra && !skip_write &&
-                   (all_required || !Rules::presence_optional);
-          } else {
-            return Rules::required && !skip_read;
-          }
-        }();
-        if constexpr (is_req) {
+        if constexpr (dec.is_required) {
           _schema->required_.emplace_back(F::name());
         }
       }
     }
   }
 
-  template <class Owner, class View, class... FieldTypes>
-  static Type build_named_tuple_impl(std::map<std::string, Type>* _definitions,
-                                     View* _view) {
+  template <class Owner, class View, class FlattenOwner,
+            std::size_t _flatten_offset, class... FieldTypes>
+  static Type build_named_tuple_impl(
+      std::map<std::string, Type>* _definitions, View* _view,
+      const internal::FieldDocLookup& _doc_lookup,
+      const std::span<const std::string_view> _raw_names) {
     constexpr bool no_field_names =
         !Pol.force_field_names && internal::no_field_names_v<ProcessorsType>;
     using NT = NamedTuple<FieldTypes...>;
@@ -727,11 +1421,17 @@ struct SchemaBuilder {
     constexpr std::size_t n = sizeof...(FieldTypes);
     if constexpr (n > 0) {
       schema.types_.reserve(n);
+    } else if constexpr (!std::is_void_v<Owner>) {
+      using EffectiveMeta = internal::effective_meta_target_t<Owner>;
+      if constexpr (internal::metadata_needs_wire_processing_v<EffectiveMeta>) {
+        (void)wire::meta_any_default_or_skip_read_v<Owner, NT, ProcessorsType>;
+      }
     }
 
     [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-      (add_named_tuple_field<Owner, View, Is, SchemaType, FieldTypes...>(
-           _definitions, &schema, _view),
+      (add_named_tuple_field<Owner, View, FlattenOwner, _flatten_offset, NT, Is,
+                             SchemaType, FieldTypes...>(
+           _definitions, &schema, _view, _doc_lookup, _raw_names),
        ...);
     }(std::make_index_sequence<n>{});
 
@@ -741,22 +1441,17 @@ struct SchemaBuilder {
             static_cast<std::size_t>(NT::pos_extra_fields());
         using F = internal::nth_element_t<extra_idx, FieldTypes...>;
         using RawFieldT = std::remove_cvref_t<typename F::Type>;
-        constexpr bool all_required =
-            Pol.all_required || internal::no_optionals_v<ProcessorsType>;
-        using ExtraRules = wire::Rules<RawFieldT, ProcessorsType, all_required,
-                                       Pol.ignore_empty_containers>;
-        constexpr bool skip_extra_read =
-            ExtraRules::skip_read ||
-            (!std::is_same_v<Owner, void> &&
-             wire::skip_input_at<Owner, NT, extra_idx, ProcessorsType>());
-        constexpr bool omit_extra =
-            should_omit_field<Pol, skip_extra_read, ExtraRules::skip_write>();
-        if constexpr (!omit_extra) {
+        constexpr auto extra_dec = resolve_field_schema_decision<
+            Owner, !std::is_same_v<View, void>, NT, extra_idx, Owner,
+            FieldTypes...>();
+        if constexpr (extra_dec.emit_extra) {
           using ExtraFieldsType = typename internal::UnwrapField<
               std::remove_pointer_t<RawFieldT>>::Inner;
           using U = std::remove_cvref_t<typename ExtraFieldsType::Type>;
-          schema.additional_properties_ =
-              std::make_shared<Type>(build<U>(_definitions));
+          using ChildProcs = strip_schema_tag_fields_t<ProcessorsType>;
+          schema.additional_properties_ = std::make_shared<Type>(
+              SchemaBuilder<Pol, ChildProcs, Hook>::template build<U>(
+                  _definitions));
         } else if constexpr (internal::no_extra_fields_v<ProcessorsType>) {
           schema.additional_properties_ = false;
         }
@@ -768,15 +1463,26 @@ struct SchemaBuilder {
     return Type{std::move(schema)};
   }
 
+  template <class Owner, class View, class FlattenOwner,
+            std::size_t _flatten_offset, class NamedTupleType>
+  static Type build_named_tuple(
+      std::map<std::string, Type>* _definitions, View* _view,
+      const internal::FieldDocLookup& _doc_lookup = {},
+      const std::span<const std::string_view> _raw_names = {}) {
+    return [&]<class... FieldTypes>(
+               std::type_identity<NamedTuple<FieldTypes...>>) -> Type {
+      return build_named_tuple_impl<Owner, View, FlattenOwner, _flatten_offset,
+                                    FieldTypes...>(_definitions, _view,
+                                                   _doc_lookup, _raw_names);
+    }(std::type_identity<NamedTupleType>{});
+  }
+
  public:
   template <class Owner, class View, class NamedTupleType>
   static Type build_named_tuple(std::map<std::string, Type>* _definitions,
                                 View* _view) {
-    return [&]<class... FieldTypes>(
-               std::type_identity<NamedTuple<FieldTypes...>>) -> Type {
-      return build_named_tuple_impl<Owner, View, FieldTypes...>(_definitions,
-                                                                _view);
-    }(std::type_identity<NamedTupleType>{});
+    return build_named_tuple<Owner, View, void, 0, NamedTupleType>(
+        _definitions, _view, {}, {});
   }
 };
 
@@ -791,6 +1497,7 @@ parsing::schema::Definition make_with_policy() {
   auto root =
       detail::SchemaBuilder<Pol, Processors<Ps...>>::template build<T>(
           &definitions);
+  parsing::schema::finalize_definition_names(definitions);
   return parsing::schema::Definition{.root_ = std::move(root),
                                      .definitions_ = std::move(definitions)};
 }
