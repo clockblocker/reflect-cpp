@@ -1,6 +1,9 @@
 #ifndef RFL_INTERNAL_TO_PTR_NAMED_TUPLE_HPP_
 #define RFL_INTERNAL_TO_PTR_NAMED_TUPLE_HPP_
 
+#include <type_traits>
+#include <utility>
+
 #include "../Tuple.hpp"
 #include "../always_false.hpp"
 #include "../field_names_t.hpp"
@@ -58,23 +61,40 @@ auto field_tuple_to_named_tuple(PtrFieldTuple& _ptr_field_tuple) {
 }
 
 template <class T>
-using readonly_named_tuple_t = std::remove_cvref_t<
-    decltype(std::declval<const std::remove_cvref_t<T>&>().named_tuple())>;
+using readonly_named_tuple_return_t =
+    decltype(std::declval<const std::remove_cvref_t<T>&>().named_tuple());
+
+template <class T>
+using readonly_named_tuple_t =
+    std::remove_cvref_t<readonly_named_tuple_return_t<T>>;
 
 template <class T>
 concept HasReadonlyNamedTuple =
+    std::is_class_v<std::remove_cvref_t<T>> &&
     requires(const std::remove_cvref_t<T>& _ro) {
       sizeof(std::remove_cvref_t<T>);
       typename std::remove_cvref_t<T>::RflReadonlyTag;
       _ro.named_tuple();
-    } && is_named_tuple<readonly_named_tuple_t<T>>::value;
+    } &&
+    !std::is_volatile_v<
+        std::remove_reference_t<readonly_named_tuple_return_t<T>>> &&
+    is_named_tuple<readonly_named_tuple_t<T>>::value;
 
 /// Generates a named tuple that contains pointers to the original values in
 /// the struct.
 template <class T>
 RFL_ALWAYS_INLINE auto to_ptr_named_tuple(T&& _t) {
   if constexpr (HasReadonlyNamedTuple<T>) {
-    return nt_to_ptr_named_tuple(_t.named_tuple());
+    static_assert(
+        std::is_lvalue_reference_v<decltype(std::as_const(_t).named_tuple())>,
+        "rfl::to_view / to_ptr_named_tuple requires a structural view's "
+        "named_tuple() to return an lvalue reference; returning by value "
+        "would produce dangling pointers.");
+    if constexpr (std::is_lvalue_reference_v<
+                      decltype(std::as_const(_t).named_tuple())>) {
+      return nt_to_ptr_named_tuple(
+          std::as_const(std::as_const(_t).named_tuple()));
+    }
 
   } else if constexpr (has_fields<std::remove_cvref_t<T>>()) {
     if constexpr (std::is_pointer_v<std::remove_cvref_t<T>>) {

@@ -447,6 +447,15 @@ struct Parser {
                       "rfl::Reflector<std::byte>.");
         return Result<T>(error("Unsupported type."));
 
+      } else if constexpr (internal::HasReadonlyNamedTuple<T>) {
+        static_assert(
+            always_false_v<T>,
+            "Types with RflReadonlyTag cannot be deserialized via "
+            "Parser_default::read; include rfl/parsing/ParserReadonly.hpp "
+            "(for rfl::Readonly<T>) or specialize rfl::parsing::Parser / "
+            "rfl::Reflector for custom structural views.");
+        return Result<T>(error("Unsupported type."));
+
       } else {
         using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
         using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
@@ -791,6 +800,7 @@ struct Parser {
     if constexpr (schemaful::IsSchemafulReader<R> || !std::is_aggregate_v<T> ||
                   std::is_union_v<T> || std::is_array_v<T> || is_array_v<T> ||
                   internal::is_named_tuple_v<T> ||
+                  internal::HasReadonlyNamedTuple<T> ||
                   std::is_same_v<std::remove_cvref_t<T>, Generic> ||
                   internal::is_basic_type_v<T> || is_bytestring_v<T> ||
                   is_vectorstring_v<T> || is_string_map_v<T> ||

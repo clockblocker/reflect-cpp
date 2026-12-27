@@ -34,6 +34,13 @@ namespace internal {
 template <class T, bool _skip_serialization, bool _skip_deserialization>
 class Skip;
 
+/// Zero-include extension trait specialized in `rfl/Validator.hpp` so
+/// standalone headers (`Omittable.hpp`, `Present.hpp`, `bool_conv_guard.hpp`,
+/// `avro/detail/is_avro_union_type.hpp`) can detect `rfl::Validator` without
+/// pulling `Validator.hpp` / `Result.hpp` (preserving `-fno-exceptions`).
+template <class T>
+struct is_validator_extension : std::false_type {};
+
 /// Explicit wire-key presence override attached by `rfl::Omittable` /
 /// `rfl::Present`, independent of nullability of the underlying value type.
 enum class PresenceMode : std::uint8_t { inherent, omittable, present };
@@ -113,12 +120,45 @@ struct UnwrapFieldImpl<Attribute<T>> : UnwrapPassthrough<T> {
 };
 
 template <class T>
-inline constexpr bool is_commented_wrapper_v = UnwrapField<T>::is_commented;
+inline constexpr bool is_commented_wrapper_v = []() consteval {
+  if constexpr (requires { UnwrapField<T>::is_commented; }) {
+    return static_cast<bool>(UnwrapField<T>::is_commented);
+  } else {
+    return false;
+  }
+}();
 
 /// Transparent value-forwarding wrappers whose `.value()` exposes the wrapped
 /// value directly without changing write semantics beyond `UnwrapField` rules.
 template <class T>
-inline constexpr bool is_value_wrapper_v = UnwrapField<T>::is_wrapper;
+inline constexpr bool is_value_wrapper_v = []() consteval {
+  if constexpr (requires { UnwrapField<T>::is_wrapper; }) {
+    return static_cast<bool>(UnwrapField<T>::is_wrapper);
+  } else {
+    return false;
+  }
+}();
+
+/// True iff `T` is an outer passthrough (`is_wrapper`) or `Commented`
+/// (`is_commented`) wrapper rather than a leaf or direct presence wrapper.
+template <class T>
+consteval bool is_passthrough_or_commented_wrapper() noexcept {
+  return is_value_wrapper_v<T> || is_commented_wrapper_v<T>;
+}
+
+/// True iff `T` itself is an owning `PresenceMode::omittable` / `present`
+/// wrapper (`rfl::Omittable`, `rfl::Present`, or custom D3 `UnwrapFieldImpl`
+/// presence wrappers such as `WbOmittable` / `LocalPresent`, including ones
+/// that omit `is_wrapper`/`is_commented`), rather than an outer passthrough or
+/// commented wrapper propagating an inner field's `presence`.
+template <class T>
+consteval bool is_direct_presence_wrapper() noexcept {
+  if constexpr (UnwrapField<T>::presence == PresenceMode::inherent) {
+    return false;
+  } else {
+    return !is_passthrough_or_commented_wrapper<T>();
+  }
+}
 
 /// Recursively peels pointers and transparent field wrappers (including
 /// `Commented`) to obtain a reference to the unwrapped `Inner` value.

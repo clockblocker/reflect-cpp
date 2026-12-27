@@ -13,6 +13,7 @@
 #include "AllOf.hpp"
 #include "Result.hpp"
 #include "internal/HasValidation.hpp"
+#include "internal/unwrap_field.hpp"
 #include "internal/cold.hpp"
 #include "internal/exceptions.hpp"
 
@@ -335,6 +336,13 @@ struct Validator {
   /// The underlying value.
   T value_;
 };
+
+namespace internal {
+
+template <class T, class V, class... Vs>
+struct is_validator_extension<Validator<T, V, Vs...>> : std::true_type {};
+
+}  // namespace internal
 
 /// Three-way comparison operator for validators with the same validation rules.
 /// @tparam T The underlying type

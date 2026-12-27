@@ -139,6 +139,8 @@ concept CanWriteGeneric =
      internal::has_reflection_method_v<std::remove_cvref_t<T>> ||
      IsReflectionTypeWrapper<std::remove_cvref_t<T>>);
 
+using rfl::internal::is_direct_presence_wrapper;
+
 /// Unified cycle-safe recursive predicate deciding whether a `DefaultVal<T>`
 /// default value can be faithfully materialized via `default_to_generic`
 /// without leaking raw representations behind custom parsers, `SchemaOverride`,
@@ -159,10 +161,12 @@ consteval bool can_emit_default_node() noexcept {
     // raw pointer (SIMP-107).
     return can_emit_default_node<std::remove_pointer_t<U>, ProcessorsType, Hook,
                                  Seen..., U>();
-  } else if constexpr (internal::UnwrapField<U>::presence ==
-                           internal::PresenceMode::omittable ||
-                       internal::UnwrapField<U>::presence ==
-                           internal::PresenceMode::present) {
+  } else if constexpr (is_direct_presence_wrapper<U>() &&
+                       (internal::UnwrapField<U>::presence ==
+                            internal::PresenceMode::omittable ||
+                        internal::UnwrapField<U>::presence ==
+                            internal::PresenceMode::present) &&
+                       requires { typename U::Type; }) {
     return can_emit_default_node<typename U::Type, ProcessorsType, Hook,
                                  Seen..., U>();
   } else if constexpr (internal::is_field_v<U>) {
@@ -324,6 +328,12 @@ consteval bool can_emit_default() noexcept {
     return false;
   } else if constexpr (internal::is_direct_default_val_v<U>) {
     return can_emit_default_node<typename U::Type, ProcessorsType, Hook>();
+  } else if constexpr (is_direct_presence_wrapper<U>() &&
+                       internal::UnwrapField<U>::presence ==
+                           internal::PresenceMode::present &&
+                       requires(const U& _u) { _u.value(); } &&
+                       requires { typename U::Type; }) {
+    return can_emit_default<typename U::Type, ProcessorsType, Hook>();
   } else if constexpr (is_skip_wrapper_v<U> ||
                        internal::is_commented_wrapper_v<U> ||
                        internal::is_value_wrapper_v<U>) {
@@ -473,10 +483,14 @@ struct GenericEmitter {
     } else if constexpr (is_optional_v<U>) {
       return _val ? convert(*_val) : Generic();
 
-    } else if constexpr ((internal::UnwrapField<U>::presence == internal::PresenceMode::omittable)) {
+    } else if constexpr (is_direct_presence_wrapper<U>() &&
+                         internal::UnwrapField<U>::presence ==
+                             internal::PresenceMode::omittable) {
       return _val.has_value() ? convert(*_val) : Generic();
 
-    } else if constexpr ((internal::UnwrapField<U>::presence == internal::PresenceMode::present)) {
+    } else if constexpr (is_direct_presence_wrapper<U>() &&
+                         internal::UnwrapField<U>::presence ==
+                             internal::PresenceMode::present) {
       return convert(_val.value());
 
     } else if constexpr (is_box_v<U> || is_ref_v<U>) {
@@ -715,10 +729,14 @@ struct GenericEmitter {
                   is_unique_ptr_v<U> || std::is_pointer_v<U>) {
       if (!_val) return std::nullopt;
       return convert(*_val);
-    } else if constexpr ((internal::UnwrapField<U>::presence == internal::PresenceMode::omittable)) {
+    } else if constexpr (is_direct_presence_wrapper<U>() &&
+                         internal::UnwrapField<U>::presence ==
+                             internal::PresenceMode::omittable) {
       if (!_val.has_value()) return std::nullopt;
       return convert(*_val);
-    } else if constexpr ((internal::UnwrapField<U>::presence == internal::PresenceMode::present)) {
+    } else if constexpr (is_direct_presence_wrapper<U>() &&
+                         internal::UnwrapField<U>::presence ==
+                             internal::PresenceMode::present) {
       return convert(_val.value());
     } else if constexpr (std::is_same_v<U, Generic>) {
       if (_val.is_null()) return std::nullopt;

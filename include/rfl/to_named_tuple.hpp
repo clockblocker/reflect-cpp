@@ -11,6 +11,7 @@
 #include "internal/is_named_tuple.hpp"
 #include "internal/move_field_tuple_to_named_tuple.hpp"
 #include "internal/move_to_field_tuple.hpp"
+#include "internal/to_ptr_named_tuple.hpp"
 #include "make_named_tuple.hpp"
 
 namespace rfl {
@@ -25,8 +26,8 @@ auto to_named_tuple(auto&& _t) {
   using T = std::remove_cvref_t<decltype(_t)>;
   if constexpr (internal::is_named_tuple_v<T>) {
     return std::forward<decltype(_t)>(_t);
-  } else if constexpr (requires { typename T::RflReadonlyTag; }) {
-    return _t.named_tuple();
+  } else if constexpr (internal::HasReadonlyNamedTuple<T>) {
+    return std::as_const(_t).named_tuple();
   } else if constexpr (internal::is_field_v<T>) {
     return make_named_tuple(std::forward<decltype(_t)>(_t));
   } else if constexpr (std::is_lvalue_reference_v<decltype(_t)>) {
@@ -50,9 +51,7 @@ auto to_named_tuple(const auto& _t) {
   using T = std::remove_cvref_t<decltype(_t)>;
   if constexpr (internal::is_named_tuple_v<std::remove_cvref_t<T>>) {
     return _t;
-  } else if constexpr (requires {
-                         typename std::remove_cvref_t<T>::RflReadonlyTag;
-                       }) {
+  } else if constexpr (internal::HasReadonlyNamedTuple<T>) {
     return _t.named_tuple();
   } else if constexpr (internal::is_field_v<std::remove_cvref_t<T>>) {
     return make_named_tuple(_t);

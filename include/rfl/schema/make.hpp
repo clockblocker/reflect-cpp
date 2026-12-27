@@ -46,6 +46,7 @@
 #include "../internal/no_optionals_v.hpp"
 #include "../internal/nth_element_t.hpp"
 #include "../internal/tag_t.hpp"
+#include "../internal/to_ptr_named_tuple.hpp"
 #include "../internal/to_std_array.hpp"
 #include "../internal/underlying_enums_v.hpp"
 #include "../internal/unwrap_field.hpp"
@@ -234,19 +235,19 @@ struct SchemaBuilder {
     } else if constexpr (sd::is_tagged_union_v<U>) {
       return build_tagged_union<U>(_definitions);
 
-    } else if constexpr (internal::UnwrapField<U>::presence ==
+    } else if constexpr (sd::is_direct_presence_wrapper<U>() &&
+                         internal::UnwrapField<U>::presence ==
                              internal::PresenceMode::omittable &&
                          requires { typename U::Type; }) {
       using ElemType = std::remove_cvref_t<typename U::Type>;
       auto inner = build<ElemType>(_definitions);
       if constexpr (Pol.schemaful) {
-        if (!rfl::holds_alternative<Type::Optional>(inner.variant_)) {
-          return Type{Type::Optional{Ref<Type>::make(std::move(inner))}};
-        }
+        return Type{Type::Optional{Ref<Type>::make(std::move(inner))}};
       }
       return inner;
 
-    } else if constexpr (internal::UnwrapField<U>::presence ==
+    } else if constexpr (sd::is_direct_presence_wrapper<U>() &&
+                         internal::UnwrapField<U>::presence ==
                              internal::PresenceMode::present &&
                          requires { typename U::Type; }) {
       using ElemType = std::remove_cvref_t<typename U::Type>;

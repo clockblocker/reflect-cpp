@@ -89,7 +89,7 @@ struct DirectFlattenOneMember<M, _depth> {
       std::is_aggregate_v<Sub> && !std::is_union_v<Sub> &&
       !std::is_const_v<Sub> && !std::is_volatile_v<Sub> &&
       !std::is_pointer_v<Sub> && !std::is_reference_v<Sub> &&
-      !is_named_tuple_v<Sub> && !requires { typename Sub::RflReadonlyTag; } &&
+      !is_named_tuple_v<Sub> && !HasReadonlyNamedTuple<Sub> &&
       !std::is_empty_v<Sub> && !has_reflection_type_v<Sub> &&
       !has_read_reflector<Sub> && !has_write_reflector<Sub>;
   using Expanded = DirectFlattenExpandSub<Sub, _depth, kCanFlattenSub>;
