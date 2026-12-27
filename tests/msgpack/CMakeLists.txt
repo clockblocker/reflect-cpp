@@ -1,6 +1,9 @@
 project(reflect-cpp-msgpack-tests LANGUAGES CXX)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "*.cpp")
+if (NOT REFLECTCPP_JSON)
+    list(FILTER SOURCES EXCLUDE REGEX "(^|/)test_msgpack_transcode_interop\\.cpp$")
+endif ()
 
 add_executable(
     reflect-cpp-msgpack-tests 
