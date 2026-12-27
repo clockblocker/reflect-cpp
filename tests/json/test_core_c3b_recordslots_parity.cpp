@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include <rfl/AddStructName.hpp>
+#include <rfl/AllowRawPtrs.hpp>
 #include <rfl/DefaultIfMissing.hpp>
 #include <rfl/DefaultVal.hpp>
 #include <rfl/Description.hpp>
@@ -22,7 +24,10 @@
 #include <rfl/Processors.hpp>
 #include <rfl/Rename.hpp>
 #include <rfl/SnakeCaseToCamelCase.hpp>
+#include <rfl/from_generic.hpp>
 #include <rfl/get.hpp>
+#include <rfl/json/to_schema.hpp>
+#include <rfl/to_generic.hpp>
 #include <rfl/json/read.hpp>
 #include <rfl/json/write.hpp>
 #include <rfl/parsing/RecordSlots.hpp>
@@ -322,6 +327,112 @@ TEST(core_c3b_recordslots_parity, direct_named_tuple_canonical_names_preserved) 
 
   const auto empty_nt = rfl::json::read<rfl::NamedTuple<>>("{}");
   ASSERT_TRUE(empty_nt) << empty_nt.error().what();
+}
+
+TEST(core_c3b_recordslots_parity,
+     simp325_cvref_and_pointer_named_tuple_standalone_parity) {
+  using NT = rfl::NamedTuple<rfl::Field<"snake_key", int>,
+                             rfl::Field<"label", std::string>>;
+  using NT_SC = rfl::NamedTuple<rfl::Field<"snakeKey", int>,
+                                rfl::Field<"label", std::string>>;
+  using P0 = rfl::Processors<>;
+  using P1 = rfl::Processors<rfl::SnakeCaseToCamelCase>;
+
+  // Exact CanonicalRecordNt parity with standalone cb28d6d9 processed_t:
+  // unqualified NamedTuple preserves its own names; cv/ref/pointer NamedTuple
+  // routes through processed_t<T, P> (never passing const/ref/ptr to
+  // RecordNtTraits).
+  static_assert(std::is_same_v<
+                rfl::parsing::slot_detail::canonical_record_nt_t<NT, P0>, NT>);
+  static_assert(std::is_same_v<
+                rfl::parsing::slot_detail::canonical_record_nt_t<NT, P1>, NT>);
+  static_assert(std::is_same_v<
+                rfl::parsing::slot_detail::canonical_record_nt_t<const NT, P0>,
+                NT>);
+  static_assert(std::is_same_v<
+                rfl::parsing::slot_detail::canonical_record_nt_t<const NT, P1>,
+                NT_SC>);
+  static_assert(
+      std::is_same_v<
+          rfl::parsing::slot_detail::canonical_record_nt_t<const NT&, P0>, NT>);
+  static_assert(
+      std::is_same_v<
+          rfl::parsing::slot_detail::canonical_record_nt_t<NT&&, P0>, NT>);
+  static_assert(
+      std::is_same_v<
+          rfl::parsing::slot_detail::canonical_record_nt_t<NT*, P0>, NT>);
+  static_assert(
+      std::is_same_v<
+          rfl::parsing::slot_detail::canonical_record_nt_t<const NT*, P0>, NT>);
+
+  using SlotsConst =
+      rfl::parsing::RecordSlots<const NT, P0, NT, false, false, false>;
+  using SlotsRef =
+      rfl::parsing::RecordSlots<const NT&, P0, NT, false, false, false>;
+  using SlotsPtr =
+      rfl::parsing::RecordSlots<NT*, P0, NT, false, false, false>;
+  using SlotsForConst =
+      rfl::parsing::RecordSlotsFor<const NT, P0, false, false, false>;
+  static_assert(SlotsConst::n == 2U);
+  static_assert(SlotsRef::n == 2U);
+  static_assert(SlotsPtr::n == 2U);
+  static_assert(SlotsForConst::n == 2U);
+
+  // Public call sites matching standalone cb28d6d9:
+  const auto r_const =
+      rfl::json::read<const NT>(R"({"snake_key":7,"label":"const_ok"})");
+  ASSERT_TRUE(r_const) << r_const.error().what();
+  EXPECT_EQ(rfl::get<"snake_key">(*r_const), 7);
+  EXPECT_EQ(rfl::get<"label">(*r_const), "const_ok");
+
+  const auto r_const_sc_def =
+      rfl::json::read<const NT, rfl::DefaultIfMissing,
+                      rfl::SnakeCaseToCamelCase>(R"({"snakeKey":42})");
+  ASSERT_TRUE(r_const_sc_def) << r_const_sc_def.error().what();
+  EXPECT_EQ(rfl::get<"snake_key">(*r_const_sc_def), 42);
+  EXPECT_TRUE(rfl::get<"label">(*r_const_sc_def).empty());
+
+  const auto r_const_sc_wrong =
+      rfl::json::read<const NT, rfl::SnakeCaseToCamelCase>(
+          R"({"snake_key":42,"label":"x"})");
+  EXPECT_FALSE(r_const_sc_wrong.has_value());
+
+  const NT val(rfl::make_field<"snake_key">(9),
+               rfl::make_field<"label">(std::string("wr")));
+  const NT* cptr = &val;
+  EXPECT_EQ(rfl::json::write<rfl::AllowRawPtrs>(cptr),
+            R"({"snake_key":9,"label":"wr"})");
+
+  NT mut_val(rfl::make_field<"snake_key">(10),
+             rfl::make_field<"label">(std::string("m")));
+  NT* mptr = &mut_val;
+  EXPECT_EQ(rfl::json::write<rfl::AllowRawPtrs>(mptr),
+            R"({"snake_key":10,"label":"m"})");
+
+  const auto gen = rfl::to_generic(val);
+  const auto back_const = rfl::from_generic<const NT>(gen);
+  ASSERT_TRUE(back_const) << back_const.error().what();
+  EXPECT_EQ(rfl::get<"snake_key">(*back_const), 9);
+  EXPECT_EQ(rfl::get<"label">(*back_const), "wr");
+
+  const auto cup = rfl::json::read<std::unique_ptr<const NT>>(
+      R"({"snake_key":13,"label":"cuptr"})");
+  ASSERT_TRUE(cup) << cup.error().what();
+  ASSERT_NE(*cup, nullptr);
+  EXPECT_EQ(rfl::get<"snake_key">(**cup), 13);
+
+  EXPECT_EQ(rfl::json::to_schema<NT>(), rfl::json::to_schema<const NT>());
+
+  struct Holder {
+    const NT fixed;
+    std::unique_ptr<const NT> heap;
+  };
+  const auto h = rfl::json::read<Holder>(
+      R"({"fixed":{"snake_key":21,"label":"f"},"heap":{"snake_key":22,"label":"h"}})");
+  ASSERT_TRUE(h) << h.error().what();
+  EXPECT_EQ(rfl::get<"snake_key">(h->fixed), 21);
+  ASSERT_NE(h->heap, nullptr);
+  EXPECT_EQ(rfl::get<"snake_key">(*h->heap), 22);
 }
 
 }  // namespace test_core_c3b_recordslots_parity

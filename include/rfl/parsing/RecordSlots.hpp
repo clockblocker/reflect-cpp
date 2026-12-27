@@ -458,7 +458,7 @@ consteval std::uint8_t pack_record_flags(const bool all_required,
 template <class... Ts>
 struct TypePack {};
 
-template <class T, class P, bool IsNt = internal::is_named_tuple_v<T>>
+template <class T, class P, bool IsNt = internal::is_named_tuple<T>::value>
 struct CanonicalRecordNt {
   using type = internal::processed_t<T, P>;
 };
