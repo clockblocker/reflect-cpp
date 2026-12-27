@@ -204,12 +204,11 @@ struct Parser {
           R, W, std::remove_cvref_t<typename T::ReflectionType>, ProcessorsType,
           Depth + 1>();
     } else if constexpr (is_plain_aggregate_record()) {
-      using NamedTupleType = internal::processed_t<U, ProcessorsType>;
-      using NTP = Parser<R, W, NamedTupleType, ProcessorsType>;
-      if constexpr (requires { typename NTP::DefaultNamedTupleDispatch; }) {
-        if constexpr (std::is_same_v<typename NTP::DefaultNamedTupleDispatch,
-                                     NTP>) {
-          return NTP::no_field_names_ ? TM::kArray : TM::kObject;
+      using PolicyNTP = Parser<R, W, NamedTuple<>, ProcessorsType>;
+      if constexpr (requires { typename PolicyNTP::DefaultNamedTupleDispatch; }) {
+        if constexpr (std::is_same_v<typename PolicyNTP::DefaultNamedTupleDispatch,
+                                     PolicyNTP>) {
+          return PolicyNTP::no_field_names_ ? TM::kArray : TM::kObject;
         } else {
           return TM::kAny;
         }
@@ -430,10 +429,11 @@ struct Parser {
 
       } else {
         using NamedTupleType = internal::processed_t<T, ProcessorsType>;
-        using NTP = Parser<R, W, NamedTupleType, ProcessorsType>;
-        using Slots =
-            RecordSlots<T, ProcessorsType, NamedTupleType, NTP::all_required_,
-                        NTP::ignore_empty_containers_, NTP::no_field_names_>;
+        using PolicyNTP = Parser<R, W, NamedTuple<>, ProcessorsType>;
+        using Slots = RecordSlots<T, ProcessorsType, NamedTupleType,
+                                  PolicyNTP::all_required_,
+                                  PolicyNTP::ignore_empty_containers_,
+                                  PolicyNTP::no_field_names_>;
         if constexpr (!schemaful::IsSchemafulReader<R> &&
                       std::is_aggregate_v<T> && Slots::supported) {
           return read_slots(_r, _var);
@@ -668,10 +668,11 @@ struct Parser {
       return false;
     } else {
       using NamedTupleType = internal::processed_t<T, ProcessorsType>;
-      using NTP = Parser<R, W, NamedTupleType, ProcessorsType>;
-      using Slots =
-          RecordSlots<T, ProcessorsType, NamedTupleType, NTP::all_required_,
-                      NTP::ignore_empty_containers_, NTP::no_field_names_>;
+      using PolicyNTP = Parser<R, W, NamedTuple<>, ProcessorsType>;
+      using Slots = RecordSlots<T, ProcessorsType, NamedTupleType,
+                                PolicyNTP::all_required_,
+                                PolicyNTP::ignore_empty_containers_,
+                                PolicyNTP::no_field_names_>;
       return Slots::supported && Slots::template can_read_live<R, W>();
     }
   }
@@ -681,10 +682,11 @@ struct Parser {
   static bool read_into(const R& _r, const InputVarType& _var, T& _out,
                         std::optional<Error>& _err_out) {
     using NamedTupleType = internal::processed_t<T, ProcessorsType>;
-    using NTP = Parser<R, W, NamedTupleType, ProcessorsType>;
-    using Slots =
-        RecordSlots<T, ProcessorsType, NamedTupleType, NTP::all_required_,
-                    NTP::ignore_empty_containers_, NTP::no_field_names_>;
+    using PolicyNTP = Parser<R, W, NamedTuple<>, ProcessorsType>;
+    using Slots = RecordSlots<T, ProcessorsType, NamedTupleType,
+                              PolicyNTP::all_required_,
+                              PolicyNTP::ignore_empty_containers_,
+                              PolicyNTP::no_field_names_>;
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
 #endif
@@ -708,10 +710,11 @@ struct Parser {
                              MakeTarget&& _make_target, Rollback&& _rollback,
                              std::optional<Error>& _err_out) {
     using NamedTupleType = internal::processed_t<T, ProcessorsType>;
-    using NTP = Parser<R, W, NamedTupleType, ProcessorsType>;
-    using Slots =
-        RecordSlots<T, ProcessorsType, NamedTupleType, NTP::all_required_,
-                    NTP::ignore_empty_containers_, NTP::no_field_names_>;
+    using PolicyNTP = Parser<R, W, NamedTuple<>, ProcessorsType>;
+    using Slots = RecordSlots<T, ProcessorsType, NamedTupleType,
+                              PolicyNTP::all_required_,
+                              PolicyNTP::ignore_empty_containers_,
+                              PolicyNTP::no_field_names_>;
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
 #endif
@@ -773,10 +776,11 @@ struct Parser {
 
   static Result<T> read_slots(const R& reader, const InputVarType& value) {
     using NamedTupleType = internal::processed_t<T, ProcessorsType>;
-    using NTP = Parser<R, W, NamedTupleType, ProcessorsType>;
-    using Slots =
-        RecordSlots<T, ProcessorsType, NamedTupleType, NTP::all_required_,
-                    NTP::ignore_empty_containers_, NTP::no_field_names_>;
+    using PolicyNTP = Parser<R, W, NamedTuple<>, ProcessorsType>;
+    using Slots = RecordSlots<T, ProcessorsType, NamedTupleType,
+                              PolicyNTP::all_required_,
+                              PolicyNTP::ignore_empty_containers_,
+                              PolicyNTP::no_field_names_>;
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
 #endif

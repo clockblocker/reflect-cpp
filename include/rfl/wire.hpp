@@ -226,6 +226,22 @@ consteval void fill_owner_only_flags(std::array<bool, N>& out) noexcept {
   }(std::make_index_sequence<Count>{});
 }
 
+/// Extracts `Literal<Field::name_...>` directly from `NamedTuple<Field...>`
+/// without instantiating `NamedTuple<Field...>`'s class body.
+template <class NamedTupleType>
+struct NamedTupleNames {
+  using type = typename NamedTupleType::Names;
+};
+
+template <class... FieldTypes>
+struct NamedTupleNames<NamedTuple<FieldTypes...>> {
+  using type = Literal<std::remove_cvref_t<FieldTypes>::name_...>;
+};
+
+template <class NamedTupleType>
+using named_tuple_names_t =
+    typename NamedTupleNames<std::remove_cvref_t<NamedTupleType>>::type;
+
 template <class Owner, class NamesLiteral, bool PreservesBindings,
           std::size_t Prefix>
 inline constexpr std::array<bool, LiteralNameTags<NamesLiteral>::size>
@@ -251,7 +267,7 @@ inline constexpr std::array<bool, LiteralNameTags<NamesLiteral>::size>
           // each surviving/reordered output field by exact name match.
           fill_owner_only_flags<U, NamesLiteral, kN>(out);
           if constexpr (kLeaves > 0U) {
-            using RawNames = typename named_tuple_t<U>::Names;
+            using RawNames = named_tuple_names_t<named_tuple_t<U>>;
             if constexpr (LiteralNameTags<RawNames>::size == kLeaves) {
               std::array<bool, kLeaves> raw_flags{};
               fill_skip_input_flags<RawNames, kLeaves, OwnerList<U>, U, 0U>(
@@ -282,7 +298,7 @@ template <class Owner, class NamedTupleType, std::size_t I,
           class ProcessorsType = Processors<>>
 consteval bool skip_input_at() noexcept {
   return detail::kSkipInputFlags<std::remove_cvref_t<Owner>,
-                                 typename NamedTupleType::Names,
+                                 detail::named_tuple_names_t<NamedTupleType>,
                                  ProcessorsType::preserves_bindings,
                                  ProcessorsType::added_prefix_fields>[I];
 }

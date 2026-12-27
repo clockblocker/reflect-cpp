@@ -431,9 +431,9 @@ struct RecordSlots<T, P, NamedTuple<F...>, AllRequired, IgnoreEmpty,
   static constexpr bool global =
       internal::default_if_missing_v<P> && !internal::is_named_tuple_v<T>;
   static constexpr bool external = []() consteval {
-    const auto& flags =
-        wire::detail::kSkipInputFlags<Owner, typename NamedTupleType::Names,
-                                      P::preserves_bindings, kPrefix>;
+    const auto& flags = wire::detail::kSkipInputFlags<
+        Owner, wire::detail::named_tuple_names_t<NamedTupleType>,
+        P::preserves_bindings, kPrefix>;
     for (const bool f : flags) {
       if (f) return true;
     }
