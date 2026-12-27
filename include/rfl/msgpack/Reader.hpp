@@ -241,6 +241,79 @@ struct Reader {
       return error(e.what());
     }
   }
+
+  /// Streams a `msgpack_object` directly into a JSON-compatible visitor sink
+  /// without building an intermediate `rfl::Generic` DOM (preserving full
+  /// 64-bit unsigned integers and rejecting `BIN`/`EXT`/non-string map keys).
+  template <class Sink>
+  std::optional<Error> visit_json_value(
+      const InputVarType& _var, Sink& _sink, const size_t _depth = 0U,
+      const size_t _max_depth = 1024U) const {
+    const size_t effective_limit =
+        (_max_depth == 0U || _max_depth > 1024U) ? 1024U : _max_depth;
+    switch (_var.type) {
+      case MSGPACK_OBJECT_NIL:
+        return _sink.on_null();
+      case MSGPACK_OBJECT_BOOLEAN:
+        return _sink.on_bool(_var.via.boolean);
+      case MSGPACK_OBJECT_POSITIVE_INTEGER:
+        return _sink.on_uint64(_var.via.u64);
+      case MSGPACK_OBJECT_NEGATIVE_INTEGER:
+        return _sink.on_int64(_var.via.i64);
+      case MSGPACK_OBJECT_FLOAT32:
+      case MSGPACK_OBJECT_FLOAT64:
+        return _sink.on_double(_var.via.f64);
+      case MSGPACK_OBJECT_STR:
+        return _sink.on_string(
+            std::string_view(_var.via.str.ptr, _var.via.str.size));
+      case MSGPACK_OBJECT_ARRAY: {
+        if (_depth >= effective_limit) {
+          return Error("Maximum nesting depth of " +
+                       std::to_string(effective_limit) + " exceeded.");
+        }
+        auto arr = _sink.begin_array(_var.via.array.size);
+        for (uint32_t i = 0; i < _var.via.array.size; ++i) {
+          if (auto err = visit_json_value(_var.via.array.ptr[i], arr,
+                                          _depth + 1U, effective_limit)) {
+            return err;
+          }
+        }
+        return _sink.end_array(arr);
+      }
+      case MSGPACK_OBJECT_MAP: {
+        if (_depth >= effective_limit) {
+          return Error("Maximum nesting depth of " +
+                       std::to_string(effective_limit) + " exceeded.");
+        }
+        auto obj = _sink.begin_object(_var.via.map.size);
+        for (uint32_t i = 0; i < _var.via.map.size; ++i) {
+          const auto& key = _var.via.map.ptr[i].key;
+          if (key.type != MSGPACK_OBJECT_STR) {
+            return Error("MessagePack map key is not a string.");
+          }
+          const std::string_view key_sv(key.via.str.ptr, key.via.str.size);
+          if constexpr (requires { obj.validate_key(key_sv); }) {
+            if (auto key_err = obj.validate_key(key_sv)) {
+              return key_err;
+            }
+          }
+          auto field = obj.field(key_sv);
+          if (auto err = visit_json_value(_var.via.map.ptr[i].val, field,
+                                          _depth + 1U, effective_limit)) {
+            return err;
+          }
+        }
+        return _sink.end_object(obj);
+      }
+      case MSGPACK_OBJECT_BIN:
+        return Error("MessagePack binary payload cannot be converted to JSON.");
+      case MSGPACK_OBJECT_EXT:
+        return Error(
+            "MessagePack extension value cannot be converted to JSON.");
+      default:
+        return Error("Unsupported MessagePack object type for JSON.");
+    }
+  }
 };
 
 }  // namespace msgpack

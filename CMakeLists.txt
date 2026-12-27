@@ -468,6 +468,7 @@ if (_REFLECTCPP_NEEDS_JSON_IMPL)
         src/rfl/json/numconv.cpp
         src/rfl/json/Scanner.cpp
         src/rfl/json/Writer.cpp
+        src/rfl/json/Raw.cpp
         src/rfl/json/to_schema.cpp
     )
 endif ()

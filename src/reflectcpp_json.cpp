@@ -31,4 +31,5 @@ SOFTWARE.
 #include "rfl/json/numconv.cpp"
 #include "rfl/json/Scanner.cpp"
 #include "rfl/json/Writer.cpp"
+#include "rfl/json/Raw.cpp"
 #include "rfl/json/to_schema.cpp"
