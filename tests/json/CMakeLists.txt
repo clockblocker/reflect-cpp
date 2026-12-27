@@ -10,6 +10,7 @@ target_precompile_headers(reflect-cpp-json-tests PRIVATE [["rfl.hpp"]] <iostream
 set_source_files_properties(
     test_qt_macro_safety.cpp
     test_codec_free_schema.cpp
+    test_validator_schema_type.cpp
     PROPERTIES SKIP_PRECOMPILE_HEADERS ON
 )
 

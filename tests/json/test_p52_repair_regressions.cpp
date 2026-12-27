@@ -535,36 +535,35 @@ TEST(p52_repair, simp259_and_simp262_readonly_parser_schema_and_views) {
                 rfl::json::Reader, rfl::json::Writer>::template is_custom<
                 Ro, rfl::Processors<>>());
 
-  // Direct Parser::to_schema for Readonly, Present<Readonly>, Omittable<Readonly>,
-  // and const Readonly.
+  // Direct Parser::to_schema for unnamed Readonly, Present<Readonly>,
+  // Omittable<Readonly>, and const Readonly matches SchemaBuilder inline
+  // object emission when no SchemaName<Readonly<T>> is specialized (SIMP-266).
   std::map<std::string, rfl::parsing::schema::Type> defs;
   const auto t_ro = RoParser::to_schema(&defs);
-  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Reference>(
+  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Object>(
       t_ro.variant_));
-  const auto& ref =
-      rfl::get<rfl::parsing::schema::Type::Reference>(t_ro.variant_);
-  ASSERT_NE(defs.find(ref.name_), defs.end());
+  EXPECT_TRUE(defs.empty());
 
   std::map<std::string, rfl::parsing::schema::Type> defs_pr;
   const auto t_pr =
       rfl::parsing::Parser<rfl::json::Reader, rfl::json::Writer,
                            rfl::Present<Ro>,
                            rfl::Processors<>>::to_schema(&defs_pr);
-  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Reference>(
+  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Object>(
       t_pr.variant_));
-  EXPECT_EQ(defs_pr.size(), 1U);
+  EXPECT_TRUE(defs_pr.empty());
 
   std::map<std::string, rfl::parsing::schema::Type> defs_om;
   const auto t_om =
       rfl::parsing::Parser<rfl::json::Reader, rfl::json::Writer,
                            rfl::Omittable<Ro>,
                            rfl::Processors<>>::to_schema(&defs_om);
-  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Reference>(
+  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Object>(
       t_om.variant_));
 
   std::map<std::string, rfl::parsing::schema::Type> defs_cro;
   const auto t_cro = ConstRoParser::to_schema(&defs_cro);
-  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Reference>(
+  ASSERT_TRUE(rfl::holds_alternative<rfl::parsing::schema::Type::Object>(
       t_cro.variant_));
 
   // rfl::json::read<const rfl::Readonly<S>> compiles and parses cleanly.
