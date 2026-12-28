@@ -7,6 +7,9 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "../../internal/always_inline.hpp"
+#include "../../internal/cold.hpp"
+
 namespace rfl::parsing::detail {
 
 template <class W>
@@ -49,7 +52,11 @@ struct AdaptiveReserveSampler {
       static_cast<std::uint8_t>(kWindow + kStage2Group);
   std::uint8_t bucket_idx = 0U;
   bool active = false;
-  std::array<std::size_t, kWindow> deltas{};
+  // Uninitialized until written sequentially in `after_element_active()`
+  // (all `kWindow` slots are populated before `estimate_remaining()` reads
+  // them), preventing 64B AVX2 YMM zeroing and `vzeroupper` emission in
+  // every container-write prologue.
+  std::array<std::size_t, kWindow> deltas;
 
   AdaptiveReserveSampler(const std::size_t _total,
                          const std::size_t _start_pos) noexcept
@@ -106,11 +113,20 @@ struct AdaptiveReserveSampler {
   }
 
   template <HasReserveHint W>
-  void after_element(const W& _w) noexcept(
+  RFL_ALWAYS_INLINE void after_element(const W& _w) noexcept(
       noexcept(_w.current_size()) &&
       std::is_nothrow_convertible_v<decltype(_w.current_size()), std::size_t> &&
       noexcept(_w.reserve_hint(std::size_t{}))) {
-    if (!active) return;
+    if (active) [[unlikely]] {
+      after_element_active(_w);
+    }
+  }
+
+  template <HasReserveHint W>
+  RFL_COLD void after_element_active(const W& _w) noexcept(
+      noexcept(_w.current_size()) &&
+      std::is_nothrow_convertible_v<decltype(_w.current_size()), std::size_t> &&
+      noexcept(_w.reserve_hint(std::size_t{}))) {
     if (idx < kWindow) {
       const std::size_t cur_pos = _w.current_size();
       deltas[idx] = cur_pos > prev_pos ? (cur_pos - prev_pos) : 0U;

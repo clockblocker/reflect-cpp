@@ -95,6 +95,28 @@ struct Parent {
     }
   };
 
+  template <internal::StringLiteral Name, int PriorState = -1>
+  struct StaticObject {
+    static constexpr auto kName = Name;
+    static constexpr int kPrior = PriorState;
+    OutputObjectType* obj_;
+    bool is_attribute_ = false;
+    StaticObject as_attribute() const { return StaticObject{obj_, true}; }
+    Object to_object() const noexcept {
+      Object o = Object::template from_static<Name>(obj_);
+      o.is_attribute_ = is_attribute_;
+      return o;
+    }
+  };
+
+  template <class T>
+  struct is_static_object : std::false_type {};
+  template <internal::StringLiteral Name, int PriorState>
+  struct is_static_object<StaticObject<Name, PriorState>> : std::true_type {};
+  template <class T>
+  static constexpr bool is_static_object_v =
+      is_static_object<std::remove_cvref_t<T>>::value;
+
   // For schemaful formats only.
   template <class T>
   struct Union {
@@ -118,7 +140,9 @@ struct Parent {
                                                      const size_t _size,
                                                      const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
-    if constexpr (std::is_same<Type, Array>()) {
+    if constexpr (is_static_object_v<Type>) {
+      return _w.template add_array_to_object_static<Type::kName, Type::kPrior>(_size, _parent.obj_);
+    } else if constexpr (std::is_same<Type, Array>()) {
       return _w.add_array_to_array(_size, _parent.arr_);
 
     } else if constexpr (is_map_entry<Type>()) {
@@ -163,6 +187,70 @@ struct Parent {
     }
   }
 
+  template <class ParentType>
+  RFL_ALWAYS_INLINE static void add_empty_array(const W& _w,
+                                                const ParentType& _parent) {
+    using Type = std::remove_cvref_t<ParentType>;
+    if constexpr (is_static_object_v<Type>) {
+      _w.template add_empty_array_to_object_static<Type::kName, Type::kPrior>(_parent.obj_);
+      return;
+    } else if constexpr (std::is_same_v<Type, Object> && HasPreparedKey<W> &&
+                  requires {
+                    _w.add_empty_array_to_object(_parent.name_, _parent.prepared_,
+                                                 _parent.obj_);
+                  }) {
+      if (_parent.prepared_.valid()) {
+        _w.add_empty_array_to_object(_parent.name_, _parent.prepared_, _parent.obj_);
+        return;
+      }
+      _w.add_empty_array_to_object(_parent.name_, _parent.obj_);
+      return;
+    } else if constexpr (std::is_same_v<Type, Array> &&
+                         requires { _w.add_empty_array_to_array(_parent.arr_); }) {
+      _w.add_empty_array_to_array(_parent.arr_);
+      return;
+    } else if constexpr (std::is_same_v<Type, Root> &&
+                         requires { _w.empty_array_as_root(); }) {
+      _w.empty_array_as_root();
+      return;
+    } else {
+      auto arr = add_array(_w, std::size_t{0}, _parent);
+      _w.end_array(&arr);
+    }
+  }
+
+  template <class ParentType>
+  RFL_ALWAYS_INLINE static void add_empty_object(const W& _w,
+                                                 const ParentType& _parent) {
+    using Type = std::remove_cvref_t<ParentType>;
+    if constexpr (is_static_object_v<Type>) {
+      _w.template add_empty_object_to_object_static<Type::kName, Type::kPrior>(_parent.obj_);
+      return;
+    } else if constexpr (std::is_same_v<Type, Object> && HasPreparedKey<W> &&
+                  requires {
+                    _w.add_empty_object_to_object(_parent.name_, _parent.prepared_,
+                                                  _parent.obj_);
+                  }) {
+      if (_parent.prepared_.valid()) {
+        _w.add_empty_object_to_object(_parent.name_, _parent.prepared_, _parent.obj_);
+        return;
+      }
+      _w.add_empty_object_to_object(_parent.name_, _parent.obj_);
+      return;
+    } else if constexpr (std::is_same_v<Type, Array> &&
+                         requires { _w.add_empty_object_to_array(_parent.arr_); }) {
+      _w.add_empty_object_to_array(_parent.arr_);
+      return;
+    } else if constexpr (std::is_same_v<Type, Root> &&
+                         requires { _w.empty_object_as_root(); }) {
+      _w.empty_object_as_root();
+      return;
+    } else {
+      auto obj = add_object(_w, std::size_t{0}, _parent);
+      _w.end_object(&obj);
+    }
+  }
+
   /// Adds a fixed-size array, omitting its length when the writer supports it.
   template <class ParentType>
   static OutputArrayType add_fixed_array(const W& _w, const size_t _size,
@@ -170,6 +258,8 @@ struct Parent {
     using Type = std::remove_cvref_t<ParentType>;
     if constexpr (!requires { _w.fixed_array_as_root(_size); }) {
       return add_array(_w, _size, _parent);
+    } else if constexpr (is_static_object_v<Type>) {
+      return add_fixed_array(_w, _size, _parent.to_object());
     } else if constexpr (std::is_same_v<Type, Array>) {
       return _w.add_fixed_array_to_array(_size, _parent.arr_);
     } else if constexpr (is_map_entry<Type>()) {
@@ -209,7 +299,8 @@ struct Parent {
       if constexpr (std::is_same<Type, Array>()) {
         _w.add_comment_to_array(_comment, _parent.arr_);
 
-      } else if constexpr (std::is_same<Type, Object>()) {
+      } else if constexpr (std::is_same<Type, Object>() ||
+                           is_static_object_v<Type>) {
         _w.add_comment_to_object(_comment, _parent.obj_);
       }
     }
@@ -228,7 +319,9 @@ struct Parent {
   static auto add_map(const W& _w, const size_t _size,
                       const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
-    if constexpr (std::is_same<Type, Array>()) {
+    if constexpr (is_static_object_v<Type>) {
+      return add_map(_w, _size, _parent.to_object());
+    } else if constexpr (std::is_same<Type, Array>()) {
       return _w.add_map_to_array(_size, _parent.arr_);
 
     } else if constexpr (is_map_entry<Type>()) {
@@ -265,7 +358,9 @@ struct Parent {
   RFL_ALWAYS_INLINE static OutputObjectType add_object(
       const W& _w, const size_t _size, const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
-    if constexpr (std::is_same<Type, Array>()) {
+    if constexpr (is_static_object_v<Type>) {
+      return _w.template add_object_to_object_static<Type::kName, Type::kPrior>(_size, _parent.obj_);
+    } else if constexpr (std::is_same<Type, Array>()) {
       return _w.add_object_to_array(_size, _parent.arr_);
 
     } else if constexpr (is_map_entry<Type>()) {
@@ -323,7 +418,13 @@ struct Parent {
   RFL_ALWAYS_INLINE static OutputVarType add_null(const W& _w,
                                                   const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
-    if constexpr (std::is_same<Type, Array>()) {
+    if constexpr (is_static_object_v<Type>) {
+      if constexpr (supports_attributes<std::remove_cvref_t<W>>) {
+        return add_null(_w, _parent.to_object());
+      } else {
+        return _w.template add_null_to_object_static<Type::kName, Type::kPrior>(_parent.obj_);
+      }
+    } else if constexpr (std::is_same<Type, Array>()) {
       return _w.add_null_to_array(_parent.arr_);
 
     } else if constexpr (is_map_entry<Type>()) {
@@ -384,7 +485,9 @@ struct Parent {
   template <class ParentType>
   static auto add_union(const W& _w, const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
-    if constexpr (std::is_same<Type, Array>()) {
+    if constexpr (is_static_object_v<Type>) {
+      return add_union(_w, _parent.to_object());
+    } else if constexpr (std::is_same<Type, Array>()) {
       return _w.add_union_to_array(_parent.arr_);
 
     } else if constexpr (is_map_entry<Type>()) {
@@ -422,7 +525,13 @@ struct Parent {
   RFL_ALWAYS_INLINE static OutputVarType add_value(const W& _w, const T& _var,
                                                    const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
-    if constexpr (std::is_same<Type, Array>()) {
+    if constexpr (is_static_object_v<Type>) {
+      if constexpr (supports_attributes<std::remove_cvref_t<W>>) {
+        return add_value(_w, _var, _parent.to_object());
+      } else {
+        return _w.template add_value_to_object_static<Type::kName, Type::kPrior>(_var, _parent.obj_);
+      }
+    } else if constexpr (std::is_same<Type, Array>()) {
       return _w.add_value_to_array(_var, _parent.arr_);
 
     } else if constexpr (is_map_entry<Type>()) {
@@ -480,7 +589,9 @@ struct Parent {
   RFL_ALWAYS_INLINE static OutputVarType add_raw_json(
       const W& _w, const std::string_view _raw, const ParentType& _parent) {
     using Type = std::remove_cvref_t<ParentType>;
-    if constexpr (std::is_same_v<Type, Array>) {
+    if constexpr (is_static_object_v<Type>) {
+      return _w.add_raw_json_to_object(Type::kName.string_view(), _raw, _parent.obj_);
+    } else if constexpr (std::is_same_v<Type, Array>) {
       return _w.add_raw_json_to_array(_raw, _parent.arr_);
     } else if constexpr (std::is_same_v<Type, Object>) {
       if constexpr (HasPreparedKey<W> &&

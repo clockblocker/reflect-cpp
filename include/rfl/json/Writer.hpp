@@ -206,6 +206,74 @@ RFL_API char* write_u64_fast(char* dst, std::uint64_t v) noexcept;
 RFL_API char* write_i64_fast(char* dst, std::int64_t v) noexcept;
 RFL_API char* write_f64_fast(char* dst, double value) noexcept;
 
+alignas(64) inline constexpr char kWriterDigits200[200] = {
+    '0','0','0','1','0','2','0','3','0','4','0','5','0','6','0','7','0','8','0','9',
+    '1','0','1','1','1','2','1','3','1','4','1','5','1','6','1','7','1','8','1','9',
+    '2','0','2','1','2','2','2','3','2','4','2','5','2','6','2','7','2','8','2','9',
+    '3','0','3','1','3','2','3','3','3','4','3','5','3','6','3','7','3','8','3','9',
+    '4','0','4','1','4','2','4','3','4','4','4','5','4','6','4','7','4','8','4','9',
+    '5','0','5','1','5','2','5','3','5','4','5','5','5','6','5','7','5','8','5','9',
+    '6','0','6','1','6','2','6','3','6','4','6','5','6','6','6','7','6','8','6','9',
+    '7','0','7','1','7','2','7','3','7','4','7','5','7','6','7','7','7','8','7','9',
+    '8','0','8','1','8','2','8','3','8','4','8','5','8','6','8','7','8','8','8','9',
+    '9','0','9','1','9','2','9','3','9','4','9','5','9','6','9','7','9','8','9','9',
+};
+
+RFL_ALWAYS_INLINE void write_4_digits_w(char* p, const std::uint32_t v) noexcept {
+  const std::uint32_t hi = (v * 5243U) >> 19;
+  const std::uint32_t lo = v - hi * 100U;
+  std::memcpy(p, kWriterDigits200 + static_cast<std::size_t>(hi) * 2U, 2U);
+  std::memcpy(p + 2, kWriterDigits200 + static_cast<std::size_t>(lo) * 2U, 2U);
+}
+
+RFL_ALWAYS_INLINE char* write_8_digits_w(char* p, const std::uint32_t v) noexcept {
+  const std::uint32_t hi = static_cast<std::uint32_t>(
+      (static_cast<std::uint64_t>(v) * 109951163ULL) >> 40);
+  const std::uint32_t lo = v - hi * 10000U;
+  write_4_digits_w(p, hi);
+  write_4_digits_w(p + 4, lo);
+  return p + 8;
+}
+
+// Forward branchless u32 formatter (0..4,294,967,295 — covers 100% of 9-digit
+// CITM IDs with zero loops, zero stack temp, zero dynamic memcpy!).
+RFL_ALWAYS_INLINE char* write_u64_fwd_hdr(char* p, const std::uint64_t v) noexcept {
+  if (v < 100ULL) {
+    const std::size_t lz = v < 10ULL;
+    std::memcpy(p, kWriterDigits200 + ((static_cast<std::size_t>(v) * 2U) | lz), 2U);
+    return p + 2U - lz;
+  }
+  if (v < 10000ULL) {
+    const std::uint32_t x = static_cast<std::uint32_t>(v);
+    const std::uint32_t hi = (x * 5243U) >> 19;
+    const std::size_t lz = x < 1000U;
+    std::memcpy(p, kWriterDigits200 + ((static_cast<std::size_t>(hi) * 2U) | lz), 2U);
+    std::memcpy(p + 2U - lz, kWriterDigits200 + (x - hi * 100U) * 2U, 2U);
+    return p + 4U - lz;
+  }
+  if (v >= 100000000ULL && v <= 0xFFFFFFFFULL) [[likely]] {
+    const std::uint32_t x = static_cast<std::uint32_t>(v);
+    const std::uint32_t hi = x / 100000000U;
+    const std::uint32_t lo = x - hi * 100000000U;
+    const std::size_t lz = hi < 10U;
+    std::memcpy(p, kWriterDigits200 + ((static_cast<std::size_t>(hi) * 2U) | lz), 2U);
+    return write_8_digits_w(p + 2U - lz, lo);
+  }
+  return write_u64_fast(p, v);
+}
+
+RFL_ALWAYS_INLINE char* write_i64_fwd_hdr(char* p, const std::int64_t v) noexcept {
+  std::uint64_t u;
+  if (v < 0) [[unlikely]] {
+    *p++ = '-';
+    u = std::uint64_t{0} - static_cast<std::uint64_t>(v);
+  } else {
+    u = static_cast<std::uint64_t>(v);
+  }
+  return write_u64_fwd_hdr(p, u);
+}
+
+
 inline bool swar_word_clean_ascii_json(const std::uint64_t w) noexcept {
   constexpr std::uint64_t kHigh = 0x8080808080808080ULL;
   constexpr std::uint64_t kOnes = 0x0101010101010101ULL;
@@ -390,9 +458,9 @@ class RFL_API Writer {
                     "Unsupported integral width > 64 bits.");
       ensure(24U);
       if constexpr (std::is_signed_v<T>) {
-        ptr_ = detail::write_i64_fast(ptr_, static_cast<std::int64_t>(value));
+        ptr_ = detail::write_i64_fwd_hdr(ptr_, static_cast<std::int64_t>(value));
       } else {
-        ptr_ = detail::write_u64_fast(ptr_, static_cast<std::uint64_t>(value));
+        ptr_ = detail::write_u64_fwd_hdr(ptr_, static_cast<std::uint64_t>(value));
       }
     } else if constexpr (std::is_floating_point_v<T>) {
       write_f64(static_cast<double>(value));
@@ -415,9 +483,55 @@ class RFL_API Writer {
     return array_as_root(n);
   }
   RFL_ALWAYS_INLINE OutputObjectType add_object_to_array(
-      std::size_t n, OutputArrayType* p) const {
+      std::size_t, OutputArrayType* p) const {
+    if (spaces_ == 0U) [[likely]] {
+      ensure(2U);
+      char* dst = ptr_;
+      if (!p->empty) {
+        *dst++ = ',';
+      } else {
+        p->empty = false;
+      }
+      *dst++ = '{';
+      ptr_ = dst;
+      return {};
+    }
     separate(p->empty);
-    return object_as_root(n);
+    return object_as_root(0U);
+  }
+  RFL_ALWAYS_INLINE void empty_array_as_root() const { append_raw("[]", 2U); }
+  RFL_ALWAYS_INLINE void add_empty_array_to_array(OutputArrayType* p) const {
+    separate(p->empty);
+    append_raw("[]", 2U);
+  }
+  RFL_ALWAYS_INLINE void add_empty_array_to_object(std::string_view k,
+                                                   OutputObjectType* p) const {
+    key_inline(k, p);
+    append_raw("[]", 2U);
+  }
+  RFL_ALWAYS_INLINE void add_empty_array_to_object(std::string_view raw,
+                                                   const PreparedKeyType& k,
+                                                   OutputObjectType* p) const {
+    key_prepared<2U>(raw, k, p);
+    std::memcpy(ptr_, "[]", 2U);
+    ptr_ += 2U;
+  }
+  RFL_ALWAYS_INLINE void empty_object_as_root() const { append_raw("{}", 2U); }
+  RFL_ALWAYS_INLINE void add_empty_object_to_array(OutputArrayType* p) const {
+    separate(p->empty);
+    append_raw("{}", 2U);
+  }
+  RFL_ALWAYS_INLINE void add_empty_object_to_object(std::string_view k,
+                                                    OutputObjectType* p) const {
+    key_inline(k, p);
+    append_raw("{}", 2U);
+  }
+  RFL_ALWAYS_INLINE void add_empty_object_to_object(std::string_view raw,
+                                                    const PreparedKeyType& k,
+                                                    OutputObjectType* p) const {
+    key_prepared<2U>(raw, k, p);
+    std::memcpy(ptr_, "{}", 2U);
+    ptr_ += 2U;
   }
   RFL_ALWAYS_INLINE OutputArrayType add_array_to_object(
       std::string_view k, std::size_t n, OutputObjectType* p) const {
@@ -464,9 +578,58 @@ class RFL_API Writer {
     separate(p->empty);
     return value_as_root(v);
   }
+  RFL_ALWAYS_INLINE void write_kv_clean_pair(const std::string_view k,
+                                             const std::string_view sv,
+                                             OutputObjectType* const p) const {
+    if ((spaces_ != 0U) | escape_unicode_ | escape_slashes_) [[unlikely]] {
+      key(k, p);
+      quote_flagged(sv);
+      return;
+    }
+    const std::size_t kn = k.size();
+    const std::size_t vn = sv.size();
+    if (kn > (std::size_t{1} << 30) || vn > (std::size_t{1} << 30)) [[unlikely]] {
+      key(k, p);
+      quote(sv);
+      return;
+    }
+    ensure(kn + vn + 6U);
+    char* dst = ptr_;
+    if (!p->empty) {
+      *dst++ = ',';
+    } else {
+      p->empty = false;
+    }
+    *dst++ = '"';
+    const std::size_t ki = detail::copy_clean_ascii_json_swar(dst, k.data(), kn);
+    if (ki == kn) [[likely]] {
+      dst[kn] = '"';
+      dst[kn + 1U] = ':';
+      dst[kn + 2U] = '"';
+      char* const vdst = dst + kn + 3U;
+      const std::size_t vi = detail::copy_clean_ascii_json_swar(vdst, sv.data(), vn);
+      if (vi == vn) [[likely]] {
+        vdst[vn] = '"';
+        ptr_ = vdst + vn + 1U;
+        return;
+      }
+      ptr_ = vdst + vi;
+      quote_tail_slow(sv.substr(vi));
+      return;
+    }
+    ptr_ = dst + ki;
+    quote_tail_slow(k.substr(ki));
+    put(':');
+    quote(sv);
+  }
   template <class T>
   RFL_ALWAYS_INLINE OutputVarType add_value_to_object(
       std::string_view k, const T& v, OutputObjectType* p) const {
+    if constexpr (std::is_same_v<T, std::string> ||
+                  std::is_same_v<T, std::string_view>) {
+      write_kv_clean_pair(k, std::string_view(v), p);
+      return {};
+    }
     key_inline(k, p);
     return value_as_root(v);
   }
@@ -489,9 +652,9 @@ class RFL_API Writer {
                     "Unsupported integral width > 64 bits.");
       key_prepared<24U>(raw, k, p);
       if constexpr (std::is_signed_v<T>) {
-        ptr_ = detail::write_i64_fast(ptr_, static_cast<std::int64_t>(v));
+        ptr_ = detail::write_i64_fwd_hdr(ptr_, static_cast<std::int64_t>(v));
       } else {
-        ptr_ = detail::write_u64_fast(ptr_, static_cast<std::uint64_t>(v));
+        ptr_ = detail::write_u64_fwd_hdr(ptr_, static_cast<std::uint64_t>(v));
       }
       return {};
     } else if constexpr (std::is_floating_point_v<T>) {
@@ -532,11 +695,221 @@ class RFL_API Writer {
     return {};
   }
   RFL_ALWAYS_INLINE void end_object(OutputObjectType* p) const {
+    if (spaces_ == 0U) [[likely]] {
+      ensure(1U);
+      *ptr_++ = '}';
+      return;
+    }
     close('}', p->empty);
   }
   RFL_ALWAYS_INLINE void end_array(OutputArrayType* p) const {
+    if (spaces_ == 0U) [[likely]] {
+      ensure(1U);
+      *ptr_++ = ']';
+      return;
+    }
     close(']', p->empty);
   }
+
+
+  template <rfl::internal::StringLiteral Name, int PriorState,
+            std::size_t ValueSlack = 0U>
+  RFL_ALWAYS_INLINE char* key_static_ptr(OutputObjectType* const _p) const {
+    using S = detail::PreparedJsonKeyStorage<Name>;
+    if constexpr (!S::utf8_ok ||
+                  S::size > static_cast<std::size_t>(
+                                (std::numeric_limits<std::uint32_t>::max)())) {
+      key_inline(S::raw, _p);
+      if constexpr (ValueSlack != 0U) ensure(ValueSlack);
+      return ptr_;
+    } else {
+      bool was_empty;
+      if constexpr (PriorState == 0) {
+        was_empty = true;
+        _p->empty = false;
+      } else if constexpr (PriorState == 1) {
+        was_empty = false;
+      } else {
+        was_empty = _p->empty;
+        _p->empty = false;
+      }
+      if constexpr (S::escape_mask != 0U) {
+        if ((S::escape_mask & key_escape_mask_) != 0U) [[unlikely]] {
+          key_prepared_escape_slow(S::raw.data(), S::raw.size(), was_empty,
+                                   ValueSlack);
+          return ptr_;
+        }
+      }
+      if (spaces_ != 0U) [[unlikely]] {
+        key_prepared_pretty_slow(S::bytes.data(),
+                                 static_cast<std::uint32_t>(S::size), was_empty,
+                                 ValueSlack);
+        return ptr_;
+      }
+      if constexpr (PriorState == 0) {
+        constexpr std::size_t kLen = S::size - 2U;
+        ensure(kLen + ValueSlack);
+        char* const dst = ptr_;
+        std::memcpy(dst, S::bytes.data() + 1U, kLen);
+        return dst + kLen;
+      } else if constexpr (PriorState == 1) {
+        constexpr std::size_t kLen = S::size - 1U;
+        ensure(kLen + ValueSlack);
+        char* const dst = ptr_;
+        std::memcpy(dst, S::bytes.data(), kLen);
+        return dst + kLen;
+      } else {
+        const std::size_t skip = was_empty ? 1U : 0U;
+        constexpr std::size_t kCopy = S::size - 1U;
+        ensure(kCopy + ValueSlack);
+        char* const dst = ptr_;
+        std::memcpy(dst, S::bytes.data() + skip, kCopy);
+        return dst + (kCopy - skip);
+      }
+    }
+  }
+
+  template <rfl::internal::StringLiteral Name, int PriorState, class T>
+  RFL_ALWAYS_INLINE OutputVarType add_value_to_object_static(
+      const T& v, OutputObjectType* p) const {
+    if constexpr (std::is_same_v<T, bool>) {
+      char* const dst = key_static_ptr<Name, PriorState, 5U>(p);
+      static constexpr char kBoolLit[2][5] = {
+          {'f', 'a', 'l', 's', 'e'}, {'t', 'r', 'u', 'e', char{0}}};
+      std::memcpy(dst, kBoolLit[static_cast<std::size_t>(v)], 5U);
+      ptr_ = dst + (5U - static_cast<std::size_t>(v));
+      return {};
+    } else if constexpr (std::is_integral_v<T>) {
+      static_assert(sizeof(T) <= sizeof(std::uint64_t),
+                    "Unsupported integral width > 64 bits.");
+      char* const dst = key_static_ptr<Name, PriorState, 24U>(p);
+      if constexpr (std::is_signed_v<T>) {
+        ptr_ = detail::write_i64_fwd_hdr(dst, static_cast<std::int64_t>(v));
+      } else {
+        ptr_ = detail::write_u64_fwd_hdr(dst, static_cast<std::uint64_t>(v));
+      }
+      return {};
+    } else if constexpr (std::is_floating_point_v<T>) {
+      char* const dst = key_static_ptr<Name, PriorState, 64U>(p);
+      ptr_ = dst;
+      const double dv = static_cast<double>(v);
+      if (char* const end = detail::write_f64_fast(dst, dv)) [[likely]] {
+        ptr_ = end;
+      } else {
+        write_f64_nonfinite(dv);
+      }
+      return {};
+    } else if constexpr (std::is_same_v<T, rfl::internal::CleanAsciiStringView>) {
+      ptr_ = key_static_ptr<Name, PriorState, 0U>(p);
+      write_clean_ascii(v.sv);
+      return {};
+    } else {
+      ptr_ = key_static_ptr<Name, PriorState, 0U>(p);
+      return value_as_root(v);
+    }
+  }
+
+  template <rfl::internal::StringLiteral Name, int PriorState>
+  RFL_ALWAYS_INLINE OutputVarType add_null_to_object_static(
+      OutputObjectType* p) const {
+    char* const dst = key_static_ptr<Name, PriorState, 4U>(p);
+    std::memcpy(dst, "null", 4U);
+    ptr_ = dst + 4U;
+    return {};
+  }
+
+  template <rfl::internal::StringLiteral Name, int PriorState>
+  RFL_ALWAYS_INLINE OutputArrayType add_array_to_object_static(
+      std::size_t, OutputObjectType* p) const {
+    const std::uint8_t sp = spaces_;
+    char* const dst = key_static_ptr<Name, PriorState, 1U>(p);
+    *dst = '[';
+    ptr_ = dst + 1U;
+    if (sp != 0U) [[unlikely]] ++depth_;
+    return {};
+  }
+
+  template <rfl::internal::StringLiteral Name, int PriorState>
+  RFL_ALWAYS_INLINE void add_empty_array_to_object_static(
+      OutputObjectType* p) const {
+    char* const dst = key_static_ptr<Name, PriorState, 2U>(p);
+    std::memcpy(dst, "[]", 2U);
+    ptr_ = dst + 2U;
+  }
+
+  template <rfl::internal::StringLiteral Name, int PriorState>
+  RFL_ALWAYS_INLINE OutputObjectType add_object_to_object_static(
+      std::size_t, OutputObjectType* p) const {
+    const std::uint8_t sp = spaces_;
+    char* const dst = key_static_ptr<Name, PriorState, 1U>(p);
+    *dst = '{';
+    ptr_ = dst + 1U;
+    if (sp != 0U) [[unlikely]] ++depth_;
+    return {};
+  }
+
+  template <rfl::internal::StringLiteral Name, int PriorState>
+  RFL_ALWAYS_INLINE void add_empty_object_to_object_static(
+      OutputObjectType* p) const {
+    char* const dst = key_static_ptr<Name, PriorState, 2U>(p);
+    std::memcpy(dst, "{}", 2U);
+    ptr_ = dst + 2U;
+  }
+
+  RFL_ALWAYS_INLINE bool is_compact() const noexcept { return spaces_ == 0U; }
+  RFL_ALWAYS_INLINE char* compact_ensure_ptr(const std::size_t _n) const {
+    ensure(_n);
+    return ptr_;
+  }
+  RFL_ALWAYS_INLINE void compact_commit_ptr(char* const _p) const noexcept {
+    ptr_ = _p;
+  }
+  template <rfl::internal::StringLiteral Name>
+  static constexpr bool kCompactStaticKeyClean =
+      detail::PreparedJsonKeyStorage<Name>::utf8_ok &&
+      detail::PreparedJsonKeyStorage<Name>::escape_mask == 0U;
+  template <rfl::internal::StringLiteral Name>
+  static constexpr std::size_t kCompactStaticKeyBytes =
+      detail::PreparedJsonKeyStorage<Name>::size;
+  template <rfl::internal::StringLiteral Name, bool LeadingComma>
+  RFL_ALWAYS_INLINE static char* write_compact_key_ptr(char* dst) noexcept {
+    using S = detail::PreparedJsonKeyStorage<Name>;
+    if constexpr (LeadingComma) {
+      constexpr std::size_t kLen = S::size - 1U;
+      std::memcpy(dst, S::bytes.data(), kLen);
+      return dst + kLen;
+    } else {
+      constexpr std::size_t kLen = S::size - 2U;
+      std::memcpy(dst, S::bytes.data() + 1U, kLen);
+      return dst + kLen;
+    }
+  }
+  template <class IntT>
+  RFL_ALWAYS_INLINE static char* write_compact_int_ptr(char* dst,
+                                                       const IntT v) noexcept {
+    if constexpr (std::is_same_v<IntT, bool>) {
+      static constexpr char kBoolLit[2][5] = {
+          {'f', 'a', 'l', 's', 'e'}, {'t', 'r', 'u', 'e', char{0}}};
+      std::memcpy(dst, kBoolLit[static_cast<std::size_t>(v)], 5U);
+      return dst + (5U - static_cast<std::size_t>(v));
+    } else if constexpr (std::is_signed_v<IntT>) {
+      return detail::write_i64_fwd_hdr(dst, static_cast<std::int64_t>(v));
+    } else {
+      return detail::write_u64_fwd_hdr(dst, static_cast<std::uint64_t>(v));
+    }
+  }
+  bool write_compact_f64_pairs(const double* _vals, std::size_t _count,
+                               bool _leading_comma) const;
+  bool write_compact_f64_array(const double* _vals, std::size_t _count) const;
+  bool write_compact_f32_array(const float* _vals, std::size_t _count) const;
+  bool write_compact_i64_array(const std::int64_t* _vals,
+                               std::size_t _count) const;
+  bool write_compact_u64_array(const std::uint64_t* _vals,
+                               std::size_t _count) const;
+  bool write_compact_i32_array(const std::int32_t* _vals,
+                               std::size_t _count) const;
+  bool write_compact_u32_array(const std::uint32_t* _vals,
+                               std::size_t _count) const;
 
  private:
   static constexpr std::size_t kStackSize = 4096U;
@@ -568,12 +941,14 @@ class RFL_API Writer {
   }
   RFL_ALWAYS_INLINE void open(const char _c) const {
     put(_c);
-    ++depth_;
+    if (spaces_ != 0U) [[unlikely]] {
+      ++depth_;
+    }
   }
   RFL_ALWAYS_INLINE void close(const char _c, const bool _empty) const {
-    --depth_;
-    if (spaces_ != 0U && !_empty) [[unlikely]] {
-      indent();
+    if (spaces_ != 0U) [[unlikely]] {
+      --depth_;
+      if (!_empty) indent();
     }
     put(_c);
   }
@@ -587,8 +962,8 @@ class RFL_API Writer {
       indent();
     }
   }
-  void key_inline(const std::string_view name,
-                  OutputObjectType* const p) const {
+  RFL_ALWAYS_INLINE void key_inline(const std::string_view name,
+                                    OutputObjectType* const p) const {
     if ((spaces_ != 0U) | escape_unicode_ | escape_slashes_) [[unlikely]] {
       key(name, p);
       return;
@@ -601,21 +976,22 @@ class RFL_API Writer {
       return;
     }
     ensure(n + 4U);
+    char* dst = ptr_;
     if (!p->empty) {
-      *ptr_++ = ',';
+      *dst++ = ',';
     } else {
       p->empty = false;
     }
-    *ptr_++ = '"';
+    *dst++ = '"';
     const std::size_t i =
-        detail::copy_clean_ascii_json_swar(ptr_, name.data(), n);
+        detail::copy_clean_ascii_json_swar(dst, name.data(), n);
     if (i == n) [[likely]] {
-      ptr_[n] = '"';
-      ptr_[n + 1U] = ':';
-      ptr_ += n + 2U;
+      dst[n] = '"';
+      dst[n + 1U] = ':';
+      ptr_ = dst + n + 2U;
       return;
     }
-    ptr_ += i;
+    ptr_ = dst + i;
     quote_tail_slow(name.substr(i));
     put(':');
   }

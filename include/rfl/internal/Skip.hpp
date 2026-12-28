@@ -21,9 +21,9 @@ class Skip {
   using Type = T;
   using ReflectionType = std::optional<T>;
 
-  Skip()
-    requires std::is_default_constructible_v<Type>
-      : value_(Type()) {}
+  template <class U = Type>
+    requires std::is_default_constructible_v<U>
+  Skip() : value_(Type()) {}
 
   Skip(const Type& _value) : value_(_value) {}
 

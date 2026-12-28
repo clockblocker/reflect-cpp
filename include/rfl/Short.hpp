@@ -24,9 +24,9 @@ struct Short {
   /// @brief Default constructor.
   /// @details Constructs the underlying value using its default constructor.
   /// @requires Type must be default constructible.
-  Short()
-    requires std::is_default_constructible_v<Type>
-      : value_(Type()) {}
+  template <class U = Type>
+    requires std::is_default_constructible_v<U>
+  Short() : value_(Type()) {}
 
   /// @brief Constructs the Short wrapper from a const reference to the
   /// underlying value.

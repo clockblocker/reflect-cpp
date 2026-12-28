@@ -29,9 +29,9 @@ struct Description {
   using ReflectionType = Type;
 
   /// Default constructor.
-  Description()
-    requires std::is_default_constructible_v<Type>
-      : value_(Type()) {}
+  template <class U = Type>
+    requires std::is_default_constructible_v<U>
+  Description() : value_(Type()) {}
 
   /// Constructs from a const reference to the value.
   /// @param _value The value to store

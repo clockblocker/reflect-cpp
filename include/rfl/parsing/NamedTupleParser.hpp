@@ -165,10 +165,14 @@ class NamedTupleParser {
       }
     }
 
-    template <internal::StringLiteral Name>
+    template <internal::StringLiteral Name, int PriorState = -1>
     static auto make_static_parent(OutputObjectOrArrayType* _ptr) {
       if constexpr (_no_field_names) {
         return typename ParentType::Array{_ptr};
+      } else if constexpr (requires(const W& w, typename W::OutputObjectType* o) {
+                             w.template add_null_to_object_static<Name, PriorState>(o);
+                           }) {
+        return typename ParentType::template StaticObject<Name, PriorState>{_ptr};
       } else if constexpr (HasPreparedKey<W>) {
         return ParentType::Object::template from_static<Name>(_ptr);
       } else {
@@ -193,6 +197,11 @@ class NamedTupleParser {
                     !internal::has_write_reflector<U> &&
                     !is_custom_writer<U>()) {
         ParentType::add_value(writer, leaf, parent);
+      } else if constexpr (ParentType::template is_static_object_v<Parent> &&
+                           !internal::is_static_object_safe_builtin<
+                               U, ParserWriterSink>()) {
+        Parser<R, W, U, ProcessorsType>::write(writer, leaf,
+                                               parent.to_object());
       } else {
         Parser<R, W, U, ProcessorsType>::write(writer, leaf, parent);
       }

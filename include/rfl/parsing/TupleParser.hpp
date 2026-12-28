@@ -10,6 +10,7 @@
 #include "../Result.hpp"
 #include "../Tuple.hpp"
 #include "../always_false.hpp"
+#include "../internal/always_inline.hpp"
 #include "../internal/max_depth.hpp"
 #include "../internal/nth_element_t.hpp"
 #include "../internal/ptr_cast.hpp"
@@ -149,8 +150,8 @@ struct TupleParser {
    * @param _parent The parent object.
    */
   template <int _i, class P>
-  static void add_to_array(const W& _w, const TupleType& _tup,
-                           const P& _parent) {
+  static RFL_ALWAYS_INLINE void add_to_array(const W& _w, const TupleType& _tup,
+                                             const P& _parent) {
     using NewFieldType =
         std::remove_cvref_t<rfl::tuple_element_t<_i, TupleType>>;
     Parser<R, W, NewFieldType, ProcessorsType>::write(_w, rfl::get<_i>(_tup),
@@ -168,8 +169,9 @@ struct TupleParser {
    * @param seq The integer sequence of indices.
    */
   template <int... _is, class P>
-  static void to_array(const W& _w, const TupleType& _tup, const P& _parent,
-                       std::integer_sequence<int, _is...>) {
+  static RFL_ALWAYS_INLINE void to_array(const W& _w, const TupleType& _tup,
+                                         const P& _parent,
+                                         std::integer_sequence<int, _is...>) {
     (add_to_array<_is>(_w, _tup, _parent), ...);
   }
 };

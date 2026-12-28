@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include "is_attribute.hpp"
 #include "is_basic_type.hpp"
 #include "is_extra_fields.hpp"
+#include "is_flatten_field.hpp"
 #include "nth_element_t.hpp"
 #include "unwrap_field.hpp"
 
@@ -31,6 +33,37 @@ inline constexpr bool is_range_container_v = requires(const U& c) {
   c.begin();
   c.end();
 } && !std::is_same_v<U, std::string> && !std::is_same_v<U, std::string_view>;
+
+template <class U>
+inline constexpr bool is_span_like_v = requires(const U& c) {
+  typename U::element_type;
+  c.subspan(std::size_t{0});
+};
+
+template <class U>
+inline constexpr bool is_filepath_like_v = requires(const U& p) {
+  typename U::string_type;
+  p.native();
+  p.root_name();
+};
+
+template <class T>
+struct is_std_nullable_unwrap : std::false_type {};
+
+template <class T>
+struct is_std_nullable_unwrap<std::optional<T>> : std::true_type {};
+
+template <class T>
+struct is_std_nullable_unwrap<std::unique_ptr<T>>
+    : std::bool_constant<!std::is_void_v<T> && !std::is_array_v<T>> {};
+
+template <class T>
+struct is_std_nullable_unwrap<std::shared_ptr<T>>
+    : std::bool_constant<!std::is_void_v<T> && !std::is_array_v<T>> {};
+
+template <class T>
+inline constexpr bool is_std_nullable_unwrap_v =
+    is_std_nullable_unwrap<std::remove_cvref_t<T>>::value;
 
 }  // namespace emit_detail
 
@@ -181,8 +214,9 @@ RFL_ALWAYS_INLINE void emit_record_member(Sink& sink, const V& value,
       }
     } else if constexpr (Rules::omit_empty) {
       if (!is_leaf_empty(value)) {
-        if constexpr (UnwrapField<U>::presence == PresenceMode::omittable &&
-                      requires { *value; }) {
+        if constexpr ((UnwrapField<U>::presence == PresenceMode::omittable &&
+                       requires { *value; }) ||
+                      emit_detail::is_std_nullable_unwrap_v<U>) {
           sink.write_leaf(*value, parent, comment);
         } else {
           sink.write_leaf(value, parent, comment);
@@ -210,6 +244,90 @@ const auto* deref_extra_slot(const T& v) noexcept {
     return v ? deref_extra_slot(*v) : nullptr;
   } else {
     return std::addressof(v);
+  }
+}
+
+/// Conservative recursive positive allowlist proving that `Parser::write`
+/// for `V` neither omits a field via a custom writer/reflector nor forwards
+/// `Parent::StaticObject` into an inner custom `Parser::write` expecting
+/// `const Parent<W>::Object&` (V14R6-P1-1 / V14R6-P1-2 / SIMP-394).
+template <class V, class Sink>
+consteval bool is_static_object_safe_builtin() noexcept {
+  using U = std::remove_cvref_t<V>;
+  if constexpr (has_write_reflector<U> ||
+                Sink::template is_custom_writer<U>()) {
+    return false;
+  } else if constexpr (std::is_pointer_v<U>) {
+    return is_static_object_safe_builtin<std::remove_pointer_t<U>, Sink>();
+  } else if constexpr (is_extra_fields_v<U> || is_flatten_field_v<U> ||
+                       UnwrapField<U>::skip_write ||
+                       UnwrapField<U>::presence != PresenceMode::inherent) {
+    return false;
+  } else if constexpr (is_value_wrapper_v<U> || is_commented_wrapper_v<U>) {
+    using Inner =
+        std::remove_cvref_t<decltype(std::declval<const U&>().value())>;
+    return is_static_object_safe_builtin<Inner, Sink>();
+  } else if constexpr (emit_detail::is_std_nullable_unwrap_v<U>) {
+    using Inner = std::remove_cvref_t<decltype(*std::declval<const U&>())>;
+    return is_static_object_safe_builtin<Inner, Sink>();
+  } else if constexpr (is_basic_type_v<U> ||
+                       (std::is_enum_v<U> && !std::is_same_v<U, std::byte>)) {
+    return true;
+  } else if constexpr (emit_detail::is_range_container_v<U> &&
+                       !emit_detail::is_span_like_v<U> &&
+                       !emit_detail::is_filepath_like_v<U> &&
+                       !requires(const U& v) { v.named_tuple(); } &&
+                       !has_reflection_type_v<U> &&
+                       !has_reflection_method_v<U> &&
+                       !std::is_same_v<U, Generic>) {
+    return true;
+  } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U> &&
+                       !requires(const U& v) { v.named_tuple(); } &&
+                       !has_reflection_type_v<U> &&
+                       !has_reflection_method_v<U> &&
+                       !std::is_same_v<U, Generic>) {
+    return true;
+  } else {
+    return false;
+  }
+}
+
+template <class V, class ProcessorsType, bool AllRequired, bool IgnoreEmpty,
+          bool NoFieldNames, bool IsSchemaful, class Sink>
+consteval bool is_guaranteed_emitted_field() noexcept {
+  using U = std::remove_cvref_t<V>;
+  if constexpr (NoFieldNames || IsSchemaful) {
+    return true;
+  } else if constexpr (std::is_pointer_v<U>) {
+    return !is_static_skip_field<std::remove_pointer_t<U>, ProcessorsType,
+                                 AllRequired, IgnoreEmpty, NoFieldNames,
+                                 IsSchemaful, Sink>() &&
+           is_guaranteed_emitted_field<std::remove_pointer_t<U>, ProcessorsType,
+                                       AllRequired, IgnoreEmpty, NoFieldNames,
+                                       IsSchemaful, Sink>();
+  } else if constexpr (!is_static_object_safe_builtin<U, Sink>()) {
+    return false;
+  } else {
+    using Rules = wire::Rules<U, ProcessorsType, AllRequired, IgnoreEmpty>;
+    return !Rules::skip_write && !Rules::omit_empty && !Rules::omit_omittable;
+  }
+}
+
+template <int I, class NamedTupleType, class ProcessorsType, bool AllRequired,
+          bool IgnoreEmpty, bool NoFieldNames, bool IsSchemaful, class Sink>
+consteval int static_prior_state() noexcept {
+  if constexpr (I == 0) {
+    return 0;
+  } else {
+    return []<std::size_t... Js>(std::index_sequence<Js...>) consteval -> int {
+      constexpr bool any_guaranteed = (false || ... ||
+          is_guaranteed_emitted_field<
+              std::remove_cvref_t<typename tuple_element_t<
+                  Js, typename NamedTupleType::Fields>::Type>,
+              ProcessorsType, AllRequired, IgnoreEmpty, NoFieldNames,
+              IsSchemaful, Sink>());
+      return any_guaranteed ? 1 : -1;
+    }(std::make_index_sequence<static_cast<std::size_t>(I)>{});
   }
 }
 
@@ -244,8 +362,19 @@ RFL_ALWAYS_INLINE void emit_record_field_at(Sink& sink,
         }
       }
     } else {
-      const auto parent =
-          sink.template make_static_parent<FieldType::name_>(obj);
+      constexpr int kPrior = static_prior_state<
+          I, NamedTupleType, ProcessorsType, AllRequired, IgnoreEmpty,
+          NoFieldNames, IsSchemaful, Sink>();
+      const auto parent = [&]() {
+        if constexpr (requires {
+                        sink.template make_static_parent<FieldType::name_,
+                                                         kPrior>(obj);
+                      }) {
+          return sink.template make_static_parent<FieldType::name_, kPrior>(obj);
+        } else {
+          return sink.template make_static_parent<FieldType::name_>(obj);
+        }
+      }();
       if constexpr (NonNullOuterPtrs && std::is_pointer_v<ValueType>) {
         using DerefType =
             std::remove_cvref_t<std::remove_pointer_t<ValueType>>;

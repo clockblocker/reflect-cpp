@@ -12,6 +12,7 @@
 #include "../io/read_stream.hpp"
 #include "Flags.hpp"
 #include "Parser.hpp"
+#include "internal/StreamReader.hpp"
 
 namespace rfl::json {
 
@@ -21,6 +22,20 @@ template <class T, class... Ps>
 Result<rfl::internal::wrap_in_rfl_array_t<T>> read(
     std::string_view bytes, ReadFlags flags = read_default) {
   using P = Processors<Ps...>;
+  using OutT = rfl::internal::wrap_in_rfl_array_t<T>;
+  if constexpr (detail::can_stream_single_pass_v<OutT, P>) {
+    if (flags.raw() == 0U) [[likely]] {
+      if (auto res = detail::read_single_pass<OutT, P>(bytes)) [[likely]] {
+#ifdef RFL_JSON_DEBUG_PATH_COUNTERS
+        ++detail::g_single_pass_ok_hits;
+#endif
+        return res;
+      }
+    }
+  }
+#ifdef RFL_JSON_DEBUG_PATH_COUNTERS
+  ++detail::g_two_pass_hits;
+#endif
   detail::BoundaryBuf bounds;
   detail::Token root;
   detail::ScanErrorInfo err;

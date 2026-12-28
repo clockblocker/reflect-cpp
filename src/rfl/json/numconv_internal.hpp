@@ -30,19 +30,13 @@
 
 #include "rfl/internal/always_inline.hpp"
 #include "rfl/internal/cold.hpp"
+#include "rfl/json/internal/numconv.hpp"
 
 namespace rfl::json::internal::numconv {
 
 // ============================================================================
-// Shared constants & internal out-of-line entry points (defined in numconv.cpp)
+// Internal out-of-line entry points (defined in numconv.cpp)
 // ============================================================================
-
-inline constexpr std::int32_t kPow10TableMinExp = -292;
-
-/// 617-entry (9.6 KiB) normalized 128-bit floor(10^e * 2^s) table for
-/// e in [-292, +324], covering all finite IEEE-754 binary64 exponents
-/// [-1074, 971], derived verbatim from yyjson 0.12.0 (MIT License).
-extern const std::uint64_t kPow10SigTable[617 * 2];
 
 /// Out-of-line exact Schubfach IEEE-754 double formatter (subnormals,
 /// irregular powers of two, and exact-midpoint tie-breaks).
@@ -69,41 +63,6 @@ ParseFpStatus parse_double(std::string_view _bytes, double& _out) noexcept;
 /// Locale-independent finite JSON decimal-to-float parser (direct binary32
 /// conversion without intermediate `double` rounding).
 ParseFpStatus parse_float(std::string_view _bytes, float& _out) noexcept;
-
-// ============================================================================
-// Portable 128-bit unsigned multiplication
-// ============================================================================
-
-#if defined(__SIZEOF_INT128__)
-__extension__ using UInt128 = unsigned __int128;
-#endif
-
-RFL_ALWAYS_INLINE void umul128(const std::uint64_t _a, const std::uint64_t _b,
-                               std::uint64_t& _hi,
-                               std::uint64_t& _lo) noexcept {
-#if defined(__SIZEOF_INT128__)
-  const UInt128 prod = static_cast<UInt128>(_a) * static_cast<UInt128>(_b);
-  _hi = static_cast<std::uint64_t>(prod >> 64);
-  _lo = static_cast<std::uint64_t>(prod);
-#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_AMD64))
-  _lo = _umul128(_a, _b, &_hi);
-#elif defined(_MSC_VER) && defined(_M_ARM64)
-  _lo = _a * _b;
-  _hi = __umulh(_a, _b);
-#else
-  const std::uint64_t a_lo = _a & 0xFFFFFFFFULL;
-  const std::uint64_t a_hi = _a >> 32;
-  const std::uint64_t b_lo = _b & 0xFFFFFFFFULL;
-  const std::uint64_t b_hi = _b >> 32;
-  const std::uint64_t p00 = a_lo * b_lo;
-  const std::uint64_t p01 = a_lo * b_hi;
-  const std::uint64_t p10 = a_hi * b_lo;
-  const std::uint64_t p11 = a_hi * b_hi;
-  const std::uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFULL) + p10;
-  _lo = (p00 & 0xFFFFFFFFULL) | (mid << 32);
-  _hi = p11 + (p01 >> 32) + (mid >> 32);
-#endif
-}
 
 RFL_ALWAYS_INLINE void umul128_add(const std::uint64_t _a,
                                    const std::uint64_t _b,

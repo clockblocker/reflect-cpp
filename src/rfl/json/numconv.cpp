@@ -43,9 +43,61 @@
 
 namespace rfl::json::internal::numconv {
 
-// 617-entry normalized 128-bit floor(10^e * 2^s) table for e in [-292, +324],
-// derived verbatim from yyjson 0.12.0 (MIT License).
-const std::uint64_t kPow10SigTable[617 * 2] = {
+// 668-entry normalized 128-bit floor(10^e * 2^s) table for e in [-343, +324],
+// shared between Schubfach double formatting and Eisel-Lemire parsing
+// (extending the yyjson 0.12.0 MIT table).
+RFL_API const std::uint64_t kPow10SigTable[668 * 2] = {
+    0xBF29DCABA82FDEAEULL, 0x7432EE873880FC33ULL,  // 10^-343
+    0xEEF453D6923BD65AULL, 0x113FAA2906A13B3FULL,  // 10^-342
+    0x9558B4661B6565F8ULL, 0x4AC7CA59A424C507ULL,  // 10^-341
+    0xBAAEE17FA23EBF76ULL, 0x5D79BCF00D2DF649ULL,  // 10^-340
+    0xE95A99DF8ACE6F53ULL, 0xF4D82C2C107973DCULL,  // 10^-339
+    0x91D8A02BB6C10594ULL, 0x79071B9B8A4BE869ULL,  // 10^-338
+    0xB64EC836A47146F9ULL, 0x9748E2826CDEE284ULL,  // 10^-337
+    0xE3E27A444D8D98B7ULL, 0xFD1B1B2308169B25ULL,  // 10^-336
+    0x8E6D8C6AB0787F72ULL, 0xFE30F0F5E50E20F7ULL,  // 10^-335
+    0xB208EF855C969F4FULL, 0xBDBD2D335E51A935ULL,  // 10^-334
+    0xDE8B2B66B3BC4723ULL, 0xAD2C788035E61382ULL,  // 10^-333
+    0x8B16FB203055AC76ULL, 0x4C3BCB5021AFCC31ULL,  // 10^-332
+    0xADDCB9E83C6B1793ULL, 0xDF4ABE242A1BBF3DULL,  // 10^-331
+    0xD953E8624B85DD78ULL, 0xD71D6DAD34A2AF0DULL,  // 10^-330
+    0x87D4713D6F33AA6BULL, 0x8672648C40E5AD68ULL,  // 10^-329
+    0xA9C98D8CCB009506ULL, 0x680EFDAF511F18C2ULL,  // 10^-328
+    0xD43BF0EFFDC0BA48ULL, 0x0212BD1B2566DEF2ULL,  // 10^-327
+    0x84A57695FE98746DULL, 0x014BB630F7604B57ULL,  // 10^-326
+    0xA5CED43B7E3E9188ULL, 0x419EA3BD35385E2DULL,  // 10^-325
+    0xCF42894A5DCE35EAULL, 0x52064CAC828675B9ULL,  // 10^-324
+    0x818995CE7AA0E1B2ULL, 0x7343EFEBD1940993ULL,  // 10^-323
+    0xA1EBFB4219491A1FULL, 0x1014EBE6C5F90BF8ULL,  // 10^-322
+    0xCA66FA129F9B60A6ULL, 0xD41A26E077774EF6ULL,  // 10^-321
+    0xFD00B897478238D0ULL, 0x8920B098955522B4ULL,  // 10^-320
+    0x9E20735E8CB16382ULL, 0x55B46E5F5D5535B0ULL,  // 10^-319
+    0xC5A890362FDDBC62ULL, 0xEB2189F734AA831DULL,  // 10^-318
+    0xF712B443BBD52B7BULL, 0xA5E9EC7501D523E4ULL,  // 10^-317
+    0x9A6BB0AA55653B2DULL, 0x47B233C92125366EULL,  // 10^-316
+    0xC1069CD4EABE89F8ULL, 0x999EC0BB696E840AULL,  // 10^-315
+    0xF148440A256E2C76ULL, 0xC00670EA43CA250DULL,  // 10^-314
+    0x96CD2A865764DBCAULL, 0x380406926A5E5728ULL,  // 10^-313
+    0xBC807527ED3E12BCULL, 0xC605083704F5ECF2ULL,  // 10^-312
+    0xEBA09271E88D976BULL, 0xF7864A44C633682EULL,  // 10^-311
+    0x93445B8731587EA3ULL, 0x7AB3EE6AFBE0211DULL,  // 10^-310
+    0xB8157268FDAE9E4CULL, 0x5960EA05BAD82964ULL,  // 10^-309
+    0xE61ACF033D1A45DFULL, 0x6FB92487298E33BDULL,  // 10^-308
+    0x8FD0C16206306BABULL, 0xA5D3B6D479F8E056ULL,  // 10^-307
+    0xB3C4F1BA87BC8696ULL, 0x8F48A4899877186CULL,  // 10^-306
+    0xE0B62E2929ABA83CULL, 0x331ACDABFE94DE87ULL,  // 10^-305
+    0x8C71DCD9BA0B4925ULL, 0x9FF0C08B7F1D0B14ULL,  // 10^-304
+    0xAF8E5410288E1B6FULL, 0x07ECF0AE5EE44DD9ULL,  // 10^-303
+    0xDB71E91432B1A24AULL, 0xC9E82CD9F69D6150ULL,  // 10^-302
+    0x892731AC9FAF056EULL, 0xBE311C083A225CD2ULL,  // 10^-301
+    0xAB70FE17C79AC6CAULL, 0x6DBD630A48AAF406ULL,  // 10^-300
+    0xD64D3D9DB981787DULL, 0x092CBBCCDAD5B108ULL,  // 10^-299
+    0x85F0468293F0EB4EULL, 0x25BBF56008C58EA5ULL,  // 10^-298
+    0xA76C582338ED2621ULL, 0xAF2AF2B80AF6F24EULL,  // 10^-297
+    0xD1476E2C07286FAAULL, 0x1AF5AF660DB4AEE1ULL,  // 10^-296
+    0x82CCA4DB847945CAULL, 0x50D98D9FC890ED4DULL,  // 10^-295
+    0xA37FCE126597973CULL, 0xE50FF107BAB528A0ULL,  // 10^-294
+    0xCC5FC196FEFD7D0CULL, 0x1E53ED49A96272C8ULL,  // 10^-293
     0xFF77B1FCBEBCDC4FULL, 0x25E8E89C13BB0F7AULL,  // 10^-292
     0x9FAACF3DF73609B1ULL, 0x77B191618C54E9ACULL,  // 10^-291
     0xC795830D75038C1DULL, 0xD59DF5B9EF6A2417ULL,  // 10^-290
@@ -839,12 +891,151 @@ ParseFpStatus parse_fp_strto_c(const std::string_view _bytes,
 }
 #endif
 
+#if !defined(RFL_JSON_FORCE_STRTOD_FALLBACK)
+/// General-length Clinger + Eisel-Lemire decimal parser for pre-checked finite
+/// tokens (including tokens > 19 bytes such as long leading-zero fractions or
+/// trailing-zero significands). Falls back to `std::from_chars` / `strtod_l`
+/// whenever non-zero digits past the 19th significant digit exist, exponents
+/// saturate, or exact tie/subnormal/overflow boundaries are hit.
+template <class FloatT>
+bool try_parse_fp_general(const std::string_view _bytes,
+                          FloatT& _out) noexcept {
+  if (try_parse_fp_fast<FloatT>(_bytes, _out)) {
+    return true;
+  }
+  if constexpr (!is_ieee754_bin_fp_v<FloatT>) {
+    return false;
+  } else {
+    const char* p = _bytes.data();
+    const char* const end = p + _bytes.size();
+    if (p == end) return false;
+    const bool neg = (*p == '-');
+    if (neg) {
+      ++p;
+      if (p == end) return false;
+    }
+    if (static_cast<std::size_t>(end - p) <= 19U) {
+      // Already attempted by `try_parse_fp_fast`; remaining cases are ties,
+      // subnormals, overflow/underflow, or malformed tokens.
+      return false;
+    }
+    const unsigned d0 = static_cast<unsigned>(static_cast<unsigned char>(*p)) -
+                        static_cast<unsigned>('0');
+    if (d0 > 9U) return false;
+    ++p;
+    std::uint64_t sig = d0;
+    int sig_digits = (d0 != 0U) ? 1 : 0;
+    std::int32_t exp10 = 0;
+    bool truncated = false;
+
+    if (d0 == 0U) {
+      if (p < end && static_cast<unsigned>(static_cast<unsigned char>(*p)) -
+                             static_cast<unsigned>('0') <=
+                         9U) {
+        return false;
+      }
+    } else {
+      while (p < end) {
+        const unsigned d =
+            static_cast<unsigned>(static_cast<unsigned char>(*p)) -
+            static_cast<unsigned>('0');
+        if (d > 9U) break;
+        if (sig_digits < 19) {
+          sig = sig * 10ULL + d;
+          ++sig_digits;
+        } else {
+          if (exp10 < 100000) {
+            ++exp10;
+          } else {
+            truncated = true;
+          }
+          if (d != 0U) truncated = true;
+        }
+        ++p;
+      }
+    }
+
+    if (p < end && *p == '.') {
+      ++p;
+      const char* const frac_start = p;
+      while (p < end) {
+        const unsigned d =
+            static_cast<unsigned>(static_cast<unsigned char>(*p)) -
+            static_cast<unsigned>('0');
+        if (d > 9U) break;
+        if (sig_digits == 0) {
+          if (d != 0U) {
+            sig = d;
+            sig_digits = 1;
+          }
+          if (exp10 > -100000) {
+            --exp10;
+          } else {
+            truncated = true;
+          }
+        } else if (sig_digits < 19) {
+          sig = sig * 10ULL + d;
+          ++sig_digits;
+          if (exp10 > -100000) {
+            --exp10;
+          } else {
+            truncated = true;
+          }
+        } else {
+          if (d != 0U) truncated = true;
+        }
+        ++p;
+      }
+      if (p == frac_start) return false;
+    }
+
+    bool exp_clamped = false;
+    if (p < end) {
+      if (*p != 'e' && *p != 'E') return false;
+      ++p;
+      if (p == end) return false;
+      bool exp_neg = false;
+      if (*p == '-') {
+        exp_neg = true;
+        ++p;
+      } else if (*p == '+') {
+        ++p;
+      }
+      const char* const exp_start = p;
+      std::int32_t parsed_exp = 0;
+      while (p < end) {
+        const unsigned d =
+            static_cast<unsigned>(static_cast<unsigned char>(*p)) -
+            static_cast<unsigned>('0');
+        if (d > 9U) break;
+        if (parsed_exp < 100000) {
+          parsed_exp = parsed_exp * 10 + static_cast<std::int32_t>(d);
+        } else {
+          exp_clamped = true;
+        }
+        ++p;
+      }
+      if (p == exp_start || p != end) return false;
+      exp10 += exp_neg ? -parsed_exp : parsed_exp;
+    }
+
+    if (exp_clamped || truncated) return false;
+    return convert_decimal_fp(sig, exp10, neg, _out);
+  }
+}
+#endif
+
 template <class FloatT>
 ParseFpStatus parse_fp_impl(const std::string_view _bytes,
                             FloatT& _out) noexcept {
   if (!is_finite_number_token(_bytes)) {
     return ParseFpStatus::invalid;
   }
+#if !defined(RFL_JSON_FORCE_STRTOD_FALLBACK)
+  if (try_parse_fp_general<FloatT>(_bytes, _out)) {
+    return ParseFpStatus::ok;
+  }
+#endif
 #if RFL_JSON_USE_STD_FROM_CHARS_FLOAT
   static_assert(kHasStdFromCharsFloat<FloatT>,
                 "Expected std::from_chars floating-point support.");

@@ -27,6 +27,7 @@
 #include "../internal/cold.hpp"
 #include "../parsing/PullReader.hpp"
 #include "Flags.hpp"
+#include "internal/numconv.hpp"
 
 namespace rfl::json::detail {
 
@@ -123,127 +124,9 @@ enum class TokenKind : std::uint8_t {
 
 #if defined(FLT_EVAL_METHOD) && (FLT_EVAL_METHOD == 0) && \
     !defined(RFL_JSON_FORCE_STRTOD_FALLBACK)
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32) && \
-    !defined(__CYGWIN__)
-[[gnu::visibility("hidden")]]
+using internal::numconv::kPow10D;
+using internal::numconv::kPow10F;
 #endif
-inline constexpr float kPow10F[11] = {
-    1e0f, 1e1f, 1e2f, 1e3f, 1e4f, 1e5f, 1e6f, 1e7f, 1e8f, 1e9f, 1e10f};
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32) && \
-    !defined(__CYGWIN__)
-[[gnu::visibility("hidden")]]
-#endif
-inline constexpr double kPow10D[23] = {
-    1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
-    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
-#endif
-
-/// Exact single-rounding IEEE-754 Clinger fast path (under default FE_TONEAREST
-/// rounding mode) for pre-validated finite decimal tokens within exact
-/// significand and exact power-of-10 bounds. Returns false for any token
-/// outside the exact box so caller falls back to full `std::from_chars` /
-/// C-locale `strtod_l` with 0 ULP divergence.
-template <class FloatT>
-inline bool try_parse_clinger_fp(const std::string_view _bytes,
-                                 FloatT& _out) noexcept {
-#if !defined(FLT_EVAL_METHOD) || (FLT_EVAL_METHOD != 0) || \
-    defined(RFL_JSON_FORCE_STRTOD_FALLBACK)
-  (void)_bytes;
-  (void)_out;
-  return false;
-#else
-  static_assert(std::is_same_v<FloatT, float> ||
-                std::is_same_v<FloatT, double>);
-  if constexpr (!std::numeric_limits<FloatT>::is_iec559) {
-    return false;
-  }
-  const char* p = _bytes.data();
-  const char* const end = p + _bytes.size();
-  if (p == end) return false;
-  const bool neg = (*p == '-');
-  if (neg) {
-    ++p;
-    if (p == end) return false;
-  }
-  constexpr std::uint64_t kMaxSig =
-      std::is_same_v<FloatT, float> ? 16777215ULL : 9007199254740991ULL;
-  constexpr int kMaxExp = std::is_same_v<FloatT, float> ? 10 : 22;
-
-  const char* const int_start = p;
-  if (*p == '0') {
-    ++p;
-    if (p < end && *p != '.' && *p != 'e' && *p != 'E') return false;
-  }
-  std::uint64_t sig = 0;
-  while (p < end && static_cast<unsigned char>(*p - '0') <= 9U) {
-    sig = sig * 10ULL + static_cast<std::uint64_t>(*p - '0');
-    ++p;
-    if (sig > kMaxSig) return false;
-  }
-  if (p == int_start) return false;
-
-  int exp10 = 0;
-  if (p < end && *p == '.') {
-    ++p;
-    const char* const frac_start = p;
-    while (p < end && static_cast<unsigned char>(*p - '0') <= 9U) {
-      sig = sig * 10ULL + static_cast<std::uint64_t>(*p - '0');
-      ++p;
-      if (sig > kMaxSig) return false;
-    }
-    if (p == frac_start) return false;
-    const std::size_t frac_len = static_cast<std::size_t>(p - frac_start);
-    if (frac_len > 64U) return false;
-    exp10 = -static_cast<int>(frac_len);
-  }
-
-  if (p < end && (*p == 'e' || *p == 'E')) {
-    ++p;
-    if (p == end) return false;
-    bool exp_neg = false;
-    if (*p == '-') {
-      exp_neg = true;
-      ++p;
-    } else if (*p == '+') {
-      ++p;
-    }
-    const char* const exp_start = p;
-    int parsed_exp = 0;
-    while (p < end && static_cast<unsigned char>(*p - '0') <= 9U) {
-      if (parsed_exp < 1000) {
-        parsed_exp = parsed_exp * 10 + (*p - '0');
-      }
-      ++p;
-    }
-    if (p == exp_start) return false;
-    exp10 += exp_neg ? -parsed_exp : parsed_exp;
-  }
-
-  if (p != end || exp10 < -kMaxExp || exp10 > kMaxExp) return false;
-
-  if (sig == 0ULL) {
-    _out = neg ? -FloatT{0} : FloatT{0};
-    return true;
-  }
-
-  FloatT val = static_cast<FloatT>(sig);
-  if constexpr (std::is_same_v<FloatT, float>) {
-    if (exp10 > 0) {
-      val *= kPow10F[exp10];
-    } else if (exp10 < 0) {
-      val /= kPow10F[-exp10];
-    }
-  } else {
-    if (exp10 > 0) {
-      val *= kPow10D[exp10];
-    } else if (exp10 < 0) {
-      val /= kPow10D[-exp10];
-    }
-  }
-  _out = neg ? -val : val;
-  return true;
-#endif
-}
 
 /// Fast Pass-2 trusted quote/backslash scan (Pass 1 already proved a matching
 /// closing `'"'` exists before `end`). Strictly bounded (`end - p >= 16` for
@@ -416,7 +299,7 @@ struct RFL_API Token {
   template <class FloatT>
   RFL_ALWAYS_INLINE bool try_real_fast(FloatT& out) const noexcept {
     return scanned && kind == TokenKind::Float &&
-           try_parse_clinger_fp<FloatT>(bytes, out);
+           internal::numconv::try_parse_fp_fast<FloatT>(bytes, out);
   }
   Result<double> real() const {
     if (double n = 0.0; try_real_fast(n)) [[likely]] {
@@ -685,6 +568,12 @@ struct RFL_API ObjectCursor {
   bool try_consume_sci_float_slow(bool is_f32, bool neg, std::uint64_t sig,
                                   int exp10, const char* p, const char* end,
                                   float& f32_out, double& f64_out) noexcept;
+  /// Out-of-line Eisel-Lemire conversion for 16..19-digit fixed-point
+  /// object fields (kept out-of-line so compact Clinger floats add zero
+  /// inline code bloat to `RecordReader::read_object_direct`).
+  bool try_consume_eisel_lemire_slow(bool is_f32, bool neg, std::uint64_t sig,
+                                     int exp10, const char* p, const char* end,
+                                     float& f32_out, double& f64_out) noexcept;
  public:
   /// Shared `float`/`double` streaming consumer inside the JSON format
   /// boundary: preserves exact IEC 559, Clinger bounds, and `-0`/`-0.0`/`-0e0`
@@ -725,7 +614,7 @@ struct RFL_API ObjectCursor {
       ++p;
     }
     const std::size_t int_len = static_cast<std::size_t>(p - int_start);
-    if (int_len > 18U) return false;
+    if (int_len > 19U) return false;
     int exp10 = 0;
     bool had_dot = false;
     bool at_delim = false;
@@ -746,8 +635,7 @@ struct RFL_API ObjectCursor {
           ++p;
         }
         const std::size_t frac_len = static_cast<std::size_t>(p - frac_start);
-        const std::size_t max_exp = is_f32 ? 10U : 22U;
-        if (frac_len == 0U || frac_len > max_exp || int_len + frac_len > 18U) {
+        if (frac_len == 0U || int_len + frac_len > 19U) {
           return false;
         }
         exp10 = -static_cast<int>(frac_len);
@@ -755,8 +643,6 @@ struct RFL_API ObjectCursor {
     }
     if (!at_delim && p < end && *p != ',' && *p != '}' && *p != ']' &&
         static_cast<unsigned char>(*p) > ' ') [[unlikely]] {
-      const std::uint64_t max_sig = is_f32 ? 16777215ULL : 9007199254740991ULL;
-      if (sig > max_sig) return false;
       float sf = 0.0F;
       double sd = 0.0;
       if (!try_consume_sci_float_slow(is_f32, neg, sig, exp10, p, end, sf,
@@ -771,7 +657,11 @@ struct RFL_API ObjectCursor {
       return true;
     }
     if (is_f32) {
-      if (sig > 16777215ULL) return false;
+      if (sig > 16777215ULL || exp10 < -10) [[unlikely]] {
+        if (!had_dot) return false;
+        return try_consume_eisel_lemire_slow(true, neg, sig, exp10, p, end,
+                                             f32_out, f64_out);
+      }
       if (sig == 0ULL) {
         // Preserve existing PullReader semantics: integer `-0` -> +0.0,
         // floating `-0.0` -> -0.0.
@@ -782,7 +672,11 @@ struct RFL_API ObjectCursor {
         f32_out = neg ? -val : val;
       }
     } else {
-      if (sig > 9007199254740991ULL) return false;
+      if (sig > 9007199254740991ULL) [[unlikely]] {
+        if (!had_dot) return false;
+        return try_consume_eisel_lemire_slow(false, neg, sig, exp10, p, end,
+                                             f32_out, f64_out);
+      }
       if (sig == 0ULL) {
         f64_out = (neg && had_dot) ? -0.0 : 0.0;
       } else {

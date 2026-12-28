@@ -18,8 +18,9 @@ struct Positional {
   using Type = T;
 
   /// Default constructor - requires Type to be default constructible.
-  Positional() requires std::is_default_constructible_v<Type>
-      : value_(Type()) {}
+  template <class U = Type>
+    requires std::is_default_constructible_v<U>
+  Positional() : value_(Type()) {}
 
   /// Constructs from a const reference to the value.
   /// @param _value The value to store

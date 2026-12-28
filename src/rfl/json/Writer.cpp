@@ -353,7 +353,7 @@ void Writer::grow(const std::size_t _need) const {
         const std::size_t cap = slot->cap;
         slot->data = nullptr;
         slot->cap = 0U;
-        if (used != 0U) std::memcpy(buf, stack_, used);
+        if (used != 0U) std::memcpy(buf, data_, used);
         data_ = buf;
         ptr_ = buf + used;
         end_ = buf + cap;
@@ -374,7 +374,7 @@ void Writer::grow(const std::size_t _need) const {
         slot->release_ref();
         throw std::bad_alloc();
       }
-      if (used != 0U) std::memcpy(nb, stack_, used);
+      if (used != 0U) std::memcpy(nb, data_, used);
       data_ = nb;
       ptr_ = nb + used;
       end_ = nb + new_cap;
@@ -387,7 +387,7 @@ void Writer::grow(const std::size_t _need) const {
     if (nb == nullptr) {
       throw std::bad_alloc();
     }
-    if (used != 0U) std::memcpy(nb, stack_, used);
+    if (used != 0U) std::memcpy(nb, data_, used);
     data_ = nb;
     ptr_ = nb + used;
     end_ = nb + new_cap;
@@ -429,7 +429,7 @@ void Writer::grow_hint(const std::size_t _extra) const {
           const std::size_t cap = slot->cap;
           slot->data = nullptr;
           slot->cap = 0U;
-          if (used != 0U) std::memcpy(buf, stack_, used);
+          if (used != 0U) std::memcpy(buf, data_, used);
           data_ = buf;
           ptr_ = buf + used;
           end_ = buf + cap;
@@ -448,7 +448,7 @@ void Writer::grow_hint(const std::size_t _extra) const {
           slot->release_ref();
           return;  // Advisory hint: stay on current buffer on OOM.
         }
-        if (used != 0U) std::memcpy(nb, stack_, used);
+        if (used != 0U) std::memcpy(nb, data_, used);
         data_ = nb;
         ptr_ = nb + used;
         end_ = nb + new_cap;
@@ -459,7 +459,7 @@ void Writer::grow_hint(const std::size_t _extra) const {
     }
     char* const nb = static_cast<char*>(std::malloc(new_cap));
     if (nb == nullptr) return;
-    if (used != 0U) std::memcpy(nb, stack_, used);
+    if (used != 0U) std::memcpy(nb, data_, used);
     data_ = nb;
     ptr_ = nb + used;
     end_ = nb + new_cap;
@@ -829,6 +829,258 @@ void Writer::write_f64_nonfinite(const double value) const {
     return;
   }
   throw std::runtime_error("Cannot encode a nonfinite JSON number.");
+}
+
+bool Writer::write_compact_f64_pairs(const double* const _vals,
+                                     const std::size_t _count,
+                                     const bool _leading_comma) const {
+  if (spaces_ != 0U) [[unlikely]] {
+    return false;
+  }
+  if (_count == 0U) [[unlikely]] {
+    return true;
+  }
+  ensure(114U);
+  char* p = ptr_;
+  if (_leading_comma) {
+    *p++ = ',';
+  }
+  *p++ = '[';
+  std::size_t j = 0U;
+  while (j < _count) {
+    const std::size_t rem = _count - j;
+    const std::size_t chunk = rem < 64U ? rem : 64U;
+    const std::size_t need = chunk * 60U + 48U;
+    if (static_cast<std::size_t>(end_ - p) < need) [[unlikely]] {
+      ptr_ = p;
+      grow(need);
+      p = ptr_;
+    }
+    const std::size_t limit = j + chunk;
+    for (; j < limit; ++j) {
+      const double v0 = _vals[j * 2U];
+      if (char* const next0 = internal::numconv::write_f64_raw(p, v0))
+          [[likely]] {
+        p = next0;
+      } else {
+        ptr_ = p;
+        write_f64_nonfinite(v0);
+        ensure((limit - j) * 60U + 48U);
+        p = ptr_;
+      }
+      *p++ = ',';
+      const double v1 = _vals[j * 2U + 1U];
+      if (char* const next1 = internal::numconv::write_f64_raw(p, v1))
+          [[likely]] {
+        p = next1;
+      } else {
+        ptr_ = p;
+        write_f64_nonfinite(v1);
+        ensure((limit - j) * 60U + 48U);
+        p = ptr_;
+      }
+      std::memcpy(p, "],[", 3U);
+      p += 3U;
+    }
+  }
+  p -= 2U;
+  ptr_ = p;
+  return true;
+}
+
+bool Writer::write_compact_f64_array(const double* const _vals,
+                                     const std::size_t _count) const {
+  if (spaces_ != 0U) [[unlikely]] {
+    return false;
+  }
+  if (_count == 0U) [[unlikely]] {
+    return true;
+  }
+  ensure(64U);
+  char* p = ptr_;
+  char* e = end_;
+  for (std::size_t i = 0U; i < _count; ++i) {
+    if (static_cast<std::size_t>(e - p) < 64U) [[unlikely]] {
+      ptr_ = p;
+      grow(64U);
+      p = ptr_;
+      e = end_;
+    }
+    if (i != 0U) [[likely]] {
+      *p++ = ',';
+    }
+    const double v = _vals[i];
+    if (char* const next = internal::numconv::write_f64_raw(p, v)) [[likely]] {
+      p = next;
+    } else {
+      ptr_ = p;
+      write_f64_nonfinite(v);
+      p = ptr_;
+      e = end_;
+    }
+  }
+  ptr_ = p;
+  return true;
+}
+
+bool Writer::write_compact_f32_array(const float* const _vals,
+                                     const std::size_t _count) const {
+  if (spaces_ != 0U) [[unlikely]] {
+    return false;
+  }
+  if (_count == 0U) [[unlikely]] {
+    return true;
+  }
+  ensure(64U);
+  char* p = ptr_;
+  char* e = end_;
+  for (std::size_t i = 0U; i < _count; ++i) {
+    if (static_cast<std::size_t>(e - p) < 64U) [[unlikely]] {
+      ptr_ = p;
+      grow(64U);
+      p = ptr_;
+      e = end_;
+    }
+    if (i != 0U) [[likely]] {
+      *p++ = ',';
+    }
+    const double v = static_cast<double>(_vals[i]);
+    if (char* const next = internal::numconv::write_f64_raw(p, v)) [[likely]] {
+      p = next;
+    } else {
+      ptr_ = p;
+      write_f64_nonfinite(v);
+      p = ptr_;
+      e = end_;
+    }
+  }
+  ptr_ = p;
+  return true;
+}
+
+bool Writer::write_compact_i64_array(const std::int64_t* const _vals,
+                                     const std::size_t _count) const {
+  if (spaces_ != 0U) [[unlikely]] {
+    return false;
+  }
+  if (_count == 0U) [[unlikely]] {
+    return true;
+  }
+  ensure(32U);
+  char* p = ptr_;
+  char* e = end_;
+  for (std::size_t i = 0U; i < _count; ++i) {
+    if (static_cast<std::size_t>(e - p) < 32U) [[unlikely]] {
+      ptr_ = p;
+      grow(32U);
+      p = ptr_;
+      e = end_;
+    }
+    if (i != 0U) [[likely]] {
+      *p++ = ',';
+    }
+    const std::int64_t sv = _vals[i];
+    std::uint64_t u;
+    if (sv < 0) {
+      *p++ = '-';
+      u = std::uint64_t{0} - static_cast<std::uint64_t>(sv);
+    } else {
+      u = static_cast<std::uint64_t>(sv);
+    }
+    p = internal::numconv::write_u64_inline(p, u);
+  }
+  ptr_ = p;
+  return true;
+}
+
+bool Writer::write_compact_u64_array(const std::uint64_t* const _vals,
+                                     const std::size_t _count) const {
+  if (spaces_ != 0U) [[unlikely]] {
+    return false;
+  }
+  if (_count == 0U) [[unlikely]] {
+    return true;
+  }
+  ensure(32U);
+  char* p = ptr_;
+  char* e = end_;
+  for (std::size_t i = 0U; i < _count; ++i) {
+    if (static_cast<std::size_t>(e - p) < 32U) [[unlikely]] {
+      ptr_ = p;
+      grow(32U);
+      p = ptr_;
+      e = end_;
+    }
+    if (i != 0U) [[likely]] {
+      *p++ = ',';
+    }
+    p = internal::numconv::write_u64_inline(p, _vals[i]);
+  }
+  ptr_ = p;
+  return true;
+}
+
+bool Writer::write_compact_i32_array(const std::int32_t* const _vals,
+                                     const std::size_t _count) const {
+  if (spaces_ != 0U) [[unlikely]] {
+    return false;
+  }
+  if (_count == 0U) [[unlikely]] {
+    return true;
+  }
+  ensure(32U);
+  char* p = ptr_;
+  char* e = end_;
+  for (std::size_t i = 0U; i < _count; ++i) {
+    if (static_cast<std::size_t>(e - p) < 32U) [[unlikely]] {
+      ptr_ = p;
+      grow(32U);
+      p = ptr_;
+      e = end_;
+    }
+    if (i != 0U) [[likely]] {
+      *p++ = ',';
+    }
+    const std::int64_t sv = static_cast<std::int64_t>(_vals[i]);
+    std::uint64_t u;
+    if (sv < 0) {
+      *p++ = '-';
+      u = std::uint64_t{0} - static_cast<std::uint64_t>(sv);
+    } else {
+      u = static_cast<std::uint64_t>(sv);
+    }
+    p = internal::numconv::write_u64_inline(p, u);
+  }
+  ptr_ = p;
+  return true;
+}
+
+bool Writer::write_compact_u32_array(const std::uint32_t* const _vals,
+                                     const std::size_t _count) const {
+  if (spaces_ != 0U) [[unlikely]] {
+    return false;
+  }
+  if (_count == 0U) [[unlikely]] {
+    return true;
+  }
+  ensure(32U);
+  char* p = ptr_;
+  char* e = end_;
+  for (std::size_t i = 0U; i < _count; ++i) {
+    if (static_cast<std::size_t>(e - p) < 32U) [[unlikely]] {
+      ptr_ = p;
+      grow(32U);
+      p = ptr_;
+      e = end_;
+    }
+    if (i != 0U) [[likely]] {
+      *p++ = ',';
+    }
+    p = internal::numconv::write_u64_inline(
+        p, static_cast<std::uint64_t>(_vals[i]));
+  }
+  ptr_ = p;
+  return true;
 }
 
 }  // namespace rfl::json

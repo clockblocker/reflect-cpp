@@ -9,7 +9,10 @@
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/always_inline.hpp"
 #include "../internal/fail_fast_v.hpp"
+#include "../internal/has_reflector.hpp"
+#include "../internal/is_basic_type.hpp"
 #include "../internal/max_depth.hpp"
 #include "FieldErrors.hpp"
 #include "MapReader.hpp"
@@ -68,7 +71,8 @@ struct MapParser {
    * @param _parent The parent object.
    */
   template <class P>
-  static void write(const W& _w, const MapType& _m, const P& _parent) {
+  static RFL_ALWAYS_INLINE void write(const W& _w, const MapType& _m,
+                                      const P& _parent) {
     if constexpr (SupportsTypedMapWriter<W>) {
       write_typed_map(_w, _m, _parent);
     } else if constexpr (schemaful::IsSchemafulWriter<W>) {
@@ -181,28 +185,70 @@ struct MapParser {
     _w.end_map(&m);
   }
 
+  template <class U>
+  static consteval bool is_custom_value_writer() noexcept {
+    using ValParser = Parser<R, W, U, ProcessorsType>;
+    if constexpr (requires { typename ValParser::DefaultDispatch; }) {
+      return !std::is_same_v<typename ValParser::DefaultDispatch, ValParser>;
+    } else {
+      return true;
+    }
+  }
+
+  static RFL_ALWAYS_INLINE void write_object_value(
+      const W& _w, const ValueType& _v,
+      const typename ParentType::Object& _parent) {
+    if constexpr (internal::is_basic_type_v<ValueType> &&
+                  !internal::has_write_reflector<ValueType> &&
+                  !is_custom_value_writer<ValueType>()) {
+      ParentType::add_value(_w, _v, _parent);
+    } else {
+      Parser<R, W, ValueType, ProcessorsType>::write(_w, _v, _parent);
+    }
+  }
+
   template <class P>
-  static void write_object(const W& _w, const MapType& _m, const P& _parent) {
+  static RFL_ALWAYS_INLINE void write_object(const W& _w, const MapType& _m,
+                                             const P& _parent) {
     const std::size_t total = _m.size();
+    if (total == 0U) {
+      ParentType::add_empty_object(_w, _parent);
+      return;
+    }
+    write_object_nonempty(_w, _m, total, _parent);
+  }
+
+  template <class P>
+  static void write_object_nonempty(const W& _w, const MapType& _m,
+                                    const std::size_t total,
+                                    const P& _parent) {
     auto obj = ParentType::add_object(_w, total, _parent);
     if constexpr (detail::HasReserveHint<W>) {
-      detail::AdaptiveReserveSampler sampler(total, _w.current_size());
-      for (const auto& [k, v] : _m) {
-        detail::with_map_key_view<ProcessorsType>(
-            k, [&](const std::string_view name) {
-              const auto new_parent = typename ParentType::Object{name, &obj};
-              Parser<R, W, std::remove_cvref_t<ValueType>,
-                     ProcessorsType>::write(_w, v, new_parent);
-            });
-        sampler.after_element(_w);
+      if (total >= detail::AdaptiveReserveSampler::kMinTotal) {
+        detail::AdaptiveReserveSampler sampler(total, _w.current_size());
+        for (const auto& [k, v] : _m) {
+          detail::with_map_key_view<ProcessorsType>(
+              k, [&](const std::string_view name) {
+                const auto new_parent = typename ParentType::Object{name, &obj};
+                write_object_value(_w, v, new_parent);
+              });
+          sampler.after_element(_w);
+        }
+      } else {
+        for (const auto& [k, v] : _m) {
+          detail::with_map_key_view<ProcessorsType>(
+              k, [&](const std::string_view name) {
+                const auto new_parent = typename ParentType::Object{name, &obj};
+                write_object_value(_w, v, new_parent);
+              });
+        }
       }
     } else {
       for (const auto& [k, v] : _m) {
         detail::with_map_key_view<ProcessorsType>(
             k, [&](const std::string_view name) {
               const auto new_parent = typename ParentType::Object{name, &obj};
-              Parser<R, W, std::remove_cvref_t<ValueType>,
-                     ProcessorsType>::write(_w, v, new_parent);
+              write_object_value(_w, v, new_parent);
             });
       }
     }

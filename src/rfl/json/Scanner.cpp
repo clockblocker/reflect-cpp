@@ -2207,46 +2207,66 @@ bool ObjectCursor::try_consume_sci_float_slow(
     ++p;
   }
   const char* const exp_start = p;
-  int parsed_exp = 0;
+  std::int32_t parsed_exp = 0;
   while (p < end && static_cast<unsigned char>(*p - '0') <= 9U) {
-    if (parsed_exp < 1000) {
-      parsed_exp = parsed_exp * 10 + (*p - '0');
+    if (parsed_exp < 100000) {
+      parsed_exp = parsed_exp * 10 + static_cast<std::int32_t>(*p - '0');
     }
     ++p;
   }
-  if (p == exp_start) return false;
+  if (p == exp_start || parsed_exp >= 100000) return false;
   if (p < end && *p != ',' && *p != '}' && *p != ']' &&
       static_cast<unsigned char>(*p) > ' ') {
     return false;
   }
-  exp10 += exp_neg ? -parsed_exp : parsed_exp;
-  const int max_exp = is_f32 ? 10 : 22;
-  if (exp10 < -max_exp || exp10 > max_exp) {
-    return false;
+  const std::int32_t total_exp =
+      static_cast<std::int32_t>(exp10) + (exp_neg ? -parsed_exp : parsed_exp);
+  if (is_f32) {
+    if (!internal::numconv::convert_decimal_fp<float>(sig, total_exp, neg,
+                                                      f32_out)) {
+      return false;
+    }
+  } else {
+    if (!internal::numconv::convert_decimal_fp<double>(sig, total_exp, neg,
+                                                       f64_out)) {
+      return false;
+    }
   }
+  finish_value_after(p, end);
+  return true;
+#endif
+}
+
+bool ObjectCursor::try_consume_eisel_lemire_slow(
+    const bool is_f32, const bool neg, const std::uint64_t sig,
+    const int exp10, const char* const p, const char* const end,
+    float& f32_out, double& f64_out) noexcept {
+#if !defined(FLT_EVAL_METHOD) || (FLT_EVAL_METHOD != 0) || \
+    defined(RFL_JSON_FORCE_STRTOD_FALLBACK)
+  (void)is_f32;
+  (void)neg;
+  (void)sig;
+  (void)exp10;
+  (void)p;
+  (void)end;
+  (void)f32_out;
+  (void)f64_out;
+  return false;
+#else
+  const std::int32_t e10 = static_cast<std::int32_t>(exp10);
   if (is_f32) {
     if (sig == 0ULL) {
       f32_out = neg ? -0.0F : 0.0F;
-    } else {
-      float val = static_cast<float>(sig);
-      if (exp10 > 0) {
-        val *= kPow10F[exp10];
-      } else if (exp10 < 0) {
-        val /= kPow10F[-exp10];
-      }
-      f32_out = neg ? -val : val;
+    } else if (!internal::numconv::eisel_lemire_fp<float>(sig, e10, neg,
+                                                          f32_out)) {
+      return false;
     }
   } else {
     if (sig == 0ULL) {
       f64_out = neg ? -0.0 : 0.0;
-    } else {
-      double val = static_cast<double>(sig);
-      if (exp10 > 0) {
-        val *= kPow10D[exp10];
-      } else if (exp10 < 0) {
-        val /= kPow10D[-exp10];
-      }
-      f64_out = neg ? -val : val;
+    } else if (!internal::numconv::eisel_lemire_fp<double>(sig, e10, neg,
+                                                           f64_out)) {
+      return false;
     }
   }
   finish_value_after(p, end);
