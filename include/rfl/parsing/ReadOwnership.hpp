@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "../internal/allow_raw_ptrs_v.hpp"
+#include "Parser_base.hpp"
 
 namespace rfl::parsing {
 
@@ -49,13 +50,17 @@ auto provisional(const R& reader, std::unique_ptr<T> value) {
 template <class Parser, class P, class R>
 auto read_root(R reader, const typename R::InputVarType& input) {
   if constexpr (internal::allow_raw_ptrs_v<P>) {
+    if (!guard_observable_effect(reader)) [[unlikely]] {
+      return decltype(Parser::read(reader, input))(
+          error("Could not parse document."));
+    }
     ReadOwnership owner;
     reader.ownership = &owner;
-    auto result = Parser::read(reader, input);
+    auto result = guarded_parser_read<Parser>(reader, input);
     if (result) owner.commit();
     return result;
   } else
-    return Parser::read(reader, input);
+    return guarded_parser_read<Parser>(reader, input);
 }
 
 // A failed alternative or a discarded element cannot publish allocations
@@ -86,7 +91,7 @@ class ReadScope {
 template <class Parser, class P, class R>
 auto read_alternative(const R& reader, const typename R::InputVarType& input) {
   ReadScope<P> scope(reader);
-  auto result = Parser::read(reader, input);
+  auto result = guarded_parser_read<Parser>(reader, input);
   if (result) scope.retain();
   return result;
 }
@@ -97,7 +102,7 @@ template <class Parser, class P, class R, class Convert>
 auto read_representation(const R& reader, const typename R::InputVarType& input,
                          Convert convert) {
   ReadScope<P> scope(reader);
-  auto value = Parser::read(reader, input);
+  auto value = guarded_parser_read<Parser>(reader, input);
   using Output = decltype(std::move(value).and_then(convert));
   if (value && scope.acquired())
     return Output(

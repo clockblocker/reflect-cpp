@@ -1,8 +1,12 @@
 #ifndef RFL_PARSING_PARSER_UNIQUE_PTR_HPP_
 #define RFL_PARSING_PARSER_UNIQUE_PTR_HPP_
 
+#include <concepts>
 #include <memory>
+#include <new>
+#include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "../Ref.hpp"
 #include "../Result.hpp"
@@ -12,6 +16,8 @@
 #include "../atomic/set_atomic.hpp"
 #include "../internal/default_if_missing_v.hpp"
 #include "../internal/has_default_val_v.hpp"
+#include "../internal/max_depth.hpp"
+#include "../internal/no_field_names_v.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
@@ -52,7 +58,11 @@ struct ParserUniquePtr {
       static_assert(!internal::default_if_missing_v<ProcessorsType>,
                     "Atomic types cannot be mixed with rfl::DefaultIfMissing");
 
-      return Parser<R, W, RemoveAtomicT, ProcessorsType>::read(_r, _var)
+      if (!guard_heap_allocation<T>(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
+      return guarded_parser_read<Parser<R, W, RemoveAtomicT, ProcessorsType>>(
+                 _r, _var)
           .transform([](auto&& _t) {
             if (!_t) {
               return std::unique_ptr<T>();
@@ -74,9 +84,45 @@ struct ParserUniquePtr {
       if (_r.is_empty(_var)) {
         return std::unique_ptr<T>();
       }
-      return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(_r,
-                                                                        _var)
-          .transform([](T _t) { return std::make_unique<T>(std::move(_t)); });
+      if (!guard_heap_allocation<T>(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
+      using ElemT = std::remove_cvref_t<T>;
+      using ElemParser = Parser<R, W, ElemT, ProcessorsType>;
+      constexpr bool kCanDirectHeapRaw =
+          !std::is_const_v<T> &&
+          !has_class_new_or_delete_v<ElemT> &&
+          alignof(ElemT) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__ &&
+          internal::max_depth_v<ProcessorsType> == 0U &&
+          !internal::no_field_names_v<ProcessorsType> &&
+          !std::is_trivially_move_constructible_v<ElemT> &&
+          is_default_parser_v<R, W, ElemT, ProcessorsType> &&
+          requires(const R& r, const InputVarType& v, ElemT* dst,
+                   std::optional<Error>& err) {
+            { v.is_object() } -> std::convertible_to<bool>;
+            { ElemParser::supports_read_into_raw() } -> std::same_as<bool>;
+            ElemParser::read_into_raw_at(r, v, dst, err);
+          };
+      if constexpr (kCanDirectHeapRaw) {
+        if constexpr (ElemParser::supports_read_into_raw()) {
+          if (!_var.is_object()) [[unlikely]] {
+            return error("Could not cast to object!");
+          }
+          void* const raw_mem = ::operator new(sizeof(ElemT), std::nothrow);
+          if (raw_mem == nullptr) [[unlikely]] {
+            return error("Allocation failed.");
+          }
+          std::optional<Error> err;
+          auto* const dst = static_cast<ElemT*>(raw_mem);
+          if (!ElemParser::read_into_raw_at(_r, _var, dst, err)) [[unlikely]] {
+            ::operator delete(raw_mem);
+            return error(std::move(*err));
+          }
+          return std::unique_ptr<T>(std::launder(dst));
+        }
+      }
+      return guarded_parser_read<ElemParser>(_r, _var)
+          .transform([](T&& _t) { return std::make_unique<T>(std::move(_t)); });
     }
   }
 

@@ -67,8 +67,9 @@ struct ParserTimePoint {
             return from_string(std::string_view(_str));
           });
     } else {
-      return Parser<R, W, std::string, ProcessorsType>::read(_r, _var).and_then(
-          [](const std::string& _str) noexcept {
+      return guarded_parser_read<Parser<R, W, std::string, ProcessorsType>>(
+                 _r, _var)
+          .and_then([](const std::string& _str) noexcept {
             return from_string(std::string_view(_str));
           });
     }

@@ -62,8 +62,9 @@ struct ParserResult {
     try {
 #endif
       return Result<Result<T>>(
-          Parser<R, W, VariantType, ProcessorsType>::read(_r, _var).transform(
-              to_res));
+          guarded_parser_read<Parser<R, W, VariantType, ProcessorsType>>(_r,
+                                                                         _var)
+              .transform(to_res));
 #if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       return error(e.what());

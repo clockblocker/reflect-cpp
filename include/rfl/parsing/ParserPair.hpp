@@ -36,8 +36,9 @@ struct ParserPair {
       return std::make_pair(std::move(std::get<0>(_t)),
                             std::move(std::get<1>(_t)));
     };
-    return Parser<R, W, std::tuple<FirstType, SecondType>,
-                  ProcessorsType>::read(_r, _var)
+    return guarded_parser_read<
+               Parser<R, W, std::tuple<FirstType, SecondType>, ProcessorsType>>(
+               _r, _var)
         .transform(to_pair);
   }
 

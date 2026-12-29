@@ -25,7 +25,10 @@ struct CustomParser {
    * @return A Result containing the parsed value or an error.
    */
   static Result<OriginalClass> read(const R& _r, const auto& _var) noexcept {
-    const auto to_class = [](auto&& _h) -> Result<OriginalClass> {
+    const auto to_class = [&_r](auto&& _h) -> Result<OriginalClass> {
+      if (!guard_observable_effect(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
       try {
         if constexpr (internal::has_to_class_method_v<HelperStruct>) {
           return _h.to_class();
@@ -40,8 +43,8 @@ struct CustomParser {
         return error(e.what());
       }
     };
-    return Parser<R, W, CustomParserHelperStruct, ProcessorsType>::read(_r,
-                                                                        _var)
+    return guarded_parser_read<
+               Parser<R, W, CustomParserHelperStruct, ProcessorsType>>(_r, _var)
         .and_then(to_class);
   }
 

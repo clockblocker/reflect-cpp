@@ -62,8 +62,8 @@ class ArrayReader {
                    ".");
     }
     try {
-      auto res =
-          Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(*r_, _var);
+      auto res = guarded_parser_read<
+          Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>>(*r_, _var);
       if (res) {
         move_to(&((*array_)[num_set_]), &(*res));
       } else {

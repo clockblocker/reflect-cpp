@@ -51,7 +51,8 @@ struct ParserStringView {
           "to the related documentation (in the section on processors).");
       return error("Unsupported.");
     } else {
-      return Parser<R, W, std::string, ProcessorsType>::read(_r, _var)
+      return guarded_parser_read<Parser<R, W, std::string, ProcessorsType>>(
+                 _r, _var)
           .transform([&_r](std::string&& str) {
             auto data = std::make_unique<char[]>(str.size() + 1);
             std::memcpy(data.get(), str.data(), str.size() + 1);

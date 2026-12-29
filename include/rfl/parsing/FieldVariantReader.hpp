@@ -96,7 +96,8 @@ class FieldVariantReader {
     const auto embellish_error = [&](Error _e) {
       return make_field_variant_field_error(_disc_value, std::move(_e));
     };
-    return Parser<R, W, ValueType, ProcessorsType>::read(_r, _var)
+    return guarded_parser_read<Parser<R, W, ValueType, ProcessorsType>>(_r,
+                                                                        _var)
         .transform(to_variant)
         .transform_error(embellish_error);
   }

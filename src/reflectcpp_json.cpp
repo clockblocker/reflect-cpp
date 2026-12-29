@@ -32,4 +32,3 @@ SOFTWARE.
 #include "rfl/json/Scanner.cpp"
 #include "rfl/json/Writer.cpp"
 #include "rfl/json/to_schema.cpp"
-#include "rfl/json/StreamReader.cpp"

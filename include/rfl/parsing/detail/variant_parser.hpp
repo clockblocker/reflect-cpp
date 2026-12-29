@@ -44,7 +44,8 @@ class VariantParserImpl {
     if constexpr (internal::all_fields_v<AlternativeTypes...>) {
       if constexpr (schemaful::IsSchemafulReader<R>) {
         using WrappedType = rfl::Variant<NamedTuple<AlternativeTypes>...>;
-        return Parser<R, W, WrappedType, ProcessorsType>::read(_r, _var)
+        return guarded_parser_read<Parser<R, W, WrappedType, ProcessorsType>>(
+                   _r, _var)
             .transform([](auto&& _variant) -> VariantType {
               return std::move(_variant).visit([](auto&& _named_tuple) {
                 return VariantType(std::move(
@@ -85,7 +86,8 @@ class VariantParserImpl {
       const auto from_field_variant = [](auto&& _field) -> VariantType {
         return std::move(_field.value());
       };
-      return Parser<R, W, FieldVariantType, ProcessorsType>::read(_r, _var)
+      return guarded_parser_read<
+                 Parser<R, W, FieldVariantType, ProcessorsType>>(_r, _var)
           .transform([&](FieldVariantType&& _f) {
             return _f.visit(from_field_variant);
           });

@@ -97,6 +97,11 @@ struct MapParser {
   }
 
   static Result<MapType> make_map_impl(const R& _r, const auto& _obj_or_map) {
+    if constexpr (!is_standard_map_container_v<MapType>) {
+      if (!guard_observable_effect(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
+    }
     MapType map;
     if constexpr (SupportsTypedMapReader<
                       R, std::remove_cvref_t<decltype(_obj_or_map)>>) {
@@ -104,6 +109,9 @@ struct MapParser {
           TypedMapReader<R, W, MapType, ProcessorsType>{&_r, &map};
       if (auto err = _r.read_typed_map(reader, _obj_or_map)) {
         return error(std::move(*err));
+      }
+      if (reader_has_syntax_error(_r)) [[unlikely]] {
+        return error("Could not parse document.");
       }
       return map;
     } else {
@@ -120,6 +128,9 @@ struct MapParser {
         if (err) {
           return error(std::move(*err));
         }
+      }
+      if (reader_has_syntax_error(_r)) [[unlikely]] {
+        return error("Could not parse document.");
       }
       if constexpr (internal::fail_fast_v<ProcessorsType>) {
         if (auto err = std::move(errors).error()) {

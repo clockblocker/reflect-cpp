@@ -342,6 +342,21 @@ inline constexpr std::array<bool, literal_size_v<NamesLiteral>>
          (literal_size_v<NamesLiteral> > 0U) &&
          wire_owner_has_flatten<std::remove_cvref_t<Owner>>())>::value;
 
+/// Single authoritative check for whether any leaf of aggregate `U` is skipped
+/// on input via `rfl::wire::skip_input` under processor stack `P`. Inspects
+/// only `U` (and any `Flatten` owners), never non-flattened member types.
+template <class U, class P>
+consteval bool aggregate_has_wire_skip_input() noexcept {
+  using ProcessedNT = internal::processed_t<U, P>;
+  const auto& flags = kSkipInputFlags<
+      U, named_tuple_names_t<ProcessedNT>, P::preserves_bindings,
+      P::added_prefix_fields>;
+  for (const bool f : flags) {
+    if (f) return true;
+  }
+  return false;
+}
+
 }  // namespace detail
 
 /// Exact per-field `wire::skip_input` lookup along field `I`'s own `Flatten`

@@ -32,7 +32,7 @@ struct ParserBitset {
 
   static Result<Type> read(const R& _r,
                            const typename R::InputVarType& _var) noexcept {
-    return ReprParser::read(_r, _var).and_then([](const auto& _value) {
+    return guarded_parser_read<ReprParser>(_r, _var).and_then([](const auto& _value) {
       if constexpr (std::is_same_v<Representation, std::string>) {
         return internal::bitset_from_string<N>(_value);
       } else {

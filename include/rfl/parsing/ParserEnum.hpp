@@ -36,7 +36,10 @@ struct ParserEnum {
    */
   static Result<T> read(const R& _r, const InputVarType& _var) noexcept {
     if constexpr (internal::has_read_reflector<T>) {
-      const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {
+      const auto wrap_in_t = [&_r](auto&& _named_tuple) -> Result<T> {
+        if (!guard_observable_effect(_r)) [[unlikely]] {
+          return error("Could not parse document.");
+        }
         try {
           using NT = decltype(_named_tuple);
           return Reflector<T>::to(std::forward<NT>(_named_tuple));
@@ -44,8 +47,9 @@ struct ParserEnum {
           return error(e.what());
         }
       };
-      return Parser<R, W, typename Reflector<T>::ReflType,
-                    ProcessorsType>::read(_r, _var)
+      return guarded_parser_read<
+                 Parser<R, W, typename Reflector<T>::ReflType, ProcessorsType>>(
+                 _r, _var)
           .and_then(wrap_in_t);
 
     } else if constexpr (internal::underlying_enums_v<ProcessorsType> ||

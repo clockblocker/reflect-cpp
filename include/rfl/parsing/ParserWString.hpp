@@ -39,7 +39,9 @@ struct ParserWString {
       return std::wstring();
     }
 
-    auto inStr = Parser<R, W, std::string, ProcessorsType>::read(_r, _var);
+    auto inStr =
+        guarded_parser_read<Parser<R, W, std::string, ProcessorsType>>(_r,
+                                                                       _var);
     if (!inStr) {
       return Result<std::wstring>(error(inStr.error()));
     }

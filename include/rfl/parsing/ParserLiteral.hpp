@@ -37,7 +37,8 @@ struct ParserLiteral {
         return T::from_string(sv);
       }
     }
-    return Parser<R, W, std::string, ProcessorsType>::read(_r, _var)
+    return guarded_parser_read<Parser<R, W, std::string, ProcessorsType>>(_r,
+                                                                          _var)
         .and_then([](const std::string& _s) { return T::from_string(_s); });
   }
 

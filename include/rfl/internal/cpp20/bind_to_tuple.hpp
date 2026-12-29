@@ -13,17 +13,33 @@
 
 namespace rfl::internal::cpp20 {
 
+struct BitfieldFreeTag {};
+
+template <class... Ts>
+  requires((!std::is_const_v<Ts> && !std::is_volatile_v<Ts>) && ...)
+void require_mutable_lval_refs(Ts&...) noexcept;
+
 #define RFL_INTERNAL_TUPLE_VIEW_IF_YOU_SEE_AN_ERROR_REFER_TO_DOCUMENTATION_ON_C_ARRAYS( \
     n, ...)                                                                             \
   auto& [__VA_ARGS__] = _t;                                                             \
-  return std::forward<F>(_f)(__VA_ARGS__);
+  if constexpr (std::is_same_v<std::remove_cvref_t<F>, BitfieldFreeTag>) {              \
+    (void)_f;                                                                           \
+    return std::bool_constant<requires { require_mutable_lval_refs(__VA_ARGS__); }>{};  \
+  } else {                                                                              \
+    return std::forward<F>(_f)(__VA_ARGS__);                                            \
+  }
 
 // The following boilerplate code has been generated with
 // scripts/bind_to_tuple.py
 template <class T, std::size_t _num_fields, class F>
 constexpr decltype(auto) apply_to_fields_impl(T& _t, F&& _f) {
   if constexpr (_num_fields == 0) {
-    return std::forward<F>(_f)();
+    if constexpr (std::is_same_v<std::remove_cvref_t<F>, BitfieldFreeTag>) {
+      (void)_f;
+      return std::true_type{};
+    } else {
+      return std::forward<F>(_f)();
+    }
   } else if constexpr (_num_fields > 256) {
     static_assert(
         rfl::always_false_v<T>,

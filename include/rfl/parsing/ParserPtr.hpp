@@ -44,8 +44,8 @@ struct ParserPtr {
       if (_r.is_empty(_var)) {
         return nullptr;
       }
-      return Parser<R, W, T, ProcessorsType>::read(_r, _var).transform(
-          [&_r](T&& _t) {
+      return guarded_parser_read<Parser<R, W, T, ProcessorsType>>(_r, _var)
+          .transform([&_r](T&& _t) {
             return provisional(_r, std::make_unique<T>(std::move(_t)));
           });
     }

@@ -232,86 +232,27 @@ class NamedTupleParser {
     }
   };
 
-  template <class V>
-  static consteval bool is_static_skip() noexcept {
-    return internal::is_static_skip_field<
-        V, ProcessorsType, _all_required, _ignore_empty_containers,
-        _no_field_names, schemaful::IsSchemafulWriter<W>, ParserWriterSink>();
-  }
-
-  template <class T>
-  struct RemoveAllPointers {
-    using type = std::remove_cvref_t<T>;
-  };
-  template <class T>
-  struct RemoveAllPointers<T*> {
-    using type = typename RemoveAllPointers<std::remove_cv_t<T>>::type;
-  };
-  template <class T>
-  using remove_all_pointers_t =
-      typename RemoveAllPointers<std::remove_cvref_t<T>>::type;
-
-  template <int _i, class Owner, class V>
-  static std::size_t counted_field_entries(const V& value) {
-    using U = std::remove_cvref_t<V>;
-    if constexpr (is_static_skip<U>()) {
-      return 0U;
-    } else if constexpr (wire::Rules<remove_all_pointers_t<U>, ProcessorsType,
-                                     _all_required,
-                                     _ignore_empty_containers>::omit_omittable &&
-                         !_no_field_names &&
-                         !schemaful::IsSchemafulWriter<W>) {
-      return internal::is_counted_omittable_absent<
-                 U, ProcessorsType, _all_required, _ignore_empty_containers,
-                 _no_field_names, schemaful::IsSchemafulWriter<W>,
-                 ParserWriterSink>(value)
-                 ? 0U
-                 : 1U;
-    } else if constexpr (internal::is_extra_field_slot_v<U>) {
-      const auto* extra_ptr = internal::deref_extra_slot(value);
-      return extra_ptr ? internal::unwrap_field_value(*extra_ptr).size() : 0U;
-    } else {
-      return 1U;
-    }
-  }
-
-  template <int _i, class Owner>
-  static void validate_extra_if_present(const NamedTuple<FieldTypes...>& _tup) {
-    {
-      using FieldType = internal::nth_element_t<_i, FieldTypes...>;
-      using ValueType = std::remove_cvref_t<typename FieldType::Type>;
-      if constexpr (internal::is_extra_field_slot_v<ValueType> &&
-                    !is_static_skip<ValueType>()) {
-        const auto* extra_ptr = internal::deref_extra_slot(rfl::get<_i>(_tup));
-        if (!extra_ptr) {
-          return;
-        }
-        internal::check_extra_collisions<NamedTupleType>(
-            internal::unwrap_field_value(*extra_ptr));
-      }
-    }
-  }
-
   template <class Owner, bool NonNullOuterPtrs = false, class P, int... _is>
   static void write_counted_object(const W& _w,
                                    const NamedTuple<FieldTypes...>& _tup,
                                    const P& _parent,
-                                   std::integer_sequence<int, _is...>) {
+                                   std::integer_sequence<int, _is...> _seq) {
     static_assert(
         _all_required,
         "Counted writers (`requires_exact_object_size`) currently require "
         "`_all_required = true` (e.g. MessagePack, UBJSON) so exact map "
         "counts are known without buffering or repeating conversions.");
-    // Check ExtraFields collisions BEFORE emitting the object header so a
+    // Check ExtraFields collisions and count emitted entries through ONE
+    // shared `emit_record_fields` owner BEFORE emitting the object header so a
     // colliding key never produces a truncated binary stream.
-    (validate_extra_if_present<_is, Owner>(_tup), ...);
-    const std::size_t exact_count =
-        (counted_field_entries<_is, Owner>(rfl::get<_is>(_tup)) + ... +
-         std::size_t{0});
+    const std::size_t exact_count = internal::count_record_entries<
+        NamedTupleType, ProcessorsType, _all_required,
+        _ignore_empty_containers, _no_field_names,
+        schemaful::IsSchemafulWriter<W>, Owner, NonNullOuterPtrs,
+        ParserWriterSink>(_tup, /*skip_extra_check=*/false, _seq);
     auto obj = ParentType::add_object(_w, exact_count, _parent);
     build_object<Owner, NonNullOuterPtrs>(
-        _w, _tup, &obj, std::integer_sequence<int, _is...>{},
-        /*skip_extra_check=*/true);
+        _w, _tup, &obj, _seq, /*skip_extra_check=*/true);
     _w.end_object(&obj);
   }
 

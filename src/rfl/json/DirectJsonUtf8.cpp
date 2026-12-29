@@ -18,6 +18,7 @@
 
 #include "rfl/json/internal/DirectJsonUtf8.hpp"
 
+#include <atomic>
 #include <bit>
 #include <cstring>
 
@@ -456,25 +457,76 @@ inline std::size_t avx2_json_utf8_scan_impl(const char* _src,
     return tz;
   }
 
-  __m256i err = _mm256_setzero_si256();
-  __m256i prev_in = _mm256_setzero_si256();
-  __m256i prev_inc = _mm256_setzero_si256();
-  std::size_t i = 0U;
+  // Fast first-32B probe: avoids wasted v1 load + reload on short (<32B)
+  // UTF-8 string segments (nearly half of all non-ASCII streaming strings).
+  const __m256i v0_first =
+      _mm256_loadu_si256(reinterpret_cast<const __m256i*>(_src));
+  const std::uint32_t esc0_first = avx2_json_escape_mask(v0_first);
+  if (esc0_first != 0U) {
+    const std::size_t tz =
+        static_cast<std::size_t>(std::countr_zero(esc0_first));
+    bool ok = true;
+    if (tz > 0U) {
+      const __m256i pm = _mm256_loadu_si256(
+          reinterpret_cast<const __m256i*>(kPrefixMask64 + (32U - tz)));
+      const __m256i vp = _mm256_and_si256(v0_first, pm);
+      if (_mm256_movemask_epi8(vp) != 0) {
+        ok = !avx2_has_error(
+            avx2_check_utf8_block(vp, _mm256_setzero_si256()));
+      }
+    }
+    RFL_UTF8_VZEROUPPER();
+    _valid_out = ok;
+    return ok ? tz : 0U;
+  }
 
-  // Unrolled 64B fast path for long runs without escapes.
+  __m256i err = _mm256_setzero_si256();
+  __m256i prev_in = v0_first;
+  __m256i prev_inc = _mm256_setzero_si256();
+  if (_mm256_movemask_epi8(v0_first) != 0) {
+    err = avx2_check_utf8_block(v0_first, _mm256_setzero_si256());
+    if (avx2_has_error(err)) [[unlikely]] {
+      RFL_UTF8_VZEROUPPER();
+      _valid_out = false;
+      return 0U;
+    }
+    prev_inc = avx2_is_incomplete(v0_first);
+  }
+  std::size_t i = 32U;
+
+  // Unrolled 64B loop handling stop in v0 or v1 directly without re-loading.
   while (i + 64U <= _len) {
     const __m256i v0 =
         _mm256_loadu_si256(reinterpret_cast<const __m256i*>(_src + i));
+    const std::uint32_t esc0 = avx2_json_escape_mask(v0);
+    if (esc0 != 0U) {
+      const std::size_t tz = static_cast<std::size_t>(std::countr_zero(esc0));
+      if (tz == 0U) {
+        err = _mm256_or_si256(err, prev_inc);
+      } else {
+        const __m256i pm = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(kPrefixMask64 + (32U - tz)));
+        const __m256i vp = _mm256_and_si256(v0, pm);
+        if (_mm256_movemask_epi8(vp) == 0) {
+          err = _mm256_or_si256(err, prev_inc);
+        } else {
+          err = _mm256_or_si256(err, avx2_check_utf8_block(vp, prev_in));
+        }
+      }
+      const bool ok = !avx2_has_error(err);
+      RFL_UTF8_VZEROUPPER();
+      _valid_out = ok;
+      return ok ? (i + tz) : 0U;
+    }
     const __m256i v1 =
         _mm256_loadu_si256(reinterpret_cast<const __m256i*>(_src + i + 32U));
-    const std::uint32_t esc0 = avx2_json_escape_mask(v0);
     const std::uint32_t esc1 = avx2_json_escape_mask(v1);
-    if ((esc0 | esc1) == 0U) [[likely]] {
+    if (esc1 == 0U) [[likely]] {
       if (_mm256_movemask_epi8(_mm256_or_si256(v0, v1)) == 0) {
         err = _mm256_or_si256(err, prev_inc);
         prev_inc = _mm256_setzero_si256();
         prev_in = v1;
-        if ((i == 64U || (i & 255U) == 0U) && avx2_has_error(err)) [[unlikely]] {
+        if (((i - 32U) & 255U) == 0U && avx2_has_error(err)) [[unlikely]] {
           RFL_UTF8_VZEROUPPER();
           _valid_out = false;
           return 0U;
@@ -484,7 +536,7 @@ inline std::size_t avx2_json_utf8_scan_impl(const char* _src,
         err = _mm256_or_si256(err, avx2_check_utf8_block(v1, v0));
         prev_inc = avx2_is_incomplete(v1);
         prev_in = v1;
-        if ((i == 0U || (i & 255U) == 0U) && avx2_has_error(err)) [[unlikely]] {
+        if (((i - 32U) & 255U) == 0U && avx2_has_error(err)) [[unlikely]] {
           RFL_UTF8_VZEROUPPER();
           _valid_out = false;
           return 0U;
@@ -493,7 +545,31 @@ inline std::size_t avx2_json_utf8_scan_impl(const char* _src,
       i += 64U;
       continue;
     }
-    break;
+    if (_mm256_movemask_epi8(v0) == 0) {
+      err = _mm256_or_si256(err, prev_inc);
+      prev_inc = _mm256_setzero_si256();
+    } else {
+      err = _mm256_or_si256(err, avx2_check_utf8_block(v0, prev_in));
+      prev_inc = avx2_is_incomplete(v0);
+    }
+    prev_in = v0;
+    const std::size_t tz = static_cast<std::size_t>(std::countr_zero(esc1));
+    if (tz == 0U) {
+      err = _mm256_or_si256(err, prev_inc);
+    } else {
+      const __m256i pm = _mm256_loadu_si256(
+          reinterpret_cast<const __m256i*>(kPrefixMask64 + (32U - tz)));
+      const __m256i vp = _mm256_and_si256(v1, pm);
+      if (_mm256_movemask_epi8(vp) == 0) {
+        err = _mm256_or_si256(err, prev_inc);
+      } else {
+        err = _mm256_or_si256(err, avx2_check_utf8_block(vp, prev_in));
+      }
+    }
+    const bool ok = !avx2_has_error(err);
+    RFL_UTF8_VZEROUPPER();
+    _valid_out = ok;
+    return ok ? (i + 32U + tz) : 0U;
   }
 
   while (i + 32U <= _len) {
@@ -505,7 +581,7 @@ inline std::size_t avx2_json_utf8_scan_impl(const char* _src,
         err = _mm256_or_si256(err, prev_inc);
         prev_inc = _mm256_setzero_si256();
         prev_in = v;
-        if ((i == 32U || (i & 255U) == 0U) && avx2_has_error(err)) [[unlikely]] {
+        if (((i - 32U) & 255U) == 0U && avx2_has_error(err)) [[unlikely]] {
           RFL_UTF8_VZEROUPPER();
           _valid_out = false;
           return 0U;
@@ -514,7 +590,7 @@ inline std::size_t avx2_json_utf8_scan_impl(const char* _src,
         err = _mm256_or_si256(err, avx2_check_utf8_block(v, prev_in));
         prev_inc = avx2_is_incomplete(v);
         prev_in = v;
-        if ((i == 0U || (i & 255U) == 0U) && avx2_has_error(err)) [[unlikely]] {
+        if (((i - 32U) & 255U) == 0U && avx2_has_error(err)) [[unlikely]] {
           RFL_UTF8_VZEROUPPER();
           _valid_out = false;
           return 0U;
@@ -1299,6 +1375,23 @@ FusedEscapeCopyResult copy_json_str_utf8_escaped_avx2(
 }
 #endif  // RFL_UTF8_X86_64
 
+namespace {
+
+FusedScanResult scan_utf8_trampoline(const char* _p,
+                                     const char* const _end) noexcept;
+
+std::atomic<FusedScanResult (*)(const char*, const char*) noexcept>
+    g_scan_utf8_fn{&scan_utf8_trampoline};
+
+FusedScanResult scan_utf8_trampoline(const char* const _p,
+                                     const char* const _end) noexcept {
+  const auto fn = dispatch_table().scan_fn;
+  g_scan_utf8_fn.store(fn, std::memory_order_relaxed);
+  return fn(_p, _end);
+}
+
+}  // namespace
+
 // ============================================================================
 // Public Internal Dispatch Entry Points
 // ============================================================================
@@ -1310,7 +1403,7 @@ bool validate_utf8(const char* _data, const std::size_t _len) noexcept {
 
 FusedScanResult scan_json_str_utf8_fused(const char* _p,
                                          const char* const _end) noexcept {
-  return dispatch_table().scan_fn(_p, _end);
+  return g_scan_utf8_fn.load(std::memory_order_relaxed)(_p, _end);
 }
 
 FusedCopyResult copy_json_str_utf8_fused(char* _dst, const char* _src,

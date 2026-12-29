@@ -13,6 +13,7 @@
 #include "../Generic.hpp"
 #include "../NamedTuple.hpp"
 #include "../wire.hpp"
+#include "StringLiteral.hpp"
 #include "always_inline.hpp"
 #include "has_reflection_method_v.hpp"
 #include "has_reflection_type_v.hpp"
@@ -32,7 +33,8 @@ template <class U>
 inline constexpr bool is_range_container_v = requires(const U& c) {
   c.begin();
   c.end();
-} && !std::is_same_v<U, std::string> && !std::is_same_v<U, std::string_view>;
+} && !std::is_same_v<U, std::string> && !std::is_same_v<U, std::string_view> &&
+     !std::is_same_v<U, std::wstring> && !std::is_same_v<U, std::wstring_view>;
 
 template <class U>
 inline constexpr bool is_span_like_v = requires(const U& c) {
@@ -116,38 +118,6 @@ consteval bool is_static_skip_field() noexcept {
                        !has_write_reflector<U> &&
                        !Sink::template is_custom_writer<U>()) {
     return true;
-  } else {
-    return false;
-  }
-}
-
-/// Pure O(1) presence check for `PresenceMode::omittable` on non-schemaful counted
-/// writers (e.g. MessagePack / UBJSON without `rfl::NoOptionals`), enabling
-/// 3-state PATCH omission without staging or repeating conversions (A-P1-1).
-template <class V, class ProcessorsType, bool AllRequired, bool IgnoreEmpty,
-          bool NoFieldNames, bool IsSchemaful, class Sink>
-inline bool is_counted_omittable_absent(const V& value) noexcept {
-  using U = std::remove_cvref_t<V>;
-  if constexpr (NoFieldNames || IsSchemaful) {
-    return false;
-  } else if constexpr (std::is_pointer_v<U>) {
-    return value ? is_counted_omittable_absent<
-                       std::remove_pointer_t<U>, ProcessorsType, AllRequired,
-                       IgnoreEmpty, NoFieldNames, IsSchemaful, Sink>(*value)
-                 : false;
-  } else if constexpr (has_write_reflector<U> ||
-                       Sink::template is_custom_writer<U>()) {
-    return false;
-  } else if constexpr (wire::Rules<U, ProcessorsType, AllRequired,
-                                   IgnoreEmpty>::omit_omittable) {
-    if constexpr (is_value_wrapper_v<U> || is_commented_wrapper_v<U>) {
-      return is_counted_omittable_absent<
-          std::remove_cvref_t<decltype(value.value())>, ProcessorsType,
-          AllRequired, IgnoreEmpty, NoFieldNames, IsSchemaful, Sink>(
-          value.value());
-    } else {
-      return !value.has_value();
-    }
   } else {
     return false;
   }
@@ -418,6 +388,60 @@ RFL_ALWAYS_INLINE void emit_record_fields(Sink& sink,
                         IgnoreEmpty, NoFieldNames, IsSchemaful, Owner,
                         NonNullOuterPtrs>(sink, tup, obj, skip_extra_check),
    ...);
+}
+
+/// Single shared entry counter for counted writers (e.g. MessagePack, UBJSON)
+/// driven directly by `emit_record_fields` / `emit_record_member` so ANY
+/// omission or static-skip rule change in `emit_record.hpp` reaches ordinary
+/// JSON, compact JSON, schema defaults, AND counted formats automatically.
+/// Note: counted binary writers evaluate omission in this counting pass before
+/// emission, so wrapper `.reflection()` hooks may execute in both phases
+/// (matching upstream Queue two-phase counted-writer semantics).
+template <class Sink>
+struct RecordEntryCounterSink {
+  std::size_t count = 0U;
+
+  template <class U>
+  static consteval bool is_custom_writer() noexcept {
+    return Sink::template is_custom_writer<U>();
+  }
+
+  template <StringLiteral Name, int PriorState = -1>
+  static constexpr int make_static_parent(void*) noexcept {
+    return 0;
+  }
+
+  static constexpr int as_attribute(int p) noexcept { return p; }
+
+  template <class LeafT>
+  RFL_ALWAYS_INLINE void write_leaf(const LeafT&, int,
+                                    const std::string*) noexcept {
+    ++count;
+  }
+
+  RFL_ALWAYS_INLINE void write_null(int, const std::string*) noexcept {
+    ++count;
+  }
+
+  template <class V>
+  RFL_ALWAYS_INLINE void write_extra(const std::string&, const V&,
+                                     void*) noexcept {
+    ++count;
+  }
+};
+
+template <class NamedTupleType, class ProcessorsType, bool AllRequired,
+          bool IgnoreEmpty, bool NoFieldNames, bool IsSchemaful,
+          class Owner = void, bool NonNullOuterPtrs = false, class Sink,
+          int... _is>
+RFL_ALWAYS_INLINE std::size_t count_record_entries(
+    const NamedTupleType& tup, const bool skip_extra_check,
+    std::integer_sequence<int, _is...> seq) {
+  RecordEntryCounterSink<Sink> counter{};
+  emit_record_fields<NamedTupleType, ProcessorsType, AllRequired, IgnoreEmpty,
+                     NoFieldNames, IsSchemaful, Owner, NonNullOuterPtrs>(
+      counter, tup, static_cast<void*>(nullptr), skip_extra_check, seq);
+  return counter.count;
 }
 
 }  // namespace rfl::internal

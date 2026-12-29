@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -21,12 +22,15 @@
 #include "../Object.hpp"
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/allow_raw_ptrs_v.hpp"
 #include "../internal/exceptions.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/is_basic_type.hpp"
 #include "../internal/is_validator.hpp"
 #include "../internal/no_duplicate_keys_v.hpp"
 #include "../internal/parse_float_c_locale.hpp"
+#include "../wire.hpp"
+#include "EffectGuard.hpp"
 #include "FieldErrors.hpp"
 #include "Parser_base.hpp"
 #include "StringMapKey.hpp"
@@ -36,6 +40,119 @@
 namespace rfl::parsing {
 
 namespace map_reader_detail {
+
+template <class... Ts>
+struct VisitedTypes {};
+
+template <class U, class VisitedList>
+struct is_in_visited : std::false_type {};
+
+template <class U, class... Vs>
+struct is_in_visited<U, VisitedTypes<Vs...>>
+    : std::bool_constant<(std::is_same_v<U, Vs> || ...)> {};
+
+template <class U, class VisitedList>
+struct append_visited;
+
+template <class U, class... Vs>
+struct append_visited<U, VisitedTypes<Vs...>> {
+  using type = VisitedTypes<Vs..., U>;
+};
+
+template <class R, class W, class P, class T, std::size_t Depth = 0U,
+          class VisitedList = VisitedTypes<>>
+consteval bool compute_provably_pure_parse_and_destroy_for() noexcept;
+
+template <class R, class W, class P, std::size_t Depth, class VisitedList,
+          class... Fs>
+consteval bool all_members_pure_parse_and_destroy_for(
+    internal::MemberTypeList<Fs...>) noexcept {
+  return (compute_provably_pure_parse_and_destroy_for<
+              R, W, P, std::remove_const_t<std::remove_reference_t<Fs>>, Depth,
+              VisitedList>() &&
+          ...);
+}
+
+template <class R, class W, class P, std::size_t Depth, class VisitedList,
+          class... Ts>
+consteval bool all_tuple_elems_pure_parse_and_destroy_for(
+    std::tuple<Ts...>*) noexcept {
+  return (compute_provably_pure_parse_and_destroy_for<
+              R, W, P, std::remove_const_t<std::remove_reference_t<Ts>>, Depth,
+              VisitedList>() &&
+          ...);
+}
+
+/// Minimal strict whitelist for speculative parse-first + discard on duplicate
+/// map keys: every non-whitelisted type safely uses lookup-first (`find` then
+/// `emplace`), avoiding all wrapper/smart-pointer/allocator/processor holes.
+template <class R, class W, class P, class T, std::size_t Depth,
+          class VisitedList>
+consteval bool compute_provably_pure_parse_and_destroy_for() noexcept {
+  if constexpr (std::is_volatile_v<std::remove_reference_t<T>>) {
+    return false;
+  } else {
+    using U = std::remove_cvref_t<T>;
+    using NextVisited = typename append_visited<U, VisitedList>::type;
+    if constexpr (!P::preserves_bindings || P::added_prefix_fields != 0U ||
+                  internal::allow_raw_ptrs_v<P> ||
+                  internal::default_if_missing_v<P> || Depth >= 8U ||
+                  is_in_visited<U, VisitedList>::value) {
+      return false;
+    } else if constexpr (!is_default_parser_v<R, W, U, P> ||
+                         internal::has_read_reflector<U> ||
+                         internal::has_reflection_type_v<U> ||
+                         effect_guard_detail::reader_has_custom_ctor<R, U>()) {
+      return false;
+    } else if constexpr (std::is_arithmetic_v<U> ||
+                         std::is_same_v<U, std::string>) {
+      return true;
+    } else if constexpr (std::is_enum_v<U>) {
+      return !std::is_same_v<U, std::byte>;
+    } else if constexpr (effect_guard_detail::is_std_optional_v<U> ||
+                         effect_guard_detail::is_std_vector_default_v<U> ||
+                         effect_guard_detail::is_std_array<U>::value) {
+      return compute_provably_pure_parse_and_destroy_for<
+          R, W, P, typename U::value_type, Depth + 1U, NextVisited>();
+    } else if constexpr (effect_guard_detail::is_std_pair<U>::value) {
+      using TupleT = std::tuple<typename U::first_type, typename U::second_type>;
+      if constexpr (!is_default_parser_v<R, W, TupleT, P>) {
+        return false;
+      } else if constexpr (!compute_provably_pure_parse_and_destroy_for<
+                               R, W, P, typename U::first_type, Depth + 1U,
+                               NextVisited>()) {
+        return false;
+      } else {
+        return compute_provably_pure_parse_and_destroy_for<
+            R, W, P, typename U::second_type, Depth + 1U, NextVisited>();
+      }
+    } else if constexpr (effect_guard_detail::is_std_tuple<U>::value) {
+      return all_tuple_elems_pure_parse_and_destroy_for<R, W, P, Depth + 1U,
+                                                        NextVisited>(
+          static_cast<U*>(nullptr));
+    } else if constexpr (!std::is_move_constructible_v<U>) {
+      return false;
+    } else if constexpr (effect_guard_detail::
+                             is_decomposable_plain_aggregate_prefix<U>()) {
+      using Members = internal::member_type_list_t<U>;
+      if constexpr (!effect_guard_detail::aggregate_no_base_no_user_dtor_impl<
+                        U>(Members{}) ||
+                    wire::detail::wire_owner_has_flatten<U>()) {
+        return false;
+      } else if constexpr (wire::detail::aggregate_has_wire_skip_input<U, P>()) {
+        // Guarded in its own `else if constexpr` so `processed_t<U, P>` is
+        // never instantiated for flattened/ineligible aggregates, and checked
+        // BEFORE member recursion so skipped payloads are never decomposed.
+        return false;
+      } else {
+        return all_members_pure_parse_and_destroy_for<
+            R, W, P, Depth + 1U, NextVisited>(Members{});
+      }
+    } else {
+      return false;
+    }
+  }
+}
 
 template <class M>
 struct map_kind {
@@ -124,6 +241,16 @@ inline constexpr bool is_cheap_default_move_assignable_v<rfl::Object<E>> =
 
 }  // namespace map_reader_detail
 
+/// Strict recursive parse-and-destroy purity whitelist (stricter than
+/// `is_provably_pure_movable_for_v`): only whitelisted primitives, default-alloc
+/// STL containers (`optional`/`vector`/`array`/`pair`/`tuple`), and plain
+/// decomposable aggregates without `wire::skip_input`, reflectors, custom
+/// parsers, or user destructors return `true`.
+template <class R, class W, class P, class T>
+inline constexpr bool is_provably_pure_parse_and_destroy_for_v =
+    map_reader_detail::compute_provably_pure_parse_and_destroy_for<R, W, P,
+                                                                   T>();
+
 template <class R, class W, class MapType, class ProcessorsType>
 class MapReader {
  private:
@@ -139,12 +266,7 @@ class MapReader {
       !StringMapKey<KeyType, ProcessorsType>::enabled;
 
   static consteval bool is_default_value_parser() noexcept {
-    using Prs = Parser<R, W, ValueType, ProcessorsType>;
-    if constexpr (requires { typename Prs::DefaultDispatch; }) {
-      return std::is_same_v<typename Prs::DefaultDispatch, Prs>;
-    } else {
-      return false;
-    }
+    return is_default_parser_v<R, W, ValueType, ProcessorsType>;
   }
 
   static consteval bool has_direct_value_read_basic_into() noexcept {
@@ -159,11 +281,13 @@ class MapReader {
 
   static consteval bool has_direct_value_read_into() noexcept {
     using Prs = Parser<R, W, ValueType, ProcessorsType>;
-    if constexpr (!std::is_const_v<RawMappedType> &&
-                  is_default_value_parser() &&
-                  requires {
-                    { Prs::supports_read_into() } -> std::same_as<bool>;
-                  }) {
+    if constexpr (!can_speculatively_default_construct_v<R, ValueType>) {
+      return false;
+    } else if constexpr (!std::is_const_v<RawMappedType> &&
+                         is_default_value_parser() &&
+                         requires {
+                           { Prs::supports_read_into() } -> std::same_as<bool>;
+                         }) {
       return Prs::supports_read_into();
     } else {
       return false;
@@ -257,6 +381,9 @@ class MapReader {
    */
   void read(const std::string_view& _name, const InputVarType& _var) const {
     if (should_stop_on_field_error<ProcessorsType>(*errors_)) return;
+    // Non-standard map containers (custom allocator/comparator/hasher/key) are
+    // already guarded once by `MapParser::make_map_impl` before constructing
+    // `MapType map;`.
 
 #if RFL_HAS_EXCEPTIONS
     try {
@@ -306,7 +433,9 @@ class MapReader {
       }
       _insert_fn(std::move(val));
     } else {
-      auto value = Parser<R, W, ValueType, ProcessorsType>::read(*r_, _var);
+      auto value =
+          guarded_parser_read<Parser<R, W, ValueType, ProcessorsType>>(*r_,
+                                                                       _var);
       if (!value) [[unlikely]] {
         errors_->emplace_back(
             wrap_field_error(_name, std::move(value).error()));
@@ -343,6 +472,13 @@ class MapReader {
 
   void read_std_map(const std::string_view _name,
                     const InputVarType& _var) const {
+    if constexpr (kRawKeyIsStdString && MapKind::is_exact_std_string_key_eq) {
+      if (map_->empty() || std::string_view(map_->rbegin()->first) < _name)
+          [[likely]] {
+        insert_std_map_with_hint(map_->end(), _name, std::string(_name), _var);
+        return;
+      }
+    }
     auto lookup_and_insert = [&](const auto& _lookup_key, auto&& _make_owned) {
       const auto it = map_->lower_bound(_lookup_key);
       if (it != map_->end() && !map_->key_comp()(_lookup_key, it->first)) {
@@ -376,6 +512,8 @@ class MapReader {
       MapType* map;
       typename MapType::iterator it;
       bool armed = true;
+      // C++20 [unord.req.except]: iterator erase on unordered containers
+      // never throws.
       ~EraseGuard() noexcept {
         if (armed) map->erase(it);
       }
@@ -397,7 +535,9 @@ class MapReader {
       }
       guard.armed = false;
     } else {
-      auto value = Parser<R, W, ValueType, ProcessorsType>::read(*r_, _var);
+      auto value =
+          guarded_parser_read<Parser<R, W, ValueType, ProcessorsType>>(*r_,
+                                                                       _var);
       if (!value) [[unlikely]] {
         errors_->emplace_back(
             wrap_field_error(_name, std::move(value).error()));
@@ -408,19 +548,35 @@ class MapReader {
     }
   }
 
+  // Single-probe parse-first path ONLY when ValueType is provably pure
+  // (zero user conversion/ctor/dtor/reflector side effects), avoiding
+  // LazyValueProxy / MapParseAbort while preserving 1 hash/key (#198) and
+  // std::pmr::unordered_map compatibility. Effectful mapped types always take
+  // safe lookup-first below so duplicate keys never run a second conversion.
+  template <class LookupKey, class MakeOwned>
+  void emplace_unordered_pure_parse_first(const std::string_view _name,
+                                          const LookupKey& _lookup_key,
+                                          MakeOwned&& _make_owned,
+                                          const InputVarType& _var) const {
+    auto value =
+        guarded_parser_read<Parser<R, W, ValueType, ProcessorsType>>(*r_, _var);
+    if (value) [[likely]] {
+      (void)map_->try_emplace(_make_owned(), std::move(*value));
+      return;
+    }
+    if (!reader_has_syntax_error(*r_) &&
+        map_->find(_lookup_key) != map_->end()) {
+      return;
+    }
+    errors_->emplace_back(wrap_field_error(_name, std::move(value).error()));
+  }
+
   void read_std_unordered_map(const std::string_view _name,
                               const InputVarType& _var) const {
     constexpr bool kCanSingleProbeTryEmplace =
         has_direct_value_read_basic_into() || has_direct_value_read_into() ||
         (!std::is_const_v<RawMappedType> &&
          map_reader_detail::is_cheap_default_move_assignable_v<ValueType>);
-
-    auto find_and_emplace = [&](const auto& _lookup_key, auto&& _make_owned) {
-      if (map_->find(_lookup_key) != map_->end()) return;
-      read_and_insert_value(_name, _var, [&](auto&& _val) {
-        map_->emplace(_make_owned(), std::move(_val));
-      });
-    };
     if constexpr (kCanSingleProbeTryEmplace) {
       if constexpr (kRawKeyIsStdString) {
         emplace_unordered_single_probe(_name, std::string(_name), _var);
@@ -429,18 +585,53 @@ class MapReader {
       } else {
         errors_->emplace_back(wrap_field_error(_name, std::move(key).error()));
       }
-    } else if constexpr (kRawKeyIsStdString &&
-                         MapKind::has_transparent_std_string_lookup) {
-      find_and_emplace(_name, [&] { return std::string(_name); });
-    } else if constexpr (kRawKeyIsStdString) {
-      std::string key(_name);
-      find_and_emplace(key, [&] { return std::move(key); });
-    } else if (auto key = make_key(_name)) [[likely]] {
-      // Normalize first. Unique maps retain the first inserted value even
-      // when the next spelling differs, e.g. "1" and "+1".
-      find_and_emplace(*key, [&] { return std::move(*key); });
     } else {
-      errors_->emplace_back(wrap_field_error(_name, std::move(key).error()));
+      constexpr bool kCanPureParseFirst = []() consteval {
+        if constexpr (!std::is_const_v<RawMappedType> &&
+                      std::is_move_constructible_v<ValueType>) {
+          return is_provably_pure_parse_and_destroy_for_v<
+              R, W, ProcessorsType, ValueType>;
+        } else {
+          return false;
+        }
+      }();
+      if constexpr (kCanPureParseFirst) {
+        if constexpr (kRawKeyIsStdString &&
+                      MapKind::has_transparent_std_string_lookup) {
+          emplace_unordered_pure_parse_first(
+              _name, _name, [&] { return std::string(_name); }, _var);
+        } else if constexpr (kRawKeyIsStdString) {
+          std::string key(_name);
+          emplace_unordered_pure_parse_first(
+              _name, key, [&] { return std::move(key); }, _var);
+        } else if (auto key = make_key(_name)) [[likely]] {
+          emplace_unordered_pure_parse_first(
+              _name, *key, [&] { return std::move(*key); }, _var);
+        } else {
+          errors_->emplace_back(
+              wrap_field_error(_name, std::move(key).error()));
+        }
+      } else {
+      auto find_and_emplace = [&](const auto& _lookup_key, auto&& _make_owned) {
+        if (map_->find(_lookup_key) != map_->end()) return;
+        read_and_insert_value(_name, _var, [&](auto&& _val) {
+          map_->emplace(_make_owned(), std::move(_val));
+        });
+      };
+      if constexpr (kRawKeyIsStdString &&
+                    MapKind::has_transparent_std_string_lookup) {
+        find_and_emplace(_name, [&] { return std::string(_name); });
+      } else if constexpr (kRawKeyIsStdString) {
+        std::string key(_name);
+        find_and_emplace(key, [&] { return std::move(key); });
+      } else if (auto key = make_key(_name)) [[likely]] {
+        // Normalize first. Unique maps retain the first inserted value even
+        // when the next spelling differs, e.g. "1" and "+1".
+        find_and_emplace(*key, [&] { return std::move(*key); });
+      } else {
+        errors_->emplace_back(wrap_field_error(_name, std::move(key).error()));
+      }
+      }
     }
   }
 
@@ -554,6 +745,15 @@ class MapReader {
   }
 
   Result<KeyType> make_key(std::string_view _name) const {
+    // Non-standard map containers (custom key types, Validators, custom
+    // comparators/hashers/allocators) are already guarded by
+    // `MapParser::make_map_impl`. Guard here only when `StringMapKey` is
+    // enabled on a standard map key (e.g. `Reflector<std::string>`).
+    if constexpr (StringMapKey<KeyType, ProcessorsType>::enabled) {
+      if (!guard_observable_effect(*r_)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
+    }
     const auto to_key = [](auto&& _key) -> Result<KeyType> {
       using K = decltype(_key);
       if constexpr (internal::is_validator_v<KeyType>) {

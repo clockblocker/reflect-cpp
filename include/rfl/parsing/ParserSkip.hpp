@@ -5,6 +5,7 @@
 
 #include "../Result.hpp"
 #include "../internal/Skip.hpp"
+#include "EffectGuard.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
 #include "read_and_wrap.hpp"
@@ -42,6 +43,12 @@ struct ParserSkip {
                   "rfl::Skip is unsupported on schemaful formats.");
     if constexpr (_skip_deserialization) {
       if constexpr (std::is_default_constructible_v<std::remove_cvref_t<T>>) {
+        if constexpr (!is_provably_pure_default_init_v<
+                          std::remove_cvref_t<T>>) {
+          if (!guard_observable_effect(_r)) [[unlikely]] {
+            return error("Could not parse document.");
+          }
+        }
         // The default value can throw, for instance a Validator whose default
         // value is invalid.
         try {

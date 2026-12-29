@@ -44,10 +44,10 @@ struct ParserDuration {
   static Result<DurationType> read(const R& _r,
                                    const InputVarType& _var) noexcept {
     if constexpr (internal::durations_as_count_v<ProcessorsType>) {
-      return Parser<R, W, Rep, ProcessorsType>::read(_r, _var).transform(
-          [](const Rep _count) { return DurationType(_count); });
+      return guarded_parser_read<Parser<R, W, Rep, ProcessorsType>>(_r, _var)
+          .transform([](const Rep _count) { return DurationType(_count); });
     } else {
-      return Parser<R, W, RType, ProcessorsType>::read(_r, _var)
+      return guarded_parser_read<Parser<R, W, RType, ProcessorsType>>(_r, _var)
           .and_then(from_rtype);
     }
   }

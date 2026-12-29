@@ -16,7 +16,8 @@ template <class Target, class Inner, class R, class W, class ProcessorsType>
 Result<Target> read_and_wrap(const R& _r,
                              const typename R::InputVarType& _var,
                              const char* _unknown_err) {
-  auto res = Parser<R, W, Inner, ProcessorsType>::read(_r, _var);
+  auto res =
+      guarded_parser_read<Parser<R, W, Inner, ProcessorsType>>(_r, _var);
   if (!res) {
     return error(std::move(res).error());
   }

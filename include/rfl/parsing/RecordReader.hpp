@@ -67,6 +67,9 @@ enum class FastLeafKind : std::uint8_t {
   f32,
   f64,
   string,
+  empty_vec,
+  null_ptr,
+  i64_arr2,
 };
 
 namespace record_reader_detail {
@@ -112,10 +115,10 @@ enum class FastLeafWrap : std::uint8_t {
   optional = 1,
 };
 
-consteval bool is_clean_json_key(const std::string_view s) noexcept {
+consteval bool is_clean_quoted_key(const std::string_view s) noexcept {
   for (const char c : s) {
     const unsigned char u = static_cast<unsigned char>(c);
-    if (u < 0x20U || u == '"' || u == '\\') return false;
+    if (u < 0x20U || u >= 0x7FU || u == '"' || u == '\\') return false;
   }
   return true;
 }
@@ -147,25 +150,46 @@ consteval std::array<std::string_view, N> extract_field_names(
   return names;
 }
 
+/// Pure-`.rodata` C++20 index materializer so `RecordReader::Table` can store a
+/// `static constexpr const StaticIndexView*` with zero runtime init guard.
+template <bool Positional, std::size_t ExtraIndex, auto& Fields,
+          bool Active =
+              (!Positional && Fields.size() >= kRecordLookupThreshold)>
+struct RecordIndexHolder {
+  static constexpr const internal::StaticIndexView* kViewPtr = nullptr;
+};
+
+template <bool Positional, std::size_t ExtraIndex, auto& Fields>
+struct RecordIndexHolder<Positional, ExtraIndex, Fields, true> {
+  static constexpr std::size_t kN = Fields.size();
+  using PlanT = internal::StaticIndexPlan<kN, kRecordLookupThreshold>;
+  static constexpr auto kPlan =
+      PlanT::build_record(extract_field_names(Fields), ExtraIndex);
+  static constexpr bool kMaterialize =
+      kPlan.strategy != internal::NameIndexStrategy::empty &&
+      kPlan.strategy != internal::NameIndexStrategy::linear;
+
+  template <bool Mat, class Dummy = void>
+  struct Impl {
+    static constexpr const internal::StaticIndexView* kPtr = nullptr;
+  };
+  template <class Dummy>
+  struct Impl<true, Dummy> {
+    static constexpr auto kStorage =
+        internal::materialize_static_index<kN, kPlan.active, PlanT::kTableCap,
+                                           kPlan.strategy>(kPlan);
+    static constexpr auto kView = kStorage.view();
+    static constexpr const internal::StaticIndexView* kPtr = &kView;
+  };
+  static constexpr const internal::StaticIndexView* kViewPtr =
+      Impl<kMaterialize>::kPtr;
+};
+
 /// Shared pure-`.rodata` index materialization helper used by BOTH
 /// `RecordSlots` and `ViewReader`, avoiding any duplicate index build blocks.
 template <bool Positional, std::size_t ExtraIndex, auto& Fields>
 const internal::StaticIndexView* record_index_view() noexcept {
-  constexpr std::size_t N = Fields.size();
-  if constexpr (!Positional && N >= kRecordLookupThreshold) {
-    using PlanT = internal::StaticIndexPlan<N, kRecordLookupThreshold>;
-    constexpr auto kPlan =
-        PlanT::build_record(extract_field_names(Fields), ExtraIndex);
-    if constexpr (kPlan.strategy != internal::NameIndexStrategy::empty &&
-                  kPlan.strategy != internal::NameIndexStrategy::linear) {
-      static constexpr auto kStorage =
-          internal::materialize_static_index<N, kPlan.active, PlanT::kTableCap,
-                                             kPlan.strategy>(kPlan);
-      static constexpr auto kView = kStorage.view();
-      return &kView;
-    }
-  }
-  return nullptr;
+  return RecordIndexHolder<Positional, ExtraIndex, Fields>::kViewPtr;
 }
 
 // Keep dispatch, presence bitsets and diagnostics shared across DTOs and
@@ -195,6 +219,7 @@ struct RecordReader {
     bool clean_key = false;
     bool live_leaf = false;
     FastLeafWrap leaf_wrap = FastLeafWrap::bare;
+    bool pure_init = false;
   };
   static_assert(sizeof(void*) != 8U || sizeof(Field) == 40U,
                 "FastLeafWrap must pack into RecordReader::Field's existing "
@@ -208,6 +233,22 @@ struct RecordReader {
     std::span<const std::uint64_t> finish;
   };
 
+  /// Immutable per-(T, P, R, W) `.rodata` descriptor passed as a single
+  /// register pointer into `read_record_erased` (eliminates 10 stack/register
+  /// arguments at every DTO call site).
+  struct Table {
+    const Field* fields = nullptr;
+    std::size_t field_count = 0U;
+    const std::uint64_t* convert_masks = nullptr;
+    const std::uint64_t* finish_masks = nullptr;
+    std::size_t mask_words = 0U;
+    const internal::StaticIndexView* index_view = nullptr;
+    std::size_t extra_index = 0U;
+    bool (*remember_extra)(void*, std::string_view) = nullptr;
+    const char* quoted_blob = nullptr;
+    const std::uint32_t* quoted_offsets = nullptr;
+  };
+
   const R& reader;
   std::span<const Field> fields;
   std::span<void*> targets;
@@ -219,6 +260,9 @@ struct RecordReader {
   void* extras = nullptr;
   bool (*remember_extra)(void*, std::string_view) = nullptr;
   bool positional = false;
+  const char* quoted_blob = nullptr;
+  const std::uint32_t* quoted_offsets = nullptr;
+  std::uint8_t* next_order = nullptr;
   mutable FieldErrors<P> errors{};
   mutable std::optional<Error> pending_error{};
   mutable std::size_t position = 0;
@@ -230,6 +274,36 @@ struct RecordReader {
   [[no_unique_address]] mutable std::conditional_t<
       no_duplicate_keys, LazyUnknownKeyTracker, EmptyUnknownKeyTracker>
       unknown_keys{};
+
+  enum class ClaimStatus : std::uint8_t {
+    target = 0,
+    duplicate = 1,
+    skip = 2,
+    extra = 3,
+  };
+
+  /// Single authoritative D3 declared-field claim shared by both
+  /// `read_object_direct` and `accept_impl`. Marks `seen` exactly once before
+  /// conversion so slow retries never re-claim the field.
+  RFL_ALWAYS_INLINE ClaimStatus claim(const std::size_t i,
+                                      const std::string_view name) const {
+    const Field& f = fields[i];
+    const std::size_t word = i >> 6U;
+    const std::uint64_t bit = std::uint64_t{1} << (i & 63U);
+    if (f.extra) [[unlikely]] {
+      seen[word] |= bit;
+      return f.convert ? ClaimStatus::extra : ClaimStatus::skip;
+    }
+    if ((seen[word] & bit) != 0U) [[unlikely]] {
+      on_declared_duplicate(name);
+      return ClaimStatus::duplicate;
+    }
+    seen[word] |= bit;
+    if (!f.convert) [[unlikely]] {
+      return ClaimStatus::skip;
+    }
+    return ClaimStatus::target;
+  }
 
   RFL_ALWAYS_INLINE void on_declared_duplicate(std::string_view name) const {
     if constexpr (no_duplicate_keys) {
@@ -361,9 +435,16 @@ struct RecordReader {
       if (live) {
         return fill(*dst);
       }
-      std::string tmp;
-      if (!fill(tmp)) [[unlikely]] return false;
-      ::new (dst) std::string(std::move(tmp));
+      ::new (dst) std::string();
+      struct DestroyOnFail {
+        std::string* ptr;
+        bool armed = true;
+        ~DestroyOnFail() noexcept {
+          if (armed) std::destroy_at(ptr);
+        }
+      } guard{dst};
+      if (!fill(*dst)) [[unlikely]] return false;
+      guard.armed = false;
       return true;
     }
     return write_wrapped_string_with<ResetOnFail>(
@@ -377,23 +458,21 @@ struct RecordReader {
 #elif defined(__GNUC__) || defined(__clang__)
   __attribute__((noinline))
 #endif
-  void accept_escaped_string_from_cursor(const std::size_t idx,
-                                         [[maybe_unused]] const std::string_view name,
-                                         Cursor& cursor,
-                                         const char* const first_bs) const {
+  void accept_claimed_escaped_string_from_cursor(
+      const std::size_t idx, [[maybe_unused]] const std::string_view name,
+      Cursor& cursor, const char* const first_bs) const {
     const auto& f = fields[idx];
     const std::size_t word = idx >> 6U;
     const std::uint64_t bit = std::uint64_t{1} << (idx & 63U);
-    seen[word] |= bit;
 #if RFL_HAS_EXCEPTIONS
     try {
 #endif
-      write_string_leaf_with(
+      const bool ok = write_string_leaf_with(
           targets[idx], f.live_leaf, f.leaf_wrap, [&](std::string& dst) {
             cursor.consume_escaped_string_into(first_bs, dst);
-            return true;
+            return !cursor_has_syntax_error(cursor);
           });
-      if (!written.empty()) written[word] |= bit;
+      if (ok && !written.empty()) written[word] |= bit;
 #if RFL_HAS_EXCEPTIONS
     } catch (const std::exception& e) {
       report_exception(idx, name, e.what());
@@ -404,25 +483,110 @@ struct RecordReader {
   }
 
   template <class Cursor>
+  RFL_ALWAYS_INLINE static bool cursor_has_syntax_error(
+      const Cursor& cursor) noexcept {
+    if constexpr (requires(const Cursor& c) {
+                    { c.has_syntax_error() } -> std::convertible_to<bool>;
+                  }) {
+      return static_cast<bool>(cursor.has_syntax_error());
+    } else {
+      return false;
+    }
+  }
+
+  template <class Cursor>
+  RFL_ALWAYS_INLINE static void note_cursor_fast_leaf(Cursor& cursor) noexcept {
+    if constexpr (requires(Cursor& c) { c.note_fast_leaf_commit(); }) {
+      cursor.note_fast_leaf_commit();
+    }
+  }
+
+  template <class Cursor>
+  RFL_ALWAYS_INLINE static void note_cursor_fast_decline(
+      Cursor& cursor) noexcept {
+    if constexpr (requires(Cursor& c) { c.note_fast_decline(); }) {
+      cursor.note_fast_decline();
+    }
+  }
+
+  template <class Cursor>
 #if defined(_MSC_VER)
   __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
   __attribute__((noinline))
 #endif
-  void accept_nonleaf_from_cursor(const std::size_t idx,
-                                  const std::string_view name,
-                                  Cursor& cursor) const {
+  void convert_claimed_from_cursor(const std::size_t idx,
+                                   const std::string_view name,
+                                   Cursor& cursor) const {
     Input item;
-    cursor.read_value_fast(item);
-    accept_impl(idx, name, item);
+    if constexpr (requires(Cursor& c, Input& tok) {
+                    c.begin_value_token_stream(tok);
+                    c.end_value_token_stream(tok);
+                  }) {
+      cursor.begin_value_token_stream(item);
+      convert_claimed(idx, name, item);
+      cursor.end_value_token_stream(item);
+    } else if constexpr (requires(Cursor& c, Input& tok) {
+                           c.begin_value_token(tok);
+                           c.end_value_token(tok);
+                         }) {
+      cursor.begin_value_token(item);
+      convert_claimed(idx, name, item);
+      cursor.end_value_token(item);
+    } else {
+      cursor.read_value_fast(item);
+      convert_claimed(idx, name, item);
+    }
   }
 
   template <class Cursor>
-  RFL_COLD void accept_from_cursor_slow(std::size_t idx, std::string_view name,
-                                        Cursor& cursor) const {
+  RFL_COLD void convert_claimed_from_cursor_slow(const std::size_t idx,
+                                                 const std::string_view name,
+                                                 Cursor& cursor) const {
     Input item;
-    cursor.read_value_fast(item);
-    accept_impl(idx, name, item);
+    if constexpr (requires(Cursor& c, Input& tok) {
+                    c.begin_value_token_stream(tok);
+                    c.end_value_token_stream(tok);
+                  }) {
+      cursor.begin_value_token_stream(item);
+      convert_claimed(idx, name, item);
+      cursor.end_value_token_stream(item);
+    } else if constexpr (requires(Cursor& c, Input& tok) {
+                           c.begin_value_token(tok);
+                           c.end_value_token(tok);
+                         }) {
+      cursor.begin_value_token(item);
+      convert_claimed(idx, name, item);
+      cursor.end_value_token(item);
+    } else {
+      cursor.read_value_fast(item);
+      convert_claimed(idx, name, item);
+    }
+  }
+
+  template <class Cursor>
+  RFL_COLD void accept_claimed_extra_from_cursor(const std::size_t idx,
+                                                 const std::string_view name,
+                                                 Cursor& cursor) const {
+    Input item;
+    if constexpr (requires(Cursor& c, Input& tok) {
+                    c.begin_value_token_stream(tok);
+                    c.end_value_token_stream(tok);
+                  }) {
+      cursor.begin_value_token_stream(item);
+      accept_extra(idx, fields[idx], targets[idx], name, item);
+      cursor.end_value_token_stream(item);
+    } else if constexpr (requires(Cursor& c, Input& tok) {
+                           c.begin_value_token(tok);
+                           c.end_value_token(tok);
+                         }) {
+      cursor.begin_value_token(item);
+      accept_extra(idx, fields[idx], targets[idx], name, item);
+      cursor.end_value_token(item);
+    } else {
+      cursor.read_value_fast(item);
+      accept_extra(idx, fields[idx], targets[idx], name, item);
+    }
   }
 
   template <class T>
@@ -488,16 +652,15 @@ struct RecordReader {
   }
 
   template <class Cursor>
-  RFL_ALWAYS_INLINE static bool try_consume_int_kind(
+  RFL_ALWAYS_INLINE static bool try_consume_int_kind_raw(
       Cursor& cursor, const FastLeafKind kind, void* const target,
-      const bool live, const FastLeafWrap wrap) noexcept {
+      const bool live, const FastLeafWrap wrap, const char*& next_p) noexcept {
     const std::size_t ki =
         static_cast<std::size_t>(kind) -
         static_cast<std::size_t>(FastLeafKind::i8);
     const bool is_signed = (ki < 4U);
     bool neg = false;
     std::uint64_t mag = 0U;
-    const char* next_p = nullptr;
     if (!cursor.try_consume_int_digits(is_signed, neg, mag, next_p)) {
       return false;
     }
@@ -507,9 +670,6 @@ struct RecordReader {
     if (mag > max_mag) [[unlikely]] {
       return false;
     }
-    // Commit cursor before writing through `void* target` so `uint8_t*` stores
-    // cannot alias `cursor.rest.bytes` and force mid-step pointer reloads.
-    cursor.commit_int_digits(next_p);
     const std::uint64_t bits = neg ? (0ULL - mag) : mag;
     if (wrap == FastLeafWrap::bare) [[likely]] {
       store_int_bits<true>(kind, target, bits, live, FastLeafWrap::bare);
@@ -568,40 +728,121 @@ struct RecordReader {
  public:
   /// Fused predicted-key + direct-leaf streaming object loop. Loops internally
   /// so callers invoke one width-erased call per object instead of one per
-  /// field.
+  /// field. Hot leaf kinds (`string`, `boolean`, `i64`) bypass the indirect
+  /// jump table and converge all non-string commits onto one `commit_fast_value`
+  /// site to stay compact in L1i and `.text`.
   template <class Cursor>
     requires requires(Cursor& c, Input& tok, std::string_view& k, bool& b,
-                      bool& neg, std::uint64_t& mag, const char*& next_p,
-                      float& f32, double& f64, std::string_view& sv) {
+                      std::int64_t& i64, bool& neg, std::uint64_t& mag,
+                      const char*& next_p, float& f32, double& f64,
+                      std::string_view& sv) {
       { c.has_more() } -> std::convertible_to<bool>;
       { c.try_match_key_fast(k) } -> std::convertible_to<bool>;
       { c.next_key_fast(k) } -> std::convertible_to<bool>;
       c.read_value_fast(tok);
       c.skip_value_fast();
-      { c.try_consume_bool(b) } -> std::convertible_to<bool>;
+      { c.try_consume_bool_raw(b, next_p) } -> std::convertible_to<bool>;
+      { c.try_consume_i64_raw(i64, next_p) } -> std::convertible_to<bool>;
       { c.try_consume_int_digits(true, neg, mag, next_p) }
           -> std::convertible_to<bool>;
-      c.commit_int_digits(next_p);
-      { c.try_consume_float_into(true, f32, f64) } -> std::convertible_to<bool>;
+      { c.try_consume_float_raw(true, f32, f64, next_p) }
+          -> std::convertible_to<bool>;
       { c.try_consume_clean_string_view(sv) } -> std::convertible_to<bool>;
+      c.commit_fast_value(next_p);
     }
   inline void read_object_direct(Cursor& cursor) const {
+    constexpr bool kHasStreamMethods = requires(
+        Cursor& c, const char* qp, std::size_t ql, std::string_view& k,
+        std::string_view& sv, const char*& bs, bool& b, const char*& np,
+        std::int64_t (&arr2)[2]) {
+      { c.has_more_stream() } -> std::convertible_to<bool>;
+      { c.try_match_quoted_key_stream(qp, ql) } -> std::convertible_to<bool>;
+      { c.next_key_stream(k) } -> std::convertible_to<bool>;
+      { c.try_consume_clean_string_view_stream(sv, bs) }
+          -> std::convertible_to<bool>;
+      { c.try_consume_null_raw_stream(np) } -> std::convertible_to<bool>;
+      { c.try_consume_bool_raw_stream(b, np) } -> std::convertible_to<bool>;
+      { c.try_consume_empty_array_raw_stream(np) }
+          -> std::convertible_to<bool>;
+      { c.try_consume_i64_arr2_raw_stream(arr2, np) }
+          -> std::convertible_to<bool>;
+      c.commit_fast_value_stream(np);
+    };
     const Field* const fptr = fields.data();
     const std::size_t fcount = fields.size();
     void* const* const tptr = targets.data();
-    std::uint64_t* const sptr = seen.data();
     std::uint64_t* const wptr = written.empty() ? nullptr : written.data();
     const std::size_t extra_idx = extra_index;
-    std::size_t h = hint;
+    const char* const qblob = quoted_blob;
+    const std::uint32_t* const qoffs = quoted_offsets;
+    std::uint8_t* const norder = next_order;
+    std::size_t prev_slot = fcount;
+    std::uint8_t miss_streak = 0U;
+    std::size_t h = (norder != nullptr && norder[fcount] < fcount)
+                        ? static_cast<std::size_t>(norder[fcount])
+                        : hint;
 
-    while (cursor.has_more()) {
-      std::size_t idx;
-      if (h < fcount && h != extra_idx && fptr[h].clean_key &&
-          cursor.try_match_key_fast(fptr[h].name)) [[likely]] {
+    auto loop_has_more = [&]() noexcept -> bool {
+      if constexpr (kHasStreamMethods) {
+        return cursor.has_more_stream();
+      } else {
+        return cursor.has_more();
+      }
+    };
+
+    while (loop_has_more()) {
+      std::size_t idx = kSkipField;
+      std::string_view key_name;
+      bool matched = false;
+      if (miss_streak < 4U && h < fcount) {
+        if constexpr (kHasStreamMethods) {
+          if (qblob != nullptr && qoffs != nullptr) [[likely]] {
+            const std::uint32_t qoff = qoffs[h];
+            const std::uint32_t qlen = qoffs[h + 1U] - qoff;
+            if (qlen != 0U &&
+                cursor.try_match_quoted_key_stream(qblob + qoff, qlen))
+                [[likely]] {
+              matched = true;
+            }
+          } else if (h != extra_idx && fptr[h].clean_key &&
+                     cursor.try_match_key_fast(fptr[h].name)) [[likely]] {
+            matched = true;
+          }
+        } else if (h != extra_idx && fptr[h].clean_key) {
+          if constexpr (requires(Cursor& c, const char* qp, std::size_t ql) {
+                          {
+                            c.try_match_quoted_key(qp, ql)
+                          } -> std::convertible_to<bool>;
+                        }) {
+            if (qblob != nullptr && qoffs != nullptr) {
+              const std::uint32_t qoff = qoffs[h];
+              const std::uint32_t qlen = qoffs[h + 1U] - qoff;
+              if (qlen != 0U &&
+                  cursor.try_match_quoted_key(qblob + qoff, qlen)) [[likely]] {
+                matched = true;
+              }
+            } else if (cursor.try_match_key_fast(fptr[h].name)) [[likely]] {
+              matched = true;
+            }
+          } else if (cursor.try_match_key_fast(fptr[h].name)) [[likely]] {
+            matched = true;
+          }
+        }
+      }
+      if (matched) [[likely]] {
         idx = h;
+        key_name = fptr[h].name;
+        miss_streak = 0U;
       } else {
         std::string_view parsed_name;
-        if (!cursor.next_key_fast(parsed_name)) break;
+        const bool got_key = [&]() {
+          if constexpr (kHasStreamMethods) {
+            return cursor.next_key_stream(parsed_name);
+          } else {
+            return cursor.next_key_fast(parsed_name);
+          }
+        }();
+        if (!got_key) break;
         if (h < fcount && h != extra_idx &&
             internal::name_index_detail::key_eq(fptr[h].name, parsed_name)) {
           idx = h;
@@ -611,132 +852,353 @@ struct RecordReader {
         if (idx == kSkipField) [[unlikely]] {
           cursor.skip_value_fast();
           if (stopped()) [[unlikely]] break;
+          if constexpr (!kHasStreamMethods) {
+            if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+          }
           continue;
         }
-        if (idx == extra_idx) [[unlikely]] {
-          accept_nonleaf_from_cursor(idx, parsed_name, cursor);
-          h = idx + 1U;
-          if (stopped()) [[unlikely]] break;
-          continue;
+        if (norder != nullptr && idx != extra_idx && idx != prev_slot) {
+          norder[prev_slot] = static_cast<std::uint8_t>(idx);
         }
+        if (idx == h) {
+          miss_streak = 0U;
+        } else if (miss_streak < 4U) {
+          ++miss_streak;
+        }
+        key_name = (idx == extra_idx) ? parsed_name : fptr[idx].name;
+      }
+
+      if (norder != nullptr && idx != extra_idx) {
+        prev_slot = idx;
+        h = static_cast<std::size_t>(norder[idx]);
+      } else {
+        h = idx + 1U;
+      }
+      const ClaimStatus cs = claim(idx, key_name);
+      if (cs == ClaimStatus::duplicate || cs == ClaimStatus::skip) [[unlikely]] {
+        cursor.skip_value_fast();
+        if (stopped()) [[unlikely]] break;
+        if constexpr (!kHasStreamMethods) {
+          if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+        }
+        continue;
+      }
+      if (cs == ClaimStatus::extra) [[unlikely]] {
+        accept_claimed_extra_from_cursor(idx, key_name, cursor);
+        if (stopped()) [[unlikely]] break;
+        if constexpr (!kHasStreamMethods) {
+          if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+        }
+        continue;
       }
 
       const Field& f = fptr[idx];
-      h = idx + 1U;
       if constexpr (kHasPullBasicInto) {
         const FastLeafKind kind = f.fast_leaf;
         if (kind != FastLeafKind::none) [[likely]] {
           const std::size_t word = idx >> 6U;
           const std::uint64_t bit = std::uint64_t{1} << (idx & 63U);
-          if ((sptr[word] & bit) != 0U) [[unlikely]] {
-            on_declared_duplicate(fptr[idx].name);
-            cursor.skip_value_fast();
-            if (stopped()) [[unlikely]] break;
-            continue;
-          }
           void* const target = tptr[idx];
           const bool live = f.live_leaf;
           const FastLeafWrap wrap = f.leaf_wrap;
+          [[maybe_unused]] constexpr bool kHasTryNullRaw =
+              requires(Cursor& c, const char*& np) {
+                { c.try_consume_null_raw(np) } -> std::convertible_to<bool>;
+              };
+          auto try_null_raw = [&](const char*& np) noexcept -> bool {
+            if constexpr (kHasStreamMethods) {
+              return cursor.try_consume_null_raw_stream(np);
+            } else if constexpr (kHasTryNullRaw) {
+              return cursor.try_consume_null_raw(np);
+            } else {
+              (void)np;
+              return false;
+            }
+          };
+          const char* next_p = nullptr;
           bool ok = false;
-          switch (kind) {
-            case FastLeafKind::boolean: {
-              bool tmp = false;
-              if (cursor.try_consume_bool(tmp)) [[likely]] {
-                store_scalar_leaf<bool>(target, tmp, live, wrap);
-                ok = true;
+          if (kind == FastLeafKind::string) [[likely]] {
+            [[maybe_unused]] constexpr bool kHasEscapedFastPath =
+                requires(Cursor& c, std::string_view& out_sv, const char*& bs,
+                         std::string& dst) {
+                  {
+                    c.try_consume_clean_string_view(out_sv, bs)
+                  } -> std::convertible_to<bool>;
+                  c.consume_escaped_string_into(bs, dst);
+                };
+            if (wrap == FastLeafWrap::optional && try_null_raw(next_p)) {
+              auto* const opt =
+                  static_cast<std::optional<std::string>*>(target);
+              if (live) {
+                if (opt->has_value()) opt->reset();
+              } else {
+                std::construct_at(opt);
               }
-              break;
-            }
-            case FastLeafKind::i8:
-            case FastLeafKind::i16:
-            case FastLeafKind::i32:
-            case FastLeafKind::i64:
-            case FastLeafKind::u8:
-            case FastLeafKind::u16:
-            case FastLeafKind::u32:
-            case FastLeafKind::u64:
-              ok = try_consume_int_kind(cursor, kind, target, live, wrap);
-              break;
-            case FastLeafKind::f32:
-            case FastLeafKind::f64: {
-              const bool is_f32 = (kind == FastLeafKind::f32);
-              float tmp_f32 = 0.0F;
-              double tmp_f64 = 0.0;
-              if (cursor.try_consume_float_into(is_f32, tmp_f32, tmp_f64))
-                  [[likely]] {
-                if (is_f32) {
-                  store_scalar_leaf<float>(target, tmp_f32, live, wrap);
-                } else {
-                  store_scalar_leaf<double>(target, tmp_f64, live, wrap);
-                }
-                ok = true;
-              }
-              break;
-            }
-            case FastLeafKind::string: {
-              constexpr bool kHasEscapedFastPath =
-                  requires(Cursor& c, std::string_view& out_sv,
-                           const char*& bs, std::string& dst) {
-                    {
-                      c.try_consume_clean_string_view(out_sv, bs)
-                    } -> std::convertible_to<bool>;
-                    c.consume_escaped_string_into(bs, dst);
-                  };
+              ok = true;
+            } else {
               std::string_view sv;
               const char* first_bs = nullptr;
               bool got_clean = false;
-              if constexpr (kHasEscapedFastPath) {
+              if constexpr (kHasStreamMethods) {
+                got_clean =
+                    cursor.try_consume_clean_string_view_stream(sv, first_bs);
+              } else if constexpr (kHasEscapedFastPath) {
                 got_clean = cursor.try_consume_clean_string_view(sv, first_bs);
               } else {
                 got_clean = cursor.try_consume_clean_string_view(sv);
               }
               if (got_clean) [[likely]] {
-                sptr[word] |= bit;
 #if RFL_HAS_EXCEPTIONS
                 try {
 #endif
-                  if (!live && wrap == FastLeafWrap::bare) [[likely]] {
-                    ::new (target) std::string(sv.data(), sv.size());
+                  if (!live) [[likely]] {
+                    if (wrap == FastLeafWrap::bare) [[likely]] {
+                      ::new (target) std::string(sv.data(), sv.size());
+                    } else {
+                      ::new (target) std::optional<std::string>(
+                          std::in_place, sv.data(), sv.size());
+                    }
                   } else {
                     store_clean_string_slow(target, sv, live, wrap);
                   }
                   if (wptr != nullptr) wptr[word] |= bit;
+                  note_cursor_fast_leaf(cursor);
 #if RFL_HAS_EXCEPTIONS
                 } catch (const std::exception& e) {
-                  report_exception(idx, fptr[idx].name, e.what());
+                  report_exception(idx, key_name, e.what());
                   if (stopped()) [[unlikely]] break;
                 } catch (...) {
-                  report_unknown_exception(idx, fptr[idx].name);
+                  report_unknown_exception(idx, key_name);
                   if (stopped()) [[unlikely]] break;
                 }
 #endif
+                if constexpr (!kHasStreamMethods) {
+                  if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+                }
                 continue;
               }
               if constexpr (kHasEscapedFastPath) {
                 if (first_bs != nullptr) [[unlikely]] {
-                  accept_escaped_string_from_cursor(idx, fptr[idx].name, cursor,
-                                                    first_bs);
+                  accept_claimed_escaped_string_from_cursor(idx, key_name,
+                                                            cursor, first_bs);
                   if (stopped()) [[unlikely]] break;
+                  if constexpr (!kHasStreamMethods) {
+                    if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+                  }
                   continue;
                 }
               }
-              break;
             }
-            case FastLeafKind::none:
-              break;
+          } else if (kind == FastLeafKind::boolean) {
+            bool tmp = false;
+            const bool got_bool = [&]() noexcept {
+              if constexpr (kHasStreamMethods) {
+                return cursor.try_consume_bool_raw_stream(tmp, next_p);
+              } else {
+                return cursor.try_consume_bool_raw(tmp, next_p);
+              }
+            }();
+            if (got_bool) [[likely]] {
+              store_scalar_leaf<bool>(target, tmp, live, wrap);
+              ok = true;
+            } else if (wrap == FastLeafWrap::optional && try_null_raw(next_p)) {
+              auto* const opt = static_cast<std::optional<bool>*>(target);
+              if (live) {
+                if (opt->has_value()) opt->reset();
+              } else {
+                std::construct_at(opt);
+              }
+              ok = true;
+            }
+          } else if (kind == FastLeafKind::i64) {
+            if (wrap == FastLeafWrap::optional && try_null_raw(next_p)) {
+              auto* const opt =
+                  static_cast<std::optional<std::int64_t>*>(target);
+              if (live) {
+                if (opt->has_value()) opt->reset();
+              } else {
+                std::construct_at(opt);
+              }
+              ok = true;
+            } else {
+              std::int64_t tmp = 0;
+              if (cursor.try_consume_i64_raw(tmp, next_p)) [[likely]] {
+                store_scalar_leaf<std::int64_t>(target, tmp, live, wrap);
+                ok = true;
+              }
+            }
+          } else if (kind == FastLeafKind::u64) {
+            if (wrap == FastLeafWrap::optional && try_null_raw(next_p)) {
+              auto* const opt =
+                  static_cast<std::optional<std::uint64_t>*>(target);
+              if (live) {
+                if (opt->has_value()) opt->reset();
+              } else {
+                std::construct_at(opt);
+              }
+              ok = true;
+            } else if constexpr (requires(Cursor& c, std::uint64_t& u,
+                                          const char*& np) {
+                                   {
+                                     c.try_consume_u64_raw(u, np)
+                                   } -> std::convertible_to<bool>;
+                                 }) {
+              std::uint64_t tmp = 0U;
+              if (cursor.try_consume_u64_raw(tmp, next_p)) [[likely]] {
+                store_scalar_leaf<std::uint64_t>(target, tmp, live, wrap);
+                ok = true;
+              }
+            } else {
+              ok = try_consume_int_kind_raw(cursor, kind, target, live, wrap,
+                                            next_p);
+            }
+          } else {
+            switch (kind) {
+              case FastLeafKind::i8:
+              case FastLeafKind::i16:
+              case FastLeafKind::i32:
+              case FastLeafKind::u8:
+              case FastLeafKind::u16:
+              case FastLeafKind::u32:
+              case FastLeafKind::u64:
+                ok = try_consume_int_kind_raw(cursor, kind, target, live, wrap,
+                                              next_p);
+                break;
+              case FastLeafKind::f32:
+              case FastLeafKind::f64: {
+                const bool is_f32 = (kind == FastLeafKind::f32);
+                float tmp_f32 = 0.0F;
+                double tmp_f64 = 0.0;
+                if (cursor.try_consume_float_raw(is_f32, tmp_f32, tmp_f64,
+                                                 next_p)) [[likely]] {
+                  if (is_f32) {
+                    store_scalar_leaf<float>(target, tmp_f32, live, wrap);
+                  } else {
+                    store_scalar_leaf<double>(target, tmp_f64, live, wrap);
+                  }
+                  ok = true;
+                }
+                break;
+              }
+              case FastLeafKind::empty_vec: {
+                if constexpr (kHasStreamMethods) {
+                  if (f.initialize != nullptr &&
+                      cursor.try_consume_empty_array_raw_stream(next_p))
+                      [[likely]] {
+                    f.initialize(target);
+                    ok = true;
+                  }
+                } else if constexpr (requires(Cursor& c, const char*& np) {
+                                       {
+                                         c.try_consume_empty_array_raw(np)
+                                       } -> std::convertible_to<bool>;
+                                     }) {
+                  if (f.initialize != nullptr &&
+                      cursor.try_consume_empty_array_raw(next_p)) [[likely]] {
+                    f.initialize(target);
+                    ok = true;
+                  }
+                }
+                if (!ok) {
+                  if constexpr (!kHasStreamMethods) {
+                    if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+                  }
+                  convert_claimed_from_cursor(idx, key_name, cursor);
+                  if (stopped()) [[unlikely]] break;
+                  if constexpr (!kHasStreamMethods) {
+                    if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+                  }
+                  continue;
+                }
+                break;
+              }
+              case FastLeafKind::null_ptr: {
+                if (f.initialize != nullptr && try_null_raw(next_p)) {
+                  f.initialize(target);
+                  ok = true;
+                }
+                if (!ok) {
+                  if constexpr (!kHasStreamMethods) {
+                    if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+                  }
+                  convert_claimed_from_cursor(idx, key_name, cursor);
+                  if (stopped()) [[unlikely]] break;
+                  if constexpr (!kHasStreamMethods) {
+                    if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+                  }
+                  continue;
+                }
+                break;
+              }
+              case FastLeafKind::i64_arr2: {
+                std::int64_t tmp[2];
+                bool got_arr2 = false;
+                if constexpr (kHasStreamMethods) {
+                  got_arr2 = cursor.try_consume_i64_arr2_raw_stream(tmp, next_p);
+                } else if constexpr (requires(Cursor& c, std::int64_t (&a)[2],
+                                              const char*& np) {
+                                       {
+                                         c.try_consume_i64_arr2_raw(a, np)
+                                       } -> std::convertible_to<bool>;
+                                     }) {
+                  got_arr2 = cursor.try_consume_i64_arr2_raw(tmp, next_p);
+                }
+                if (got_arr2) [[likely]] {
+                  auto* const dst =
+                      static_cast<std::array<std::int64_t, 2>*>(target);
+                  if (live) {
+                    (*dst)[0] = tmp[0];
+                    (*dst)[1] = tmp[1];
+                  } else {
+                    std::construct_at(
+                        dst, std::array<std::int64_t, 2>{tmp[0], tmp[1]});
+                  }
+                  ok = true;
+                }
+                if (!ok) {
+                  if constexpr (!kHasStreamMethods) {
+                    if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+                  }
+                  convert_claimed_from_cursor(idx, key_name, cursor);
+                  if (stopped()) [[unlikely]] break;
+                  if constexpr (!kHasStreamMethods) {
+                    if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+                  }
+                  continue;
+                }
+                break;
+              }
+              default:
+                break;
+            }
           }
           if (ok) [[likely]] {
-            sptr[word] |= bit;
             if (wptr != nullptr) wptr[word] |= bit;
+            if constexpr (kHasStreamMethods) {
+              cursor.commit_fast_value_stream(next_p);
+              note_cursor_fast_leaf(cursor);
+            } else {
+              cursor.commit_fast_value(next_p);
+              note_cursor_fast_leaf(cursor);
+              if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+            }
             continue;
           }
-          accept_from_cursor_slow(idx, fptr[idx].name, cursor);
+          if (stopped() || !loop_has_more()) [[unlikely]] break;
+          note_cursor_fast_decline(cursor);
+          convert_claimed_from_cursor_slow(idx, key_name, cursor);
           if (stopped()) [[unlikely]] break;
+          if constexpr (!kHasStreamMethods) {
+            if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+          }
           continue;
         }
       }
-      accept_nonleaf_from_cursor(idx, fptr[idx].name, cursor);
+      convert_claimed_from_cursor(idx, key_name, cursor);
       if (stopped()) [[unlikely]] break;
+      if constexpr (!kHasStreamMethods) {
+        if (cursor_has_syntax_error(cursor)) [[unlikely]] break;
+      }
     }
     hint = h;
   }
@@ -769,23 +1231,12 @@ struct RecordReader {
         r.template construct_basic_at<std::string>(v, sp, err);
       };
 
-  inline void accept_impl(std::size_t i, std::string_view name,
-                          const Input& value) const {
+  inline void convert_claimed(const std::size_t i, const std::string_view name,
+                              const Input& value) const {
     const auto& f = fields[i];
-    hint = i + 1U;
     const std::size_t word = i >> 6U;
     const std::uint64_t bit = std::uint64_t{1} << (i & 63U);
-    if ((seen[word] & bit) != 0U && !f.extra) [[unlikely]] {
-      on_declared_duplicate(name);
-      return;
-    }
-    seen[word] |= bit;
-    if (!f.convert) [[unlikely]] return;
     void* const target = targets[i];
-    if (f.extra) [[unlikely]] {
-      accept_extra(i, f, target, name, value);
-      return;
-    }
 #if RFL_HAS_EXCEPTIONS
     try {
 #endif
@@ -803,6 +1254,20 @@ struct RecordReader {
 #endif
   }
 
+  inline void accept_impl(std::size_t i, std::string_view name,
+                          const Input& value) const {
+    hint = i + 1U;
+    const ClaimStatus cs = claim(i, name);
+    if (cs == ClaimStatus::duplicate || cs == ClaimStatus::skip) [[unlikely]] {
+      return;
+    }
+    if (cs == ClaimStatus::extra) [[unlikely]] {
+      accept_extra(i, fields[i], targets[i], name, value);
+      return;
+    }
+    convert_claimed(i, name, value);
+  }
+
   RFL_ALWAYS_INLINE void accept(std::size_t i, std::string_view name,
                                 const Input& value) const {
     accept_impl(i, name, value);
@@ -814,6 +1279,9 @@ struct RecordReader {
     try {
 #endif
       if (!is_written(i) && f.initialize) {
+        if (!f.pure_init && !guard_observable_effect(reader)) [[unlikely]] {
+          return;
+        }
         f.initialize(target);
         mark_written(i);
       }
@@ -891,17 +1359,27 @@ struct RecordReader {
   // Multiword presence enumeration (P4): O(ceil(K/64) + missing/uninitialized)
   // in exact ascending declaration order, preserving FailFast and skipped
   // fields across 63/64/65 and wide-record boundaries.
-  RFL_ALWAYS_INLINE std::optional<Error> finish() const {
-    if (masks.finish.size() == 1U) [[likely]] {
-      const std::uint64_t effective_seen = seen[0] & masks.convert[0];
-      const std::uint64_t todo = masks.finish[0] & ~effective_seen;
-      if (todo == 0U && !has_errors()) [[likely]] {
-        return std::nullopt;
+  RFL_ALWAYS_INLINE bool finish_into(std::optional<Error>& err_out) const {
+    if (fields.size() <= 64U) [[likely]] {
+      if (!has_errors() && !stopped() && !reader_has_syntax_error(reader))
+          [[likely]] {
+        if (masks.finish.empty() ||
+            (masks.finish[0] & ~(seen[0] & masks.convert[0])) == 0U)
+            [[likely]] {
+          return true;
+        }
       }
-    } else if (masks.finish.empty() && !has_errors()) {
-      return std::nullopt;
+    } else if (!has_errors() && !stopped() &&
+               !reader_has_syntax_error(reader) && masks.finish.empty()) {
+      return true;
     }
-    return finish_slow();
+    return finish_slow_into(err_out);
+  }
+
+  RFL_ALWAYS_INLINE std::optional<Error> finish() const {
+    std::optional<Error> err;
+    finish_into(err);
+    return err;
   }
 
   RFL_COLD void report_missing_field(const std::size_t i,
@@ -925,7 +1403,13 @@ struct RecordReader {
       return to_single_error(std::move(errors));
   }
 
-  std::optional<Error> finish_slow() const {
+  bool finish_slow_into(std::optional<Error>& err_out) const {
+    if (reader_has_syntax_error(reader)) [[unlikely]] {
+      err_out.emplace("Could not parse document.");
+      return false;
+    }
+    const Field* const fptr = fields.data();
+    std::uint64_t* const wptr = written.empty() ? nullptr : written.data();
     const std::size_t words = masks.finish.size();
     for (std::size_t w = 0; w < words && !stopped(); ++w) {
       const std::uint64_t effective_seen = seen[w] & masks.convert[w];
@@ -935,15 +1419,19 @@ struct RecordReader {
             static_cast<std::size_t>(std::countr_zero(todo));
         todo &= (todo - 1U);
         const std::size_t i = (w << 6) + bit;
-        const auto& f = fields[i];
+        const auto& f = fptr[i];
         if (f.required) [[unlikely]] {
           report_missing_field(i, f.name);
         } else if (f.initialize) {
+          if (!f.pure_init && !guard_observable_effect(reader)) [[unlikely]] {
+            err_out.emplace("Could not parse document.");
+            return false;
+          }
 #if RFL_HAS_EXCEPTIONS
           try {
 #endif
             f.initialize(targets[i]);
-            mark_written(i);
+            if (wptr != nullptr) wptr[w] |= (std::uint64_t{1} << bit);
 #if RFL_HAS_EXCEPTIONS
           } catch (const std::exception& e) {
             report_default_ctor_failure(f.name, e.what());
@@ -955,9 +1443,10 @@ struct RecordReader {
       }
     }
     if (has_errors()) [[unlikely]] {
-      return finalize_errors();
+      err_out = finalize_errors();
+      return false;
     }
-    return {};
+    return true;
   }
 };
 
@@ -978,107 +1467,289 @@ using RecordDepthGuard = std::conditional_t<
 }  // namespace record_reader_detail
 
 /// Width-erased schemaless record driver operating on an already-opened
-/// container (`InputArrayType` or `InputObjectType`) so callers that validate
-/// container kind before target construction never invoke `to_object`/`to_array`
-/// twice (SIMP-142).
+/// container (`InputArrayType` or `InputObjectType`) taking a single `.rodata`
+/// `Table` pointer and returning `bool` (zero 48B `optional<Error>` sret on
+/// the happy path).
 template <bool Positional, class R, class P, class Container>
-std::optional<Error> read_record_erased_container(
+bool read_record_erased_container_into(
     const R& reader, Container&& container,
-    std::span<const typename RecordReader<R, P>::Field> fields,
-    typename RecordReader<R, P>::Masks masks,
-    std::span<void*> targets,
-    std::span<std::uint64_t> seen,
-    std::span<std::uint64_t> written,
-    const internal::StaticIndexView* index_view,
-    std::size_t extra_index,
-    void* extras,
-    bool (*remember_extra)(void*, std::string_view)) {
-  RecordReader<R, P> record{reader,      fields,     targets,    masks,
-                            seen,        written,    index_view, extra_index,
-                            extras,      remember_extra,         Positional};
+    const typename RecordReader<R, P>::Table& table, void** targets,
+    std::uint64_t* seen, std::optional<Error>& err_out,
+    std::uint64_t* written, void* extras, std::uint8_t* next_order) {
+  RecordReader<R, P> record{
+      reader,
+      {table.fields, table.field_count},
+      {targets, table.field_count},
+      {{table.convert_masks, table.mask_words},
+       {table.finish_masks, table.mask_words}},
+      {seen, table.mask_words},
+      written != nullptr ? std::span<std::uint64_t>{written, table.mask_words}
+                         : std::span<std::uint64_t>{},
+      table.index_view,
+      table.extra_index,
+      extras,
+      table.remember_extra,
+      Positional,
+      table.quoted_blob,
+      table.quoted_offsets,
+      next_order};
   const record_reader_detail::RecordDepthGuard<P> depth_guard{};
   if constexpr (internal::max_depth_v<P> > 0) {
     if (depth_guard.exceeded()) [[unlikely]] {
-      return depth_guard.make_error();
+      err_out.emplace(depth_guard.make_error());
+      return false;
     }
   }
   if constexpr (Positional) {
     if (auto err =
             reader.read_array(record, std::forward<Container>(container)))
-        [[unlikely]]
-      return err;
+        [[unlikely]] {
+      err_out.emplace(std::move(*err));
+      return false;
+    }
   } else {
     if (auto err =
             reader.read_object(record, std::forward<Container>(container)))
-        [[unlikely]]
-      return err;
+        [[unlikely]] {
+      err_out.emplace(std::move(*err));
+      return false;
+    }
   }
-  return record.finish();
+  return record.finish_into(err_out);
 }
 
 /// Single width-erased schemaless record driver: ONE instantiation per
-/// `(Positional, R, P)` shared across all DTO field counts `0..1024`.
+/// `(Positional, R, P)` shared across all DTO field counts `0..1024`,
+/// returning `bool` so happy-path calls avoid 48B `std::optional<Error>` sret.
 template <bool Positional, class R, class P>
-std::optional<Error> read_record_erased(
+bool read_record_erased_into(
     const R& reader, const typename R::InputVarType& input,
-    std::span<const typename RecordReader<R, P>::Field> fields,
-    typename RecordReader<R, P>::Masks masks,
-    std::span<void*> targets,
-    std::span<std::uint64_t> seen,
-    std::span<std::uint64_t> written,
-    const internal::StaticIndexView* index_view,
-    std::size_t extra_index,
-    void* extras,
-    bool (*remember_extra)(void*, std::string_view)) {
+    const typename RecordReader<R, P>::Table& table, void** targets,
+    std::uint64_t* seen, std::optional<Error>& err_out,
+    std::uint64_t* written, void* extras, std::uint8_t* next_order) {
   if constexpr (Positional) {
     if constexpr (requires {
                     reader.read_array_value(
                         std::declval<RecordReader<R, P>&>(), input);
                   }) {
-      RecordReader<R, P> record{reader,      fields,     targets,    masks,
-                                seen,        written,    index_view, extra_index,
-                                extras,      remember_extra,         Positional};
+      RecordReader<R, P> record{
+          reader,
+          {table.fields, table.field_count},
+          {targets, table.field_count},
+          {{table.convert_masks, table.mask_words},
+           {table.finish_masks, table.mask_words}},
+          {seen, table.mask_words},
+          written != nullptr
+              ? std::span<std::uint64_t>{written, table.mask_words}
+              : std::span<std::uint64_t>{},
+          table.index_view,
+          table.extra_index,
+          extras,
+          table.remember_extra,
+          Positional,
+          table.quoted_blob,
+          table.quoted_offsets,
+          next_order};
       const record_reader_detail::RecordDepthGuard<P> depth_guard{};
       if constexpr (internal::max_depth_v<P> > 0) {
         if (depth_guard.exceeded()) [[unlikely]] {
-          return depth_guard.make_error();
+          err_out.emplace(depth_guard.make_error());
+          return false;
         }
       }
-      if (auto err = reader.read_array_value(record, input)) [[unlikely]]
-        return err;
-      return record.finish();
+      if (auto err = reader.read_array_value(record, input)) [[unlikely]] {
+        err_out.emplace(std::move(*err));
+        return false;
+      }
+      return record.finish_into(err_out);
     } else {
       auto arr = reader.to_array(input);
-      if (!arr) [[unlikely]] return std::move(arr).error();
-      return read_record_erased_container<Positional, R, P>(
-          reader, std::move(*arr), fields, masks, targets, seen, written,
-          index_view, extra_index, extras, remember_extra);
+      if (!arr) [[unlikely]] {
+        err_out.emplace(std::move(arr).error());
+        return false;
+      }
+      return read_record_erased_container_into<Positional, R, P>(
+          reader, std::move(*arr), table, targets, seen, err_out, written,
+          extras, next_order);
     }
   } else {
     if constexpr (requires {
-                    reader.read_object_value(
-                        std::declval<RecordReader<R, P>&>(), input);
+                    reader.read_object_value_into(
+                        std::declval<RecordReader<R, P>&>(), input, err_out);
                   }) {
-      RecordReader<R, P> record{reader,      fields,     targets,    masks,
-                                seen,        written,    index_view, extra_index,
-                                extras,      remember_extra,         Positional};
+      RecordReader<R, P> record{
+          reader,
+          {table.fields, table.field_count},
+          {targets, table.field_count},
+          {{table.convert_masks, table.mask_words},
+           {table.finish_masks, table.mask_words}},
+          {seen, table.mask_words},
+          written != nullptr
+              ? std::span<std::uint64_t>{written, table.mask_words}
+              : std::span<std::uint64_t>{},
+          table.index_view,
+          table.extra_index,
+          extras,
+          table.remember_extra,
+          Positional,
+          table.quoted_blob,
+          table.quoted_offsets,
+          next_order};
       const record_reader_detail::RecordDepthGuard<P> depth_guard{};
       if constexpr (internal::max_depth_v<P> > 0) {
         if (depth_guard.exceeded()) [[unlikely]] {
-          return depth_guard.make_error();
+          err_out.emplace(depth_guard.make_error());
+          return false;
         }
       }
-      if (auto err = reader.read_object_value(record, input)) [[unlikely]]
-        return err;
-      return record.finish();
+      if (!reader.read_object_value_into(record, input, err_out)) [[unlikely]] {
+        return false;
+      }
+      return record.finish_into(err_out);
+    } else if constexpr (requires {
+                           reader.read_object_value(
+                               std::declval<RecordReader<R, P>&>(), input);
+                         }) {
+      RecordReader<R, P> record{
+          reader,
+          {table.fields, table.field_count},
+          {targets, table.field_count},
+          {{table.convert_masks, table.mask_words},
+           {table.finish_masks, table.mask_words}},
+          {seen, table.mask_words},
+          written != nullptr
+              ? std::span<std::uint64_t>{written, table.mask_words}
+              : std::span<std::uint64_t>{},
+          table.index_view,
+          table.extra_index,
+          extras,
+          table.remember_extra,
+          Positional,
+          table.quoted_blob,
+          table.quoted_offsets,
+          next_order};
+      const record_reader_detail::RecordDepthGuard<P> depth_guard{};
+      if constexpr (internal::max_depth_v<P> > 0) {
+        if (depth_guard.exceeded()) [[unlikely]] {
+          err_out.emplace(depth_guard.make_error());
+          return false;
+        }
+      }
+      if (auto err = reader.read_object_value(record, input)) [[unlikely]] {
+        err_out.emplace(std::move(*err));
+        return false;
+      }
+      return record.finish_into(err_out);
     } else {
       auto obj = reader.to_object(input);
-      if (!obj) [[unlikely]] return std::move(obj).error();
-      return read_record_erased_container<Positional, R, P>(
-          reader, std::move(*obj), fields, masks, targets, seen, written,
-          index_view, extra_index, extras, remember_extra);
+      if (!obj) [[unlikely]] {
+        err_out.emplace(std::move(obj).error());
+        return false;
+      }
+      return read_record_erased_container_into<Positional, R, P>(
+          reader, std::move(*obj), table, targets, seen, err_out, written,
+          extras, next_order);
     }
   }
+}
+
+template <bool Positional, class R, class P, class Container>
+RFL_ALWAYS_INLINE bool read_record_container_table_into(
+    const R& reader, Container&& container,
+    const typename RecordReader<R, P>::Table& table, void** targets,
+    std::uint64_t* seen, std::optional<Error>& err_out,
+    std::uint64_t* written = nullptr, void* extras = nullptr,
+    std::uint8_t* next_order = nullptr) {
+  return read_record_erased_container_into<Positional, R, P>(
+      reader, std::forward<Container>(container), table, targets, seen, err_out,
+      written, extras, next_order);
+}
+
+template <bool Positional, class R, class P, std::size_t N>
+RFL_ALWAYS_INLINE bool read_record_table_into(
+    const R& reader, const typename R::InputVarType& input,
+    const typename RecordReader<R, P>::Table& table, void** targets,
+    std::uint64_t* seen, std::optional<Error>& err_out,
+    std::uint64_t* written = nullptr, void* extras = nullptr,
+    std::uint8_t* next_order = nullptr) {
+  if constexpr (!schemaful::IsSchemafulReader<R>) {
+    return read_record_erased_into<Positional, R, P>(
+        reader, input, table, targets, seen, err_out, written, extras,
+        next_order);
+  } else {
+    SizedRecord<R, P, N> record{
+        {reader,
+         {table.fields, table.field_count},
+         {targets, table.field_count},
+         {{table.convert_masks, table.mask_words},
+          {table.finish_masks, table.mask_words}},
+         {seen, table.mask_words},
+         written != nullptr
+             ? std::span<std::uint64_t>{written, table.mask_words}
+             : std::span<std::uint64_t>{},
+         table.index_view,
+         table.extra_index,
+         extras,
+         table.remember_extra,
+         Positional,
+         table.quoted_blob,
+         table.quoted_offsets,
+         next_order}};
+    const record_reader_detail::RecordDepthGuard<P> depth_guard{};
+    if constexpr (internal::max_depth_v<P> > 0) {
+      if (depth_guard.exceeded()) [[unlikely]] {
+        err_out.emplace(depth_guard.make_error());
+        return false;
+      }
+    }
+    if constexpr (Positional) {
+      auto arr = reader.to_array(input);
+      if (!arr) [[unlikely]] {
+        err_out.emplace(std::move(arr).error());
+        return false;
+      }
+      if (auto err = reader.read_array(record, std::move(*arr))) [[unlikely]] {
+        err_out.emplace(std::move(*err));
+        return false;
+      }
+    } else {
+      auto obj = reader.to_object(input);
+      if (!obj) [[unlikely]] {
+        err_out.emplace(std::move(obj).error());
+        return false;
+      }
+      if (auto err = reader.read_object(record, std::move(*obj))) [[unlikely]] {
+        err_out.emplace(std::move(*err));
+        return false;
+      }
+    }
+    return record.finish_into(err_out);
+  }
+}
+
+template <bool Positional, class R, class P, class Container>
+RFL_ALWAYS_INLINE std::optional<Error> read_record_container_table(
+    const R& reader, Container&& container,
+    const typename RecordReader<R, P>::Table& table, void** targets,
+    std::uint64_t* seen, std::uint64_t* written = nullptr,
+    void* extras = nullptr, std::uint8_t* next_order = nullptr) {
+  std::optional<Error> err;
+  read_record_container_table_into<Positional, R, P>(
+      reader, std::forward<Container>(container), table, targets, seen, err,
+      written, extras, next_order);
+  return err;
+}
+
+template <bool Positional, class R, class P, std::size_t N>
+RFL_ALWAYS_INLINE std::optional<Error> read_record_table(
+    const R& reader, const typename R::InputVarType& input,
+    const typename RecordReader<R, P>::Table& table, void** targets,
+    std::uint64_t* seen, std::uint64_t* written = nullptr,
+    void* extras = nullptr, std::uint8_t* next_order = nullptr) {
+  std::optional<Error> err;
+  read_record_table_into<Positional, R, P, N>(
+      reader, input, table, targets, seen, err, written, extras, next_order);
+  return err;
 }
 
 template <bool Positional, class R, class P, class Container, std::size_t N>
@@ -1092,12 +1763,19 @@ RFL_ALWAYS_INLINE std::optional<Error> read_record_container(
     const internal::StaticIndexView* index_view,
     std::size_t extra_index,
     void* extras,
-    bool (*remember_extra)(void*, std::string_view)) {
-  using Masks = typename RecordReader<R, P>::Masks;
-  return read_record_erased_container<Positional, R, P>(
-      reader, std::forward<Container>(container), fields,
-      Masks{static_masks.convert, static_masks.finish}, targets, seen, written,
-      index_view, extra_index, extras, remember_extra);
+    bool (*remember_extra)(void*, std::string_view),
+    const char* quoted_blob = nullptr,
+    const std::uint32_t* quoted_offsets = nullptr,
+    std::uint8_t* next_order = nullptr) {
+  const typename RecordReader<R, P>::Table table{
+      fields.data(),  N,
+      static_masks.convert.data(), static_masks.finish.data(),
+      kRecordMaskWords<N>, index_view, extra_index, remember_extra,
+      quoted_blob,    quoted_offsets};
+  return read_record_container_table<Positional, R, P>(
+      reader, std::forward<Container>(container), table, targets.data(),
+      seen.data(), written.empty() ? nullptr : written.data(), extras,
+      next_order);
 }
 
 // Only schemaful/archive readers require static `ObjectReader::size()`. All
@@ -1113,45 +1791,18 @@ RFL_ALWAYS_INLINE std::optional<Error> read_record(
     const internal::StaticIndexView* index_view,
     std::size_t extra_index,
     void* extras,
-    bool (*remember_extra)(void*, std::string_view)) {
-  using Masks = typename RecordReader<R, P>::Masks;
-  if constexpr (!schemaful::IsSchemafulReader<R>) {
-    return read_record_erased<Positional, R, P>(
-        reader, input, fields, Masks{static_masks.convert, static_masks.finish},
-        targets, seen, written, index_view, extra_index, extras,
-        remember_extra);
-  } else {
-    SizedRecord<R, P, N> record{
-        {reader,
-         fields,
-         targets,
-         Masks{static_masks.convert, static_masks.finish},
-         seen,
-         written,
-         index_view,
-         extra_index,
-         extras,
-         remember_extra,
-         Positional}};
-    const record_reader_detail::RecordDepthGuard<P> depth_guard{};
-    if constexpr (internal::max_depth_v<P> > 0) {
-      if (depth_guard.exceeded()) [[unlikely]] {
-        return depth_guard.make_error();
-      }
-    }
-    if constexpr (Positional) {
-      auto arr = reader.to_array(input);
-      if (!arr) [[unlikely]] return std::move(arr).error();
-      if (auto err = reader.read_array(record, std::move(*arr))) [[unlikely]]
-        return err;
-    } else {
-      auto obj = reader.to_object(input);
-      if (!obj) [[unlikely]] return std::move(obj).error();
-      if (auto err = reader.read_object(record, std::move(*obj))) [[unlikely]]
-        return err;
-    }
-    return record.finish();
-  }
+    bool (*remember_extra)(void*, std::string_view),
+    const char* quoted_blob = nullptr,
+    const std::uint32_t* quoted_offsets = nullptr,
+    std::uint8_t* next_order = nullptr) {
+  const typename RecordReader<R, P>::Table table{
+      fields.data(),  N,
+      static_masks.convert.data(), static_masks.finish.data(),
+      kRecordMaskWords<N>, index_view, extra_index, remember_extra,
+      quoted_blob,    quoted_offsets};
+  return read_record_table<Positional, R, P, N>(
+      reader, input, table, targets.data(), seen.data(),
+      written.empty() ? nullptr : written.data(), extras, next_order);
 }
 }  // namespace rfl::parsing
 #endif

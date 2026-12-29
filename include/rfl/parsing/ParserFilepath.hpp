@@ -42,8 +42,9 @@ struct ParserFilepath {
         return error(e.what());
       }
     };
-    return Parser<R, W, std::string, ProcessorsType>::read(_r, _var).and_then(
-        to_path);
+    return guarded_parser_read<Parser<R, W, std::string, ProcessorsType>>(_r,
+                                                                          _var)
+        .and_then(to_path);
   }
 
   /**

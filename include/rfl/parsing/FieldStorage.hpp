@@ -1,11 +1,13 @@
 #ifndef RFL_PARSING_FIELDSTORAGE_HPP_
 #define RFL_PARSING_FIELDSTORAGE_HPP_
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,6 +20,7 @@
 #include "../internal/is_basic_type.hpp"
 #include "../internal/is_literal.hpp"
 #include "../internal/is_validator.hpp"
+#include "EffectGuard.hpp"
 #include "RecordReader.hpp"
 #include "detail/DuplicateKeySet.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
@@ -120,14 +123,8 @@ consteval FastLeafKind classify_fast_leaf_basic() noexcept {
 }
 
 template <class R, class W, class T, class P>
-inline constexpr bool is_default_parser_v = []() consteval {
-  using Prs = Parser<R, W, T, P>;
-  if constexpr (requires { typename Prs::DefaultDispatch; }) {
-    return std::is_same_v<typename Prs::DefaultDispatch, Prs>;
-  } else {
-    return false;
-  }
-}();
+inline constexpr bool is_default_parser_v =
+    rfl::parsing::is_default_parser_v<R, W, T, P>;
 
 template <class R, class W, class V, class P>
 inline constexpr bool is_fast_basic_validator_v = []() consteval {
@@ -151,10 +148,24 @@ inline constexpr bool is_fast_basic_validator_v = []() consteval {
 
 template <class R, class W, class T, class P>
 consteval bool has_direct_read_into() noexcept {
-  if constexpr (requires {
+  if constexpr (is_default_parser_v<R, W, T, P> &&
+                requires {
                   { Parser<R, W, T, P>::supports_read_into() } -> std::same_as<bool>;
                 }) {
     return Parser<R, W, T, P>::supports_read_into();
+  } else {
+    return false;
+  }
+}
+
+template <class R, class W, class T, class P>
+consteval bool has_direct_read_into_raw() noexcept {
+  if constexpr (requires {
+                  {
+                    Parser<R, W, T, P>::supports_read_into_raw()
+                  } -> std::same_as<bool>;
+                }) {
+    return Parser<R, W, T, P>::supports_read_into_raw();
   } else {
     return false;
   }
@@ -297,6 +308,11 @@ struct FieldStorage {
       if constexpr (field_storage_detail::is_std_optional_v<T> ||
                     field_storage_detail::OmittablePresenceLeaf<T>) {
         if (p->has_value()) p->reset();
+      } else if constexpr (effect_guard_detail::is_std_vector_default_v<T>) {
+        p->clear();
+      } else if constexpr (effect_guard_detail::is_std_unique_ptr_default_v<
+                               T>) {
+        p->reset();
       } else if constexpr (std::is_move_assignable_v<T> &&
                            std::is_default_constructible_v<T>) {
         *p = T();
@@ -350,10 +366,16 @@ struct FieldStorage {
                                         EmplaceFn&& emplace_val,
                                         std::optional<Error>& err_out) {
     using BasicT = typename ValidatorT::ValueType;
-    BasicT tmp;
+    BasicT tmp{};
     if (!reader.template read_basic_into<BasicT>(value, tmp, err_out))
         [[unlikely]] {
       return false;
+    }
+    if constexpr (!is_pure_validator_constraints_v<ValidatorT>) {
+      if (!guard_observable_effect(reader)) [[unlikely]] {
+        err_out.emplace("Could not parse document.");
+        return false;
+      }
     }
     if constexpr (ValidatorT::kHasFastIsValid) {
       if constexpr (noexcept(ValidatorT::is_valid(tmp)) &&
@@ -414,7 +436,7 @@ struct FieldStorage {
         }
         return true;
       } else {
-        Inner tmp;
+        Inner tmp{};
         if (!reader.template read_basic_into<Inner>(value, tmp, err_out))
             [[unlikely]] {
           return false;
@@ -424,7 +446,8 @@ struct FieldStorage {
       }
     } else if constexpr (!std::is_const_v<InnerVal> &&
                          field_storage_detail::has_direct_read_into<
-                             R, W, Inner, ChildP>()) {
+                             R, W, Inner, ChildP>() &&
+                         can_speculatively_default_construct_v<R, Inner>) {
       if constexpr (Mode == Storage::live) {
         static_assert(!std::is_const_v<Member>,
                       "Storage::live must never modify a const member.");
@@ -438,7 +461,8 @@ struct FieldStorage {
             [&]() noexcept { std::destroy_at(p); }, err_out);
       }
     } else {
-      auto result = Parser<R, W, Inner, ChildP>::read(reader, value);
+      auto result =
+          guarded_parser_read<Parser<R, W, Inner, ChildP>>(reader, value);
       if (!result) [[unlikely]] {
         err_out.emplace(std::move(result).error());
         return false;
@@ -461,7 +485,8 @@ struct FieldStorage {
     if constexpr (internal::is_extra_fields_v<T>) {
       using ExtraLeaf = typename internal::UnwrapField<T>::Inner;
       auto result =
-          Parser<R, W, typename ExtraLeaf::Type, ChildP>::read(reader, value);
+          guarded_parser_read<Parser<R, W, typename ExtraLeaf::Type, ChildP>>(
+              reader, value);
       if (!result) [[unlikely]] {
         err_out.emplace(std::move(result).error());
         return false;
@@ -470,9 +495,12 @@ struct FieldStorage {
         static_assert(
             !std::is_const_v<Member>,
             "Storage::live must never modify a const ExtraFields subobject.");
+        internal::unwrap_field_value(*p).emplace(std::string(name),
+                                                 std::move(*result));
+      } else {
+        internal::unwrap_field_value(*std::launder(p))
+            .emplace(std::string(name), std::move(*result));
       }
-      internal::unwrap_field_value(*p).emplace(std::string(name),
-                                               std::move(*result));
       return true;
     } else if constexpr (internal::is_basic_type_v<T> &&
                          field_storage_detail::is_default_parser_v<R, W, T,
@@ -491,7 +519,7 @@ struct FieldStorage {
                            }) {
         return reader.template construct_basic_at<T>(value, p, err_out);
       } else {
-        T tmp;
+        T tmp{};
         if (!reader.template read_basic_into<T>(value, tmp, err_out))
             [[unlikely]] {
           return false;
@@ -530,7 +558,8 @@ struct FieldStorage {
       return convert_present_wrapper<InnerVal, ChildP>(reader, value, p,
                                                        err_out);
     } else if constexpr (field_storage_detail::has_direct_read_into<R, W, T,
-                                                                    ChildP>()) {
+                                                                    ChildP>() &&
+                         can_speculatively_default_construct_v<R, T>) {
       if constexpr (Mode == Storage::live) {
         static_assert(!std::is_const_v<Member>,
                       "Storage::live must never modify a const member.");
@@ -540,8 +569,16 @@ struct FieldStorage {
             reader, value, [&]() -> T& { return *std::construct_at(p); },
             [&]() noexcept { std::destroy_at(p); }, err_out);
       }
+    } else if constexpr (Mode == Storage::raw &&
+                         field_storage_detail::has_direct_read_into_raw<
+                             R, W, T, ChildP>() &&
+                         field_storage_detail::is_default_parser_v<R, W, T,
+                                                                   ChildP> &&
+                         !std::is_trivially_move_constructible_v<T>) {
+      return Parser<R, W, T, ChildP>::read_into_raw_at(reader, value, p,
+                                                       err_out);
     } else {
-      auto result = Parser<R, W, T, ChildP>::read(reader, value);
+      auto result = guarded_parser_read<Parser<R, W, T, ChildP>>(reader, value);
       if (!result) [[unlikely]] {
         err_out.emplace(std::move(result).error());
         return false;
@@ -570,7 +607,8 @@ struct FieldStorage {
     static_assert(
         !(schemaful::IsSchemafulReader<R> && (Skip || Rules::skip_read)),
         "rfl::Skip / wire::skip_input is unsupported on schemaful formats.");
-    field.clean_key = is_clean_json_key(field.name);
+    field.clean_key = is_clean_quoted_key(field.name);
+    field.pure_init = is_provably_pure_default_init_v<T>;
     if constexpr (!Skip && !(Rules::skip_read &&
                              (FromRecord || Mode == Storage::live ||
                               Rules::extra || !can_initialize()))) {
@@ -604,6 +642,41 @@ struct FieldStorage {
           } else {
             return {};
           }
+        } else if constexpr (!schemaful::IsSchemafulReader<R> && !FromRecord &&
+                             (Mode == Storage::raw || ResetLive) &&
+                             internal::max_depth_v<P> == 0U &&
+                             effect_guard_detail::is_std_vector_default_v<T>) {
+          if constexpr (!std::is_same_v<typename T::value_type, std::byte> &&
+                        !std::is_same_v<typename T::value_type, char> &&
+                        field_storage_detail::is_default_parser_v<R, W, T,
+                                                                  ChildP> &&
+                        can_initialize()) {
+            return {FastLeafKind::empty_vec, FastLeafWrap::bare};
+          } else {
+            return {};
+          }
+        } else if constexpr (
+            !schemaful::IsSchemafulReader<R> && !FromRecord &&
+            (Mode == Storage::raw || ResetLive) &&
+            effect_guard_detail::is_std_unique_ptr_default_v<T>) {
+          if constexpr (!has_class_new_or_delete_v<typename T::element_type> &&
+                        field_storage_detail::is_default_parser_v<R, W, T,
+                                                                  ChildP> &&
+                        can_initialize()) {
+            return {FastLeafKind::null_ptr, FastLeafWrap::bare};
+          } else {
+            return {};
+          }
+        } else if constexpr (
+            !schemaful::IsSchemafulReader<R> &&
+            internal::max_depth_v<P> == 0U &&
+            std::is_same_v<T, std::array<std::int64_t, 2>> &&
+            !internal::has_read_reflector<T> &&
+            !internal::has_read_reflector<std::int64_t> &&
+            field_storage_detail::is_default_parser_v<R, W, T, ChildP> &&
+            field_storage_detail::is_default_parser_v<R, W, std::int64_t,
+                                                      ChildP>) {
+          return {FastLeafKind::i64_arr2, FastLeafWrap::bare};
         } else {
           return {};
         }
@@ -612,6 +685,10 @@ struct FieldStorage {
         field.fast_leaf = kFast.kind;
         field.live_leaf = (Mode == Storage::live);
         field.leaf_wrap = kFast.wrap;
+        if constexpr (kFast.kind == FastLeafKind::empty_vec ||
+                      kFast.kind == FastLeafKind::null_ptr) {
+          field.initialize = (Mode == Storage::live) ? reset_live : initialize;
+        }
       }
       field.convert = convert;
     }

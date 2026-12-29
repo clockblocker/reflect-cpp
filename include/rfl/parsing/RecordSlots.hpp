@@ -32,10 +32,18 @@
 #include "../internal/tuple/calculate_positions.hpp"
 #include "../to_view.hpp"
 #include "../type_name_t.hpp"
+#include "EffectGuard.hpp"
 #include "FieldStorage.hpp"
 #include "cold_errors.hpp"
 
 namespace rfl::parsing {
+
+namespace detail {
+template <class R, class W, class T, class ProcessorsType>
+struct OrderedRecordReader {
+  static constexpr bool enabled = false;
+};
+}  // namespace detail
 
 namespace slot_detail {
 
@@ -233,6 +241,20 @@ struct RawSlotTuple {
     return *std::launder(internal::ptr_cast<U*>(data_ + kPositions[K]));
   }
 
+  template <std::size_t Idx, class U>
+  RFL_ALWAYS_INLINE void destroy_one_unconditional() noexcept {
+    if constexpr (!std::is_trivially_destructible_v<U>) {
+      std::destroy_at(
+          std::launder(internal::ptr_cast<U*>(data_ + kPositions[Idx])));
+    }
+  }
+
+  RFL_ALWAYS_INLINE void destroy_all_inline() noexcept {
+    [this]<std::size_t... K>(std::index_sequence<K...>) noexcept {
+      (this->template destroy_one_unconditional<K, Us>(), ...);
+    }(std::make_index_sequence<kSize>{});
+  }
+
   template <std::size_t Idx, class U, std::size_t Words>
   RFL_ALWAYS_INLINE void destroy_one_if_written(
       const std::array<std::uint64_t, Words>& written) noexcept {
@@ -259,6 +281,7 @@ struct RawSlotTuple<> {
   RawSlotTuple() noexcept = default;
   ~RawSlotTuple() noexcept = default;
   RFL_ALWAYS_INLINE std::array<void*, 0U> addrs() noexcept { return {}; }
+  RFL_ALWAYS_INLINE void destroy_all_inline() noexcept {}
   template <std::size_t Words>
   RFL_ALWAYS_INLINE void destroy_written_inline(
       const std::array<std::uint64_t, Words>&) noexcept {}
@@ -496,18 +519,19 @@ RFL_ALWAYS_INLINE void fill_seeded_slot_one(
   if constexpr (std::is_pointer_v<std::remove_cvref_t<MemberT>>) {
     if (!present) {
       if constexpr (internal::is_extra_fields_v<SlotT> && HasActiveExtra) {
-        std::construct_at(dst);
+        SlotT* const live_dst = std::construct_at(dst);
         written_storage[Idx >> 6U] |= (std::uint64_t{1} << (Idx & 63U));
         merge_extra_fields_presets(internal::unwrap_field_value(*member),
-                                   internal::unwrap_field_value(*dst));
+                                   internal::unwrap_field_value(*live_dst));
       } else {
         auto&& src_val = unwrap_transparent_value<R, W, P>(*member);
         std::construct_at(dst, std::move(src_val));
         written_storage[Idx >> 6U] |= (std::uint64_t{1} << (Idx & 63U));
       }
     } else if constexpr (internal::is_extra_fields_v<SlotT>) {
-      merge_extra_fields_presets(internal::unwrap_field_value(*member),
-                                 internal::unwrap_field_value(*dst));
+      merge_extra_fields_presets(
+          internal::unwrap_field_value(*member),
+          internal::unwrap_field_value(*std::launder(dst)));
     }
   } else {
     if (!present) {
@@ -531,6 +555,26 @@ consteval void append_name_chars(char* dst, std::size_t& cur,
   dst[cur++] = '\0';
 }
 
+template <std::size_t L>
+consteval void append_quoted_name_chars(
+    char* dst, std::size_t& cur, const internal::StringLiteral<L> s) noexcept {
+  dst[cur++] = '"';
+  for (std::size_t j = 0U; j < L - 1U; ++j) {
+    dst[cur++] = s.arr_[j];
+  }
+  dst[cur++] = '"';
+  dst[cur++] = ':';
+}
+
+template <class FieldT>
+consteval void append_quoted_field_if_clean(
+    [[maybe_unused]] char* dst, [[maybe_unused]] std::size_t& cur) noexcept {
+  if constexpr (is_clean_quoted_key(FieldT::name_.string_view()) &&
+                !internal::is_extra_fields_v<typename FieldT::Type>) {
+    append_quoted_name_chars(dst, cur, FieldT::name_);
+  }
+}
+
 template <class NT>
 struct RecordNtTraits;
 
@@ -544,6 +588,12 @@ struct RecordNtTraits<NamedTuple<F...>> {
   static constexpr std::size_t kNameBlobSize =
       (std::size_t{0} + ... +
        (std::remove_cvref_t<decltype(F::name_)>::length + std::size_t{1}));
+  static constexpr std::size_t kQuotedBlobSize =
+      (std::size_t{0} + ... +
+       ((is_clean_quoted_key(F::name_.string_view()) &&
+         !internal::is_extra_fields_v<typename F::Type>)
+            ? (std::remove_cvref_t<decltype(F::name_)>::length + std::size_t{3})
+            : std::size_t{0}));
 
   static consteval std::array<std::size_t, size> make_name_offsets() noexcept {
     std::array<std::size_t, size> offs{};
@@ -565,6 +615,37 @@ struct RecordNtTraits<NamedTuple<F...>> {
     if constexpr (size > 0U) {
       std::size_t cur = 0U;
       (append_name_chars(blob.data(), cur, F::name_), ...);
+    }
+    return blob;
+  }
+
+  static consteval std::array<std::uint32_t, size + 1U>
+  make_quoted_offsets() noexcept {
+    std::array<std::uint32_t, size + 1U> offs{};
+    if constexpr (size > 0U) {
+      constexpr std::array<std::size_t, size> qlens{
+          ((is_clean_quoted_key(F::name_.string_view()) &&
+            !internal::is_extra_fields_v<typename F::Type>)
+               ? (std::remove_cvref_t<decltype(F::name_)>::length +
+                  std::size_t{3})
+               : std::size_t{0})...};
+      std::size_t cur = 0U;
+      for (std::size_t i = 0U; i < size; ++i) {
+        offs[i] = static_cast<std::uint32_t>(cur);
+        cur += qlens[i];
+      }
+      offs[size] = static_cast<std::uint32_t>(cur);
+    }
+    return offs;
+  }
+
+  static consteval std::array<char,
+                              (kQuotedBlobSize > 0U ? kQuotedBlobSize : 1U)>
+  make_quoted_blob() noexcept {
+    std::array<char, (kQuotedBlobSize > 0U ? kQuotedBlobSize : 1U)> blob{};
+    if constexpr (size > 0U) {
+      std::size_t cur = 0U;
+      (append_quoted_field_if_clean<F>(blob.data(), cur), ...);
     }
     return blob;
   }
@@ -767,6 +848,11 @@ struct RecordCore {
       kNameBlob = Traits::make_name_blob();
   static constexpr std::array<std::size_t, n> kNameOffsets =
       Traits::make_name_offsets();
+  static constexpr std::array<
+      char, (Traits::kQuotedBlobSize > 0U ? Traits::kQuotedBlobSize : 1U)>
+      kQuotedBlob = Traits::make_quoted_blob();
+  static constexpr std::array<std::uint32_t, n + 1U> kQuotedOffsets =
+      Traits::make_quoted_offsets();
 
   template <class R, class W, std::size_t Idx, class Field, Storage Mode,
             bool ResetLive = false>
@@ -836,8 +922,66 @@ struct RecordCore {
 #endif
   }
 
+  /// Private RAII raw-slot lifetime owner shared by `RecordCore` and
+  /// constrained ordered-record operations: marks constructed raw_slots written,
+  /// transfers once via `RecordCore::construct`, and deterministically
+  /// destroys written non-trivial raw_slots on decline or failure.
+  template <class R, class W>
+  struct ScopedRawSlots {
+    using RawStorage = typename Traits::template RawStorage<R, W, P>;
+    static constexpr bool all_trivial_dtor =
+        Traits::template all_trivial_dtor<R, W, P>;
+
+    RawStorage storage;
+    [[no_unique_address]] std::conditional_t<
+        !all_trivial_dtor, std::array<std::uint64_t, kRecordMaskWords<n>>,
+        std::monostate>
+        written{};
+#if !defined(RFL_PARSING_DISABLE_INLINE_RAW_DTOR)
+    [[no_unique_address]] std::conditional_t<!all_trivial_dtor, bool,
+                                             std::monostate>
+        all_written{};
+#endif
+
+    template <std::size_t I>
+    RFL_ALWAYS_INLINE void* slot_addr() noexcept {
+      return storage.template addr<I>();
+    }
+
+    RFL_ALWAYS_INLINE void mark_written(
+        [[maybe_unused]] const std::size_t i) noexcept {
+      if constexpr (!all_trivial_dtor) {
+        written[i >> 6U] |= (std::uint64_t{1} << (i & 63U));
+      }
+    }
+
+    RFL_ALWAYS_INLINE void mark_all_written() noexcept {
+#if !defined(RFL_PARSING_DISABLE_INLINE_RAW_DTOR)
+      if constexpr (!all_trivial_dtor) {
+        all_written = true;
+      }
+#endif
+    }
+
+    RFL_ALWAYS_INLINE ~ScopedRawSlots() noexcept {
+      if constexpr (!all_trivial_dtor) {
+#if !defined(RFL_PARSING_DISABLE_INLINE_RAW_DTOR)
+        if (all_written) [[likely]] {
+          if constexpr (kPrefix == 0U) {
+            storage.destroy_all_inline();
+          } else {
+            storage.destroy_written_inline(written);
+          }
+          return;
+        }
+#endif
+        storage.destroy_written_inline(written);
+      }
+    }
+  };
+
   template <class StorageT>
-  static T construct(StorageT& storage) {
+  RFL_ALWAYS_INLINE static T construct(StorageT& storage) {
     if constexpr (n == 0U) {
       return T{};
     } else if constexpr (internal::is_named_tuple_v<T>) {
@@ -859,6 +1003,28 @@ struct RecordCore {
     }
   }
 
+  template <class Vec, class StorageT>
+  RFL_ALWAYS_INLINE static void emplace_from_storage(Vec& vec,
+                                                     StorageT& storage) {
+    if constexpr (n >= 1U && !(std::is_trivially_destructible_v<T> &&
+                               std::is_trivially_move_constructible_v<T>)) {
+      struct EmplaceProxy {
+        StorageT& st;
+        RFL_ALWAYS_INLINE operator T() const {
+          return RecordCore::construct(st);
+        }
+      };
+      if constexpr (kPrefix == 0U &&
+                    !wire::detail::wire_owner_has_flatten<T>() &&
+                    !std::is_constructible_v<tuple_element_t<0, OrigTypes>,
+                                             EmplaceProxy>) {
+        vec.emplace_back(EmplaceProxy{storage});
+        return;
+      }
+    }
+    vec.emplace_back(construct(storage));
+  }
+
   /// Single canonical live-mode descriptor + `NameIndex` table shared by both
   /// `read_live_into_container` (root/container path) and `read_live_into`
   /// (direct/nested path) so each `(T, P, R, W)` emits only one `.rodata` copy.
@@ -869,8 +1035,31 @@ struct RecordCore {
         RecordCore::template make_fields<R, W, Storage::live,
                                          /*ResetLive=*/true>();
     static constexpr auto masks = make_record_masks(fields);
-    static const internal::StaticIndexView* index_view() noexcept {
-      return record_index_view<positional, extra_index, fields>();
+    static const typename Executor::Table& table() noexcept {
+      static constexpr typename Executor::Table kTable{
+          n > 0U ? fields.data() : nullptr,
+          n,
+          kRecordMaskWords<n> > 0U ? masks.convert.data() : nullptr,
+          kRecordMaskWords<n> > 0U ? masks.finish.data() : nullptr,
+          kRecordMaskWords<n>,
+          RecordIndexHolder<positional, extra_index, fields>::kViewPtr,
+          extra_index,
+          nullptr,
+          []() consteval -> const char* {
+            if constexpr (n > 0U && kHasFastStreamCursor<R>) {
+              return kQuotedBlob.data();
+            } else {
+              return nullptr;
+            }
+          }(),
+          []() consteval -> const std::uint32_t* {
+            if constexpr (n > 0U && kHasFastStreamCursor<R>) {
+              return kQuotedOffsets.data();
+            } else {
+              return nullptr;
+            }
+          }()};
+      return kTable;
     }
   };
 
@@ -887,6 +1076,30 @@ struct RecordCore {
     }
   }
 
+  template <class R>
+  static constexpr bool kHasFastStreamCursor =
+      requires(typename R::InputObjectType& c) {
+        { c.can_stream_fast() } -> std::convertible_to<bool>;
+      };
+
+  template <class R>
+  static std::uint8_t* tls_next_order() noexcept {
+    if constexpr (kHasFastStreamCursor<R> && !positional && n >= 2U && n <= 64U) {
+      static constexpr std::array<std::uint8_t, n + 1U> kInit = []() consteval {
+        std::array<std::uint8_t, n + 1U> a{};
+        for (std::size_t i = 0U; i < n; ++i) {
+          a[i] = static_cast<std::uint8_t>(i + 1U);
+        }
+        a[n] = 0U;
+        return a;
+      }();
+      thread_local std::array<std::uint8_t, n + 1U> order = kInit;
+      return order.data();
+    } else {
+      return nullptr;
+    }
+  }
+
   template <class R, class W, class Container>
   static bool read_live_into_container(const R& reader, Container&& container,
                                        T& out, std::optional<Error>& err_out) {
@@ -894,34 +1107,57 @@ struct RecordCore {
     std::array<void*, n> targets = bind_live_targets<R, W>(out);
     std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
 
-    if (auto err = read_record_container<positional, R, P>(
-            reader, std::forward<Container>(container), Desc::fields,
-            Desc::masks, targets, seen, std::span<std::uint64_t>{},
-            Desc::index_view(), extra_index, nullptr, nullptr)) [[unlikely]] {
-      err_out.emplace(std::move(*err));
-      return false;
-    }
-    return true;
+    return read_record_container_table_into<positional, R, P>(
+        reader, std::forward<Container>(container), Desc::table(),
+        targets.data(), seen.data(), err_out, nullptr, nullptr,
+        tls_next_order<R>());
   }
 
-  /// Direct in-place read into an already-default-constructed live `T& out`
-  /// (zero staging tuple, zero post-read moves, zero `CleanupGuard`).
+  /// Ordinary direct in-place read into an already-default-constructed live
+  /// `T& out` (zero staging tuple, zero post-read moves, zero `CleanupGuard`).
   template <class R, class W>
-  static bool read_live_into(const R& reader,
-                             const typename R::InputVarType& input, T& out,
-                             std::optional<Error>& err_out) {
+  static bool read_live_into_ordinary(const R& reader,
+                                      const typename R::InputVarType& input,
+                                      T& out, std::optional<Error>& err_out) {
     using Desc = LiveDesc<R, W>;
     std::array<void*, n> targets = bind_live_targets<R, W>(out);
     std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
 
-    if (auto err = read_record<positional, R, P>(
-            reader, input, Desc::fields, Desc::masks, targets, seen,
-            std::span<std::uint64_t>{}, Desc::index_view(), extra_index,
-            nullptr, nullptr)) [[unlikely]] {
-      err_out.emplace(std::move(*err));
+    return read_record_table_into<positional, R, P, n>(
+        reader, input, Desc::table(), targets.data(), seen.data(), err_out,
+        nullptr, nullptr, tls_next_order<R>());
+  }
+
+  template <class R, class W>
+  static consteval bool can_try_ordered() noexcept {
+    if constexpr (positional || has_extra || needs_seed || external ||
+                  !std::is_same_v<Owner, T>) {
       return false;
+    } else {
+      return detail::OrderedRecordReader<R, W, T, P>::enabled;
     }
-    return true;
+  }
+
+  /// Direct in-place read into an already-default-constructed live `T& out`,
+  /// attempting the shared constrained ordered-record trial once when eligible.
+  template <class R, class W>
+  static bool read_live_into(const R& reader,
+                             const typename R::InputVarType& input, T& out,
+                             std::optional<Error>& err_out) {
+    if constexpr (can_try_ordered<R, W>()) {
+      ScopedRawSlots<R, W> raw_slots;
+      const FastReadStatus st =
+          detail::OrderedRecordReader<R, W, T, P>::template try_read_token<
+              RecordCore>(input, raw_slots, err_out);
+      if (st == FastReadStatus::success) [[likely]] {
+        out = construct(raw_slots.storage);
+        return true;
+      }
+      if (st == FastReadStatus::mismatch) [[unlikely]] {
+        return false;
+      }
+    }
+    return read_live_into_ordinary<R, W>(reader, input, out, err_out);
   }
 
   /// Validates/opens the container ONCE before invoking `make_target()` to
@@ -934,6 +1170,12 @@ struct RecordCore {
                                   MakeTarget&& make_target,
                                   Rollback&& rollback,
                                   std::optional<Error>& err_out) {
+    if constexpr (!can_speculatively_default_construct_v<R, T>) {
+      if (!guard_observable_effect(reader)) [[unlikely]] {
+        err_out.emplace("Could not parse document.");
+        return false;
+      }
+    }
     struct RollbackGuard {
       Rollback& fn;
       bool armed = true;
@@ -941,6 +1183,22 @@ struct RecordCore {
         if (armed) fn();
       }
     };
+    if constexpr (can_try_ordered<R, W>()) {
+      ScopedRawSlots<R, W> raw_slots;
+      const FastReadStatus st =
+          detail::OrderedRecordReader<R, W, T, P>::template try_read_token<
+              RecordCore>(input, raw_slots, err_out);
+      if (st == FastReadStatus::success) [[likely]] {
+        T& out = make_target();
+        RollbackGuard guard{rollback};
+        out = construct(raw_slots.storage);
+        guard.armed = false;
+        return true;
+      }
+      if (st == FastReadStatus::mismatch) [[unlikely]] {
+        return false;
+      }
+    }
     constexpr bool kHasDirectValue = []() consteval {
       if constexpr (positional) {
         return requires {
@@ -970,7 +1228,8 @@ struct RecordCore {
       }
       T& out = make_target();
       RollbackGuard guard{rollback};
-      if (!read_live_into<R, W>(reader, input, out, err_out)) [[unlikely]] {
+      if (!read_live_into_ordinary<R, W>(reader, input, out, err_out))
+          [[unlikely]] {
         return false;
       }
       guard.armed = false;
@@ -999,9 +1258,10 @@ struct RecordCore {
   }
 
   template <class R, class W>
-  static Result<T> read(const R& reader,
-                        const typename R::InputVarType& input) {
-    if constexpr (can_read_live<R, W>()) {
+  static Result<T> read_ordinary(const R& reader,
+                                 const typename R::InputVarType& input) {
+    if constexpr (can_read_live<R, W>() &&
+                  can_speculatively_default_construct_v<R, T>) {
       constexpr bool kHasDirectValue = []() consteval {
         if constexpr (positional) {
           return requires {
@@ -1030,7 +1290,8 @@ struct RecordCore {
         }
         T out{};
         std::optional<Error> err;
-        if (!read_live_into<R, W>(reader, input, out, err)) [[unlikely]] {
+        if (!read_live_into_ordinary<R, W>(reader, input, out, err))
+            [[unlikely]] {
           return error(std::move(*err));
         }
         return out;
@@ -1058,6 +1319,89 @@ struct RecordCore {
     }
   }
 
+  template <class R, class W>
+  static Result<T> read(const R& reader,
+                        const typename R::InputVarType& input) {
+    if constexpr (can_try_ordered<R, W>()) {
+      ScopedRawSlots<R, W> raw_slots;
+      std::optional<Error> err;
+      const FastReadStatus st =
+          detail::OrderedRecordReader<R, W, T, P>::template try_read_token<
+              RecordCore>(input, raw_slots, err);
+      if (st == FastReadStatus::success) [[likely]] {
+        return slot_detail::make_result_from<T>(
+            [&]() -> T { return construct(raw_slots.storage); });
+      }
+      if (st == FastReadStatus::mismatch) [[unlikely]] {
+        return error(std::move(*err));
+      }
+    }
+    return read_ordinary<R, W>(reader, input);
+  }
+
+  /// Placement-constructs `T` directly into uninitialized storage `dst` from
+  /// raw raw_slots via C++17 guaranteed copy elision (zero move of `T`).
+  template <class R, class W>
+  static bool read_into_raw_at(const R& reader,
+                               const typename R::InputVarType& input,
+                               std::remove_reference_t<T>* dst,
+                               std::optional<Error>& err_out) {
+    if constexpr (can_try_ordered<R, W>()) {
+      ScopedRawSlots<R, W> raw_slots;
+      const FastReadStatus st =
+          detail::OrderedRecordReader<R, W, T, P>::template try_read_token<
+              RecordCore>(input, raw_slots, err_out);
+      if (st == FastReadStatus::success) [[likely]] {
+        ::new (static_cast<void*>(dst)) T(construct(raw_slots.storage));
+        return true;
+      }
+      if (st == FastReadStatus::mismatch) [[unlikely]] {
+        return false;
+      }
+    }
+    RawScope<R, W> scope;
+    if (!read_raw_fill<R, W>(reader, input, scope.storage, scope.targets,
+                             scope.written_storage, err_out)) [[unlikely]] {
+      return false;
+    }
+    ::new (static_cast<void*>(dst)) T(construct(scope.storage));
+#if !defined(RFL_PARSING_DISABLE_INLINE_RAW_DTOR)
+    scope.inline_destroy = true;
+#endif
+    return true;
+  }
+
+  /// Appends `T` directly into `vec` from raw raw_slots via guaranteed copy
+  /// elision proxy (zero move of `T` on string/vector-heavy records).
+  template <class R, class W, class Vec>
+  static bool read_into_raw_vec(const R& reader,
+                                const typename R::InputVarType& input,
+                                Vec& vec, std::optional<Error>& err_out) {
+    if constexpr (can_try_ordered<R, W>()) {
+      ScopedRawSlots<R, W> raw_slots;
+      const FastReadStatus st =
+          detail::OrderedRecordReader<R, W, T, P>::template try_read_token<
+              RecordCore>(input, raw_slots, err_out);
+      if (st == FastReadStatus::success) [[likely]] {
+        emplace_from_storage(vec, raw_slots.storage);
+        return true;
+      }
+      if (st == FastReadStatus::mismatch) [[unlikely]] {
+        return false;
+      }
+    }
+    RawScope<R, W> scope;
+    if (!read_raw_fill<R, W>(reader, input, scope.storage, scope.targets,
+                             scope.written_storage, err_out)) [[unlikely]] {
+      return false;
+    }
+    emplace_from_storage(vec, scope.storage);
+#if !defined(RFL_PARSING_DISABLE_INLINE_RAW_DTOR)
+    scope.inline_destroy = true;
+#endif
+    return true;
+  }
+
  private:
   /// Single canonical raw-mode descriptor + `NameIndex` table for `(T, P, R, W)`.
   template <class R, class W>
@@ -1067,19 +1411,46 @@ struct RecordCore {
         RecordCore::template make_fields<R, W, Storage::raw,
                                          /*ResetLive=*/false>();
     static constexpr auto masks = make_record_masks(fields);
-    static const internal::StaticIndexView* index_view() noexcept {
-      return record_index_view<positional, extra_index, fields>();
+    static constexpr bool kHasActiveExtra = []() consteval {
+      if constexpr (has_extra) {
+        return fields[extra_index].extra;
+      } else {
+        return false;
+      }
+    }();
+    static const typename Executor::Table& table() noexcept {
+      static constexpr typename Executor::Table kTable{
+          n > 0U ? fields.data() : nullptr,
+          n,
+          kRecordMaskWords<n> > 0U ? masks.convert.data() : nullptr,
+          kRecordMaskWords<n> > 0U ? masks.finish.data() : nullptr,
+          kRecordMaskWords<n>,
+          RecordIndexHolder<positional, extra_index, fields>::kViewPtr,
+          extra_index,
+          kHasActiveExtra ? &ExtraKeyTracker::remember : nullptr,
+          []() consteval -> const char* {
+            if constexpr (n > 0U && kHasFastStreamCursor<R>) {
+              return kQuotedBlob.data();
+            } else {
+              return nullptr;
+            }
+          }(),
+          []() consteval -> const std::uint32_t* {
+            if constexpr (n > 0U && kHasFastStreamCursor<R>) {
+              return kQuotedOffsets.data();
+            } else {
+              return nullptr;
+            }
+          }()};
+      return kTable;
     }
   };
 
   template <class R, class W>
-  static Result<T> read_raw_impl(const R& reader,
-                                 const typename R::InputVarType& input) {
+  struct RawScope {
     using Desc = RawDesc<R, W>;
     using RawStorage = typename Traits::template RawStorage<R, W, P>;
-
-    static constexpr bool has_active_extra =
-        has_extra && Desc::fields[extra_index].extra;
+    static constexpr bool has_active_extra = Desc::kHasActiveExtra;
     static constexpr bool all_trivial_dtor =
         Traits::template all_trivial_dtor<R, W, P>;
     static constexpr std::size_t nontrivial_count =
@@ -1089,62 +1460,94 @@ struct RecordCore {
 
     RawStorage storage;
     std::array<void*, n> targets = storage.addrs();
-    std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
-
     std::conditional_t<track_written,
                        std::array<std::uint64_t, kRecordMaskWords<n>>,
                        std::monostate>
         written_storage{};
-    std::span<std::uint64_t> written_span{};
-    if constexpr (track_written) written_span = written_storage;
+#if !defined(RFL_PARSING_DISABLE_INLINE_RAW_DTOR)
+    bool inline_destroy = false;
+#endif
 
-    // D8 deterministic RAII cleanup for all constructed non-trivial raw slots
-    // across error returns, throwing seeds, and throwing aggregate moves.
-    struct CleanupGuard {
-      RawStorage& storage_ref;
-      std::array<void*, n>& targets_ref;
-      decltype(written_storage)& written_ref;
-      ~CleanupGuard() noexcept {
-        if constexpr (!all_trivial_dtor) {
-          if constexpr (nontrivial_count <= 4U) {
-            storage_ref.destroy_written_inline(written_ref);
-          } else {
-            static constexpr std::array<void (*)(void*) noexcept, n> dtors =
-                Traits::template make_dtors<R, W, P>();
-            static constexpr auto nontrivial_mask =
-                Traits::template make_nontrivial_mask<R, W, P,
-                                                      kRecordMaskWords<n>>();
-            slot_detail::destroy_written_slots(targets_ref, dtors, written_ref,
-                                               nontrivial_mask);
-          }
+    RFL_COLD void destroy_written_cold() noexcept {
+      if constexpr (!all_trivial_dtor) {
+        if constexpr (nontrivial_count <= 4U) {
+          storage.destroy_written_inline(written_storage);
+        } else {
+          static constexpr std::array<void (*)(void*) noexcept, n> dtors =
+              Traits::template make_dtors<R, W, P>();
+          static constexpr auto nontrivial_mask =
+              Traits::template make_nontrivial_mask<R, W, P,
+                                                    kRecordMaskWords<n>>();
+          slot_detail::destroy_written_slots(targets, dtors, written_storage,
+                                             nontrivial_mask);
         }
       }
-    } cleanup_guard{storage, targets, written_storage};
+    }
+
+    RFL_ALWAYS_INLINE ~RawScope() noexcept {
+      if constexpr (!all_trivial_dtor) {
+#if !defined(RFL_PARSING_DISABLE_INLINE_RAW_DTOR)
+        if (inline_destroy) [[likely]] {
+          if constexpr (kPrefix == 0U) {
+            storage.destroy_all_inline();
+          } else {
+            storage.destroy_written_inline(written_storage);
+          }
+          return;
+        }
+#endif
+        destroy_written_cold();
+      }
+    }
+  };
+
+  template <class R, class W, class RawStorage, class WrittenStorage>
+  static bool read_raw_fill(const R& reader,
+                            const typename R::InputVarType& input,
+                            RawStorage& storage,
+                            std::array<void*, n>& targets,
+                            WrittenStorage& written_storage,
+                            std::optional<Error>& err_out) {
+    using Desc = RawDesc<R, W>;
+    static constexpr bool has_active_extra = Desc::kHasActiveExtra;
+    static constexpr bool track_written =
+        !std::is_same_v<WrittenStorage, std::monostate>;
+
+    std::array<std::uint64_t, kRecordMaskWords<n>> seen{};
+    std::uint64_t* written_ptr = nullptr;
+    if constexpr (track_written) written_ptr = written_storage.data();
 
     std::conditional_t<has_active_extra, ExtraKeyTracker, std::monostate>
         extras_storage{};
     void* extras_ptr = nullptr;
-    bool (*remember_extra)(void*, std::string_view) = nullptr;
     if constexpr (has_active_extra) {
       extras_ptr = &extras_storage;
-      remember_extra = &ExtraKeyTracker::remember;
     }
 
-    // DefaultVal promises a valid initial record even on complete input.
-    // Retain eager validation for assignable DefaultIfMissing models.
-    // A nonassignable aggregate only needs a seed if a slot is missing.
+    // DefaultVal and explicit DefaultIfMissing both promise a valid parent
+    // seed T{} before parsing children (matching Queue 157bc519), guarded by
+    // guard_observable_effect(reader) so malformed input triggers zero effects.
     // Catch default-construction failures only around initial.emplace() so
     // final aggregate move construction cannot be mislabeled.
     std::conditional_t<needs_seed, std::optional<T>, std::monostate> initial{};
-    if constexpr (defaults || (global && std::is_move_assignable_v<T>)) {
-      if (auto err = emplace_seed(initial)) [[unlikely]]
-        return error(std::move(*err));
+    if constexpr (needs_eager_default_seed_v<T, P>) {
+      if (!guard_observable_effect(reader)) [[unlikely]] {
+        err_out.emplace("Could not parse document.");
+        return false;
+      }
+      if (auto err = emplace_seed(initial)) [[unlikely]] {
+        err_out.emplace(std::move(*err));
+        return false;
+      }
     }
-    if (auto err = read_record<positional, R, P>(
-            reader, input, Desc::fields, Desc::masks, targets, seen,
-            written_span, Desc::index_view(), extra_index, extras_ptr,
-            remember_extra)) [[unlikely]] {
-      return error(std::move(*err));
+    if (!read_record_table_into<positional, R, P, n>(
+            reader, input, Desc::table(), targets.data(), seen.data(), err_out,
+            written_ptr, extras_ptr, tls_next_order<R>())) [[unlikely]] {
+      return false;
+    }
+    if (reader_has_syntax_error(reader)) [[unlikely]] {
+      err_out.emplace("Could not parse document.");
+      return false;
     }
     if constexpr (needs_seed && n > 0U) {
       bool missing_any = false;
@@ -1159,16 +1562,46 @@ struct RecordCore {
       }
       if (missing_any || has_active_extra) {
         if (!initial) {
-          if (auto err = emplace_seed(initial)) [[unlikely]]
-            return error(std::move(*err));
+          if (!guard_observable_effect(reader)) [[unlikely]] {
+            err_out.emplace("Could not parse document.");
+            return false;
+          }
+          if (auto err = emplace_seed(initial)) [[unlikely]] {
+            err_out.emplace(std::move(*err));
+            return false;
+          }
         }
         auto view = P::template process<T>(to_view(*initial));
         Traits::template fill_seeded_slots<R, W, P, has_active_extra>(
             storage, view, written_storage);
       }
     }
+    constexpr bool kPureConstruct =
+        internal::is_named_tuple_v<T> ||
+        aggregate_has_no_own_user_ctor_or_dtor<T>();
+    if constexpr (!kPureConstruct) {
+      if (!guard_observable_effect(reader)) [[unlikely]] {
+        err_out.emplace("Could not parse document.");
+        return false;
+      }
+    }
+    return true;
+  }
+
+  template <class R, class W>
+  static Result<T> read_raw_impl(const R& reader,
+                                 const typename R::InputVarType& input) {
+    RawScope<R, W> scope;
+    std::optional<Error> err;
+    if (!read_raw_fill<R, W>(reader, input, scope.storage, scope.targets,
+                             scope.written_storage, err)) [[unlikely]] {
+      return error(std::move(*err));
+    }
+#if !defined(RFL_PARSING_DISABLE_INLINE_RAW_DTOR)
+    scope.inline_destroy = true;
+#endif
     return slot_detail::make_result_from<T>(
-        [&]() -> T { return construct(storage); });
+        [&]() -> T { return construct(scope.storage); });
   }
 };
 

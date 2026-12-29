@@ -68,7 +68,7 @@ class UntaggedVariantReader {
   static void read_one_alternative(const R& _r, const InputVarType& _var,
                                    std::optional<VariantType>* _result,
                                    std::vector<Error>* _errors) {
-    if (!*_result) {
+    if (!*_result && !reader_has_syntax_error(_r)) {
       using AltType =
           std::remove_cvref_t<internal::nth_element_t<_i, AlternativeTypes...>>;
       auto res =
@@ -77,6 +77,7 @@ class UntaggedVariantReader {
       if (res) {
         _result->emplace(std::move(*res));
       } else {
+        notify_reader_rewind(_r);
         push_variant_error(*_errors, kN, std::move(res).error());
       }
     }
@@ -89,7 +90,7 @@ class UntaggedVariantReader {
                                             std::optional<VariantType>* _result,
                                             std::array<bool, kN>* _tried,
                                             std::vector<Error>* _errors) {
-    if (!*_result) {
+    if (!*_result && !reader_has_syntax_error(_r)) {
       using AltType =
           std::remove_cvref_t<internal::nth_element_t<_i, AlternativeTypes...>>;
       constexpr std::uint8_t kAllowed =
@@ -107,11 +108,14 @@ class UntaggedVariantReader {
       const R& _r, const InputVarType& _var, const std::array<bool, kN>& _tried,
       std::vector<Error> _tried_errors,
       std::integer_sequence<int, _is...>) {
+    if (reader_has_syntax_error(_r)) [[unlikely]] {
+      return Unexpected<Error>(Error("Could not parse document."));
+    }
     std::vector<Error> full_errors;
     std::size_t err_idx = 0U;
     std::optional<VariantType> matched;
     const auto collect = [&]<int _i>() {
-      if (matched) return;
+      if (matched || reader_has_syntax_error(_r)) return;
       if (_tried[static_cast<std::size_t>(_i)]) {
         push_variant_error(full_errors, kN, std::move(_tried_errors[err_idx++]));
       } else {
@@ -119,6 +123,9 @@ class UntaggedVariantReader {
       }
     };
     (collect.template operator()<_is>(), ...);
+    if (reader_has_syntax_error(_r)) [[unlikely]] {
+      return Unexpected<Error>(Error("Could not parse document."));
+    }
     if (matched) {
       return std::move(*matched);
     }
@@ -149,6 +156,9 @@ class UntaggedVariantReader {
       (read_one_alternative_filtered<_is>(_r, _var, tok, &result, &tried,
                                           &errors),
        ...);
+      if (reader_has_syntax_error(_r)) [[unlikely]] {
+        return Unexpected<Error>(Error("Could not parse document."));
+      }
       if (result) {
         return std::move(*result);
       }
@@ -156,6 +166,9 @@ class UntaggedVariantReader {
     } else {
       std::vector<Error> errors;
       (read_one_alternative<_is>(_r, _var, &result, &errors), ...);
+      if (reader_has_syntax_error(_r)) [[unlikely]] {
+        return Unexpected<Error>(Error("Could not parse document."));
+      }
       if (result) {
         return std::move(*result);
       }

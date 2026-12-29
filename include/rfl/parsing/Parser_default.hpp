@@ -30,6 +30,7 @@
 #include "../internal/to_ptr_named_tuple.hpp"
 #include "../to_view.hpp"
 #include "AreReaderAndWriter.hpp"
+#include "EffectGuard.hpp"
 #include "MapParser.hpp"
 #include "Parent.hpp"
 #include "ReadOwnership.hpp"
@@ -148,15 +149,21 @@ struct Parser {
     } else if constexpr (is_ref_v<T>) {
       return detail::variant_expected_tok_mask<
           R, W, typename is_ref<U>::element_type, ProcessorsType, Depth + 1>();
+    } else if constexpr (is_array_v<T> || is_rfl_array_v<T>) {
+      return TM::kArray;
+    } else if constexpr (is_tuple_v<T> || is_rfl_tuple_v<T>) {
+      return schemaful::IsSchemafulReader<R> ? TM::kAny : TM::kArray;
+    } else if constexpr (is_pair_v<T>) {
+      return detail::variant_expected_tok_mask<
+          R, W, std::tuple<typename U::first_type, typename U::second_type>,
+          ProcessorsType, Depth + 1>();
     } else if constexpr (is_variant_v<T> || is_rfl_variant_v<T> ||
                          is_tagged_union_v<T> || is_result_v<T> ||
                          is_expected_v<T> || is_duration_v<T> ||
                          is_filepath_v<T> ||
                          (is_skip_v<T> && !internal::has_read_reflector<T>) ||
                          is_span_v<T> || is_time_point_v<T> ||
-                         is_reference_wrapper_v<T> || is_array_v<T> ||
-                         is_rfl_array_v<T> || is_tuple_v<T> ||
-                         is_rfl_tuple_v<T> || is_pair_v<T> || is_wstring_v<T> ||
+                         is_reference_wrapper_v<T> || is_wstring_v<T> ||
                          is_string_view_v<T> || std::is_pointer_v<T> ||
                          is_c_array_v<T>) {
       return TM::kAny;
@@ -357,7 +364,10 @@ struct Parser {
                           ProcessorsType>::read(_r, _var);
 
     } else if constexpr (internal::has_read_reflector<T>) {
-      const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {
+      const auto wrap_in_t = [&_r](auto&& _named_tuple) -> Result<T> {
+        if (!guard_observable_effect(_r)) [[unlikely]] {
+          return error("Could not parse document.");
+        }
         try {
           using NT = decltype(_named_tuple);
           return Reflector<T>::to(std::forward<NT>(_named_tuple));
@@ -375,6 +385,9 @@ struct Parser {
       return _r.template to_basic_type<T>(_var);
 
     } else if constexpr (R::template has_custom_constructor<T>) {
+      if (!guard_observable_effect(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
       return _r.template use_custom_constructor<T>(_var);
 
     } else if constexpr (internal::is_literal_v<T>) {
@@ -390,20 +403,32 @@ struct Parser {
                       "or an explicit rfl::json::read_document operation.");
       if constexpr (internal::has_reflection_type_v<T>) {
         using ReflectionType = std::remove_cvref_t<typename T::ReflectionType>;
-        const auto wrap_in_t = [](auto&& _named_tuple) -> Result<T> {
+        const auto wrap_in_t = [&_r](auto&& _named_tuple) -> Result<T> {
+          (void)_r;
           try {
             using NT = decltype(_named_tuple);
             if constexpr (internal::HasFromReflectionMethod<T>) {
+              if (!guard_observable_effect(_r)) [[unlikely]] {
+                return error("Could not parse document.");
+              }
               return T::from_reflection(std::forward<NT>(_named_tuple));
             } else if constexpr (internal::is_literal_v<T>) {
               // Unlike the constructor, from_string does not throw when the
               // string is not one of the literal's values.
               return T::from_string(_named_tuple);
             } else if constexpr (internal::is_validator_v<T>) {
+              if constexpr (!is_pure_validator_constraints_v<T>) {
+                if (!guard_observable_effect(_r)) [[unlikely]] {
+                  return error("Could not parse document.");
+                }
+              }
               // Unlike the constructor, from_value does not throw when the
               // validation fails, which makes failing much cheaper.
               return T::from_value(std::forward<NT>(_named_tuple));
             } else {
+              if (!guard_observable_effect(_r)) [[unlikely]] {
+                return error("Could not parse document.");
+              }
               return T{std::forward<NT>(_named_tuple)};
             }
           } catch (const std::exception& e) {
@@ -668,18 +693,12 @@ struct Parser {
     }
   }
 
-  /// Reads directly into an already-default-constructed live `T&` without a
-  /// staging buffer or post-read move.
-  static bool read_into(const R& _r, const InputVarType& _var, T& _out,
-                        std::optional<Error>& _err_out) {
-    using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
-    using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
-                                 Policy::ignore_empty_containers,
-                                 Policy::no_field_names>;
+  template <class Fn>
+  static bool run_record_catch(Fn&& _fn, [[maybe_unused]] std::optional<Error>& _err_out) {
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
 #endif
-      return Slots::template read_live_into<R, W>(_r, _var, _out, _err_out);
+      return _fn();
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (const std::exception& e) {
       _err_out.emplace(e.what());
@@ -689,6 +708,19 @@ struct Parser {
       return false;
     }
 #endif
+  }
+
+  /// Reads directly into an already-default-constructed live `T&` without a
+  /// staging buffer or post-read move.
+  static bool read_into(const R& _r, const InputVarType& _var, T& _out,
+                        std::optional<Error>& _err_out) {
+    using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
+    using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
+                                 Policy::ignore_empty_containers,
+                                 Policy::no_field_names>;
+    return run_record_catch(
+        [&] { return Slots::template read_live_into<R, W>(_r, _var, _out, _err_out); },
+        _err_out);
   }
 
   /// Opens/validates the container ONCE before invoking `_make_target()` to
@@ -701,21 +733,57 @@ struct Parser {
     using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
                                  Policy::ignore_empty_containers,
                                  Policy::no_field_names>;
-#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
-    try {
-#endif
-      return Slots::template read_live_into_lazy<R, W>(
-          _r, _var, std::forward<MakeTarget>(_make_target),
-          std::forward<Rollback>(_rollback), _err_out);
-#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
-    } catch (const std::exception& e) {
-      _err_out.emplace(e.what());
-      return false;
-    } catch (...) {
-      _err_out.emplace("Unknown exception while constructing record.");
-      return false;
+    return run_record_catch(
+        [&] {
+          return Slots::template read_live_into_lazy<R, W>(
+              _r, _var, std::forward<MakeTarget>(_make_target),
+              std::forward<Rollback>(_rollback), _err_out);
+        },
+        _err_out);
+  }
+
+  static consteval bool supports_read_into_raw() noexcept {
+    if constexpr (!is_plain_aggregate_record()) return false;
+    else {
+      using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
+      return RecordSlotsFor<T, ProcessorsType, Policy::all_required,
+                            Policy::ignore_empty_containers,
+                            Policy::no_field_names>::supported;
     }
-#endif
+  }
+
+  static bool read_into_raw_at(const R& _r, const InputVarType& _var,
+                               std::remove_reference_t<T>* _dst,
+                               std::optional<Error>& _err_out) {
+    using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
+    using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
+                                 Policy::ignore_empty_containers,
+                                 Policy::no_field_names>;
+    return run_record_catch(
+        [&] {
+          return Slots::template read_into_raw_at<R, W>(_r, _var, _dst, _err_out);
+        },
+        _err_out);
+  }
+
+  template <class Vec>
+  static bool read_into_raw_vec(const R& _r, const InputVarType& _var,
+                                Vec& _vec, std::optional<Error>& _err_out) {
+    using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
+    using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
+                                 Policy::ignore_empty_containers,
+                                 Policy::no_field_names>;
+    return run_record_catch(
+        [&] {
+          return Slots::template read_into_raw_vec<R, W>(_r, _var, _vec, _err_out);
+        },
+        _err_out);
+  }
+
+  /// Ordinary aggregate read bypassing any local ordered-record trial (used
+  /// when a vector row already declined the ordered trial for this element).
+  static Result<T> read_ordinary(const R& _r, const InputVarType& _var) {
+    return read_slots_impl<false>(_r, _var);
   }
 
  private:
@@ -759,7 +827,8 @@ struct Parser {
   }
 #endif
 
-  static Result<T> read_slots(const R& reader, const InputVarType& value) {
+  template <bool TryOrdered>
+  static Result<T> read_slots_impl(const R& reader, const InputVarType& value) {
     using Policy = RecordReaderPolicy<R, W, ProcessorsType>;
     using Slots = RecordSlotsFor<T, ProcessorsType, Policy::all_required,
                                  Policy::ignore_empty_containers,
@@ -767,7 +836,11 @@ struct Parser {
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
 #endif
-      return Slots::template read<R, W>(reader, value);
+      if constexpr (TryOrdered) {
+        return Slots::template read<R, W>(reader, value);
+      } else {
+        return Slots::template read_ordinary<R, W>(reader, value);
+      }
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (const std::exception& e) {
       return read_slots_catch_error(e.what());
@@ -776,6 +849,10 @@ struct Parser {
           "Unknown exception while constructing record.");
     }
 #endif
+  }
+
+  static Result<T> read_slots(const R& reader, const InputVarType& value) {
+    return read_slots_impl<true>(reader, value);
   }
 
   template <class ViewType>
@@ -818,7 +895,10 @@ struct Parser {
     auto view = ProcessorsType::template process<T>(std::move(raw_view));
     using ViewType = std::remove_cvref_t<decltype(view)>;
     std::conditional_t<WithDefaults, std::optional<T>, std::monostate> seed{};
-    if constexpr (WithDefaults && internal::has_default_val_v<T>) {
+    if constexpr (WithDefaults && needs_eager_default_seed_v<T, ProcessorsType>) {
+      if (!guard_observable_effect(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
       try {
         seed.emplace();
       } catch (const std::exception& e) {
@@ -860,6 +940,9 @@ struct Parser {
       }
       if (need_fill || has_extra) {
         if (!seed) {
+          if (!guard_observable_effect(_r)) [[unlikely]] {
+            return error("Could not parse document.");
+          }
           try {
             seed.emplace();
           } catch (const std::exception& e) {
@@ -916,6 +999,11 @@ struct Parser {
         }
       }
     }
+    if constexpr (!aggregate_has_no_own_user_ctor_or_dtor<T>()) {
+      if (!guard_observable_effect(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
+    }
     try {
       return Result<T>(std::move(*ptr));
     } catch (const std::exception& e) {
@@ -944,6 +1032,9 @@ struct Parser {
     if constexpr (!view_all_move_assignable<ProbeView>()) {
       return read_struct_raw<true>(_r, _var);
     } else {
+      if (!guard_observable_effect(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
       try {
         // This might fail, for instance if the default value of a field does
         // not satisfy its validator. The outer handler is for this line only.

@@ -79,8 +79,9 @@ struct ParserExpected {
 #if RFL_HAS_EXCEPTIONS
     try {
 #endif
-      return Parser<R, W, VariantType, ProcessorsType>::read(_r, _var).transform(
-          [&](auto&& _variant) -> T {
+      return guarded_parser_read<Parser<R, W, VariantType, ProcessorsType>>(
+                 _r, _var)
+          .transform([&](auto&& _variant) -> T {
             return std::forward<VariantType>(_variant).visit(to_expected);
           });
 #if RFL_HAS_EXCEPTIONS

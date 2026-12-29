@@ -52,7 +52,11 @@ struct ParserSharedPtr {
       static_assert(!internal::default_if_missing_v<ProcessorsType>,
                     "Atomic types cannot be mixed with rfl::DefaultIfMissing");
 
-      return Parser<R, W, RemoveAtomicT, ProcessorsType>::read(_r, _var)
+      if (!guard_heap_allocation<T>(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
+      return guarded_parser_read<Parser<R, W, RemoveAtomicT, ProcessorsType>>(
+                 _r, _var)
           .transform([](auto&& _t) {
             if (!_t) {
               return std::shared_ptr<T>();
@@ -74,8 +78,11 @@ struct ParserSharedPtr {
       if (_r.is_empty(_var)) {
         return std::shared_ptr<T>();
       }
-      return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(_r,
-                                                                        _var)
+      if (!guard_heap_allocation<T>(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
+      return guarded_parser_read<
+                 Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>>(_r, _var)
           .transform([](T&& _t) { return std::make_shared<T>(std::move(_t)); });
     }
   }

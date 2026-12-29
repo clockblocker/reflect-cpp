@@ -14,6 +14,7 @@
 #include "../internal/max_depth.hpp"
 #include "../internal/nth_element_t.hpp"
 #include "../internal/ptr_cast.hpp"
+#include "Parser_base.hpp"
 #include "Parent.hpp"
 #include "TupleReader.hpp"
 #include "call_destructors_on_tuple_where_necessary.hpp"
@@ -58,7 +59,8 @@ struct TupleParser {
           return TupleType(std::move(rfl::get<_is>(_named_tuple))...);
         }(std::make_integer_sequence<int, NamedTupleType::size()>());
       };
-      return Parser<R, W, NamedTupleType, ProcessorsType>::read(_r, _var)
+      return guarded_parser_read<Parser<R, W, NamedTupleType, ProcessorsType>>(
+                 _r, _var)
           .transform(to_tuple);
 
     } else {

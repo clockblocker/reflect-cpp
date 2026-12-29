@@ -195,6 +195,9 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
           break;
         }
       }
+      if (reader_has_syntax_error(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
       if (!found) {
         return handle_missing_discriminator(_r, _var);
       }
@@ -262,7 +265,8 @@ struct ParserTaggedUnion<R, W, TaggedUnion<_discriminator, AlternativeTypes...>,
     using T = tagged_union_wrapper_no_ptr_t<decltype(
         wrap_if_necessary<AlternativeType>(std::declval<AlternativeType>()))>;
 
-    auto parsed = Parser<R, W, T, ProcessorsType>::read(_r, _var);
+    auto parsed =
+        guarded_parser_read<Parser<R, W, T, ProcessorsType>>(_r, _var);
     if (!parsed) {
       return error(embellish_error(std::move(parsed).error()));
     }

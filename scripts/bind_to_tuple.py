@@ -38,7 +38,12 @@ def _generate_bind_to_tuple_impl(maximum: int) -> str:
 template<class T, std::size_t _num_fields, class F>
 constexpr decltype(auto) apply_to_fields_impl(T& _t, F&& _f) {{
     if constexpr(_num_fields == 0) {{
-        return std::forward<F>(_f)();
+        if constexpr (std::is_same_v<std::remove_cvref_t<F>, BitfieldFreeTag>) {{
+            (void)_f;
+            return std::true_type{{}};
+        }} else {{
+            return std::forward<F>(_f)();
+        }}
     }} else if constexpr(_num_fields > {maximum}) {{
         static_assert(
             rfl::always_false_v<T>,

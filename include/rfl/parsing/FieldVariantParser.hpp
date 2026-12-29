@@ -68,6 +68,9 @@ struct FieldVariantParser {
     if (err) {
       return error(std::move(*err));
     }
+    if (reader_has_syntax_error(_r)) [[unlikely]] {
+      return error("Could not parse document.");
+    }
     if (!field_variant) {
       return error(
           "Could not parse: Expected the object to have "

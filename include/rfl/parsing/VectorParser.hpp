@@ -20,6 +20,7 @@
 #include "../internal/has_reflector.hpp"
 #include "../internal/is_basic_type.hpp"
 #include "../internal/max_depth.hpp"
+#include "EffectGuard.hpp"
 #include "MapParser.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
@@ -34,6 +35,10 @@ namespace parsing {
 namespace detail {
 template <class R, class W, class VecType, class ProcessorsType>
 struct CompactRecordArrayWriter {
+  static constexpr bool enabled = false;
+};
+template <class R, class W, class VecType, class ProcessorsType>
+struct CompactRecordArrayReader {
   static constexpr bool enabled = false;
 };
 }  // namespace detail
@@ -85,9 +90,75 @@ struct VectorParser {
         }
         return list;
       };
-      return Parser<R, W, std::vector<T>, ProcessorsType>::read(_r, _var)
+      return guarded_parser_read<Parser<R, W, std::vector<T>, ProcessorsType>>(
+                 _r, _var)
           .transform(to_forward_list);
     } else {
+      if constexpr (!is_standard_vector_container_v<VecType>) {
+        if (!guard_observable_effect(_r)) [[unlikely]] {
+          return error("Could not parse document.");
+        }
+      }
+      const auto try_fast = [&]() -> std::optional<Result<VecType>> {
+        if constexpr (detail::CompactRecordArrayReader<
+                          R, W, VecType, ProcessorsType>::enabled) {
+          VecType vec;
+          std::optional<Error> fast_err;
+          const FastReadStatus st =
+              detail::CompactRecordArrayReader<R, W, VecType, ProcessorsType>::
+                  read(_r, _var, vec, fast_err);
+          if (st == FastReadStatus::success) [[likely]] {
+            return Result<VecType>(std::move(vec));
+          }
+          if (st == FastReadStatus::mismatch) [[unlikely]] {
+            return Result<VecType>(error(std::move(*fast_err)));
+          }
+        }
+        if constexpr (requires(VecType& v, std::optional<Error>& e) {
+                        {
+                          _r.template try_read_vector_fast<VecType, W,
+                                                           ProcessorsType>(
+                              _var, v, e)
+                        } -> std::same_as<FastReadStatus>;
+                      }) {
+          VecType vec;
+          std::optional<Error> fast_err;
+          const FastReadStatus st =
+              _r.template try_read_vector_fast<VecType, W, ProcessorsType>(
+                  _var, vec, fast_err);
+          if (st == FastReadStatus::success) [[likely]] {
+            return Result<VecType>(std::move(vec));
+          }
+          if (st == FastReadStatus::mismatch) [[unlikely]] {
+            return Result<VecType>(error(std::move(*fast_err)));
+          }
+        }
+        return std::nullopt;
+      };
+      if constexpr (internal::max_depth_v<ProcessorsType> > 0) {
+        if constexpr (requires(VecType& v, std::optional<Error>& e) {
+                        {
+                          _r.template try_read_vector_fast<VecType, W,
+                                                           ProcessorsType>(
+                              _var, v, e)
+                        } -> std::same_as<FastReadStatus>;
+                      }) {
+          if (_var.is_array()) {
+            const internal::ParseDepthGuard<internal::max_depth_v<ProcessorsType>>
+                depth_guard;
+            if (depth_guard.exceeded()) {
+              return error(depth_guard.make_error());
+            }
+            if (auto fast_res = try_fast()) {
+              return std::move(*fast_res);
+            }
+          }
+        }
+      } else {
+        if (auto fast_res = try_fast()) {
+          return std::move(*fast_res);
+        }
+      }
       const auto parse = [&](const InputArrayType& _arr) -> Result<VecType> {
         if constexpr (internal::max_depth_v<ProcessorsType> > 0) {
           const internal::ParseDepthGuard<internal::max_depth_v<ProcessorsType>>
@@ -293,7 +364,7 @@ struct VectorParser {
             vals[j * 2U] = std::get<0>(data[i + j]);
             vals[j * 2U + 1U] = std::get<1>(data[i + j]);
           }
-          (void)_w.write_compact_f64_pairs(vals, cnt, i != 0U);
+          if (!_w.write_compact_f64_pairs(vals, cnt, i != 0U)) return false;
           i += cnt;
         }
         return true;

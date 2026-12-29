@@ -81,17 +81,21 @@ struct ParserSpan {
       };
 
       if constexpr (std::is_same_v<Elem, char>) {
-        return Parser<R, W, std::string, ProcessorsType>::read(_r, _var)
+        return guarded_parser_read<Parser<R, W, std::string, ProcessorsType>>(
+                   _r, _var)
             .and_then(make_span);
       } else if constexpr (std::is_same_v<Elem, std::byte>) {
-        return Parser<R, W, Bytestring, ProcessorsType>::read(_r, _var)
+        return guarded_parser_read<Parser<R, W, Bytestring, ProcessorsType>>(
+                   _r, _var)
             .and_then(make_span);
       } else if constexpr (Extent != std::dynamic_extent) {
-        return Parser<R, W, std::array<Elem, Extent>, ProcessorsType>::read(
+        return guarded_parser_read<
+                   Parser<R, W, std::array<Elem, Extent>, ProcessorsType>>(
                    _r, _var)
             .and_then(make_span);
       } else {
-        return Parser<R, W, std::vector<Elem>, ProcessorsType>::read(_r, _var)
+        return guarded_parser_read<
+                   Parser<R, W, std::vector<Elem>, ProcessorsType>>(_r, _var)
             .and_then(make_span);
       }
     }

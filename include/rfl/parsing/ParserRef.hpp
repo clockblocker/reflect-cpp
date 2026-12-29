@@ -46,7 +46,11 @@ struct ParserRef {
       static_assert(!internal::default_if_missing_v<ProcessorsType>,
                     "Atomic types cannot be mixed with rfl::DefaultIfMissing");
 
-      return Parser<R, W, RemoveAtomicT, ProcessorsType>::read(_r, _var)
+      if (!guard_heap_allocation<T>(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
+      return guarded_parser_read<Parser<R, W, RemoveAtomicT, ProcessorsType>>(
+                 _r, _var)
           .transform([](auto&& _t) {
             auto atomic_ref = Ref<T>::make();
             atomic::set_atomic(std::move(_t), &(*atomic_ref));
@@ -54,11 +58,14 @@ struct ParserRef {
           });
 
     } else {
+      if (!guard_heap_allocation<T>(_r)) [[unlikely]] {
+        return error("Could not parse document.");
+      }
       const auto to_ref = [&](auto&& _t) {
         return Ref<T>::make(std::move(_t));
       };
-      return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(_r,
-                                                                        _var)
+      return guarded_parser_read<
+                 Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>>(_r, _var)
           .transform(to_ref);
     }
   }

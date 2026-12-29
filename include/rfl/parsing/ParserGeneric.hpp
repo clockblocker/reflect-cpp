@@ -297,7 +297,11 @@ struct ParserGeneric {
       typename R::InputArrayType cursor(_var);
       auto& arr = _out.template emplace<Generic::Array>();
       if constexpr (requires { cursor.size(); }) {
-        if (!reserve_container(arr, cursor, _err)) [[unlikely]] {
+        bool do_reserve = true;
+        if constexpr (requires { cursor.has_exact_size(); }) {
+          do_reserve = cursor.has_exact_size();
+        }
+        if (do_reserve && !reserve_container(arr, cursor, _err)) [[unlikely]] {
           return false;
         }
       }
@@ -311,6 +315,10 @@ struct ParserGeneric {
           return false;
         }
         ++idx;
+      }
+      if (reader_has_syntax_error(_r)) [[unlikely]] {
+        _err.emplace("Could not parse document.");
+        return false;
       }
       return true;
     };
@@ -334,7 +342,11 @@ struct ParserGeneric {
       typename R::InputObjectType cursor(_var);
       auto& obj = _out.template emplace<Generic::Object>();
       if constexpr (requires { cursor.size(); }) {
-        if (!reserve_container(obj, cursor, _err)) [[unlikely]] {
+        bool do_reserve = true;
+        if constexpr (requires { cursor.has_exact_size(); }) {
+          do_reserve = cursor.has_exact_size();
+        }
+        if (do_reserve && !reserve_container(obj, cursor, _err)) [[unlikely]] {
           return false;
         }
       }
@@ -379,6 +391,10 @@ struct ParserGeneric {
           }
         }
       }
+      if (reader_has_syntax_error(_r)) [[unlikely]] {
+        _err.emplace("Could not parse document.");
+        return false;
+      }
       if constexpr (internal::fail_fast_v<ProcessorsType>) {
         if (auto err = std::move(errors).error()) [[unlikely]] {
           _err.emplace(std::move(*err));
@@ -411,6 +427,10 @@ struct ParserGeneric {
     const std::uint8_t mask = static_cast<std::uint8_t>(_r.token_kind_mask(_var));
     switch (mask) {
       case 1U << 0: {  // Null
+        if (!_r.is_empty(_var)) [[unlikely]] {
+          _err.emplace("Could not parse null value.");
+          return false;
+        }
         if (_out.index() != 6U) {
           _out.template emplace<std::nullopt_t>(std::nullopt);
         }

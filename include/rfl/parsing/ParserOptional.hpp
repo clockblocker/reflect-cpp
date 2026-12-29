@@ -54,8 +54,8 @@ struct ParserOptional {
       const auto to_opt = [](auto&& _t) {
         return std::make_optional<T>(std::forward<decltype(_t)>(_t));
       };
-      return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(_r,
-                                                                        _var)
+      return guarded_parser_read<
+                 Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>>(_r, _var)
           .transform(to_opt);
     }
   }

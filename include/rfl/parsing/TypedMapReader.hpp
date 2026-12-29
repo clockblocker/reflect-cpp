@@ -32,10 +32,15 @@ struct TypedMapReader {
     ReadScope<ProcessorsType> scope(*reader);
     auto key = [&]() -> Result<Key> {
       if constexpr (StringMapKey<Key, ProcessorsType>::enabled) {
-        return Parser<R, W, std::string, ProcessorsType>::read(*reader, _key)
+        if (!guard_observable_effect(*reader)) [[unlikely]] {
+          return error("Could not parse document.");
+        }
+        return guarded_parser_read<Parser<R, W, std::string, ProcessorsType>>(
+                   *reader, _key)
             .and_then(StringMapKey<Key, ProcessorsType>::read);
       } else {
-        return Parser<R, W, Key, ProcessorsType>::read(*reader, _key);
+        return guarded_parser_read<Parser<R, W, Key, ProcessorsType>>(*reader,
+                                                                      _key);
       }
     }();
     if (!key) {
@@ -48,7 +53,9 @@ struct TypedMapReader {
         return Error(
             "Cannot skip a duplicate map value in a sequential archive.");
     }
-    auto value = Parser<R, W, Value, ProcessorsType>::read(*reader, _value);
+    auto value =
+        guarded_parser_read<Parser<R, W, Value, ProcessorsType>>(*reader,
+                                                                 _value);
     if (!value) {
       return Error("Failed to parse map value: " + value.error().what());
     }

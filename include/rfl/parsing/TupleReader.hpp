@@ -11,9 +11,9 @@
 
 #include "../Result.hpp"
 #include "../Tuple.hpp"
-#include "../internal/always_inline.hpp"
 #include "../internal/is_array.hpp"
 #include "AreReaderAndWriter.hpp"
+#include "EffectGuard.hpp"
 #include "Parser_base.hpp"
 #include "cold_errors.hpp"
 #include "is_required.hpp"
@@ -30,7 +30,7 @@ class TupleReader {
 
   struct ElementOps {
     std::optional<Error> (*read)(const R&, const InputVarType&, TupleType*);
-    std::optional<Error> (*init_default)(TupleType*) noexcept;
+    std::optional<Error> (*init_default)(const R&, TupleType*) noexcept;
     bool required;
   };
 
@@ -59,7 +59,7 @@ class TupleReader {
         if (op.required) {
           return make_tuple_missing_required_error(num_set_);
         }
-        if (auto err = op.init_default(tuple_)) {
+        if (auto err = op.init_default(*r_, tuple_)) {
           return err;
         }
         ++num_set_;
@@ -111,7 +111,8 @@ class TupleReader {
                                            TupleType* _tuple) {
     using CurrentType =
         std::remove_cvref_t<rfl::tuple_element_t<_i, TupleType>>;
-    auto res = Parser<R, W, CurrentType, ProcessorsType>::read(_r, _var);
+    auto res = guarded_parser_read<Parser<R, W, CurrentType, ProcessorsType>>(
+        _r, _var);
     if (res) {
       move_to(&(rfl::get<_i>(*_tuple)), &(*res));
       return std::nullopt;
@@ -121,24 +122,32 @@ class TupleReader {
 
   template <size_t _i>
   static std::optional<Error> init_default_element(
-      TupleType* _tuple) noexcept {
+      const R& _r, TupleType* _tuple) noexcept {
     using CurrentType =
         std::remove_cvref_t<rfl::tuple_element_t<_i, TupleType>>;
     if constexpr (_all_required ||
                   is_required<CurrentType, _ignore_empty_containers>()) {
       return make_tuple_missing_required_error(_i);
-    } else if constexpr (std::is_nothrow_default_constructible_v<CurrentType>) {
-      ::new (const_cast<CurrentType*>(&(rfl::get<_i>(*_tuple)))) CurrentType();
-      return std::nullopt;
     } else {
-      try {
+      if constexpr (!is_provably_pure_default_init_v<CurrentType>) {
+        if (!guard_observable_effect(_r)) [[unlikely]] {
+          return Error("Could not parse document.");
+        }
+      }
+      if constexpr (std::is_nothrow_default_constructible_v<CurrentType>) {
         ::new (const_cast<CurrentType*>(&(rfl::get<_i>(*_tuple))))
             CurrentType();
         return std::nullopt;
-      } catch (const std::exception& e) {
-        return make_tuple_default_ctor_error(_i, e.what());
-      } catch (...) {
-        return make_tuple_default_ctor_error(_i, "unknown exception.");
+      } else {
+        try {
+          ::new (const_cast<CurrentType*>(&(rfl::get<_i>(*_tuple))))
+              CurrentType();
+          return std::nullopt;
+        } catch (const std::exception& e) {
+          return make_tuple_default_ctor_error(_i, e.what());
+        } catch (...) {
+          return make_tuple_default_ctor_error(_i, "unknown exception.");
+        }
       }
     }
   }

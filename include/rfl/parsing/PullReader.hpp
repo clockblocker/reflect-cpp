@@ -53,13 +53,27 @@ inline constexpr bool has_tagged_token_v = requires(const V& v) {
 };
 
 template <class V>
-RFL_ALWAYS_INLINE bool token_is_scanned(const V& v) noexcept {
-  if constexpr (requires { v.scanned; }) {
+RFL_ALWAYS_INLINE bool token_is_bounded_scanned(const V& v) noexcept {
+  if constexpr (requires { v.is_bounded_scanned(); }) {
+    return static_cast<bool>(v.is_bounded_scanned());
+  } else if constexpr (requires { v.scanned; }) {
     return static_cast<bool>(v.scanned);
   } else {
     return true;
   }
 }
+
+template <class S>
+struct SessionPtrHelper {
+  struct Empty {};
+  using type = Empty;
+};
+
+template <class S>
+  requires requires { typename S::Session; }
+struct SessionPtrHelper<S> {
+  using type = typename S::Session*;
+};
 
 RFL_COLD inline Error make_pull_error(const char* msg) { return Error(msg); }
 
@@ -159,9 +173,52 @@ struct PullReader {
     }
   }();
   ReadOwnership* ownership = nullptr;
+  [[no_unique_address]] typename pull_detail::SessionPtrHelper<Source>::type
+      session{};
   using InputVarType = typename Source::Value;
   using InputArrayType = typename Source::Array;
   using InputObjectType = typename Source::Object;
+
+  RFL_ALWAYS_INLINE bool ensure_syntax_validated() const noexcept
+    requires requires { typename Source::Session; }
+  {
+    return session == nullptr || session->ensure_syntax_validated();
+  }
+
+  RFL_ALWAYS_INLINE bool has_syntax_error() const noexcept
+    requires requires { typename Source::Session; }
+  {
+    return session != nullptr && session->syntax_error;
+  }
+
+  RFL_ALWAYS_INLINE bool is_syntax_validated() const noexcept
+    requires requires { typename Source::Session; }
+  {
+    return session == nullptr || session->syntax_validated;
+  }
+
+  RFL_ALWAYS_INLINE void invalidate_prefix_proof() const noexcept
+    requires requires(typename Source::Session* s) {
+      s->invalidate_prefix_proof();
+    }
+  {
+    if (session != nullptr) session->invalidate_prefix_proof();
+  }
+
+  template <class VecType, class W, class ProcessorsType>
+    requires requires(const PullReader& self, const InputVarType& v,
+                      VecType& out, std::optional<Error>& err) {
+      {
+        Source::template try_read_vector_fast<VecType, W, ProcessorsType>(
+            self, v, out, err)
+      } -> std::same_as<FastReadStatus>;
+    }
+  RFL_ALWAYS_INLINE FastReadStatus try_read_vector_fast(
+      const InputVarType& value, VecType& out,
+      std::optional<Error>& err_out) const {
+    return Source::template try_read_vector_fast<VecType, W, ProcessorsType>(
+        *this, value, out, err_out);
+  }
   template <class T>
   static constexpr bool has_custom_constructor = false;
   template <class T>
@@ -170,17 +227,22 @@ struct PullReader {
   }
 
   std::uint8_t token_kind_mask(const InputVarType& v) const
-      noexcept(pull_detail::has_tagged_token_v<InputVarType> ||
-               requires(const InputVarType& x) {
+      noexcept(requires(const InputVarType& x) {
                  { static_cast<std::uint8_t>(x.token_kind_mask()) } noexcept;
-               })
+               } ||
+               (!requires(const InputVarType& x) { x.token_kind_mask(); } &&
+                pull_detail::has_tagged_token_v<InputVarType>))
     requires(pull_detail::has_tagged_token_v<InputVarType> ||
              requires(const InputVarType& x) {
                { x.token_kind_mask() } -> std::convertible_to<std::uint8_t>;
              })
   {
-    if constexpr (pull_detail::has_tagged_token_v<InputVarType>) {
-      if (!pull_detail::token_is_scanned(v)) return 0x7FU;
+    if constexpr (requires(const InputVarType& x) {
+                    { x.token_kind_mask() } -> std::convertible_to<std::uint8_t>;
+                  }) {
+      return static_cast<std::uint8_t>(v.token_kind_mask());
+    } else {
+      if (!pull_detail::token_is_bounded_scanned(v)) return 0x7FU;
       using K = decltype(v.kind);
       switch (v.kind) {
         case K::Null:
@@ -203,8 +265,6 @@ struct PullReader {
         default:
           return 0x7FU;
       }
-    } else {
-      return static_cast<std::uint8_t>(v.token_kind_mask());
     }
   }
 
@@ -227,12 +287,59 @@ struct PullReader {
   template <class A>
   std::optional<Error> read_array_cursor(const A& items,
                                          InputArrayType& cursor) const {
-    if constexpr (requires { items.reserve(cursor.size()); }) {
+    if constexpr (requires {
+                    cursor.has_exact_size();
+                    items.reserve(cursor.size());
+                  }) {
+      if (cursor.has_exact_size()) {
+        if (auto err = items.reserve(cursor.size())) [[unlikely]] return err;
+      } else if constexpr (requires {
+                             { A::prefers_exact_stream_reserve }
+                                 -> std::convertible_to<bool>;
+                             cursor.try_count_stream_elements();
+                           }) {
+        if constexpr (A::prefers_exact_stream_reserve) {
+          if (const auto exact_n = cursor.try_count_stream_elements()) {
+            if (auto err = items.reserve(*exact_n)) [[unlikely]] return err;
+          }
+        } else if constexpr (requires {
+                               cursor.stream_remaining_bytes();
+                               cursor.stream_depth();
+                               items.reserve_stream_hint(
+                                   cursor.stream_remaining_bytes(),
+                                   cursor.stream_depth());
+                             }) {
+          if (auto err = items.reserve_stream_hint(
+                  cursor.stream_remaining_bytes(), cursor.stream_depth()))
+              [[unlikely]] {
+            return err;
+          }
+        }
+      } else if constexpr (requires {
+                             cursor.stream_remaining_bytes();
+                             cursor.stream_depth();
+                             items.reserve_stream_hint(
+                                 cursor.stream_remaining_bytes(),
+                                 cursor.stream_depth());
+                           }) {
+        if (auto err = items.reserve_stream_hint(
+                cursor.stream_remaining_bytes(), cursor.stream_depth()))
+            [[unlikely]] {
+          return err;
+        }
+      }
+    } else if constexpr (requires { items.reserve(cursor.size()); }) {
       if (auto err = items.reserve(cursor.size())) [[unlikely]] return err;
     }
     InputVarType item;
     while (cursor.next(item)) {
       if (auto err = items.read(item)) [[unlikely]] return err;
+      if (reader_has_syntax_error(*this)) [[unlikely]] {
+        return pull_detail::make_pull_error("Could not parse document.");
+      }
+    }
+    if (reader_has_syntax_error(*this)) [[unlikely]] {
+      return pull_detail::make_pull_error("Could not parse document.");
     }
     return {};
   }
@@ -267,9 +374,13 @@ struct PullReader {
     std::string_view key;
     while (cursor.next(key, item)) {
       fields.read(key, item);
+      if (reader_has_syntax_error(*this)) [[unlikely]] break;
       if constexpr (requires { fields.stopped(); }) {
         if (fields.stopped()) [[unlikely]] break;
       }
+    }
+    if (reader_has_syntax_error(*this)) [[unlikely]] {
+      return pull_detail::make_pull_error("Could not parse document.");
     }
     return {};
   }
@@ -277,7 +388,14 @@ struct PullReader {
   template <class O>
   inline std::optional<Error> read_object_cursor(
       const O& fields, InputObjectType& cursor) const {
-    if constexpr (requires { fields.reserve(cursor.size()); }) {
+    if constexpr (requires {
+                    cursor.has_exact_size();
+                    fields.reserve(cursor.size());
+                  }) {
+      if (cursor.has_exact_size()) {
+        if (auto err = fields.reserve(cursor.size())) [[unlikely]] return err;
+      }
+    } else if constexpr (requires { fields.reserve(cursor.size()); }) {
       if (auto err = fields.reserve(cursor.size())) [[unlikely]] return err;
     }
     constexpr bool check_dups = []() constexpr {
@@ -315,9 +433,13 @@ struct PullReader {
           continue;
         }
         fields.read(key, item);
+        if (reader_has_syntax_error(*this)) [[unlikely]] break;
         if constexpr (requires { fields.stopped(); }) {
           if (fields.stopped()) [[unlikely]] break;
         }
+      }
+      if (reader_has_syntax_error(*this)) [[unlikely]] {
+        return pull_detail::make_pull_error("Could not parse document.");
       }
       if (!dup_errors.empty()) {
         return to_single_error(std::move(dup_errors));
@@ -330,6 +452,9 @@ struct PullReader {
                     }) {
         if (cursor.can_stream_fast()) [[likely]] {
           fields.read_object_direct(cursor);
+          if (reader_has_syntax_error(*this)) [[unlikely]] {
+            return pull_detail::make_pull_error("Could not parse document.");
+          }
           return {};
         }
         return read_object_cursor_fallback(fields, cursor);
@@ -338,9 +463,13 @@ struct PullReader {
         std::string_view key;
         while (cursor.next(key, item)) {
           fields.read(key, item);
+          if (reader_has_syntax_error(*this)) [[unlikely]] break;
           if constexpr (requires { fields.stopped(); }) {
             if (fields.stopped()) [[unlikely]] break;
           }
+        }
+        if (reader_has_syntax_error(*this)) [[unlikely]] {
+          return pull_detail::make_pull_error("Could not parse document.");
         }
         return {};
       }
@@ -370,11 +499,63 @@ struct PullReader {
     return read_object_cursor(fields, cursor);
   }
 
+  template <class O>
+  RFL_ALWAYS_INLINE bool read_object_value_into(
+      const O& fields, const InputVarType& value,
+      std::optional<Error>& err_out) const {
+    if (!value.is_object()) [[unlikely]] {
+      return pull_detail::set_pull_error(err_out, "Could not cast to object!");
+    }
+    InputObjectType cursor(value);
+    constexpr bool check_dups = []() constexpr {
+      if constexpr (requires { O::no_duplicate_keys; }) {
+        return static_cast<bool>(O::no_duplicate_keys);
+      } else {
+        return false;
+      }
+    }();
+    constexpr bool reader_handles_dups = []() constexpr {
+      if constexpr (requires { O::handles_duplicate_keys; }) {
+        return static_cast<bool>(O::handles_duplicate_keys);
+      } else {
+        return false;
+      }
+    }();
+    if constexpr ((!check_dups || reader_handles_dups) &&
+                  requires(InputObjectType& c, const O& f) {
+                    { c.can_stream_fast() } -> std::convertible_to<bool>;
+                    f.read_object_direct(c);
+                  } && !requires(const O& f) { f.reserve(std::size_t{0}); }) {
+      if (cursor.can_stream_fast()) [[likely]] {
+        fields.read_object_direct(cursor);
+        if (reader_has_syntax_error(*this)) [[unlikely]] {
+          return pull_detail::set_pull_error(err_out,
+                                             "Could not parse document.");
+        }
+        return true;
+      }
+      if (auto err = read_object_cursor_fallback(fields, cursor)) [[unlikely]] {
+        err_out.emplace(std::move(*err));
+        return false;
+      }
+      return true;
+    } else {
+      if (auto err = read_object_cursor(fields, cursor)) [[unlikely]] {
+        err_out.emplace(std::move(*err));
+        return false;
+      }
+      return true;
+    }
+  }
+
   Result<InputVarType> get_field_from_array(size_t index,
                                             InputArrayType cursor) const {
     InputVarType item;
     for (size_t i = 0; cursor.next(item); ++i)
       if (i == index) return item;
+    if (reader_has_syntax_error(*this)) [[unlikely]] {
+      return error("Could not parse document.");
+    }
     return error("Index " + std::to_string(index) + " out of bounds.");
   }
   Result<InputVarType> get_field_from_object(const std::string_view name,
@@ -383,6 +564,9 @@ struct PullReader {
     std::string_view key;
     while (cursor.next(key, item))
       if (key == name) return item;
+    if (reader_has_syntax_error(*this)) [[unlikely]] {
+      return error("Could not parse document.");
+    }
     return error("Object contains no field named '" + std::string(name) + "'.");
   }
 
@@ -472,6 +656,17 @@ struct PullReader {
   template <class T>
   RFL_ALWAYS_INLINE bool read_basic_into(const InputVarType& value, T& out,
                                          std::optional<Error>& err_out) const {
+    if constexpr (requires(const InputVarType& v, T& o,
+                           std::optional<Error>& e) {
+                    { v.is_streaming() } -> std::convertible_to<bool>;
+                    {
+                      v.template read_streaming_basic<T>(o, e)
+                    } -> std::convertible_to<bool>;
+                  }) {
+      if (value.is_streaming()) [[likely]] {
+        return value.template read_streaming_basic<T>(out, err_out);
+      }
+    }
     if constexpr (!pull_detail::has_tagged_token_v<InputVarType>) {
       return read_basic_into_generic(value, out, err_out);
     } else if constexpr (std::is_same_v<T, std::string>) {
@@ -482,7 +677,7 @@ struct PullReader {
       }
       return read_basic_into_slow(value, out, err_out);
     } else if constexpr (std::is_same_v<T, bool>) {
-      if (pull_detail::token_is_scanned(value)) [[likely]] {
+      if (pull_detail::token_is_bounded_scanned(value)) [[likely]] {
         if (value.kind == decltype(value.kind)::BoolTrue) {
           out = true;
           return true;
@@ -501,7 +696,7 @@ struct PullReader {
           }
         }
       }
-      if (pull_detail::token_is_scanned(value) &&
+      if (pull_detail::token_is_bounded_scanned(value) &&
           (value.kind == decltype(value.kind)::IntPos ||
            value.kind == decltype(value.kind)::IntNeg)) {
         const bool neg = (value.kind == decltype(value.kind)::IntNeg);
@@ -548,7 +743,7 @@ struct PullReader {
     } else {
       static_assert(std::is_integral_v<T>);
       if constexpr (sizeof(T) <= sizeof(std::uint64_t)) {
-        if (pull_detail::token_is_scanned(value) &&
+        if (pull_detail::token_is_bounded_scanned(value) &&
             (value.kind == decltype(value.kind)::IntPos ||
              value.kind == decltype(value.kind)::IntNeg)) [[likely]] {
           const bool neg = (value.kind == decltype(value.kind)::IntNeg);
@@ -637,7 +832,7 @@ struct PullReader {
                   }) {
       return value.try_clean_string_view(out);
     } else if constexpr (pull_detail::has_tagged_token_v<InputVarType>) {
-      if (pull_detail::token_is_scanned(value) &&
+      if (pull_detail::token_is_bounded_scanned(value) &&
           value.kind == decltype(value.kind)::CleanStr &&
           value.bytes.size() >= 2U) [[likely]] {
         out = std::string_view(value.bytes.data() + 1U,
