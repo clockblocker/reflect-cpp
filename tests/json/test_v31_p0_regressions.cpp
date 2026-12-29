@@ -3157,7 +3157,10 @@ TEST(v31_p0_regressions, v34_review_b1_p0_1_p1_and_a1_avx2shift_utf8) {
     EXPECT_EQ(pkt->payload.i, 99);
   }
 
-  // B1-P1-2(a): Wrong-kind JSON input (scalar/array) must NOT run NSDMI.
+  // B1-P1-2(a): Wrong-kind JSON input AND fully supplied plain objects
+  // (ordered & out-of-order) must NOT run field NSDMI (Queue 157bc519
+  // contract); explicit rfl::DefaultIfMissing omission runs NSDMI once;
+  // malformed tail triggers zero effects.
   {
     g_nsdmi_runs = 0;
     auto bad_int = rfl::json::read<CountingNsdmiLive>("123");
@@ -3178,7 +3181,46 @@ TEST(v31_p0_regressions, v34_review_b1_p0_1_p1_and_a1_avx2shift_utf8) {
     ASSERT_TRUE(ok_obj) << ok_obj.error().what();
     EXPECT_EQ(ok_obj->x, 10);
     EXPECT_EQ(ok_obj->y, 20);
+    EXPECT_EQ(g_nsdmi_runs, 0);
+
+    g_nsdmi_runs = 0;
+    auto ok_obj_reordered =
+        rfl::json::read<CountingNsdmiLive>(R"({"y":20,"x":10})");
+    ASSERT_TRUE(ok_obj_reordered) << ok_obj_reordered.error().what();
+    EXPECT_EQ(ok_obj_reordered->x, 10);
+    EXPECT_EQ(ok_obj_reordered->y, 20);
+    EXPECT_EQ(g_nsdmi_runs, 0);
+
+    g_nsdmi_runs = 0;
+    auto ok_obj_cmt = rfl::json::read<CountingNsdmiLive>(
+        R"(/*c*/{"x":10,/*c*/"y":20})", rfl::json::allow_comments);
+    ASSERT_TRUE(ok_obj_cmt) << ok_obj_cmt.error().what();
+    EXPECT_EQ(ok_obj_cmt->x, 10);
+    EXPECT_EQ(ok_obj_cmt->y, 20);
+    EXPECT_EQ(g_nsdmi_runs, 0);
+
+    g_nsdmi_runs = 0;
+    auto ok_omitted = rfl::json::read<CountingNsdmiLive, rfl::DefaultIfMissing>(
+        R"({"y":20})");
+    ASSERT_TRUE(ok_omitted) << ok_omitted.error().what();
+    EXPECT_EQ(ok_omitted->x, 1);
+    EXPECT_EQ(ok_omitted->y, 20);
     EXPECT_EQ(g_nsdmi_runs, 1);
+
+    g_nsdmi_runs = 0;
+    auto ok_omitted_cmt =
+        rfl::json::read<CountingNsdmiLive, rfl::DefaultIfMissing>(
+            R"(/*c*/{"y":20})", rfl::json::allow_comments);
+    ASSERT_TRUE(ok_omitted_cmt) << ok_omitted_cmt.error().what();
+    EXPECT_EQ(ok_omitted_cmt->x, 1);
+    EXPECT_EQ(ok_omitted_cmt->y, 20);
+    EXPECT_EQ(g_nsdmi_runs, 1);
+
+    g_nsdmi_runs = 0;
+    auto bad_tail = rfl::json::read<CountingNsdmiLive, rfl::DefaultIfMissing>(
+        R"({"y":20} GARBAGE)");
+    EXPECT_FALSE(bad_tail);
+    EXPECT_EQ(g_nsdmi_runs, 0);
   }
 
   // B1-P1-2(b): Nested wire::skip_input constructs inner struct exactly once
@@ -3211,7 +3253,70 @@ TEST(v31_p0_regressions, v34_review_b1_p0_1_p1_and_a1_avx2shift_utf8) {
     auto bad_raw_opt = rfl::json::read<RawWithChild142>(
         R"({"tag":1,"child":{"x":3,"y":4},"opt_child":[1,2]})");
     EXPECT_FALSE(bad_raw_opt);
-    EXPECT_EQ(g_nsdmi_runs, 1);
+    EXPECT_EQ(g_nsdmi_runs, 0);
+
+    g_nsdmi_runs = 0;
+    auto bad_raw_opt_cmt = rfl::json::read<RawWithChild142>(
+        R"(/*c*/{"tag":1,"child":{"x":3,"y":4},"opt_child":[1,2]})",
+        rfl::json::allow_comments);
+    EXPECT_FALSE(bad_raw_opt_cmt);
+    EXPECT_EQ(g_nsdmi_runs, 0);
+
+    // Queue 157bc519 parent-first DefaultIfMissing contract on nested
+    // RawWithChild142 across ALL 4 (child.x supplied/omitted x opt_child
+    // null/omitted) cells on BOTH default and allow_comments, plus malformed
+    // tail == 0.
+    for (const bool with_cmt : {false, true}) {
+      const auto flags =
+          with_cmt ? rfl::json::allow_comments : rfl::json::read_default;
+      const std::string cmt = with_cmt ? "/*c*/" : "";
+
+      g_nsdmi_runs = 0;
+      auto s_null = rfl::json::read<RawWithChild142, rfl::DefaultIfMissing>(
+          cmt + R"({"tag":1,"child":{"x":3,"y":4},"opt_child":null})", flags);
+      ASSERT_TRUE(s_null) << s_null.error().what();
+      EXPECT_EQ(s_null->tag, 1);
+      EXPECT_EQ(s_null->child.x, 3);
+      EXPECT_EQ(s_null->child.y, 4);
+      EXPECT_FALSE(s_null->opt_child.has_value());
+      EXPECT_EQ(g_nsdmi_runs, 2);
+
+      g_nsdmi_runs = 0;
+      auto s_omit = rfl::json::read<RawWithChild142, rfl::DefaultIfMissing>(
+          cmt + R"({"tag":1,"child":{"x":3,"y":4}})", flags);
+      ASSERT_TRUE(s_omit) << s_omit.error().what();
+      EXPECT_EQ(s_omit->tag, 1);
+      EXPECT_EQ(s_omit->child.x, 3);
+      EXPECT_EQ(s_omit->child.y, 4);
+      EXPECT_FALSE(s_omit->opt_child.has_value());
+      EXPECT_EQ(g_nsdmi_runs, 2);
+
+      g_nsdmi_runs = 0;
+      auto o_null = rfl::json::read<RawWithChild142, rfl::DefaultIfMissing>(
+          cmt + R"({"tag":1,"child":{"y":4},"opt_child":null})", flags);
+      ASSERT_TRUE(o_null) << o_null.error().what();
+      EXPECT_EQ(o_null->tag, 1);
+      EXPECT_EQ(o_null->child.x, 2);
+      EXPECT_EQ(o_null->child.y, 4);
+      EXPECT_FALSE(o_null->opt_child.has_value());
+      EXPECT_EQ(g_nsdmi_runs, 2);
+
+      g_nsdmi_runs = 0;
+      auto o_omit = rfl::json::read<RawWithChild142, rfl::DefaultIfMissing>(
+          cmt + R"({"tag":1,"child":{"y":4}})", flags);
+      ASSERT_TRUE(o_omit) << o_omit.error().what();
+      EXPECT_EQ(o_omit->tag, 1);
+      EXPECT_EQ(o_omit->child.x, 2);
+      EXPECT_EQ(o_omit->child.y, 4);
+      EXPECT_FALSE(o_omit->opt_child.has_value());
+      EXPECT_EQ(g_nsdmi_runs, 2);
+
+      g_nsdmi_runs = 0;
+      auto bad_tail = rfl::json::read<RawWithChild142, rfl::DefaultIfMissing>(
+          cmt + R"({"tag":1,"child":{"y":4}} GARBAGE)", flags);
+      EXPECT_FALSE(bad_tail);
+      EXPECT_EQ(g_nsdmi_runs, 0);
+    }
 
     // Single-pass non-PullReader counting reader (object + positional array).
     CountingSinglePassReader r_obj;

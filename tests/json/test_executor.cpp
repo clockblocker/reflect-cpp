@@ -149,14 +149,36 @@ struct Lazy {
   int b = a + 1;
 };
 TEST(executor, lazy_default_record) {
+  // Queue 157bc519 parent-first DefaultIfMissing contract (MC Option 1):
+  // plain read without DefaultIfMissing runs zero initializers; explicit
+  // DefaultIfMissing seeds Lazy{} eagerly (even on complete input), while
+  // malformed tails still trigger zero effects.
+  Lazy::calls = 0;
+  auto plain = json::read<Lazy>(R"({"a":8,"b":1})");
+  ASSERT_TRUE(plain);
+  EXPECT_EQ(plain->a, 8);
+  EXPECT_EQ(plain->b, 1);
+  EXPECT_EQ(Lazy::calls, 0);
+
   Lazy::calls = 0;
   auto x = json::read<Lazy, rfl::DefaultIfMissing>(R"({"a":8,"b":1})");
   ASSERT_TRUE(x);
-  EXPECT_EQ(Lazy::calls, 0);
+  EXPECT_EQ(x->a, 8);
+  EXPECT_EQ(x->b, 1);
+  EXPECT_EQ(Lazy::calls, 1);
+
+  Lazy::calls = 0;
   auto y = json::read<Lazy, rfl::DefaultIfMissing>(R"({"a":8})");
   ASSERT_TRUE(y);
+  EXPECT_EQ(y->a, 8);
   EXPECT_EQ(y->b, 3);
   EXPECT_EQ(Lazy::calls, 1);
+
+  Lazy::calls = 0;
+  auto bad_tail =
+      json::read<Lazy, rfl::DefaultIfMissing>(R"({"a":8,"b":1} GARBAGE)");
+  EXPECT_FALSE(bad_tail);
+  EXPECT_EQ(Lazy::calls, 0);
 }
 TEST(executor, integer_ranges_and_key_before_value) {
   EXPECT_EQ(json::read<std::int64_t>("-9223372036854775808").value(),
