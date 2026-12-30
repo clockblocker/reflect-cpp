@@ -12,7 +12,12 @@ schema::Type::Object tuple_to_object(const schema::Type::Tuple& _tup) {
   auto obj = schema::Type::Object{};
   obj.types_.reserve(_tup.types_.size());
   for (size_t i = 0; i < _tup.types_.size(); ++i) {
-    obj.types_.insert(to_field_name(i), schema::Type(_tup.types_[i]));
+    if (i < 1000) {
+      obj.types_.insert(std::make_pair(to_field_name(i), _tup.types_[i]));
+    } else {
+      // to_field_name wraps modulo 1000; preserve replacement past that bound.
+      obj.types_[to_field_name(i)] = _tup.types_[i];
+    }
   }
   return obj;
 }

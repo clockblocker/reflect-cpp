@@ -2,6 +2,7 @@
 #define RFL_PARSING_NAMEDTUPLEPARSER_HPP_
 
 #include <array>
+#include <cstddef>
 #include <exception>
 #include <map>
 #include <sstream>
@@ -19,6 +20,7 @@
 #include "../internal/is_default_val_v.hpp"
 #include "../internal/is_extra_fields.hpp"
 #include "../internal/is_skip.hpp"
+#include "../internal/no_duplicate_field_names.hpp"
 #include "../internal/no_extra_fields_v.hpp"
 #include "../internal/nth_element_t.hpp"
 #include "../internal/ptr_cast.hpp"
@@ -242,10 +244,7 @@ struct NamedTupleParser {
     SchemaType schema;
     constexpr std::size_t num_schema_fields =
         (static_cast<std::size_t>(
-             !internal::is_skip_v<
-                 std::remove_cvref_t<typename FieldTypes::Type>> &&
-             !internal::is_extra_fields_v<
-                 std::remove_cvref_t<typename FieldTypes::Type>>) +
+             is_schema_field_v<typename FieldTypes::Type>) +
          ... + std::size_t{0});
     if constexpr (num_schema_fields > 0) {
       schema.types_.reserve(num_schema_fields);
@@ -256,6 +255,10 @@ struct NamedTupleParser {
   }
 
  private:
+  template <class FieldValueType>
+  static constexpr bool is_schema_field_v =
+      !internal::is_skip_v<std::remove_cvref_t<FieldValueType>> &&
+      !internal::is_extra_fields_v<std::remove_cvref_t<FieldValueType>>;
   template <int _i>
   static void add_field_to_object(const W& _w,
                                   const NamedTuple<FieldTypes...>& _tup,
@@ -300,7 +303,7 @@ struct NamedTupleParser {
       View* _view) noexcept {
     using F = internal::nth_element_t<_i, FieldTypes...>;
     using U = std::remove_cvref_t<typename F::Type>;
-    if constexpr (!internal::is_skip_v<U> && !internal::is_extra_fields_v<U>) {
+    if constexpr (is_schema_field_v<U>) {
       // Add default value here
       auto s = Parser<R, W, U, ProcessorsType>::to_schema(_definitions);
       if constexpr (!std::is_same_v<View, void> && internal::CanEmitDefault<U>) {
@@ -314,8 +317,11 @@ struct NamedTupleParser {
       }
       if constexpr (_no_field_names) {
         _schema->types_.emplace_back(std::move(s));
-      } else {
+      } else if constexpr (internal::no_duplicate_field_names<
+                               rfl::Tuple<FieldTypes...>>()) {
         _schema->types_.insert(std::string(F::name()), std::move(s));
+      } else {
+        _schema->types_[std::string(F::name())] = std::move(s);
       }
     }
   }

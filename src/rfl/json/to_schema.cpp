@@ -295,7 +295,7 @@ schema::Type type_to_json_schema_type(const parsing::schema::Type& _type,
         required.reserve(_t.types_.size());
       }
       for (const auto& [k, v] : _t.types_) {
-        properties.insert(k, type_to_json_schema_type(v, _no_required));
+        properties[k] = type_to_json_schema_type(v, _no_required);
         if (!is_optional(v) && !_no_required) {
           required.push_back(k);
         }
