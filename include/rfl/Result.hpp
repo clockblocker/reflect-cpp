@@ -23,8 +23,8 @@ struct Nothing {};
 template <class E>
 using Unexpected = std::unexpected<E>;
 
-template <class T>
-using Result = std::expected<T, rfl::Error>;
+template <class T, class E = Error>
+using Result = std::expected<T, E>;
 
 /// This implementation is for cases where std::expected is not defined
 #else  // REFLECTCPP_USE_STD_EXPECTED
@@ -32,8 +32,8 @@ using Result = std::expected<T, rfl::Error>;
 template <class E>
 using Unexpected = rfl::internal::cpp20::Unexpected<E>;
 
-template <class T>
-using Result = rfl::internal::cpp20::Result<T>;
+template <class T, class E = Error>
+using Result = rfl::internal::cpp20::Result<T, E>;
 
 #endif
 

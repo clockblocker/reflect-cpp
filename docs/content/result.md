@@ -27,7 +27,7 @@ Modern programming languages like Go and Rust don't even support them in the fir
 standards committee has recognized this and introduced [std::expected](https://en.cppreference.com/w/cpp/utility/expected)
 in C++-23. However, reflect-cpp is a library for C++-20 and until that changes, we need to implement our own result type.
 
-2) In some cases, you want to signal to the parser that is fine if some things go wrong. `rfl::Result` is the way to do that.
+2) Applications can return a typed failure as data and require callers to handle it explicitly.
 
 If you do not care about these objections to exceptions, you can just call `rfl::json::read<...>(json_string).value()`,
 which throws an exception, if the result type contains an error and be done with it.
@@ -37,34 +37,55 @@ This requires C++-23 support and may not be supported on all C++ compilers.
 
 ## What is `rfl::Result`?
 
-`rfl::Result` is similar to `std::optional` it that it contains an object that may or may not be there. However,
-unlike `std::optional`, it does not simply contain `std::nullopt` if the operation has not been successful. Instead,
-it contains an `rfl::Error` with a clear error message.
+`rfl::Result<T, E>` holds a success of type `T` or a failure of type `E`.
+The error type defaults to `rfl::Error`. Ordinary `rfl::json::read<T>(...)`
+still reads a plain `T` and returns `rfl::Result<T>` to report parsing errors.
+For the built-in C++20 implementation, assignment requires an error type
+with a nonthrowing move constructor.
 
-In laying out our structs an containers, about the the type system, we are making *requirements* about the
-JSON input we are expecting from the outside world. `rfl::json::read<T>(...)` checks whether these requirements are met.
-If the requirements are met, `rfl::json::read<T>` returns T wrapped inside `rfl::Result`. If they are not met, it returns
-`rfl::Error` containing an error message explaining what went wrong.
+## Serializing a result as data
 
-## Using `rfl::Result` for parsing
-
-Suppose you have a vector with 1000 user-supplied configurations:
+When the value being serialized **is itself a result**, the `tag` field
+selects the branch. A successful object may have an `error` field of its own.
 
 ```cpp
-const auto configs = rfl::json::read<std::vector<Config>>(json_string);
+struct Reply { std::string error; };
+using Outcome = rfl::Result<Reply>;
+
+const Outcome ok = Reply{"denied"};
+const Outcome failed = rfl::error("denied");
+rfl::json::write(ok);      // {"tag":"Success","success":{"error":"denied"}}
+rfl::json::write(failed);  // {"tag":"Failure","failure":"denied"}
 ```
 
-Chances are that the user of your software has made as mistake in at least some of these configurations. If you set it up as shown above, `rfl::json::read` will fail if one or more `Config` items contain an error. But sometimes you don't want that. Sometimes you want your software to proceed with the remaining 999 configurations and gently point out to the user that some of the configurations were faulty.
-
-The solution is to this instead:
+The default error travels as its message. Use `rfl::Unexpected<E>` for a
+domain error whose fields should survive a round trip.
 
 ```cpp
-const auto configs = rfl::json::read<std::vector<rfl::Result<Config>>>(json_string);
+struct Rejection { int code; };
+using Decision = rfl::Result<int, Rejection>;
+const Decision denied = rfl::Unexpected<Rejection>(Rejection{403});
+const auto json = rfl::json::write(denied);
+// {"tag":"Failure","failure":{"code":403}}
+
+const auto parsed = rfl::json::read<Decision>(json);
+if (parsed && !parsed->has_value()) {
+  const int code = parsed->error().code;  // 403
+}
 ```
 
-This means `rfl::json::read` is going to cut the end-users of your software some slack. But it also means that you, as the programmer, have to handle the fact that some of the configs might contain errors.
+Here the outer result reports whether the envelope was valid. A valid
+`Failure` is a successful parse. A missing or unknown tag fails the outer
+read. The generated JSON Schema describes both alternatives with `oneOf`.
 
-Below, we will show you how to do that.
+### Migration
+
+Earlier versions wrote a bare success or an object with an `error` field.
+Both examples above involving `Reply` used to produce `{"error":"denied"}`.
+Rebuild C++ consumers and update readers and writers together.
+Use the original producer or an independent outcome record to migrate stored data. Ambiguous bytes alone cannot identify
+the original branch. Existing arrays of plain values should be read as
+`std::vector<T>`. A `std::vector<rfl::Result<T>>` now expects tagged entries.
 
 ## Monadic operations
 
@@ -118,7 +139,7 @@ if you are wrong.
 
 If you want the underlying value of type T or some kind of default value, you can call `.value_or(your_default_value)`.
 
-If you want to retrieve the error, you can call `.error()`, which will return a value of type `rfl::Error`.
+Call `.error()` on a failed result to access its error of type `E`.
 
 If you want to check whether the result contains an error, you can just use the bool operator:
 
@@ -190,7 +211,7 @@ An error that does not belong to any particular field, such as a syntax error in
 
 `r.or_else(f)` expects a function `f` for type `Error -> rfl::Result<T>`. It returns `r` if `r` did not contain an error and the results of `f` otherwise.
 
-`r.transform_error(f)` expects a function `f` for type `Error -> Error`.
+`r.transform_error(f)` maps a failure of type `E` to a new error type and preserves a successful value.
 
 This is often used to produce better error messages:
 

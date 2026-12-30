@@ -48,3 +48,27 @@ TEST(regression, result_error_rvalue_qualified_returns_rvalue_ref) {
 }
 
 }  // namespace test_result_error_rvalue_return_type
+
+namespace test_result_typed_error {
+
+TEST(generic, result_same_type_preserves_failure) {
+  using Outcome = rfl::Result<int, int>;
+  const Outcome failed = rfl::Unexpected<int>(42);
+  const auto decoded = rfl::from_generic<Outcome>(rfl::to_generic(failed));
+  ASSERT_TRUE(decoded);
+  ASSERT_FALSE(*decoded);
+  EXPECT_EQ(decoded->error(), 42);
+
+  const auto mapped = failed.transform([](int v) { return v + 1; });
+  ASSERT_FALSE(mapped);
+  EXPECT_EQ(mapped.error(), 42);
+  const auto chained = failed.and_then([](int v) { return Outcome(v + 1); });
+  ASSERT_FALSE(chained);
+  EXPECT_EQ(chained.error(), 42);
+  const auto message =
+      failed.transform_error([](int e) { return std::to_string(e); });
+  ASSERT_FALSE(message);
+  EXPECT_EQ(message.error(), "42");
+}
+
+}  // namespace test_result_typed_error

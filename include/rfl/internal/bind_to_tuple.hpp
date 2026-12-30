@@ -50,7 +50,7 @@ auto bind_to_tuple(T& _t) {
 
 template <class T, typename F>
 auto bind_to_tuple(T& _t, const F& _f) {
-  auto view = bind_to_tuple(_t);
+  auto view = rfl::internal::bind_to_tuple(_t);
   return [&]<std::size_t... _is>(std::index_sequence<_is...>) {
     return rfl::make_tuple(_f(rfl::get<_is>(view))...);
   }(std::make_index_sequence<rfl::tuple_size_v<decltype(view)>>());
