@@ -12,6 +12,7 @@
 
 #include "../Result.hpp"
 #include "../always_false.hpp"
+#include "../internal/parse_float.hpp"
 #include "../parsing/is_view_reader.hpp"
 
 namespace rfl::xml {
@@ -128,13 +129,13 @@ struct Reader {
       }
 
     } else if constexpr (std::is_floating_point<std::remove_cvref_t<T>>()) {
-      const auto str = std::visit(get_value, _var.node_or_attribute_);
-      try {
-        return static_cast<T>(std::stod(str));
-      } catch (std::exception& e) {
-        return error("Could not cast '" + std::string(str) +
-                     "' to floating point value.");
+      auto str = std::visit(get_value, _var.node_or_attribute_);
+      str.erase(str.find_last_not_of(" \t\n\r") + 1);
+      T value;
+      if (!internal::parse_float(str, value)) {
+        return error("Could not cast '" + str + "' to floating point value.");
       }
+      return value;
 
     } else if constexpr (std::is_integral<std::remove_cvref_t<T>>()) {
       const auto str = std::visit(get_value, _var.node_or_attribute_);
