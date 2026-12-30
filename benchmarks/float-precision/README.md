@@ -19,7 +19,7 @@ For 200,000 doubles, compact formatting was **5.6× to 171.4× faster** than PR 
 
 Only the simple workload changed byte count between the two reference versions, dropping from 2,355,560 to 1,455,560. On small magnitudes the padded median was slightly lower (11.02 vs 11.09 ms). Both versions use the same scientific notation for these inputs.
 
-LC1 also passed the finite bit check. This check parses numbers as their original type and excludes infinity and NaN. The game replay and YAML scalar checks in the next commit cover other behavior such as signed zero through `rfl::Generic`.
+LC1 also passed the finite bit check. This check parses numbers as their original type and excludes infinity and NaN. The [game replay and YAML scalar checks](lc1/) cover other behavior such as signed zero through `rfl::Generic`.
 
 Run from a full checkout of the draft. The driver extracts pinned headers from Git. Replace CPU 4 with an available CPU on your host.
 
