@@ -16,6 +16,22 @@
 
 namespace rfl {
 
+namespace internal {
+
+template <class K>
+concept TransparentObjectKey =
+    std::convertible_to<const K&, std::string_view> &&
+    !std::same_as<std::remove_cvref_t<K>, std::string> &&
+    (std::same_as<std::remove_cvref_t<K>, std::string_view> ||
+     std::same_as<std::decay_t<K>, const char*> ||
+     std::same_as<std::decay_t<K>, char*> ||
+     (!std::is_convertible_v<const std::remove_cvref_t<K>&, std::string> &&
+      !std::is_convertible_v<std::remove_cvref_t<K>&, std::string> &&
+      !std::is_convertible_v<std::remove_cvref_t<K>&&, std::string> &&
+      !std::is_convertible_v<const std::remove_cvref_t<K>&&, std::string>));
+
+}  // namespace internal
+
 /// Used to embed additional fields for which the names cannot be known in
 /// advance and can therefore not be encoded in the struct.
 /// This is an ordered associative container that preserves insertion order,
@@ -118,9 +134,11 @@ class Object {
   /// @return Reference to this object
   Object<T>& operator=(Object<T>&& _f) noexcept {
     if (this != &_f) {
-      data_ = std::move(_f.data_);
-      i_ = _f.i_;
-      _f.i_ = 0;
+      // Stage into a local first so move-assigning a nested Object owned inside
+      // data_ cannot destroy _f before reading/resetting _f.i_.
+      Object<T> tmp(std::move(_f));
+      data_ = std::move(tmp.data_);
+      i_ = tmp.i_;
     }
     return *this;
   }
@@ -133,17 +151,15 @@ class Object {
   /// @return The number of key-value pairs
   auto size() const { return data_.size(); }
 
-  /// Counts occurrences of a key (0 or 1 since keys should be unique).
+  /// Counts occurrences of a key (may exceed 1 if duplicate keys were inserted).
   /// @param key The key to count
-  /// @return The number of elements with the specified key (typically 0 or 1)
+  /// @return The number of elements with the specified key
   std::size_t count(const key_type& key) const {
     return count_sv(std::string_view(key));
   }
 
   /// Counts occurrences of a key without allocating a std::string.
-  template <class K>
-    requires(!std::same_as<std::remove_cvref_t<K>, key_type> &&
-             std::convertible_to<const K&, std::string_view>)
+  template <internal::TransparentObjectKey K>
   std::size_t count(const K& key) const {
     return count_sv(std::string_view(key));
   }
@@ -274,9 +290,7 @@ class Object {
   /// Avoids allocating a std::string when the key already exists.
   /// @param _key The key to look up or create
   /// @return Reference to the value associated with the key
-  template <class K>
-    requires(!std::same_as<std::remove_cvref_t<K>, std::string> &&
-             std::convertible_to<const K&, std::string_view>)
+  template <internal::TransparentObjectKey K>
   T& operator[](const K& _key) {
     return subscript_sv(std::string_view(_key));
   }
@@ -294,9 +308,7 @@ class Object {
   T& at(const std::string& _key) { return at_sv(std::string_view(_key)); }
 
   /// Returns the element signified by the key or throws an exception.
-  template <class K>
-    requires(!std::same_as<std::remove_cvref_t<K>, std::string> &&
-             std::convertible_to<const K&, std::string_view>)
+  template <internal::TransparentObjectKey K>
   T& at(const K& _key) {
     return at_sv(std::string_view(_key));
   }
@@ -309,10 +321,9 @@ class Object {
     return at_sv(std::string_view(_key));
   }
 
-  /// Returns the element signified by the key or throws an exception (const version).
-  template <class K>
-    requires(!std::same_as<std::remove_cvref_t<K>, std::string> &&
-             std::convertible_to<const K&, std::string_view>)
+  /// Returns the element signified by the key or throws an exception (const
+  /// version).
+  template <internal::TransparentObjectKey K>
   const T& at(const K& _key) const {
     return at_sv(std::string_view(_key));
   }
@@ -326,10 +337,10 @@ class Object {
   }
 
   /// Returns a result wrapping the element signified by the key.
-  template <class K>
-    requires(!std::same_as<std::remove_cvref_t<K>, std::string> &&
-             std::convertible_to<const K&, std::string_view>)
-  Result<T> get(const K& _key) const noexcept {
+  template <internal::TransparentObjectKey K>
+  Result<T> get(const K& _key) const
+      noexcept(std::is_nothrow_convertible_v<const K&, std::string_view> &&
+               std::is_nothrow_copy_constructible_v<T>) {
     return get_sv(std::string_view(_key));
   }
 
@@ -399,25 +410,24 @@ class Object {
     return data_.back().second;
   }
 
-  T& at_sv(const std::string_view _key) {
+  std::size_t find_or_throw(const std::string_view _key) const {
     const auto i = find(_key);
     if (i == size()) {
       throw std::runtime_error("Key named '" + std::string(_key) +
                                "' not found.");
     }
-    return data_[i].second;
+    return i;
+  }
+
+  T& at_sv(const std::string_view _key) {
+    return data_[find_or_throw(_key)].second;
   }
 
   const T& at_sv(const std::string_view _key) const {
-    const auto i = find(_key);
-    if (i == size()) {
-      throw std::runtime_error("Key named '" + std::string(_key) +
-                               "' not found.");
-    }
-    return data_[i].second;
+    return data_[find_or_throw(_key)].second;
   }
 
-  Result<T> get_sv(const std::string_view _key) const noexcept {
+  Result<T> get_sv(const std::string_view _key) const {
     const auto i = find(_key);
     if (i == size()) {
       return error("Key named '" + std::string(_key) + "' not found.");
