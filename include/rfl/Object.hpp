@@ -3,6 +3,7 @@
 
 #include <concepts>
 #include <cstddef>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -344,6 +345,84 @@ class Object {
     return get_sv(std::string_view(_key));
   }
 
+ private:
+  template <class U>
+  static constexpr bool is_string_convertible_v =
+      std::is_convertible_v<U, const std::string&> ||
+      std::is_convertible_v<U, std::string&&> ||
+      std::is_convertible_v<U, std::string>;
+
+  template <class K>
+  static constexpr bool is_lookup_key_v =
+      std::convertible_to<const K&, std::string_view> &&
+      !std::same_as<std::remove_cvref_t<K>, std::string> &&
+      (std::same_as<std::remove_cvref_t<K>, std::string_view> ||
+       std::same_as<std::decay_t<K>, const char*> ||
+       std::same_as<std::decay_t<K>, char*> ||
+       (!is_string_convertible_v<const std::remove_cvref_t<K>&> &&
+        !is_string_convertible_v<std::remove_cvref_t<K>&> &&
+        !is_string_convertible_v<std::remove_cvref_t<K>&&> &&
+        !is_string_convertible_v<const std::remove_cvref_t<K>&&>));
+
+ public:
+  /// Borrow the first matching value in insertion order, or nullptr.
+  /// Always selects the first occurrence without advancing the rotating lookup
+  /// cursor (note: at()/get()/operator[] use the rotating cursor and may return
+  /// a subsequent duplicate on repeated calls). Vector invalidation rules apply.
+  T* try_get(const std::string& _key) & noexcept {
+    return try_get_sv(std::string_view(_key));
+  }
+
+  template <class K>
+    requires(is_lookup_key_v<K>)
+  T* try_get(const K& _key) & noexcept(
+      std::is_nothrow_convertible_v<const K&, std::string_view>) {
+    return try_get_sv(std::string_view(_key));
+  }
+
+  const T* try_get(const std::string& _key) const& noexcept {
+    return try_get_sv(std::string_view(_key));
+  }
+
+  template <class K>
+    requires(is_lookup_key_v<K>)
+  const T* try_get(const K& _key) const& noexcept(
+      std::is_nothrow_convertible_v<const K&, std::string_view>) {
+    return try_get_sv(std::string_view(_key));
+  }
+
+  const T* try_get(const std::string&) const&& = delete;
+
+  template <class K>
+    requires(is_lookup_key_v<K>)
+  const T* try_get(const K&) const&& = delete;
+
+  /// Whether at least one entry matches the key. Leaves the cursor unchanged.
+  bool contains(const std::string& _key) const noexcept {
+    return find_first_index(std::string_view(_key)) != data_.size();
+  }
+
+  template <class K>
+    requires(is_lookup_key_v<K>)
+  bool contains(const K& _key) const
+      noexcept(std::is_nothrow_convertible_v<const K&, std::string_view>) {
+    return find_first_index(std::string_view(_key)) != data_.size();
+  }
+
+  /// Remove every matching entry and return the number removed.
+  /// Preserves survivor order, resets the lookup cursor on removal, and avoids
+  /// heap allocation by moving the first matched key before compaction so _key
+  /// may alias storage inside *this. Requires move-assignable T.
+  size_type erase(const std::string& _key) {
+    return erase_sv(std::string_view(_key));
+  }
+
+  template <class K>
+    requires(is_lookup_key_v<K>)
+  size_type erase(const K& _key) {
+    return erase_sv(std::string_view(_key));
+  }
+
   /// Equality comparison. Two objects are equal if they contain the same
   /// key-value pairs in the same order. Note that the comparison is positional
   /// rather than set-based, because rfl::Object preserves insertion order and
@@ -422,6 +501,47 @@ class Object {
       }
     }
     return n;
+  }
+
+  std::size_t find_first_index(const std::string_view _key) const noexcept {
+    for (std::size_t i = 0; i < data_.size(); ++i) {
+      if (data_[i].first == _key) {
+        return i;
+      }
+    }
+    return data_.size();
+  }
+
+  T* try_get_sv(const std::string_view _key) noexcept {
+    const auto i = find_first_index(_key);
+    return i == data_.size() ? nullptr : std::addressof(data_[i].second);
+  }
+
+  const T* try_get_sv(const std::string_view _key) const noexcept {
+    const auto i = find_first_index(_key);
+    return i == data_.size() ? nullptr : std::addressof(data_[i].second);
+  }
+
+  size_type erase_sv(const std::string_view _key) {
+    const auto first = find_first_index(_key);
+    if (first == data_.size()) {
+      return 0;
+    }
+    // Reset cursor before compaction so a throwing T move cannot leave i_ stale.
+    i_ = 0;
+    // Move the first matched entry's owned key out before compaction so _key
+    // may safely alias any key or value inside data_, with zero allocation.
+    const std::string key = std::move(data_[first].first);
+    auto write_it = data_.begin() + static_cast<difference_type>(first);
+    for (auto read_it = write_it + 1; read_it != data_.end(); ++read_it) {
+      if (read_it->first != key) {
+        *write_it = std::move(*read_it);
+        ++write_it;
+      }
+    }
+    const auto removed = static_cast<size_type>(data_.end() - write_it);
+    data_.erase(write_it, data_.end());
+    return removed;
   }
 
  private:
