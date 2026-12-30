@@ -1,0 +1,76 @@
+{
+  "checks": {
+    "upstream": [
+      "failure 3.2273052698141283e-39 -> 0.000000",
+      "failure -1.0011506813445439e-38 -> -0.000000",
+      "bits 32 finite 996062 subnormals 3864 wrong 3864 normal_errors 0",
+      "failure -1.6977238669152918e-308 -> -0.000000",
+      "failure 8.0317464828630688e-309 -> 0.000000",
+      "bits 64 finite 999531 subnormals 483 wrong 483 normal_errors 0"
+    ],
+    "padded": [
+      "bits 32 finite 996062 subnormals 3864 wrong 0 normal_errors 0",
+      "bits 64 finite 999531 subnormals 483 wrong 0 normal_errors 0"
+    ],
+    "compact": [
+      "bits 32 finite 996062 subnormals 3864 wrong 0 normal_errors 0",
+      "bits 64 finite 999531 subnormals 483 wrong 0 normal_errors 0"
+    ],
+    "lc1": [
+      "bits 32 finite 996062 subnormals 3864 wrong 0 normal_errors 0",
+      "bits 64 finite 999531 subnormals 483 wrong 0 normal_errors 0"
+    ]
+  },
+  "bytes": {
+    "upstream": {
+      "simple": 2355560,
+      "full": 3532095,
+      "tiny": 4411521,
+      "huge": 41436541
+    },
+    "padded": {
+      "simple": 2355560,
+      "full": 3532095,
+      "tiny": 4411521,
+      "huge": 4474256
+    },
+    "compact": {
+      "simple": 1455560,
+      "full": 3532095,
+      "tiny": 4411521,
+      "huge": 4474256
+    },
+    "lc1": {
+      "simple": 1355560,
+      "full": 3532095,
+      "tiny": 4411521,
+      "huge": 4474256
+    }
+  },
+  "rounds": [
+    {"simple": {"upstream": 52.989, "padded": 10.297, "compact": 9.365, "lc1": 13.467}, "full": {"upstream": 231.165, "padded": 12.25, "compact": 11.841, "lc1": 16.125}, "tiny": {"upstream": 334.348, "padded": 11.032, "compact": 10.968, "lc1": 15.289}, "huge": {"upstream": 1783.379, "padded": 10.521, "compact": 10.253, "lc1": 14.453}},
+    {"simple": {"upstream": 60.446, "padded": 11.726, "lc1": 14.409, "compact": 9.738}, "full": {"upstream": 247.693, "padded": 12.095, "lc1": 16.582, "compact": 12.815}, "tiny": {"upstream": 306.234, "padded": 11.085, "lc1": 26.725, "compact": 11.442}, "huge": {"upstream": 1741.462, "padded": 10.518, "lc1": 26.298, "compact": 10.907}},
+    {"simple": {"upstream": 55.028, "compact": 9.973, "padded": 9.998, "lc1": 13.221}, "full": {"upstream": 283.576, "compact": 11.893, "padded": 12.11, "lc1": 16.05}, "tiny": {"upstream": 295.763, "compact": 11.031, "padded": 11.737, "lc1": 15.309}, "huge": {"upstream": 1784.249, "compact": 10.42, "padded": 10.278, "lc1": 14.495}},
+    {"simple": {"upstream": 51.951, "compact": 9.526, "lc1": 14.088, "padded": 10.027}, "full": {"upstream": 233.021, "compact": 12.124, "lc1": 16.129, "padded": 11.784}, "tiny": {"upstream": 294.287, "compact": 10.917, "lc1": 15.262, "padded": 13.247}, "huge": {"upstream": 1716.702, "compact": 10.236, "lc1": 14.467, "padded": 18.916}},
+    {"simple": {"upstream": 52.605, "lc1": 13.529, "padded": 10.274, "compact": 9.596}, "full": {"upstream": 223.124, "lc1": 16.903, "padded": 12.306, "compact": 11.939}, "tiny": {"upstream": 308.234, "lc1": 15.229, "padded": 10.882, "compact": 11.126}, "huge": {"upstream": 1774.224, "lc1": 14.417, "padded": 10.356, "compact": 11.564}},
+    {"simple": {"upstream": 73.068, "lc1": 13.384, "compact": 9.86, "padded": 10.145}, "full": {"upstream": 231.699, "lc1": 16.474, "compact": 12.207, "padded": 11.892}, "tiny": {"upstream": 298.086, "lc1": 15.621, "compact": 11.08, "padded": 10.869}, "huge": {"upstream": 1789.942, "lc1": 14.904, "compact": 10.247, "padded": 10.998}},
+    {"simple": {"padded": 10.9, "upstream": 53.694, "compact": 11.73, "lc1": 13.6}, "full": {"padded": 12.361, "upstream": 248.123, "compact": 13.054, "lc1": 16.187}, "tiny": {"padded": 11.022, "upstream": 310.033, "compact": 11.117, "lc1": 15.366}, "huge": {"padded": 10.577, "upstream": 1780.015, "compact": 10.335, "lc1": 14.527}},
+    {"simple": {"padded": 10.401, "upstream": 52.324, "lc1": 13.06, "compact": 9.48}, "full": {"padded": 12.177, "upstream": 226.154, "lc1": 16.017, "compact": 13.181}, "tiny": {"padded": 11.959, "upstream": 301.654, "lc1": 15.261, "compact": 11.119}, "huge": {"padded": 10.229, "upstream": 1744.891, "lc1": 14.602, "compact": 10.14}},
+    {"simple": {"padded": 9.943, "compact": 9.379, "upstream": 52.013, "lc1": 13.178}, "full": {"padded": 13.034, "compact": 11.826, "upstream": 254.803, "lc1": 16.924}, "tiny": {"padded": 10.853, "compact": 10.927, "upstream": 306.447, "lc1": 16.992}, "huge": {"padded": 10.282, "compact": 10.158, "upstream": 1734.242, "lc1": 24.632}},
+    {"simple": {"padded": 18.8, "compact": 9.436, "lc1": 13.816, "upstream": 68.55}, "full": {"padded": 12.004, "compact": 11.968, "lc1": 22.141, "upstream": 234.697}, "tiny": {"padded": 10.718, "compact": 12.389, "lc1": 19.589, "upstream": 312.208}, "huge": {"padded": 10.205, "compact": 10.268, "lc1": 14.393, "upstream": 1743.95}},
+    {"simple": {"padded": 10.085, "lc1": 13.486, "upstream": 52.208, "compact": 11.564}, "full": {"padded": 13.828, "lc1": 16.205, "upstream": 222.619, "compact": 13.111}, "tiny": {"padded": 15.099, "lc1": 17.482, "upstream": 325.699, "compact": 11.216}, "huge": {"padded": 10.187, "lc1": 15.5, "upstream": 1799.656, "compact": 10.41}},
+    {"simple": {"padded": 10.13, "lc1": 15.013, "compact": 9.471, "upstream": 53.386}, "full": {"padded": 12.28, "lc1": 17.043, "compact": 11.976, "upstream": 234.668}, "tiny": {"padded": 10.807, "lc1": 15.702, "compact": 11.097, "upstream": 313.365}, "huge": {"padded": 10.411, "lc1": 14.89, "compact": 11.039, "upstream": 1763.149}},
+    {"simple": {"compact": 10.158, "upstream": 52.723, "padded": 18.695, "lc1": 13.566}, "full": {"compact": 19.681, "upstream": 231.295, "padded": 17.996, "lc1": 16.227}, "tiny": {"compact": 14.451, "upstream": 331.423, "padded": 10.863, "lc1": 15.499}, "huge": {"compact": 10.445, "upstream": 1841.437, "padded": 10.333, "lc1": 14.591}},
+    {"simple": {"compact": 9.391, "upstream": 51.968, "lc1": 20.636, "padded": 10.267}, "full": {"compact": 11.822, "upstream": 274.26, "lc1": 17.694, "padded": 12.618}, "tiny": {"compact": 10.951, "upstream": 294.138, "lc1": 19.282, "padded": 10.721}, "huge": {"compact": 10.186, "upstream": 1868.663, "lc1": 18.624, "padded": 10.478}},
+    {"simple": {"compact": 9.735, "padded": 10.443, "upstream": 53.985, "lc1": 13.618}, "full": {"compact": 12.741, "padded": 12.228, "upstream": 232.835, "lc1": 16.055}, "tiny": {"compact": 11.123, "padded": 10.937, "upstream": 300.732, "lc1": 16.033}, "huge": {"compact": 10.538, "padded": 10.205, "upstream": 1776.198, "lc1": 14.582}},
+    {"simple": {"compact": 9.426, "padded": 10.261, "lc1": 13.192, "upstream": 62.747}, "full": {"compact": 12.191, "padded": 12.091, "lc1": 16.293, "upstream": 240.058}, "tiny": {"compact": 10.907, "padded": 10.759, "lc1": 23.368, "upstream": 320.599}, "huge": {"compact": 10.664, "padded": 10.274, "lc1": 15.189, "upstream": 1810.155}},
+    {"simple": {"compact": 9.783, "lc1": 13.745, "upstream": 67.805, "padded": 10.019}, "full": {"compact": 12.535, "lc1": 16.999, "upstream": 230.611, "padded": 12.483}, "tiny": {"compact": 11.022, "lc1": 15.393, "upstream": 306.752, "padded": 16.091}, "huge": {"compact": 10.362, "lc1": 16.212, "upstream": 1761.36, "padded": 10.267}},
+    {"simple": {"compact": 9.429, "lc1": 13.854, "padded": 9.981, "upstream": 54.083}, "full": {"compact": 12.486, "lc1": 17.522, "padded": 11.89, "upstream": 235.578}, "tiny": {"compact": 11.602, "lc1": 15.523, "padded": 10.769, "upstream": 320.282}, "huge": {"compact": 10.285, "lc1": 15.126, "padded": 10.343, "upstream": 1735.833}},
+    {"simple": {"lc1": 13.474, "upstream": 52.941, "padded": 11.131, "compact": 9.525}, "full": {"lc1": 16.338, "upstream": 246.129, "padded": 13.43, "compact": 12.774}, "tiny": {"lc1": 15.388, "upstream": 293.871, "padded": 11.022, "compact": 11.141}, "huge": {"lc1": 14.556, "upstream": 1810.36, "padded": 11.106, "compact": 11.612}},
+    {"simple": {"lc1": 15.307, "upstream": 53.98, "compact": 9.362, "padded": 10.257}, "full": {"lc1": 16.263, "upstream": 220.965, "compact": 11.823, "padded": 12.308}, "tiny": {"lc1": 15.371, "upstream": 306.285, "compact": 11.008, "padded": 11.51}, "huge": {"lc1": 14.656, "upstream": 1716.171, "compact": 10.205, "padded": 11.03}},
+    {"simple": {"lc1": 13.096, "padded": 10.404, "upstream": 53.461, "compact": 9.476}, "full": {"lc1": 16.161, "padded": 12.376, "upstream": 229.866, "compact": 11.969}, "tiny": {"lc1": 16.016, "padded": 11.334, "upstream": 299.367, "compact": 11.025}, "huge": {"lc1": 20.496, "padded": 10.952, "upstream": 1754.687, "compact": 10.582}},
+    {"simple": {"lc1": 13.901, "padded": 10.438, "compact": 9.507, "upstream": 53.346}, "full": {"lc1": 16.452, "padded": 12.149, "compact": 12.256, "upstream": 258.812}, "tiny": {"lc1": 15.613, "padded": 11.713, "compact": 11.289, "upstream": 301.145}, "huge": {"lc1": 15.175, "padded": 10.532, "compact": 10.425, "upstream": 1719.082}},
+    {"simple": {"lc1": 13.14, "compact": 9.321, "upstream": 59.816, "padded": 10.606}, "full": {"lc1": 23.879, "compact": 11.855, "upstream": 224.478, "padded": 12.288}, "tiny": {"lc1": 15.57, "compact": 10.879, "upstream": 303.045, "padded": 10.854}, "huge": {"lc1": 14.927, "compact": 10.148, "upstream": 1790.5, "padded": 10.268}},
+    {"simple": {"lc1": 13.878, "compact": 9.537, "padded": 10.286, "upstream": 63.183}, "full": {"lc1": 16.376, "compact": 12.455, "padded": 12.315, "upstream": 254.962}, "tiny": {"lc1": 15.286, "compact": 11.047, "padded": 11.186, "upstream": 302.392}, "huge": {"lc1": 14.703, "compact": 10.356, "padded": 10.541, "upstream": 1809.126}}
+  ]
+}
