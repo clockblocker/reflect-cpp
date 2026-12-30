@@ -142,16 +142,7 @@ class RFL_API Generic {
   template <class T>
     requires std::is_convertible_v<T, VariantType>
   auto& operator=(const T& _value) {
-    using Type = std::remove_cvref_t<T>;
-    if constexpr (std::is_same_v<Type, bool>) {
-      value_.emplace<0>(_value);
-    } else if constexpr (std::is_integral_v<Type>) {
-      value_.emplace<1>(static_cast<int64_t>(_value));
-    } else if constexpr (std::is_floating_point_v<Type>) {
-      value_.emplace<2>(static_cast<double>(_value));
-    } else {
-      value_ = _value;
-    }
+    assign_value(_value);
     return *this;
   }
 
@@ -169,16 +160,7 @@ class RFL_API Generic {
              !std::is_same_v<std::remove_cvref_t<T>, ReflectionType> &&
              std::is_convertible_v<T, VariantType>)
   auto& operator=(T&& _value) {
-    using Type = std::remove_cvref_t<T>;
-    if constexpr (std::is_same_v<Type, bool>) {
-      value_.emplace<0>(_value);
-    } else if constexpr (std::is_integral_v<Type>) {
-      value_.emplace<1>(static_cast<int64_t>(_value));
-    } else if constexpr (std::is_floating_point_v<Type>) {
-      value_.emplace<2>(static_cast<double>(_value));
-    } else {
-      value_ = std::move(_value);
-    }
+    assign_value(std::move(_value));
     return *this;
   }
 
@@ -253,10 +235,27 @@ class RFL_API Generic {
   }
 
  private:
+  /// Materializes non-scalar replacements before replacing value_ so assigning
+  /// from a nested subobject inside *this cannot destroy the source first.
+  template <class T>
+  void assign_value(T&& _value) {
+    using Type = std::remove_cvref_t<T>;
+    if constexpr (std::is_same_v<Type, bool>) {
+      value_.emplace<0>(static_cast<bool>(_value));
+    } else if constexpr (std::is_integral_v<Type>) {
+      value_.emplace<1>(static_cast<std::int64_t>(_value));
+    } else if constexpr (std::is_floating_point_v<Type>) {
+      value_.emplace<2>(static_cast<double>(_value));
+    } else {
+      VariantType replacement(std::forward<T>(_value));
+      value_ = std::move(replacement);
+    }
+  }
+
   /// Converts a ReflectionType to a VariantType.
   /// @param _r The reflection type (optional variant) to convert
   /// @return The converted variant type
-  static VariantType from_reflection_type(const ReflectionType& _r) noexcept;
+  static VariantType from_reflection_type(const ReflectionType& _r);
 
   /// Converts a ReflectionType to a VariantType by moving the contained value.
   /// @param _r The reflection type (optional variant) to move from

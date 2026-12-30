@@ -27,12 +27,25 @@ struct ParserGeneric {
                                   std::nullopt_t>>,
       "ParserGeneric assumes Generic::VariantType alternative order matches "
       "Generic::ReflectionType.");
+  static_assert(
+      std::is_same_v<Generic::ReflectionType,
+                     std::optional<std::variant<bool, std::int64_t, double,
+                                                std::string, Generic::Object,
+                                                Generic::Array>>>,
+      "ParserGeneric assumes Generic::ReflectionType wraps the same six "
+      "non-null alternatives in the same order as Generic::VariantType.");
 
   using ParentType = Parent<W>;
 
   /**
    * @brief Writes a Generic value directly by const reference without
    * deep-copying through Generic::reflection().
+   *
+   * Mirrors the write paths of ParserOptional.hpp (index 0 = value, 1 = null)
+   * and ParserVariant.hpp (union discriminators and VariantAlternativeWrapper
+   * tag emission) directly on Generic::variant(). Keep in sync if either
+   * parser's write wire format changes; the schemaful branch serves custom
+   * schemaful writers (e.g., cereal).
    *
    * @tparam P The type of the parent.
    * @param _w The writer to use.
