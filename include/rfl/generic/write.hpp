@@ -22,6 +22,7 @@ Generic write(const auto& _t) {
   using ParentType = parsing::Parent<Writer>;
   auto w = Writer();
   Parser<T, Processors<Ps...>>::write(w, _t, typename ParentType::Root{});
+  // w is local and w.root() returns a reference to its mutable root_, so move it out.
   return std::move(w.root());
 }
 
