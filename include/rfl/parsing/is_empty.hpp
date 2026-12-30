@@ -3,7 +3,6 @@
 
 #include <type_traits>
 
-#include "../Generic.hpp"
 #include "../internal/has_reflection_method_v.hpp"
 #include "../internal/has_reflection_type_v.hpp"
 #include "../internal/is_positional.hpp"
@@ -14,6 +13,7 @@
 #include "is_vector_like.hpp"
 
 namespace rfl {
+class Generic;
 namespace parsing {
 
 /**

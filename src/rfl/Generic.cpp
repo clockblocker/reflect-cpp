@@ -53,8 +53,8 @@ Generic::Generic(ReflectionType&& _r) noexcept
 Generic::~Generic() = default;
 
 Generic::VariantType Generic::from_reflection_type(
-    const ReflectionType& _r) noexcept {
-  if (!_r) {
+    const ReflectionType& _r) {
+  if (!_r || _r->valueless_by_exception()) {
     return std::nullopt;
   } else {
     return std::visit([](const auto& _v) -> VariantType { return _v; }, *_r);
@@ -63,7 +63,7 @@ Generic::VariantType Generic::from_reflection_type(
 
 Generic::VariantType Generic::from_reflection_type(
     ReflectionType&& _r) noexcept {
-  if (!_r) {
+  if (!_r || _r->valueless_by_exception()) {
     return std::nullopt;
   } else {
     return std::visit(
