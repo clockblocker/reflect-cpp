@@ -1,7 +1,6 @@
 #ifndef RFL_OBJECT_HPP_
 #define RFL_OBJECT_HPP_
 
-#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <memory>
@@ -345,36 +344,56 @@ class Object {
   }
 
   /// Borrow the first matching value in insertion order, or nullptr.
-  /// Leaves the rotating lookup cursor unchanged. Vector invalidation rules apply.
-  T* try_get(const std::string_view _key) & noexcept {
-    for (auto& [key, value] : data_) {
-      if (key == _key) return std::addressof(value);
-    }
-    return nullptr;
+  /// Always selects the first occurrence without advancing the rotating lookup
+  /// cursor (note: at()/get()/operator[] use the rotating cursor and may return
+  /// a subsequent duplicate on repeated calls). Vector invalidation rules apply.
+  T* try_get(const std::string& _key) & noexcept {
+    return try_get_sv(std::string_view(_key));
   }
 
-  const T* try_get(const std::string_view _key) const& noexcept {
-    for (const auto& [key, value] : data_) {
-      if (key == _key) return std::addressof(value);
-    }
-    return nullptr;
+  template <internal::TransparentObjectKey K>
+  T* try_get(const K& _key) & noexcept(
+      std::is_nothrow_convertible_v<const K&, std::string_view>) {
+    return try_get_sv(std::string_view(_key));
   }
 
-  const T* try_get(std::string_view) const&& = delete;
+  const T* try_get(const std::string& _key) const& noexcept {
+    return try_get_sv(std::string_view(_key));
+  }
 
-  bool contains(const std::string_view _key) const noexcept {
-    return try_get(_key) != nullptr;
+  template <internal::TransparentObjectKey K>
+  const T* try_get(const K& _key) const& noexcept(
+      std::is_nothrow_convertible_v<const K&, std::string_view>) {
+    return try_get_sv(std::string_view(_key));
+  }
+
+  const T* try_get(const std::string&) const&& = delete;
+
+  template <internal::TransparentObjectKey K>
+  const T* try_get(const K&) const&& = delete;
+
+  /// Whether at least one entry matches the key. Leaves the cursor unchanged.
+  bool contains(const std::string& _key) const noexcept {
+    return find_first_index(std::string_view(_key)) != data_.size();
+  }
+
+  template <internal::TransparentObjectKey K>
+  bool contains(const K& _key) const
+      noexcept(std::is_nothrow_convertible_v<const K&, std::string_view>) {
+    return find_first_index(std::string_view(_key)) != data_.size();
   }
 
   /// Remove every matching entry and return the number removed.
-  /// Preserve the order of the remaining entries.
-  size_type erase(const std::string_view _key) {
-    // The view may point into an entry moved during compaction.
-    const std::string key(_key);
-    const auto removed = std::erase_if(
-        data_, [&](const auto& entry) { return entry.first == key; });
-    if (removed != 0) i_ = 0;
-    return removed;
+  /// Preserves survivor order, resets the lookup cursor on removal, and avoids
+  /// heap allocation by moving the first matched key before compaction so _key
+  /// may alias storage inside *this. Requires move-assignable T.
+  size_type erase(const std::string& _key) {
+    return erase_sv(std::string_view(_key));
+  }
+
+  template <internal::TransparentObjectKey K>
+  size_type erase(const K& _key) {
+    return erase_sv(std::string_view(_key));
   }
 
   /// Equality comparison. Two objects are equal if they contain the same
@@ -455,6 +474,47 @@ class Object {
       }
     }
     return n;
+  }
+
+  std::size_t find_first_index(const std::string_view _key) const noexcept {
+    for (std::size_t i = 0; i < data_.size(); ++i) {
+      if (data_[i].first == _key) {
+        return i;
+      }
+    }
+    return data_.size();
+  }
+
+  T* try_get_sv(const std::string_view _key) noexcept {
+    const auto i = find_first_index(_key);
+    return i == data_.size() ? nullptr : std::addressof(data_[i].second);
+  }
+
+  const T* try_get_sv(const std::string_view _key) const noexcept {
+    const auto i = find_first_index(_key);
+    return i == data_.size() ? nullptr : std::addressof(data_[i].second);
+  }
+
+  size_type erase_sv(const std::string_view _key) {
+    const auto first = find_first_index(_key);
+    if (first == data_.size()) {
+      return 0;
+    }
+    // Reset cursor before compaction so a throwing T move cannot leave i_ stale.
+    i_ = 0;
+    // Move the first matched entry's owned key out before compaction so _key
+    // may safely alias any key or value inside data_, with zero allocation.
+    const std::string key = std::move(data_[first].first);
+    auto write_it = data_.begin() + static_cast<difference_type>(first);
+    for (auto read_it = write_it + 1; read_it != data_.end(); ++read_it) {
+      if (read_it->first != key) {
+        *write_it = std::move(*read_it);
+        ++write_it;
+      }
+    }
+    const auto removed = static_cast<size_type>(data_.end() - write_it);
+    data_.erase(write_it, data_.end());
+    return removed;
   }
 
  private:
