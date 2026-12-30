@@ -1,8 +1,10 @@
 #ifndef RFL_OBJECT_HPP_
 #define RFL_OBJECT_HPP_
 
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -327,6 +329,39 @@ class Object {
   Result<T> get(const K& _key) const
       noexcept(std::is_nothrow_convertible_v<const K&, std::string_view>) {
     return get_sv(std::string_view(_key));
+  }
+
+  /// Borrow the first matching value in insertion order, or nullptr.
+  /// Leaves the rotating lookup cursor unchanged. Vector invalidation rules apply.
+  T* try_get(const std::string_view _key) & noexcept {
+    for (auto& [key, value] : data_) {
+      if (key == _key) return std::addressof(value);
+    }
+    return nullptr;
+  }
+
+  const T* try_get(const std::string_view _key) const& noexcept {
+    for (const auto& [key, value] : data_) {
+      if (key == _key) return std::addressof(value);
+    }
+    return nullptr;
+  }
+
+  const T* try_get(std::string_view) const&& = delete;
+
+  bool contains(const std::string_view _key) const noexcept {
+    return try_get(_key) != nullptr;
+  }
+
+  /// Remove every matching entry and return the number removed.
+  /// Preserve the order of the remaining entries.
+  size_type erase(const std::string_view _key) {
+    // The view may point into an entry moved during compaction.
+    const std::string key(_key);
+    const auto removed = std::erase_if(
+        data_, [&](const auto& entry) { return entry.first == key; });
+    if (removed != 0) i_ = 0;
+    return removed;
   }
 
   /// Equality comparison. Two objects are equal if they contain the same
