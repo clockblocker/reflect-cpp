@@ -35,7 +35,9 @@ SOFTWARE.
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <variant>
+#include <vector>
 
 #include "rfl/Generic.hpp"
 #include "rfl/Variant.hpp"
@@ -616,11 +618,42 @@ void emit_type_fields(yyjson_mut_doc* _doc, yyjson_mut_val* _obj,
       emit_annotations(_doc, _obj, ann);
       yyjson_mut_val* props = make_obj(_doc);
       yyjson_mut_val* req = make_arr(_doc);
-      for (const auto& [k, v] : _t.types_) {
-        add_dyn_field(_doc, props, k,
-                      emit_type_object(_doc, v, _no_required, {}, {}));
-        if (!is_optional(v) && !_no_required) {
-          add_arr_val(req, make_str(_doc, k));
+      // Preserve last-wins at first-seen property position in O(N) while
+      // keeping required[] iteration identical to standalone to_schema.
+      const std::size_t n = _t.types_.size();
+      if (n > 1) {
+        std::unordered_map<std::string_view, std::size_t> key_to_slot;
+        key_to_slot.reserve(n);
+        std::vector<std::size_t> last_idx_for_slot;
+        last_idx_for_slot.reserve(n);
+        std::size_t idx = 0;
+        for (const auto& [k, v] : _t.types_) {
+          const auto [it, inserted] =
+              key_to_slot.emplace(k, last_idx_for_slot.size());
+          if (inserted) {
+            last_idx_for_slot.push_back(idx);
+          } else {
+            last_idx_for_slot[it->second] = idx;
+          }
+          if (!is_optional(v) && !_no_required) {
+            add_arr_val(req, make_str(_doc, k));
+          }
+          ++idx;
+        }
+        const auto begin = _t.types_.begin();
+        for (const std::size_t win_idx : last_idx_for_slot) {
+          const auto& [k, v] =
+              *(begin + static_cast<std::ptrdiff_t>(win_idx));
+          add_dyn_field(_doc, props, k,
+                        emit_type_object(_doc, v, _no_required, {}, {}));
+        }
+      } else {
+        for (const auto& [k, v] : _t.types_) {
+          add_dyn_field(_doc, props, k,
+                        emit_type_object(_doc, v, _no_required, {}, {}));
+          if (!is_optional(v) && !_no_required) {
+            add_arr_val(req, make_str(_doc, k));
+          }
         }
       }
       add_field(_doc, _obj, "properties", props);
