@@ -17,9 +17,9 @@
 
 namespace rfl::internal {
 
-/// Keep six fractional digits for ordinary values, but never round away
+/// By default, pad ordinary values to six fractional digits without losing
 /// significant digits. A decimal point distinguishes YAML floats from ints.
-template <class T>
+template <class T, bool Pad = true>
   requires std::is_floating_point_v<T>
 std::string float_to_string(const T _value) {
   if (std::isnan(_value)) return "nan";
@@ -73,8 +73,8 @@ std::string float_to_string(const T _value) {
   if (exponent != std::string::npos) {
     if (dot == std::string::npos) text.insert(exponent, ".0");
   } else if (dot == std::string::npos) {
-    text += ".000000";
-  } else if (text.size() < dot + 7) {
+    text += Pad ? ".000000" : ".0";
+  } else if (Pad && text.size() < dot + 7) {
     text.resize(dot + 7, '0');
   }
   return text;

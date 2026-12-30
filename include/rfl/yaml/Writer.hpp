@@ -179,7 +179,7 @@ class RFL_API Writer {
   static std::string float_to_yaml(const T _value) {
     if (std::isnan(_value)) return ".nan";
     if (std::isinf(_value)) return _value < 0 ? "-.inf" : ".inf";
-    return internal::float_to_string(_value);
+    return internal::float_to_string<T, false>(_value);
   }
 
   /// @brief Insert YAML literal block indicator if needed for a value.
