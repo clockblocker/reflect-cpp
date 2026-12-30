@@ -74,7 +74,15 @@ Type::~Type() = default;
 
 Type& Type::operator=(const Type& _other) = default;
 
-Type& Type::operator=(Type&& _other) noexcept = default;
+Type& Type::operator=(Type&& _other) noexcept {
+  if (this != &_other) {
+    // Stage into a local before replacing variant_ so move-assigning a child
+    // owned inside *this cannot destroy the source first.
+    auto tmp = std::move(_other.variant_);
+    variant_ = std::move(tmp);
+  }
+  return *this;
+}
 
 void set_default_value(Generic _default, Type* _schema) {
   if (auto* def = rfl::get_if<Type::DefaultVal>(&_schema->variant_)) {
