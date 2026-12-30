@@ -42,7 +42,8 @@ TEST(json, test_expected_in_struct) {
 TEST(json, test_expected_struct_value) {
   const std::expected<Person, std::string> value =
       Person{.first_name = "Bart",
-             .ages = std::vector<std::expected<int, std::string>>({10})};
+             .ages = std::vector<std::expected<int, std::string>>{
+                 std::expected<int, std::string>(10)}};
   write_and_read(value, R"({"firstName":"Bart","ages":[10]})");
 }
 
