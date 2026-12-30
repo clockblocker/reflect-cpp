@@ -174,7 +174,7 @@ class Object {
 
   /// Reserves storage for at least the specified number of elements.
   /// @param _n The minimum number of elements to allocate storage for
-  void reserve(const std::size_t _n) { data_.reserve(_n); }
+  void reserve(const size_type _n) { data_.reserve(_n); }
 
   /// Inserts new elements at the end (variadic copy version).
   /// @tparam Args Types of the values to insert
