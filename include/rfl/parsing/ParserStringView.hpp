@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include <map>
+#include <type_traits>
 #include <string>
 #include <string_view>
 
@@ -10,7 +11,7 @@
 #include "../always_false.hpp"
 #include "../internal/allow_raw_ptrs_v.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl::parsing {
 
@@ -79,8 +80,9 @@ struct ParserStringView {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     return Parser<R, W, std::string, ProcessorsType>::to_schema(_definitions);
   }
 };

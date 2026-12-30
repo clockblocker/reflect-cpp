@@ -17,7 +17,7 @@
 #include "Parser_base.hpp"
 #include "call_destructors_where_necessary.hpp"
 #include "make_type_name.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 
@@ -95,35 +95,36 @@ struct ParserEnum {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     using U = std::remove_cvref_t<T>;
     if constexpr (internal::has_read_reflector<U> ||
                   internal::has_write_reflector<U>) {
-      return make_reference<U>(_definitions);
+      return make_reference<U, SchemaType>(_definitions);
     } else {
-      return make_enum<U>(_definitions);
+      return make_enum<U, SchemaType>(_definitions);
     }
   }
 
  private:
-  template <class U>
-  static schema::Type make_enum(
-      std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType make_enum(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    using Type = SchemaType;
     if constexpr (internal::underlying_enums_v<ProcessorsType> ||
                   schemaful::IsSchemafulReader<R>) {
-      return Type{Type::Integer{}};
+      return Type{typename Type::Integer{}};
     } else if constexpr (internal::enums::is_flag_enum<U>) {
-      return Type{Type::String{}};
+      return Type{typename Type::String{}};
     } else if constexpr (config::enum_descriptions<U>::has_descriptions) {
       // Generate DescribedLiteral for enums with descriptions
-      auto described = Type::DescribedLiteral{};
+      auto described = typename Type::DescribedLiteral{};
       constexpr auto enumerators = get_enumerator_array<U>();
       for (const auto& [name, value] : enumerators) {
         auto desc = config::enum_descriptions<U>::get(value);
         described.values_.push_back(
-            Type::DescribedLiteral::ValueWithDescription{
+            typename Type::DescribedLiteral::ValueWithDescription{
                 .value_ = std::string(name),
                 .description_ = std::string(desc)});
       }
@@ -136,17 +137,17 @@ struct ParserEnum {
     }
   }
 
-  template <class U>
-  static schema::Type make_reference(
-      std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType make_reference(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    using Type = SchemaType;
     const auto name = make_type_name<U>();
 
     if (_definitions->find(name) == _definitions->end()) {
       (*_definitions)[name] = Parser<R, W, typename Reflector<U>::ReflType,
                                      ProcessorsType>::to_schema(_definitions);
     }
-    return Type{Type::Reference{name}};
+    return Type{typename Type::Reference{name}};
   }
 };
 

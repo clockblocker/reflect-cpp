@@ -3,6 +3,7 @@
 
 #include <iterator>
 #include <map>
+#include <vector>
 #include <string>
 #include <type_traits>
 
@@ -19,7 +20,8 @@
 #include "is_map_like.hpp"
 #include "is_map_like_not_multimap.hpp"
 #include "is_set_like.hpp"
-#include "schema/Type.hpp"
+#include "../Ref.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl {
 namespace parsing {
@@ -110,13 +112,14 @@ struct VectorParser {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     if constexpr (treat_as_map()) {
       return MapParser<R, W, VecType, ProcessorsType>::to_schema(_definitions);
     } else {
-      using Type = schema::Type;
-      return Type{Type::TypedArray{
+      using Type = SchemaType;
+      return Type{typename Type::TypedArray{
           .type_ = Ref<Type>::make(
               Parser<R, W, T, ProcessorsType>::to_schema(_definitions))}};
     }

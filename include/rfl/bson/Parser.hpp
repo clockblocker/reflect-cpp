@@ -39,11 +39,12 @@ struct Parser<R, W, ProcessorsType, bson_oid_t> {
     ParentType::add_value(_w, _oid, _parent);
   }
 
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     static_assert(rfl::always_false_v<R>,
                   "bson_oid_t cannot be expressed inside a JSON schema.");
-    return schema::Type{schema::Type::String{}};
+    return SchemaType{typename SchemaType::String{}};
   }
 };
 

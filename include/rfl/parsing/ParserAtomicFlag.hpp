@@ -9,7 +9,7 @@
 #include "AreReaderAndWriter.hpp"
 #include "Parent.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl::parsing {
 
@@ -46,9 +46,10 @@ struct ParserAtomicFlag {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
-    return schema::Type{
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    return SchemaType{
         Parser<R, W, bool, ProcessorsType>::to_schema(_definitions)};
   }
 };

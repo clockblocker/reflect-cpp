@@ -4,6 +4,7 @@
 #include <map>
 #include <utility>
 
+#include "../../to_generic.hpp"
 #include "../Parser.hpp"
 #include "Definition.hpp"
 #include "Type.hpp"

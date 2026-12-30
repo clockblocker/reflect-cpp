@@ -6,11 +6,13 @@
 #include <map>
 #include <string>
 #include <type_traits>
+#include <utility>
 
+#include "../Ref.hpp"
 #include "../Result.hpp"
 #include "../internal/bitset.hpp"
 #include "Parser_base.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 
 namespace rfl::parsing {
 
@@ -43,13 +45,16 @@ struct ParserBitset {
     }
   }
 
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     if constexpr (std::is_same_v<Representation, std::string>) {
       // Unlike $, the final assertion also rejects a trailing newline.
-      return schema::Type{schema::Type::Validated{
-          .type_ = Ref<schema::Type>::make(schema::Type::String{}),
-          .validation_ = schema::ValidationType{schema::ValidationType::Regex{
+      using ValidatedT = typename SchemaType::Validated;
+      using ValidationT = decltype(std::declval<ValidatedT>().validation_);
+      return SchemaType{ValidatedT{
+          .type_ = Ref<SchemaType>::make(typename SchemaType::String{}),
+          .validation_ = ValidationT{typename ValidationT::Regex{
               "^[01]{" + std::to_string(N) + "}(?![\\s\\S])"}}}};
     } else {
       return ReprParser::to_schema(_definitions);

@@ -72,7 +72,7 @@
 #include "call_destructors_where_necessary.hpp"
 #include "is_string_map.hpp"
 #include "make_type_name.hpp"
-#include "schema/Type.hpp"
+#include "schema/Type_fwd.hpp"
 #include "schemaful/IsSchemafulReader.hpp"
 #include "schemaful/IsSchemafulWriter.hpp"
 #include "tagged_union_wrapper_no_ptr.hpp"
@@ -481,10 +481,11 @@ struct Parser {
    * @param _definitions The map of definitions to add to.
    * @return The schema type.
    */
-  static schema::Type to_schema(
-      std::map<std::string, schema::Type>* _definitions) {
+  template <class SchemaType = schema::Type>
+  static SchemaType to_schema(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
     using U = std::remove_cvref_t<T>;
-    using Type = schema::Type;
+    using Type = SchemaType;
 
     if constexpr (internal::is_basic_type_v<U>) {
       using BasicProcessors =
@@ -624,19 +625,19 @@ struct Parser {
       return ParserAtomicFlag<R, W, Processors<>>::to_schema(_definitions);
 
     } else if constexpr (rfl::internal::is_description_v<U>) {
-      return make_description<U>(_definitions);
+      return make_description<U, SchemaType>(_definitions);
 
     } else if constexpr (rfl::internal::is_deprecated_v<U>) {
-      return make_deprecated<U>(_definitions);
+      return make_deprecated<U, SchemaType>(_definitions);
 
     } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U>) {
-      return make_reference<U>(_definitions);
+      return make_reference<U, SchemaType>(_definitions);
 
     } else if constexpr (internal::is_literal_v<U>) {
-      return Type{Type::Literal{.values_ = U::strings()}};
+      return Type{typename Type::Literal{.values_ = U::strings()}};
 
     } else if constexpr (internal::is_validator_v<U>) {
-      return make_validated<U>(_definitions);
+      return make_validated<U, SchemaType>(_definitions);
 
     } else if constexpr (std::is_same_v<U, Generic> &&
                          internal::variants_as_one_of_v<ProcessorsType>) {
@@ -649,7 +650,7 @@ struct Parser {
     } else if constexpr (internal::has_reflection_type_v<U> ||
                          internal::has_read_reflector<U> ||
                          internal::has_write_reflector<U>) {
-      return make_reference<U>(_definitions);
+      return make_reference<U, SchemaType>(_definitions);
 
     } else if constexpr (std::is_same_v<U, std::byte>) {
       static_assert(always_false_v<U>,
@@ -664,33 +665,33 @@ struct Parser {
   }
 
  private:
-  template <class U>
-  static schema::Type make_deprecated(
-      std::map<std::string, schema::Type>* _definitions) {
-    return schema::wrap_deprecated(
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType make_deprecated(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    return wrap_deprecated(
         Parser<R, W, std::remove_cvref_t<typename U::Type>,
                ProcessorsType>::to_schema(_definitions),
         typename U::DeprecationMessage().str(), typename U::Content().str());
   }
 
-  template <class U>
-  static schema::Type make_description(
-      std::map<std::string, schema::Type>* _definitions) {
-    return schema::wrap_description(
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType make_description(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    return wrap_description(
         Parser<R, W, std::remove_cvref_t<typename U::Type>,
                ProcessorsType>::to_schema(_definitions),
         typename U::Content().str());
   }
 
-  template <class U>
-  static schema::Type make_reference(
-      std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType make_reference(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    using Type = SchemaType;
     const auto name = make_type_name<U>();
 
     if (_definitions->find(name) == _definitions->end()) {
       (*_definitions)[name] =
-          Type{Type::Integer{}};  // Placeholder to avoid infinite loop.
+          Type{typename Type::Integer{}};  // Placeholder to avoid infinite loop.
 
       if constexpr (internal::has_reflection_type_v<U>) {
         (*_definitions)[name] =
@@ -727,16 +728,16 @@ struct Parser {
         }
       }
     }
-    return Type{Type::Reference{name}};
+    return Type{typename Type::Reference{name}};
   }
 
-  template <class U>
-  static schema::Type make_validated(
-      std::map<std::string, schema::Type>* _definitions) {
-    using Type = schema::Type;
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType make_validated(
+      std::map<std::string, std::type_identity_t<SchemaType>>* _definitions) {
+    using Type = SchemaType;
     using ReflectionType = std::remove_cvref_t<typename U::ReflectionType>;
     using ValidationType = std::remove_cvref_t<typename U::ValidationType>;
-    return Type{Type::Validated{
+    return Type{typename Type::Validated{
         .type_ = Ref<Type>::make(
             Parser<R, W, ReflectionType, ProcessorsType>::to_schema(
                 _definitions)),

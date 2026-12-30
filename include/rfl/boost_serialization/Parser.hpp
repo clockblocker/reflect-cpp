@@ -191,11 +191,11 @@ struct Parser<boost_serialization::Reader<IArchive>,
                   "rfl::Skip is unsupported in Boost.Serialization.");
   }
 
-  template <class U>
-  static schema::Type to_schema(U* /*_definitions*/) {
+  template <class U, class SchemaType = schema::Type>
+  static SchemaType to_schema(U* /*_definitions*/) {
     static_assert(always_false_v<U>,
                   "rfl::Skip is unsupported in Boost.Serialization.");
-    return schema::Type{};
+    return SchemaType{};
   }
 };
 
