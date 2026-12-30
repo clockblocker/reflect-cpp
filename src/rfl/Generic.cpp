@@ -29,6 +29,8 @@ SOFTWARE.
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <type_traits>
+#include <utility>
 #include <variant>
 
 namespace rfl {
@@ -45,14 +47,31 @@ Generic::Generic(VariantType&& _value) noexcept : value_(std::move(_value)) {}
 
 Generic::Generic(const ReflectionType& _r) : value_(from_reflection_type(_r)) {}
 
+Generic::Generic(ReflectionType&& _r) noexcept
+    : value_(from_reflection_type(std::move(_r))) {}
+
 Generic::~Generic() = default;
 
 Generic::VariantType Generic::from_reflection_type(
-    const ReflectionType& _r) noexcept {
-  if (!_r) {
+    const ReflectionType& _r) {
+  if (!_r || _r->valueless_by_exception()) {
     return std::nullopt;
   } else {
     return std::visit([](const auto& _v) -> VariantType { return _v; }, *_r);
+  }
+}
+
+Generic::VariantType Generic::from_reflection_type(
+    ReflectionType&& _r) noexcept {
+  if (!_r || _r->valueless_by_exception()) {
+    return std::nullopt;
+  } else {
+    return std::visit(
+        [](auto&& _v) noexcept -> VariantType {
+          using T = std::remove_cvref_t<decltype(_v)>;
+          return VariantType(std::in_place_type<T>, std::move(_v));
+        },
+        std::move(*_r));
   }
 }
 
@@ -85,6 +104,16 @@ Generic& Generic::operator=(const VariantType& _value) {
 
 Generic& Generic::operator=(VariantType&& _value) noexcept {
   value_ = std::move(_value);
+  return *this;
+}
+
+Generic& Generic::operator=(const ReflectionType& _value) {
+  value_ = from_reflection_type(_value);
+  return *this;
+}
+
+Generic& Generic::operator=(ReflectionType&& _value) noexcept {
+  value_ = from_reflection_type(std::move(_value));
   return *this;
 }
 

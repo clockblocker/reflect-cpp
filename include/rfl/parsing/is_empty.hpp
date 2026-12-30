@@ -13,6 +13,7 @@
 #include "is_vector_like.hpp"
 
 namespace rfl {
+class Generic;
 namespace parsing {
 
 /**
@@ -29,6 +30,8 @@ static bool is_empty(const T& _var) {
     return !_var || is_empty(*_var);
   } else if constexpr (internal::is_skip_v<Type>) {
     return Type::skip_serialization_;
+  } else if constexpr (std::is_same_v<Type, Generic>) {
+    return _var.is_null();
   } else if constexpr (internal::has_reflection_type_v<Type>) {
     if constexpr (internal::has_reflection_method_v<Type>) {
       return is_empty(_var.reflection());
