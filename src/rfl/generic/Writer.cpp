@@ -26,6 +26,7 @@ SOFTWARE.
 
 #include "rfl/generic/Writer.hpp"
 
+#include <cstddef>
 #include <new>
 
 namespace rfl::generic {
@@ -33,14 +34,16 @@ namespace rfl::generic {
 namespace {
 
 template <class Container>
-Container* init_container(Generic& _slot, const size_t _size) {
+Container* init_container(Generic& _slot, const std::size_t _size) {
   auto& value = _slot.variant().emplace<Container>();
-  // A custom writer call may supply an unknown or excessive size hint.
+  // Size is a best-effort hint: never let an oversized hint terminate a
+  // noexcept writer call when the actual payload would fit. Actual element
+  // insertion (emplace_back/insert) retains existing writer noexcept semantics.
   if (_size > 0 && _size <= value.max_size()) {
     try {
       value.reserve(_size);
     } catch (const std::bad_alloc&) {
-      // A hint is optional. Grow on demand if preallocation fails.
+      // Fall back to on-demand growth if preallocation fails.
     }
   }
   return &value;
