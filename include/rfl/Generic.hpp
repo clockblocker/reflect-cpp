@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -104,6 +105,47 @@ class RFL_API Generic {
 
   /// Returns the underlying object.
   const VariantType& value() const noexcept { return value_; }
+
+  /// Borrow the active alternative or return nullptr on a type mismatch.
+  /// The owner must outlive the pointer and keep the same alternative.
+  Array* as_array() & noexcept {
+    return std::get_if<Array>(&value_);
+  }
+
+  const Array* as_array() const& noexcept {
+    return std::get_if<Array>(&value_);
+  }
+
+  const Array* as_array() const&& = delete;
+
+  Object* as_object() & noexcept {
+    return std::get_if<Object>(&value_);
+  }
+
+  const Object* as_object() const& noexcept {
+    return std::get_if<Object>(&value_);
+  }
+
+  const Object* as_object() const&& = delete;
+
+  std::string* as_string() & noexcept {
+    return std::get_if<std::string>(&value_);
+  }
+
+  const std::string* as_string() const& noexcept {
+    return std::get_if<std::string>(&value_);
+  }
+
+  const std::string* as_string() const&& = delete;
+
+  /// A disengaged view denotes a non-string value. String mutations may
+  /// invalidate the view, including changes made through as_string().
+  std::optional<std::string_view> as_string_view() const& noexcept {
+    if (const auto* str = as_string()) return std::string_view(*str);
+    return std::nullopt;
+  }
+
+  std::optional<std::string_view> as_string_view() const&& = delete;
 
   /// Whether the object contains the null value.
   bool is_null() const noexcept;
