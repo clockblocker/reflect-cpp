@@ -22,17 +22,30 @@ template <class R, class W, class ProcessorsType>
 struct ParserGeneric {
   static_assert(
       std::is_same_v<Generic::VariantType,
-                     std::variant<bool, int64_t, double, std::string,
+                     std::variant<bool, std::int64_t, double, std::string,
                                   Generic::Object, Generic::Array,
                                   std::nullopt_t>>,
       "ParserGeneric assumes Generic::VariantType alternative order matches "
       "Generic::ReflectionType.");
+  static_assert(
+      std::is_same_v<Generic::ReflectionType,
+                     std::optional<std::variant<bool, std::int64_t, double,
+                                                std::string, Generic::Object,
+                                                Generic::Array>>>,
+      "ParserGeneric assumes Generic::ReflectionType wraps the same six "
+      "non-null alternatives in the same order as Generic::VariantType.");
 
   using ParentType = Parent<W>;
 
   /**
    * @brief Writes a Generic value directly by const reference without
    * deep-copying through Generic::reflection().
+   *
+   * Mirrors the write paths of ParserOptional.hpp (index 0 = value, 1 = null)
+   * and ParserVariant.hpp (union discriminators and VariantAlternativeWrapper
+   * tag emission) directly on Generic::variant(). Keep in sync if either
+   * parser's write wire format changes; the schemaful branch serves custom
+   * schemaful writers (e.g., cereal).
    *
    * @tparam P The type of the parent.
    * @param _w The writer to use.
@@ -46,7 +59,7 @@ struct ParserGeneric {
       using OptUnionType = typename ParentType::template Union<decltype(opt_u)>;
       const bool is_null = _var.is_null();
       auto opt_p = OptUnionType{
-          .index_ = static_cast<size_t>(is_null ? 1 : 0), .union_ = &opt_u};
+          .index_ = static_cast<std::size_t>(is_null ? 1 : 0), .union_ = &opt_u};
       if (is_null) {
         ParentType::add_null(_w, opt_p);
       } else {
@@ -58,7 +71,7 @@ struct ParserGeneric {
                 using VarUnionType =
                     typename ParentType::template Union<decltype(var_u)>;
                 auto var_p = VarUnionType{
-                    .index_ = static_cast<size_t>(_var.variant().index()),
+                    .index_ = static_cast<std::size_t>(_var.variant().index()),
                     .union_ = &var_u};
                 Parser<R, W, Type, ProcessorsType>::write(_w, _v, var_p);
               }
@@ -72,7 +85,7 @@ struct ParserGeneric {
           internal::add_tags_to_variants_v<ProcessorsType>;
       using FieldVariantType = rfl::Variant<
           VariantAlternativeWrapper<const bool*, remove_namespaces>,
-          VariantAlternativeWrapper<const int64_t*, remove_namespaces>,
+          VariantAlternativeWrapper<const std::int64_t*, remove_namespaces>,
           VariantAlternativeWrapper<const double*, remove_namespaces>,
           VariantAlternativeWrapper<const std::string*, remove_namespaces>,
           VariantAlternativeWrapper<const Generic::Object*, remove_namespaces>,
