@@ -65,7 +65,7 @@ class Object {
   using const_reverse_iterator = typename DataType::const_reverse_iterator;
 
   /// Default constructor - creates an empty object.
-  Object() : data_(), i_(0) {}
+  Object() = default;
 
   /// Copy constructor.
   /// @param _f The object to copy from
@@ -73,10 +73,7 @@ class Object {
 
   /// Move constructor.
   /// @param _f The object to move from
-  Object(Object<T>&& _f) noexcept
-      : data_(std::move(_f.data_)), i_(_f.i_) {
-    _f.i_ = 0;
-  }
+  Object(Object<T>&& _f) noexcept = default;
 
   /// Destructor.
   ~Object() = default;
@@ -140,10 +137,9 @@ class Object {
   Object<T>& operator=(Object<T>&& _f) noexcept {
     if (this != &_f) {
       // Stage into a local first so move-assigning a nested Object owned inside
-      // data_ cannot destroy _f before reading/resetting _f.i_.
+      // data_ cannot destroy _f before moving from it.
       Object<T> tmp(std::move(_f));
       data_ = std::move(tmp.data_);
-      i_ = tmp.i_;
     }
     return *this;
   }
@@ -183,7 +179,6 @@ class Object {
   template <class... Args>
   void insert(const Args&... _values) {
     (data_.push_back(_values), ...);
-    i_ = 0;
   }
 
   /// Inserts new elements at the end (variadic move version).
@@ -192,7 +187,6 @@ class Object {
   template <class... Args>
   void insert(Args&&... _values) {
     (data_.emplace_back(std::move(_values)), ...);
-    i_ = 0;
   }
 
   /// Inserts a new key-value pair at the end (copy version).
@@ -282,12 +276,11 @@ class Object {
   /// @param _key The key to look up or create (will be moved)
   /// @return Reference to the value associated with the key
   T& operator[](std::string&& _key) {
-    const auto i = find(std::string_view(_key));
+    const auto i = find_index(std::string_view(_key));
     if (i != size()) {
       return data_[i].second;
     }
     data_.emplace_back(std::move(_key), T());
-    i_ = 0;
     return data_.back().second;
   }
 
@@ -301,10 +294,7 @@ class Object {
   }
 
   /// Deletes all elements from the object.
-  void clear() {
-    data_.clear();
-    i_ = 0;
-  }
+  void clear() { data_.clear(); }
 
   /// Returns the element signified by the key or throws an exception.
   /// @param _key The key to look up
@@ -350,9 +340,8 @@ class Object {
   }
 
   /// Borrow the first matching value in insertion order, or nullptr.
-  /// Always selects the first occurrence without advancing the rotating lookup
-  /// cursor (note: at()/get()/operator[] use the rotating cursor and may return
-  /// a subsequent duplicate on repeated calls). Vector invalidation rules apply.
+  /// Always selects the first occurrence in insertion order, matching at(),
+  /// get(), and operator[] for the same resolved key. Vector invalidation rules apply.
   T* try_get(const std::string& _key) & noexcept {
     return try_get_sv(std::string_view(_key));
   }
@@ -378,21 +367,21 @@ class Object {
   template <internal::TransparentObjectKey K>
   const T* try_get(const K&) const&& = delete;
 
-  /// Whether at least one entry matches the key. Leaves the cursor unchanged.
+  /// Whether at least one entry matches the key.
   bool contains(const std::string& _key) const noexcept {
-    return find_first_index(std::string_view(_key)) != data_.size();
+    return find_index(std::string_view(_key)) != data_.size();
   }
 
   template <internal::TransparentObjectKey K>
   bool contains(const K& _key) const
       noexcept(std::is_nothrow_convertible_v<const K&, std::string_view>) {
-    return find_first_index(std::string_view(_key)) != data_.size();
+    return find_index(std::string_view(_key)) != data_.size();
   }
 
   /// Remove every matching entry and return the number removed.
-  /// Preserves survivor order, resets the lookup cursor on removal, and avoids
-  /// heap allocation by moving the first matched key before compaction so _key
-  /// may alias storage inside *this. Requires move-assignable T.
+  /// Preserves survivor order and avoids heap allocation by moving the first
+  /// matched key before compaction so _key may alias storage inside *this.
+  /// Requires move-assignable T.
   size_type erase(const std::string& _key) {
     return erase_sv(std::string_view(_key));
   }
@@ -426,17 +415,16 @@ class Object {
   }
 
   T& subscript_sv(const std::string_view _key) {
-    const auto i = find(_key);
+    const auto i = find_index(_key);
     if (i != size()) {
       return data_[i].second;
     }
     data_.emplace_back(std::string(_key), T());
-    i_ = 0;
     return data_.back().second;
   }
 
   std::size_t find_or_throw(const std::string_view _key) const {
-    const auto i = find(_key);
+    const auto i = find_index(_key);
     if (i == size()) {
       throw std::runtime_error("Key named '" + std::string(_key) +
                                "' not found.");
@@ -453,36 +441,18 @@ class Object {
   }
 
   Result<T> get_sv(const std::string_view _key) const {
-    const auto i = find(_key);
+    const auto i = find_index(_key);
     if (i == size()) {
       return error("Key named '" + std::string(_key) + "' not found.");
     }
     return data_[i].second;
   }
 
-  /// Finds the index of a key in the data vector.
-  /// Uses a rotating search pattern starting from i_ for better cache locality.
+  /// Finds the index of the first entry matching _key in insertion order.
+  /// Performs no internal mutation, making concurrent const lookups safe.
   /// @param _key The key to find
-  /// @return The index of the key, or size() if not found
-  std::size_t find(const std::string_view _key) const {
-    const std::size_t n = data_.size();
-    const std::size_t start = i_ < n ? i_ : 0;
-    for (std::size_t i = start; i < n; ++i) {
-      if (data_[i].first == _key) {
-        i_ = (i + 1 < n) ? (i + 1) : 0;
-        return i;
-      }
-    }
-    for (std::size_t i = 0; i < start; ++i) {
-      if (data_[i].first == _key) {
-        i_ = (i + 1 < n) ? (i + 1) : 0;
-        return i;
-      }
-    }
-    return n;
-  }
-
-  std::size_t find_first_index(const std::string_view _key) const noexcept {
+  /// @return The index of the first matching entry, or size() if not found
+  std::size_t find_index(const std::string_view _key) const noexcept {
     for (std::size_t i = 0; i < data_.size(); ++i) {
       if (data_[i].first == _key) {
         return i;
@@ -492,22 +462,20 @@ class Object {
   }
 
   T* try_get_sv(const std::string_view _key) noexcept {
-    const auto i = find_first_index(_key);
+    const auto i = find_index(_key);
     return i == data_.size() ? nullptr : std::addressof(data_[i].second);
   }
 
   const T* try_get_sv(const std::string_view _key) const noexcept {
-    const auto i = find_first_index(_key);
+    const auto i = find_index(_key);
     return i == data_.size() ? nullptr : std::addressof(data_[i].second);
   }
 
   size_type erase_sv(const std::string_view _key) {
-    const auto first = find_first_index(_key);
+    const auto first = find_index(_key);
     if (first == data_.size()) {
       return 0;
     }
-    // Reset cursor before compaction so a throwing T move cannot leave i_ stale.
-    i_ = 0;
     // Move the first matched entry's owned key out before compaction so _key
     // may safely alias any key or value inside data_, with zero allocation.
     const std::string key = std::move(data_[first].first);
@@ -527,8 +495,10 @@ class Object {
   /// The underlying data storage - vector of key-value pairs
   DataType data_;
 
-  /// Allows faster access by remembering the last accessed position
-  mutable std::size_t i_;
+  /// Preserves Object<T>, ExtraFields<T>, and Generic ABI layout previously
+  /// occupied by the rotating lookup cursor. Non-mutable and never written
+  /// during const lookups.
+  [[maybe_unused]] std::size_t reserved_cursor_padding_ = 0;
 };
 
 }  // namespace rfl
