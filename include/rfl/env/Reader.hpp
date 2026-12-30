@@ -1,10 +1,7 @@
 #ifndef RFL_ENV_READER_HPP_
 #define RFL_ENV_READER_HPP_
 
-#include <locale.h>
-
 #include <charconv>
-#include <clocale>
 #include <concepts>
 #include <cstdlib>
 #include <optional>
@@ -13,6 +10,7 @@
 #include <type_traits>
 
 #include "../Result.hpp"
+#include "../internal/parse_float.hpp"
 
 #if defined(__APPLE__)
 #include <crt_externs.h>
@@ -86,29 +84,16 @@ rfl::Result<T> parse_value(const std::string& _str,
 /// @param _str The string to parse
 /// @param _path The ENV argument path (for error messages)
 /// @return A Result containing the parsed number or an error
-// std::from_chars for float/double is unavailable in Apple libc++.
-// std::strtod depends on the C locale (LC_NUMERIC), so "3.14" can fail
-// under locales that use comma as decimal separator.
-// Use strtod_l with an explicit "C" locale on all platforms for consistency.
 template <class T>
   requires(std::is_floating_point_v<T>)
 rfl::Result<T> parse_value(const std::string& _str,
                            const std::string& _path) noexcept {
-  char* end = nullptr;
-#ifdef _WIN32
-  const auto c_locale = _create_locale(LC_NUMERIC, "C");
-  const double value = _strtod_l(_str.c_str(), &end, c_locale);
-  _free_locale(c_locale);
-#else
-  const auto c_locale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
-  const double value = strtod_l(_str.c_str(), &end, c_locale);
-  freelocale(c_locale);
-#endif
-  if (end != _str.c_str() + _str.size()) {
+  T value;
+  if (!internal::parse_float(_str, value)) {
     return error("Could not cast '" + _str + "' to floating point for key '" +
                  _path + "'.");
   }
-  return static_cast<T>(value);
+  return value;
 }
 
 /// Parses a string value to an integral type (excluding bool).
