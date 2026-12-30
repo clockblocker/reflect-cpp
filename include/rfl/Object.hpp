@@ -16,6 +16,12 @@ namespace rfl {
 
 namespace internal {
 
+template <class T>
+inline constexpr bool object_key_convertible_to_string_v =
+    std::is_convertible_v<T, const std::string&> ||
+    std::is_convertible_v<T, std::string&&> ||
+    std::is_convertible_v<T, std::string>;
+
 template <class K>
 concept TransparentObjectKey =
     std::convertible_to<const K&, std::string_view> &&
@@ -23,10 +29,10 @@ concept TransparentObjectKey =
     (std::same_as<std::remove_cvref_t<K>, std::string_view> ||
      std::same_as<std::decay_t<K>, const char*> ||
      std::same_as<std::decay_t<K>, char*> ||
-     (!std::is_convertible_v<const std::remove_cvref_t<K>&, std::string> &&
-      !std::is_convertible_v<std::remove_cvref_t<K>&, std::string> &&
-      !std::is_convertible_v<std::remove_cvref_t<K>&&, std::string> &&
-      !std::is_convertible_v<const std::remove_cvref_t<K>&&, std::string>));
+     (!object_key_convertible_to_string_v<const std::remove_cvref_t<K>&> &&
+      !object_key_convertible_to_string_v<std::remove_cvref_t<K>&> &&
+      !object_key_convertible_to_string_v<std::remove_cvref_t<K>&&> &&
+      !object_key_convertible_to_string_v<const std::remove_cvref_t<K>&&>));
 
 }  // namespace internal
 
