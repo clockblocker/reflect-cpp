@@ -19,6 +19,7 @@
 #include "../Result.hpp"
 #include "../always_false.hpp"
 #include "../common.hpp"
+#include "../internal/parse_float.hpp"
 
 namespace rfl {
 namespace yaml {
@@ -106,6 +107,19 @@ struct Reader {
   template <class T>
   rfl::Result<T> to_basic_type(const InputVarType& _var) const noexcept {
     try {
+      // yaml-cpp uses the global stream locale. Read dot-decimal output
+      // directly, retaining yaml-cpp's rules for other scalars (e.g. .inf).
+      if constexpr (std::is_floating_point_v<T>) {
+        if (_var.node_.IsScalar()) {
+          const auto& text = _var.node_.Scalar();
+          T value;
+          if (text.find('.') != std::string::npos &&
+              text.find_first_not_of("0123456789.+-eE") == std::string::npos &&
+              internal::parse_float(text, value)) {
+            return value;
+          }
+        }
+      }
       if constexpr (std::is_same<std::remove_cvref_t<T>, std::string>() ||
                     std::is_same<std::remove_cvref_t<T>, bool>() ||
                     std::is_floating_point<std::remove_cvref_t<T>>()) {
