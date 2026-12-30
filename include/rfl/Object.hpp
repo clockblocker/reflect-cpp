@@ -331,6 +331,12 @@ class Object {
   }
 
  private:
+  template <class U>
+  static constexpr bool is_string_convertible_v =
+      std::is_convertible_v<U, const std::string&> ||
+      std::is_convertible_v<U, std::string&&> ||
+      std::is_convertible_v<U, std::string>;
+
   template <class K>
   static constexpr bool is_lookup_key_v =
       std::convertible_to<const K&, std::string_view> &&
@@ -338,10 +344,10 @@ class Object {
       (std::same_as<std::remove_cvref_t<K>, std::string_view> ||
        std::same_as<std::decay_t<K>, const char*> ||
        std::same_as<std::decay_t<K>, char*> ||
-       (!std::is_convertible_v<const std::remove_cvref_t<K>&, std::string> &&
-        !std::is_convertible_v<std::remove_cvref_t<K>&, std::string> &&
-        !std::is_convertible_v<std::remove_cvref_t<K>&&, std::string> &&
-        !std::is_convertible_v<const std::remove_cvref_t<K>&&, std::string>));
+       (!is_string_convertible_v<const std::remove_cvref_t<K>&> &&
+        !is_string_convertible_v<std::remove_cvref_t<K>&> &&
+        !is_string_convertible_v<std::remove_cvref_t<K>&&> &&
+        !is_string_convertible_v<const std::remove_cvref_t<K>&&>));
 
  public:
   /// Borrow the first matching value in insertion order, or nullptr.
