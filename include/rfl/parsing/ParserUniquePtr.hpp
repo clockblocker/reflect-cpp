@@ -76,9 +76,12 @@ struct ParserUniquePtr {
       if (_r.is_empty(_var)) {
         return std::unique_ptr<T>();
       }
-      return Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(_r,
-                                                                        _var)
-          .transform([](T _t) { return std::make_unique<T>(std::move(_t)); });
+      // Own the result before moving from it, even if a custom parser
+      // returns a reference.
+      auto parsed =
+          Parser<R, W, std::remove_cvref_t<T>, ProcessorsType>::read(_r, _var);
+      return std::move(parsed).transform(
+          [](T&& _t) { return std::make_unique<T>(std::move(_t)); });
     }
   }
 
