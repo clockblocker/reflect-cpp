@@ -1,20 +1,20 @@
 #ifndef RFL_HEX_HPP_
 #define RFL_HEX_HPP_
 
-#include <algorithm>
-#include <sstream>
 #include <string>
-#include <string_view>
-#include <tuple>
 #include <type_traits>
+#include <utility>
+
+#include "internal/radix.hpp"
 
 namespace rfl {
 
 /// Wraps an integral value for hexadecimal string serialization.
-/// When serialized, Hex converts the integer to its hexadecimal string representation (e.g., "1a2b").
-/// When deserialized, it parses a hex string back to an integer value.
-/// This is useful for representing values that are conventionally displayed in hex format,
-/// such as memory addresses, color codes, or hardware identifiers.
+/// When serialized, Hex converts the integer to its hexadecimal string
+/// representation (e.g., "1a2b"). When deserialized, it parses a hex string
+/// back to an integer value. This is useful for representing values that are
+/// conventionally displayed in hex format, such as memory addresses, color
+/// codes, or hardware identifiers.
 /// @tparam T The integral type to wrap (must satisfy std::is_integral_v)
 template <class T>
   requires std::is_integral_v<T>
@@ -73,11 +73,11 @@ struct Hex {
   Hex(const Hex<U>& _other) : value_(_other.value()) {}
 
   /// Constructs from a hexadecimal string representation.
-  /// Parses strings like "1a2b" or "0x1A2B" into the corresponding integer value.
+  /// Parses strings like "1a2b" or "0x1A2B" into the corresponding integer
+  /// value.
   /// @param _str The hexadecimal string to parse (e.g., "ff" or "0xFF")
-  Hex(const std::string& _str) {
-    std::istringstream(_str) >> std::hex >> value_;
-  }
+  Hex(const std::string& _str)
+      : value_(internal::parse_radix<16, Type>(_str)) {}
 
   /// Destructor.
   ~Hex() = default;
@@ -154,13 +154,14 @@ struct Hex {
   }
 
   /// Assigns from a hexadecimal string representation.
-  /// Parses strings like "1a2b" or "0x1A2B" into the corresponding integer value.
+  /// Parses strings like "1a2b" or "0x1A2B" into the corresponding integer
+  /// value.
   /// @tparam U Template parameter for compatibility
   /// @param _str The hexadecimal string to parse
   /// @return Reference to this Hex
   template <class U>
   auto& operator=(const std::string& _str) {
-    std::istringstream(_str) >> std::hex >> value_;
+    value_ = internal::parse_radix<16, Type>(_str);
     return *this;
   }
 
@@ -177,11 +178,7 @@ struct Hex {
   /// Returns the value as a hexadecimal string for serialization.
   /// Converts the integer to hex string representation (e.g., "ff").
   /// @return The hexadecimal string representation
-  std::string reflection() const {
-    std::stringstream stream;
-    stream << std::hex << value_;
-    return stream.str();
-  }
+  std::string reflection() const { return internal::format_radix<16>(value_); }
 
   /// Sets the integer value.
   /// @param _value The value to set
