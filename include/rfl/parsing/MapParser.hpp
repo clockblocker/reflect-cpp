@@ -1,9 +1,13 @@
 #ifndef RFL_PARSING_MAPPARSER_HPP_
 #define RFL_PARSING_MAPPARSER_HPP_
 
+#include <charconv>
+#include <cstddef>
 #include <map>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "../Ref.hpp"
 #include "../Result.hpp"
@@ -118,6 +122,35 @@ struct MapParser {
     }
   }
 
+  template <class NumType, class Fn>
+  static void with_numeric_key_view(const NumType& _num, Fn&& _fn) {
+    using U = std::remove_cvref_t<NumType>;
+    if constexpr (std::is_same_v<U, bool>) {
+      _fn(_num ? std::string_view("1") : std::string_view("0"));
+    } else if constexpr (std::is_integral_v<U>) {
+      char buf[64];
+      if constexpr (requires(char* b, char* e, U v) {
+                      std::to_chars(b, e, v);
+                    }) {
+        const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf) - 1, _num);
+        static_cast<void>(ec);
+        *ptr = '\0';
+        _fn(std::string_view(buf, static_cast<std::size_t>(ptr - buf)));
+      } else {
+        using Wide = std::conditional_t<std::is_signed_v<U>, long long,
+                                        unsigned long long>;
+        const auto [ptr, ec] =
+            std::to_chars(buf, buf + sizeof(buf) - 1, static_cast<Wide>(_num));
+        static_cast<void>(ec);
+        *ptr = '\0';
+        _fn(std::string_view(buf, static_cast<std::size_t>(ptr - buf)));
+      }
+    } else {
+      const auto name = std::to_string(_num);
+      _fn(std::string_view(name));
+    }
+  }
+
   template <class P>
   static void write_typed_map(const W& _w, const MapType& _m,
                               const P& _parent) {
@@ -159,14 +192,16 @@ struct MapParser {
         const auto new_parent = ParentMapType{name, &m};
         Parser<R, W, ValueType, ProcessorsType>::write(_w, v, new_parent);
       } else if constexpr (internal::has_reflection_type_v<KeyType>) {
-        using ReflT = typename KeyType::ReflectionType;
+        using ReflT = std::remove_cvref_t<typename KeyType::ReflectionType>;
 
         if constexpr (std::is_integral_v<ReflT> ||
                       std::is_floating_point_v<ReflT>) {
-          const auto name = std::to_string(k.reflection());
-          const auto new_parent = ParentMapType{name, &m};
-          Parser<R, W, std::remove_cvref_t<ValueType>, ProcessorsType>::write(
-              _w, v, new_parent);
+          with_numeric_key_view(
+              k.reflection(), [&](const std::string_view name) {
+                const auto new_parent = ParentMapType{name, &m};
+                Parser<R, W, std::remove_cvref_t<ValueType>,
+                       ProcessorsType>::write(_w, v, new_parent);
+              });
         } else {
           const auto name = k.reflection();
           const auto new_parent = ParentMapType{name, &m};
@@ -176,10 +211,11 @@ struct MapParser {
 
       } else if constexpr (std::is_integral_v<KeyType> ||
                            std::is_floating_point_v<KeyType>) {
-        const auto name = std::to_string(k);
-        const auto new_parent = ParentMapType{name, &m};
-        Parser<R, W, std::remove_cvref_t<ValueType>, ProcessorsType>::write(
-            _w, v, new_parent);
+        with_numeric_key_view(k, [&](const std::string_view name) {
+          const auto new_parent = ParentMapType{name, &m};
+          Parser<R, W, std::remove_cvref_t<ValueType>, ProcessorsType>::write(
+              _w, v, new_parent);
+        });
       } else {
         const auto new_parent = ParentMapType{k, &m};
         Parser<R, W, std::remove_cvref_t<ValueType>, ProcessorsType>::write(
@@ -198,14 +234,16 @@ struct MapParser {
         const auto new_parent = typename ParentType::Object{name, &obj};
         Parser<R, W, ValueType, ProcessorsType>::write(_w, v, new_parent);
       } else if constexpr (internal::has_reflection_type_v<KeyType>) {
-        using ReflT = typename KeyType::ReflectionType;
+        using ReflT = std::remove_cvref_t<typename KeyType::ReflectionType>;
 
         if constexpr (std::is_integral_v<ReflT> ||
                       std::is_floating_point_v<ReflT>) {
-          const auto name = std::to_string(k.reflection());
-          const auto new_parent = typename ParentType::Object{name, &obj};
-          Parser<R, W, std::remove_cvref_t<ValueType>, ProcessorsType>::write(
-              _w, v, new_parent);
+          with_numeric_key_view(
+              k.reflection(), [&](const std::string_view name) {
+                const auto new_parent = typename ParentType::Object{name, &obj};
+                Parser<R, W, std::remove_cvref_t<ValueType>,
+                       ProcessorsType>::write(_w, v, new_parent);
+              });
         } else {
           const auto name = k.reflection();
           const auto new_parent = typename ParentType::Object{name, &obj};
@@ -215,10 +253,11 @@ struct MapParser {
 
       } else if constexpr (std::is_integral_v<KeyType> ||
                            std::is_floating_point_v<KeyType>) {
-        const auto name = std::to_string(k);
-        const auto new_parent = typename ParentType::Object{name, &obj};
-        Parser<R, W, std::remove_cvref_t<ValueType>, ProcessorsType>::write(
-            _w, v, new_parent);
+        with_numeric_key_view(k, [&](const std::string_view name) {
+          const auto new_parent = typename ParentType::Object{name, &obj};
+          Parser<R, W, std::remove_cvref_t<ValueType>, ProcessorsType>::write(
+              _w, v, new_parent);
+        });
       } else {
         const auto new_parent = typename ParentType::Object{k, &obj};
         Parser<R, W, std::remove_cvref_t<ValueType>, ProcessorsType>::write(
