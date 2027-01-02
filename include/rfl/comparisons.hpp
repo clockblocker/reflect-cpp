@@ -1,13 +1,66 @@
 #ifndef RFL_COMPARISONS_HPP_
 #define RFL_COMPARISONS_HPP_
 
-#include <sstream>
+#include <charconv>
+#include <cstddef>
+#include <cstdio>
+#include <string>
 #include <type_traits>
 
 #include "Result.hpp"
+#include "always_false.hpp"
 #include "parsing/schema/ValidationType.hpp"
 
 namespace rfl {
+
+namespace internal {
+
+template <class T>
+std::string format_comparison_value(const T& _val) {
+  if constexpr (std::is_floating_point_v<T>) {
+    char buf[64];
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+    const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), _val);
+    if (ec == std::errc{}) {
+      return std::string(buf, ptr);
+    }
+#endif
+    const int n = [&]() {
+      if constexpr (std::is_same_v<T, long double>) {
+        return std::snprintf(buf, sizeof(buf), "%Lg", _val);
+      } else {
+        return std::snprintf(buf, sizeof(buf), "%g", static_cast<double>(_val));
+      }
+    }();
+    if (n <= 0) {
+      return {};
+    }
+    const auto len = static_cast<std::size_t>(n) < sizeof(buf)
+                         ? static_cast<std::size_t>(n)
+                         : sizeof(buf) - 1;
+    return std::string(buf, len);
+  } else if constexpr (std::is_same_v<T, char>) {
+    return std::string(1, _val);
+  } else if constexpr (std::is_enum_v<T>) {
+    return std::to_string(static_cast<std::underlying_type_t<T>>(_val));
+  } else if constexpr (std::is_arithmetic_v<T>) {
+    // signed char / unsigned char (int8_t / uint8_t) intentionally format as
+    // decimal integers via std::to_string rather than raw characters.
+    return std::to_string(_val);
+  } else {
+    static_assert(rfl::always_false_v<T>,
+                  "Comparison validators require an arithmetic or enum type.");
+  }
+}
+
+template <class T>
+std::string comparison_error_message(const char* _prefix, const T& _threshold,
+                                     const T& _value) {
+  return std::string(_prefix) + format_comparison_value(_threshold) +
+         ", but got " + format_comparison_value(_value) + ".";
+}
+
+}  // namespace internal
 
 template <auto _threshold>
 struct EqualTo {
@@ -22,10 +75,8 @@ struct EqualTo {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value != threshold) {
-      std::stringstream stream;
-      stream << "Value expected to be equal to " << threshold << ", but got "
-             << _value << ".";
-      return error(stream.str());
+      return error(internal::comparison_error_message(
+          "Value expected to be equal to ", threshold, _value));
     }
     return _value;
   }
@@ -61,10 +112,8 @@ struct Minimum {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value < threshold) {
-      std::stringstream stream;
-      stream << "Value expected to be greater than or equal to " << threshold
-             << ", but got " << _value << ".";
-      return error(stream.str());
+      return error(internal::comparison_error_message(
+          "Value expected to be greater than or equal to ", threshold, _value));
     }
     return _value;
   }
@@ -100,10 +149,8 @@ struct ExclusiveMinimum {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value <= threshold) {
-      std::stringstream stream;
-      stream << "Value expected to be greater than " << threshold
-             << ", but got " << _value << ".";
-      return error(stream.str());
+      return error(internal::comparison_error_message(
+          "Value expected to be greater than ", threshold, _value));
     }
     return _value;
   }
@@ -139,10 +186,8 @@ struct Maximum {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value > threshold) {
-      std::stringstream stream;
-      stream << "Value expected to be less than or equal to " << threshold
-             << ", but got " << _value << ".";
-      return error(stream.str());
+      return error(internal::comparison_error_message(
+          "Value expected to be less than or equal to ", threshold, _value));
     }
     return _value;
   }
@@ -177,10 +222,8 @@ struct ExclusiveMaximum {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value >= threshold) {
-      std::stringstream stream;
-      stream << "Value expected to be less than " << threshold << ", but got "
-             << _value << ".";
-      return error(stream.str());
+      return error(internal::comparison_error_message(
+          "Value expected to be less than ", threshold, _value));
     }
     return _value;
   }
@@ -215,10 +258,8 @@ struct NotEqualTo {
   static Result<T> validate(T _value) noexcept {
     constexpr auto threshold = static_cast<T>(_threshold);
     if (_value == threshold) {
-      std::stringstream stream;
-      stream << "Value expected not to be equal to " << threshold
-             << ", but got " << _value << ".";
-      return error(stream.str());
+      return error(internal::comparison_error_message(
+          "Value expected not to be equal to ", threshold, _value));
     }
     return _value;
   }

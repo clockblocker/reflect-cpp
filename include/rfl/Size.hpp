@@ -1,7 +1,7 @@
 #ifndef RFL_SIZE_HPP_
 #define RFL_SIZE_HPP_
 
-#include <map>
+#include <cstddef>
 #include <utility>
 
 #include "Ref.hpp"
@@ -33,9 +33,9 @@ struct Size {
   template <class T>
   static parsing::schema::ValidationType to_schema() {
     using ValidationType = parsing::schema::ValidationType;
-    return ValidationType{ValidationType::Size{
-        .size_limit_ =
-            rfl::Ref<ValidationType>::make(V::template to_schema<size_t>())}};
+    return ValidationType{
+        ValidationType::Size{.size_limit_ = rfl::Ref<ValidationType>::make(
+                                 V::template to_schema<std::size_t>())}};
   }
 };
 
