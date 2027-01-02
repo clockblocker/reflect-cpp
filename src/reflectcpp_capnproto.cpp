@@ -40,3 +40,4 @@ SOFTWARE.
 #include "rfl/capnproto/Type.cpp"
 #include "rfl/capnproto/Writer.cpp"
 #include "rfl/capnproto/to_schema.cpp"
+#include "rfl/capnproto/write.cpp"
