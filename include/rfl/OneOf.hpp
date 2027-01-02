@@ -1,8 +1,10 @@
 #ifndef RFL_ONEOF_HPP_
 #define RFL_ONEOF_HPP_
 
+#include <exception>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,25 @@ struct OneOf {
   /// @return The value if exactly one constraint passes, otherwise an error
   template <class T>
   static rfl::Result<T> validate(const T& _value) noexcept {
+    constexpr bool all_noexcept = std::is_nothrow_copy_constructible_v<T> &&
+                                  noexcept(C::validate(_value)) &&
+                                  (noexcept(Cs::validate(_value)) && ...);
+    if constexpr (all_noexcept) {
+      return validate_body(_value);
+    } else {
+      try {
+        return validate_body(_value);
+      } catch (const std::exception& e) {
+        return error(e.what());
+      } catch (...) {
+        return error("Unknown exception during validation.");
+      }
+    }
+  }
+
+ private:
+  template <class T>
+  static rfl::Result<T> validate_body(const T& _value) {
     std::vector<Error> errors;
     if constexpr (sizeof...(Cs) > 0) {
       errors.reserve(sizeof...(Cs));
@@ -37,6 +58,7 @@ struct OneOf {
     return error(make_error_message(errors));
   }
 
+ public:
   /// Converts the validator to a JSON schema type.
   /// @tparam T The type being validated
   /// @return A ValidationType representing one-of schema

@@ -370,7 +370,7 @@ struct NamedTupleParser {
             // whose zero value is invalid.
             try {
               ::new (rfl::get<_i>(_view)) ValueType();
-            } catch (std::exception& e) {
+            } catch (const std::exception& e) {
               constexpr auto current_name =
                   internal::nth_element_t<_i, FieldTypes...>::name();
               _errors->emplace_back(make_nested_error(
@@ -379,6 +379,15 @@ struct NamedTupleParser {
                       "' not found, and its default value could not be "
                       "constructed: " +
                       e.what()));
+              return;
+            } catch (...) {
+              constexpr auto current_name =
+                  internal::nth_element_t<_i, FieldTypes...>::name();
+              _errors->emplace_back(make_nested_error(
+                  std::string(current_name),
+                  "Field named '" + std::string(current_name) +
+                      "' not found, and its default value could not be "
+                      "constructed: unknown exception."));
               return;
             }
             std::get<_i>(*_set) = true;
@@ -412,7 +421,7 @@ struct NamedTupleParser {
           // default value is invalid.
           try {
             ::new (ptr) NonConstT();
-          } catch (std::exception& e) {
+          } catch (const std::exception& e) {
             constexpr auto current_name =
                 internal::nth_element_t<_i, FieldTypes...>::name();
             _errors->emplace_back(make_nested_error(
@@ -421,6 +430,15 @@ struct NamedTupleParser {
                     "' not found, and its default value could not be "
                     "constructed: " +
                     e.what()));
+            return;
+          } catch (...) {
+            constexpr auto current_name =
+                internal::nth_element_t<_i, FieldTypes...>::name();
+            _errors->emplace_back(make_nested_error(
+                std::string(current_name),
+                "Field named '" + std::string(current_name) +
+                    "' not found, and its default value could not be "
+                    "constructed: unknown exception."));
             return;
           }
         }

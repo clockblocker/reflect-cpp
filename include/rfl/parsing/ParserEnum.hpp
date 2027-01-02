@@ -1,6 +1,7 @@
 #ifndef RFL_PARSING_PARSER_ENUM_HPP_
 #define RFL_PARSING_PARSER_ENUM_HPP_
 
+#include <exception>
 #include <map>
 #include <type_traits>
 
@@ -44,8 +45,10 @@ struct ParserEnum {
         try {
           using NT = decltype(_named_tuple);
           return Reflector<T>::to(std::forward<NT>(_named_tuple));
-        } catch (std::exception& e) {
+        } catch (const std::exception& e) {
           return error(e.what());
+        } catch (...) {
+          return error("Unknown exception in Reflector::to.");
         }
       };
       return Parser<R, W, typename Reflector<T>::ReflType,

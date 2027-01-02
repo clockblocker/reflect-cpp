@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -161,8 +162,10 @@ struct ParserTimePoint {
       }
 
       return std::chrono::time_point_cast<Duration>(tp);
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(e.what());
+    } catch (...) {
+      return error("Unknown exception while parsing time point.");
     }
   }
 

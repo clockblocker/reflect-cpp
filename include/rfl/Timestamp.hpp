@@ -73,8 +73,10 @@ class Timestamp {
   static Result<Timestamp> from_string(const char* _str) noexcept {
     try {
       return Timestamp(_str);
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(e.what());
+    } catch (...) {
+      return error("Unknown exception while parsing timestamp.");
     }
   }
 
@@ -82,7 +84,7 @@ class Timestamp {
   /// This is an alternative to the throwing constructor for error handling without exceptions.
   /// @param _str The string to parse in the format specified by the template parameter
   /// @return Result containing the Timestamp if parsing succeeded, or an error otherwise
-  static Result<Timestamp> from_string(const std::string& _str) {
+  static Result<Timestamp> from_string(const std::string& _str) noexcept {
     return from_string(_str.c_str());
   }
 
