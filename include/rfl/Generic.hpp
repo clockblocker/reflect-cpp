@@ -1,12 +1,13 @@
 #ifndef RFL_GENERIC_HPP_
 #define RFL_GENERIC_HPP_
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
-#include <cstdint>
 
 #include "Object.hpp"
 #include "Result.hpp"
@@ -62,6 +63,10 @@ class RFL_API Generic {
   /// @param _value The reflection type value (optional variant)
   Generic(const ReflectionType& _value);
 
+  /// Constructs from a reflection type (move).
+  /// @param _value The reflection type value (optional variant, will be moved)
+  Generic(ReflectionType&& _value) noexcept;
+
   /// Constructs from any type convertible to VariantType (copy).
   /// @tparam T The type to convert from
   /// @param _value The value to convert and wrap
@@ -105,6 +110,40 @@ class RFL_API Generic {
   /// Returns the underlying object.
   const VariantType& value() const noexcept { return value_; }
 
+  /// Borrow the active heap-owning alternative or return nullptr on mismatch.
+  /// Direct temporary owners are rejected at compile time (const&& = delete);
+  /// enclosing temporary owners, ancestor container relocation, or replacing
+  /// the active alternative invalidate the returned pointer.
+  Array* as_array() & noexcept {
+    return std::get_if<Array>(&value_);
+  }
+
+  const Array* as_array() const& noexcept {
+    return std::get_if<Array>(&value_);
+  }
+
+  const Array* as_array() const&& = delete;
+
+  Object* as_object() & noexcept {
+    return std::get_if<Object>(&value_);
+  }
+
+  const Object* as_object() const& noexcept {
+    return std::get_if<Object>(&value_);
+  }
+
+  const Object* as_object() const&& = delete;
+
+  std::string* as_string() & noexcept {
+    return std::get_if<std::string>(&value_);
+  }
+
+  const std::string* as_string() const& noexcept {
+    return std::get_if<std::string>(&value_);
+  }
+
+  const std::string* as_string() const&& = delete;
+
   /// Whether the object contains the null value.
   bool is_null() const noexcept;
 
@@ -118,6 +157,16 @@ class RFL_API Generic {
   /// @return Reference to this object
   Generic& operator=(VariantType&& _value) noexcept;
 
+  /// Assigns from a reflection type.
+  /// @param _value The reflection type value to assign
+  /// @return Reference to this object
+  Generic& operator=(const ReflectionType& _value);
+
+  /// Assigns from a reflection type (move).
+  /// @param _value The reflection type value to assign (will be moved)
+  /// @return Reference to this object
+  Generic& operator=(ReflectionType&& _value) noexcept;
+
   /// Assigns from any type convertible to VariantType.
   /// Handles special conversions for numeric types to ensure proper variant
   /// alternative selection.
@@ -127,16 +176,25 @@ class RFL_API Generic {
   template <class T>
     requires std::is_convertible_v<T, VariantType>
   auto& operator=(const T& _value) {
-    using Type = std::remove_cvref_t<T>;
-    if constexpr (std::is_same_v<Type, bool>) {
-      value_.emplace<0>(_value);
-    } else if constexpr (std::is_integral_v<Type>) {
-      value_.emplace<1>(static_cast<int64_t>(_value));
-    } else if constexpr (std::is_floating_point_v<Type>) {
-      value_.emplace<2>(static_cast<double>(_value));
-    } else {
-      value_ = _value;
-    }
+    assign_value(_value);
+    return *this;
+  }
+
+  /// Assigns from any rvalue type convertible to VariantType (move).
+  /// Handles special conversions for numeric types to ensure proper variant
+  /// alternative selection.
+  /// @tparam T The type to convert from
+  /// @param _value The value to move-assign
+  /// @return Reference to this object
+  template <class T>
+    requires(!std::is_lvalue_reference_v<T> && !std::is_const_v<T> &&
+             !std::is_volatile_v<T> &&
+             !std::is_same_v<std::remove_cvref_t<T>, Generic> &&
+             !std::is_same_v<std::remove_cvref_t<T>, VariantType> &&
+             !std::is_same_v<std::remove_cvref_t<T>, ReflectionType> &&
+             std::is_convertible_v<T, VariantType>)
+  auto& operator=(T&& _value) {
+    assign_value(std::move(_value));
     return *this;
   }
 
@@ -211,10 +269,32 @@ class RFL_API Generic {
   }
 
  private:
+  /// Materializes non-scalar replacements before replacing value_ so assigning
+  /// from a nested subobject inside *this cannot destroy the source first.
+  template <class T>
+  void assign_value(T&& _value) {
+    using Type = std::remove_cvref_t<T>;
+    if constexpr (std::is_same_v<Type, bool>) {
+      value_.emplace<0>(static_cast<bool>(_value));
+    } else if constexpr (std::is_integral_v<Type>) {
+      value_.emplace<1>(static_cast<std::int64_t>(_value));
+    } else if constexpr (std::is_floating_point_v<Type>) {
+      value_.emplace<2>(static_cast<double>(_value));
+    } else {
+      VariantType replacement(std::forward<T>(_value));
+      value_ = std::move(replacement);
+    }
+  }
+
   /// Converts a ReflectionType to a VariantType.
   /// @param _r The reflection type (optional variant) to convert
   /// @return The converted variant type
-  static VariantType from_reflection_type(const ReflectionType& _r) noexcept;
+  static VariantType from_reflection_type(const ReflectionType& _r);
+
+  /// Converts a ReflectionType to a VariantType by moving the contained value.
+  /// @param _r The reflection type (optional variant) to move from
+  /// @return The converted variant type
+  static VariantType from_reflection_type(ReflectionType&& _r) noexcept;
 
   /// Checks if two Generic instances are equal by comparing their type indices
   /// and their underlying values. This is used to implement the equality

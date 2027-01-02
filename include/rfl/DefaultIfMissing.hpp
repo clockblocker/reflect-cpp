@@ -1,6 +1,8 @@
 #ifndef RFL_DEFAULTIFMISSING_HPP_
 #define RFL_DEFAULTIFMISSING_HPP_
 
+#include <utility>
+
 namespace rfl {
 
 /// A processor that instructs parsers to use default values for missing fields.
@@ -11,6 +13,8 @@ namespace rfl {
 /// Usage: rfl::json::read<MyStruct, DefaultIfMissing>(json_str)
 struct DefaultIfMissing {
  public:
+  static constexpr bool is_marker_processor = true;
+
   /// Identity process function - returns the named tuple unchanged.
   /// The actual default value application happens in the parser, not here.
   /// @tparam StructType The struct type being processed
@@ -18,7 +22,7 @@ struct DefaultIfMissing {
   /// @return The same named tuple (unchanged)
   template <class StructType>
   static auto process(auto&& _named_tuple) {
-    return _named_tuple;
+    return std::forward<decltype(_named_tuple)>(_named_tuple);
   }
 };
 

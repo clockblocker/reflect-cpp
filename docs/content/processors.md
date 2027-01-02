@@ -46,6 +46,7 @@ reflect-cpp currently supports the following processors:
 - `rfl::NoOptionals`
 - `rfl::StringifyMapKeys`
 - `rfl::UnderlyingEnums`
+- `rfl::VariantsAsOneOf`
 - `rfl::SnakeCaseToCamelCase`
 - `rfl::SnakeCaseToPascalCase`
 
@@ -493,6 +494,19 @@ The resulting JSON string looks like this:
 {"radius":2.0,"color":1}
 ```
 
+### `rfl::VariantsAsOneOf`
+
+By default, the JSON schema describes `rfl::Variant` and `std::variant` as `anyOf`.
+By passing the processor `rfl::VariantsAsOneOf` to `rfl::json::to_schema`, they
+become `oneOf`:
+
+```cpp
+rfl::json::to_schema<rfl::Variant<int, std::string>, rfl::VariantsAsOneOf>();
+```
+
+It only changes the schema, not reading or writing. Please refer to
+the [JSON schema documentation](../json_schema) for details.
+
 ### `rfl::SnakeCaseToCamelCase`
 
 Please refer to the example above.
@@ -548,6 +562,19 @@ The resulting JSON string looks like this:
 
 ```json
 {"type":"Person","firstName":"Homer","lastName":"Simpson","age":45}
+```
+
+## `rfl::IntegerBounds`
+
+Opt-in schema processor that emits C++ integer width `minimum` and `maximum`
+keywords in JSON Schema for signed and unsigned integer types (`int8_t`–`int64_t`,
+`uint8_t`–`uint64_t`, etc.), excluding `bool`, character types (`char`, `wchar_t`,
+`char8_t`, `char16_t`, `char32_t`), and `rfl::UnderlyingEnums`.
+
+```cpp
+struct NetConfig { uint16_t port; };
+const auto schema = rfl::json::to_schema<NetConfig, rfl::IntegerBounds>();
+// "port": {"type":"integer","minimum":0,"maximum":65535}
 ```
 
 ## Writing your own processors

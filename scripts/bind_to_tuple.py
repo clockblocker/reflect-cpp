@@ -1,5 +1,5 @@
 """
-Creates the boilerplate code in rfl/internal/bind_to_tuple.hpp
+Creates the boilerplate code in rfl/internal/cpp20/bind_to_tuple.hpp
 """
 
 
@@ -34,12 +34,25 @@ def _generate_macros(minimum: int, maximum: int, depth: int = 0) -> str:
 def _generate_bind_to_tuple_impl(maximum: int) -> str:
     macros = _generate_macros(1, maximum)
     return (
-        """
-template<class T, std::size_t _num_fields>
-auto bind_to_tuple_impl(auto& _t) {
-    if constexpr(_num_fields == 0) {
-        return rfl::make_tuple();
-    } else {
+        f"""
+template<class T, std::size_t _num_fields, class F>
+constexpr decltype(auto) apply_to_fields_impl(T& _t, F&& _f) {{
+    if constexpr(_num_fields == 0) {{
+        return std::forward<F>(_f)();
+    }} else if constexpr(_num_fields > {maximum}) {{
+        static_assert(
+            rfl::always_false_v<T>,
+            "\\n\\nThis error occurs for one of two reasons:\\n\\n"
+            "1) You have created a struct with more than {maximum} fields, which is "
+            "unsupported. Please split up your struct into several "
+            "smaller structs and then use rfl::Flatten<...> to combine them. "
+            "Refer "
+            "to the documentation on rfl::Flatten<...> for details.\\n\\n"
+            "2) You have added a custom constructor to your struct, which you "
+            "shouldn't do either. Please refer to the sections on custom "
+            "classes or custom parsers in the documentation "
+            "for solutions to this problem.\\n\\n");
+    }} else {{
 """
         + macros
         + """

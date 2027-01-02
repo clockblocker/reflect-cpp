@@ -43,7 +43,15 @@ struct TypedMapReader {
       return Error("Failed to parse map value: " + value.error().what());
     }
     try {
-      map->emplace(std::move(*key), std::move(*value));
+      if constexpr (requires(MapType& _map, Key&& _k, Value&& _v) {
+                      typename MapType::key_compare;
+                      _map.emplace_hint(_map.end(), std::move(_k),
+                                        std::move(_v));
+                    }) {
+        map->emplace_hint(map->end(), std::move(*key), std::move(*value));
+      } else {
+        map->emplace(std::move(*key), std::move(*value));
+      }
       return std::nullopt;
     } catch (const std::exception& e) {
       return Error(e.what());

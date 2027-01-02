@@ -2,26 +2,23 @@
 #define RFL_PARSING_ISWRITER_HPP_
 
 #include <concepts>
+#include <cstddef>
 #include <string>
 #include <string_view>
-
-#include "../Result.hpp"
+#include <type_traits>
 
 namespace rfl {
-namespace parsing {
+namespace internal {
 
-/**
- * @brief A writer for a specific format.
- *
- * @tparam W The writer type.
- * @tparam T The type to be written.
- */
-template <class W, class T>
-concept IsWriter = requires(W w, T t, std::string_view name,
-                            std::string basic_value,
-                            typename W::OutputArrayType arr,
-                            typename W::OutputObjectType obj,
-                            typename W::OutputVarType var, size_t size) {
+/// Writer-only requirements independent of the target type T so compilers
+/// cache satisfaction once per Writer type W rather than per (W, T) pair.
+template <class W>
+concept IsWriterBase = requires(W w, std::string_view name,
+                                std::string basic_value,
+                                typename W::OutputArrayType arr,
+                                typename W::OutputObjectType obj,
+                                typename W::OutputVarType var,
+                                std::size_t size) {
   /// Sets an empty array as the root element of the document.
   /// Some serialization formats require you to pass the expected size in
   /// advance. If you are not working with such a format, you can ignore the
@@ -101,6 +98,19 @@ concept IsWriter = requires(W w, T t, std::string_view name,
   /// with a serialization format that doesn't, just leave the function empty.
   { w.end_object(&obj) } -> std::same_as<void>;
 };
+
+}  // namespace internal
+
+namespace parsing {
+
+/**
+ * @brief A writer for a specific format.
+ *
+ * @tparam W The writer type.
+ * @tparam T The type to be written.
+ */
+template <class W, class T>
+concept IsWriter = !std::is_void_v<T> && internal::IsWriterBase<W>;
 
 }  // namespace parsing
 }  // namespace rfl

@@ -26,18 +26,39 @@ SOFTWARE.
 
 #include "rfl/generic/Writer.hpp"
 
+#include <cstddef>
+#include <new>
+
 namespace rfl::generic {
 
+namespace {
+
+template <class Container>
+Container* init_container(Generic& _slot, const std::size_t _size) {
+  auto& value = _slot.variant().emplace<Container>();
+  // Size is a best-effort hint: never let an oversized hint terminate a
+  // noexcept writer call when the actual payload would fit. Actual element
+  // insertion (emplace_back/insert) retains existing writer noexcept semantics.
+  if (_size > 0 && _size <= value.max_size()) {
+    try {
+      value.reserve(_size);
+    } catch (const std::bad_alloc&) {
+      // Fall back to on-demand growth if preallocation fails.
+    }
+  }
+  return &value;
+}
+
+}  // namespace
+
 Writer::OutputArrayType Writer::array_as_root(
-    const size_t /*_size*/) const noexcept {
-  root_ = Generic::Array();
-  return OutputArray{get_if<Generic::Array>(&root_.variant())};
+    const size_t _size) const noexcept {
+  return OutputArray{init_container<Generic::Array>(root_, _size)};
 }
 
 Writer::OutputObjectType Writer::object_as_root(
-    const size_t /*_size*/) const noexcept {
-  root_ = Generic::Object();
-  return OutputObject{get_if<Generic::Object>(&root_.variant())};
+    const size_t _size) const noexcept {
+  return OutputObject{init_container<Generic::Object>(root_, _size)};
 }
 
 Writer::OutputVarType Writer::null_as_root() const noexcept {
@@ -46,33 +67,31 @@ Writer::OutputVarType Writer::null_as_root() const noexcept {
 }
 
 Writer::OutputArrayType Writer::add_array_to_array(
-    const size_t /*_size*/, OutputArrayType* _parent) const noexcept {
-  _parent->val_->push_back(Generic(Generic::Array()));
-  return OutputArrayType{
-      get_if<Generic::Array>(&_parent->val_->rbegin()->variant())};
+    const size_t _size, OutputArrayType* _parent) const noexcept {
+  auto& slot = _parent->val_->emplace_back();
+  return OutputArrayType{init_container<Generic::Array>(slot, _size)};
 }
 
 Writer::OutputArrayType Writer::add_array_to_object(
-    const std::string_view& _name, const size_t /*_size*/,
+    const std::string_view& _name, const size_t _size,
     OutputObjectType* _parent) const noexcept {
-  _parent->val_->insert(_name, Generic(Generic::Array()));
-  return OutputArrayType{
-      get_if<Generic::Array>(&_parent->val_->rbegin()->second.variant())};
+  _parent->val_->insert(_name, Generic{});
+  auto& slot = _parent->val_->rbegin()->second;
+  return OutputArrayType{init_container<Generic::Array>(slot, _size)};
 }
 
 Writer::OutputObjectType Writer::add_object_to_array(
-    const size_t /*_size*/, OutputArrayType* _parent) const noexcept {
-  _parent->val_->push_back(Generic(Generic::Object()));
-  return OutputObjectType{
-      get_if<Generic::Object>(&_parent->val_->rbegin()->variant())};
+    const size_t _size, OutputArrayType* _parent) const noexcept {
+  auto& slot = _parent->val_->emplace_back();
+  return OutputObjectType{init_container<Generic::Object>(slot, _size)};
 }
 
 Writer::OutputObjectType Writer::add_object_to_object(
-    const std::string_view& _name, const size_t /*_size*/,
+    const std::string_view& _name, const size_t _size,
     OutputObjectType* _parent) const noexcept {
-  _parent->val_->insert(_name, Generic(Generic::Object()));
-  return OutputObjectType{
-      get_if<Generic::Object>(&_parent->val_->rbegin()->second.variant())};
+  _parent->val_->insert(_name, Generic{});
+  auto& slot = _parent->val_->rbegin()->second;
+  return OutputObjectType{init_container<Generic::Object>(slot, _size)};
 }
 
 Writer::OutputVarType Writer::add_null_to_array(

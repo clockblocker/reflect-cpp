@@ -49,8 +49,7 @@ class VectorReader {
 
   std::optional<Error> reserve(const std::size_t _size) const noexcept {
     if constexpr (requires { vec_->reserve(_size); } &&
-                  !is_inplace_vector_v<VecType> && !is_set_like_v<VecType> &&
-                  !is_map_like_v<VecType>) {
+                  !is_inplace_vector_v<VecType>) {
       try {
         vec_->reserve(_size);
       } catch (const std::exception& e) {
@@ -74,7 +73,14 @@ class VectorReader {
       return wrap_error("", index(), std::move(res).error());
     }
     if constexpr (is_map_like_v<VecType> || is_set_like_v<VecType>) {
-      vec_->insert(std::move(*res));
+      if constexpr (requires(VecType& _vec, ParsedType&& _val) {
+                      typename VecType::key_compare;
+                      _vec.emplace_hint(_vec.end(), std::move(_val));
+                    }) {
+        vec_->emplace_hint(vec_->end(), std::move(*res));
+      } else {
+        vec_->insert(std::move(*res));
+      }
       ++num_inserted_;
     } else if constexpr (is_inplace_vector_v<VecType>) {
       if (!vec_->try_emplace_back(std::move(*res))) {

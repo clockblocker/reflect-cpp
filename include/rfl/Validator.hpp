@@ -3,7 +3,7 @@
 
 #include <cstddef>
 #include <exception>
-#include <functional>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -34,8 +34,10 @@ struct Validator {
   static Result<Validator> from_value(const T& _value) noexcept {
     try {
       return wrap_validated(ValidationType::validate(_value));
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(e.what());
+    } catch (...) {
+      return error("Unknown exception during validation.");
     }
   }
 
@@ -46,8 +48,10 @@ struct Validator {
   static Result<Validator> from_value(T&& _value) noexcept {
     try {
       return wrap_validated(ValidationType::validate(std::move(_value)));
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
       return error(e.what());
+    } catch (...) {
+      return error("Unknown exception during validation.");
     }
   }
 
@@ -245,7 +249,7 @@ struct hash<rfl::Validator<T, V, Vs...>> {
   /// Computes hash of the validator by hashing its underlying value.
   /// @param _v The validator to hash
   /// @return The hash value
-  size_t operator()(const rfl::Validator<T, V, Vs...>& _v) const {
+  std::size_t operator()(const rfl::Validator<T, V, Vs...>& _v) const {
     return hash<T>()(_v.value());
   }
 };

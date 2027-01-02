@@ -1,7 +1,6 @@
 #ifndef RFL_REMOVEFIELDS_HPP_
 #define RFL_REMOVEFIELDS_HPP_
 
-#include <algorithm>
 #include <tuple>
 #include <type_traits>
 

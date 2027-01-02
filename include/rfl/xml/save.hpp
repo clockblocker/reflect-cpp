@@ -1,8 +1,7 @@
 #ifndef RFL_XML_SAVE_HPP_
 #define RFL_XML_SAVE_HPP_
 
-#include <fstream>
-#include <iostream>
+#include <iosfwd>
 #include <string>
 
 #include "../Result.hpp"
@@ -23,8 +22,9 @@ namespace xml {
 template <internal::StringLiteral _root = internal::StringLiteral(""),
           class... Ps>
 Result<Nothing> save(const std::string& _fname, const auto& _obj) {
-  const auto write_func = [](const auto& _obj, auto& _stream) -> auto& {
-    return write<_root, Ps...>(_obj, _stream);
+  const auto write_func = [](const auto& _obj_ref,
+                             std::ostream& _stream) -> std::ostream& {
+    return write<_root, Ps...>(_obj_ref, _stream);
   };
   return rfl::io::save_string(_fname, _obj, write_func);
 }
